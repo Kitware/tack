@@ -499,7 +499,12 @@ a hundred small launches went from 8.7 to 2.6 ms.
   texture uploads wait for every live Metal backend's (`_synchronize_all`).
   Each thread launches on a Metal command queue of its own, so its launches
   run beside another thread's; a launch that uses a buffer another queue's
-  launches use waits for them first.
+  launches use waits for them first, holding no lock (it checks again under
+  the lock before encoding), so a third thread's launches go meanwhile. A
+  wait drops the command buffers it covered, and each commit the finished
+  ones, so a loop that launches and reads keeps a bounded queue. A read
+  raises the error of any failed launch that used its buffer, though a later
+  one using it succeeded.
 - **Waits.** The host waits where it reads an array (`to_numpy`,
   `read_range` and so host indexing, reductions), where memory leaves
   Tack (`share()`, below), after each launch in debug mode (its check

@@ -125,19 +125,41 @@ atexit.register(_synchronize_all)
 # The command buffers whose launches use each MTLBuffer: by the buffer's id, the
 # latest one on each queue (`_Queue`: a thread's on a backend) that encoded a
 # launch using it (open or committed; one queue runs its command buffers in the
-# order they were committed, so the latest covers the earlier ones, but two queues
-# are not ordered with each other). A host access of a buffer waits for those alone (`_wait_for`), not
-# for every launch queued (`_synchronize_all`): a thread's small upload no longer
-# waits for another thread's long launches, and a buffer no launch has used waits
-# for nothing. Kept by MTLBuffer, not by `MetalBuffer`: a view's binding is its
-# root's buffer, and a buffer back in the pool may still be used by launches
-# queued for the array that had it (#483), which a host access of the next array
-# given it must wait for. ``_uses_of`` (command buffer id -> buffer ids) lets an
-# entry go once its command buffer is waited for.
+# order they were committed, but two queues are not ordered with each other). A
+# host access of a buffer waits for those alone (`_wait_for`), and for what its
+# queue committed before them, not for every launch queued (`_synchronize_all`): a
+# thread's small upload no longer waits for another thread's long launches, and a
+# buffer no launch has used waits for nothing. Kept by MTLBuffer, not by
+# `MetalBuffer`: a view's binding is its root's buffer, and a buffer back in the
+# pool may still be used by launches queued for the array that had it (#483), which
+# a host access of the next array given it must wait for.
+#
+# ``_uses_of`` (command buffer id -> its queue and every MTLBuffer its launches
+# used, not only those it is the latest for) lets the entries go once the command
+# buffer has completed (`_waited`), and says which buffers a failed one may have
+# left wrong: each is recorded in ``_failed`` until a host access of it raises the
+# error (`_report`), so a read never returns what a failed launch made, though a
+# later command buffer that used the buffer succeeded. ``_unreported`` holds the
+# failed command buffers no host access has raised for yet, which the next
+# `synchronize` of their backend raises; a failure is never lost when its command
+# buffer is dropped from its queue unwaited (`_retire_completed`).
 _uses = {}           # id(MTLBuffer) -> {queue: command buffer}
 _users = {}          # id(MTLBuffer) -> the thread (ident) that encoded its latest launch
-_uses_of = {}        # id(command buffer) -> ids of the MTLBuffers it is the latest for
+_uses_of = {}        # id(command buffer) -> (queue, {id(MTLBuffer): MTLBuffer})
+_failed = {}         # id(MTLBuffer) -> (MTLBuffer, the failed command buffer)
+_unreported = {}     # id(command buffer) -> (command buffer, queue), failed
 _uses_lock = threading.Lock()
+
+# MTLCommandBufferStatusCompleted (4) and MTLCommandBufferStatusError (5): a
+# command buffer whose status is at least this has finished.
+_FINISHED = 4
+
+
+def _opened(command_buffer, queue):
+    """Note a new command buffer of ``queue``, before any launch is encoded into
+    it, so that `_waited` knows it even if no launch of it uses an array."""
+    with _uses_lock:
+        _uses_of[id(command_buffer)] = (queue, {})
 
 
 def _used(metal_buffer, queue, command_buffer):
@@ -145,32 +167,66 @@ def _used(metal_buffer, queue, command_buffer):
     ``metal_buffer``."""
     key = id(metal_buffer)
     with _uses_lock:
-        entry = _uses.setdefault(key, {})
-        previous = entry.get(queue)
-        if previous is command_buffer:
-            return
-        if previous is not None:
-            marked = _uses_of.get(id(previous))
-            if marked is not None:
-                marked.discard(key)
-        entry[queue] = command_buffer
-        _uses_of.setdefault(id(command_buffer), set()).add(key)
+        _uses_of.setdefault(id(command_buffer), (queue, {}))[1][key] = metal_buffer
+        _uses.setdefault(key, {})[queue] = command_buffer
         _users[key] = threading.get_ident()
 
 
 def _waited(command_buffer):
-    """``command_buffer`` has completed: what it was the latest use of is free."""
+    """``command_buffer`` has finished: the buffers it was the latest use of are
+    free, and if it failed, each buffer it used is recorded as failed. Once per
+    command buffer; later calls do nothing."""
     with _uses_lock:
-        for key in _uses_of.pop(id(command_buffer), ()):
+        noted = _uses_of.pop(id(command_buffer), None)
+        if noted is None:
+            return
+        queue, used = noted
+        for key in used:
             entry = _uses.get(key)
             if entry is None:
                 continue
-            for queue, latest in list(entry.items()):
+            for owner, latest in list(entry.items()):
                 if latest is command_buffer:
-                    del entry[queue]
+                    del entry[owner]
             if not entry:
                 del _uses[key]
                 _users.pop(key, None)
+        if command_buffer.error() is not None:
+            for key, metal_buffer in used.items():
+                _failed[key] = (metal_buffer, command_buffer)
+            _unreported[id(command_buffer)] = (command_buffer, queue)
+
+
+def _raise_failure(command_buffer):
+    raise RuntimeError(f"Metal compute error: {command_buffer.error()}")
+
+
+def _report(metal_buffer):
+    """Raise the error of a failed launch that used ``metal_buffer``, once."""
+    with _uses_lock:
+        failed = _failed.pop(id(metal_buffer), None)
+        if failed is not None:
+            _unreported.pop(id(failed[1]), None)
+    if failed is not None:
+        _raise_failure(failed[1])
+
+
+def _report_unreported(which):
+    """Raise the first failure no host access has raised yet among the command
+    buffers ``which(command buffer, queue)`` selects; drop them all."""
+    with _uses_lock:
+        chosen = [(id_, cb) for id_, (cb, queue) in _unreported.items() if which(cb, queue)]
+        for id_, _cb in chosen:
+            del _unreported[id_]
+    if chosen:
+        _raise_failure(chosen[0][1])
+
+
+def _forget_failure(metal_buffer):
+    """The array that held ``metal_buffer`` has died: a failure recorded for it
+    no longer concerns anyone (a pooled buffer's next array least of all)."""
+    with _uses_lock:
+        _failed.pop(id(metal_buffer), None)
 
 
 def _in_use(metal_buffer):
@@ -180,29 +236,70 @@ def _in_use(metal_buffer):
     with _uses_lock:
         entry = list(_uses.get(key, {}).values())
         user = _users.get(key)
-    # MTLCommandBufferStatusCompleted (4), MTLCommandBufferStatusError (5)
-    return user if any(command_buffer.status() < 4 for command_buffer in entry) else None
+    return user if any(command_buffer.status() < _FINISHED for command_buffer in entry) else None
 
 
-def _wait_for(metal_buffer, but=None):
-    """Wait for the launches queued that use ``metal_buffer`` (committing an open
-    batch that holds one), but those of queue ``but``, and raise a launch's error
-    among them."""
+def _used_elsewhere(metal_buffers, queue):
+    """Those of ``metal_buffers`` that a launch on a queue other than ``queue``
+    uses and that has not finished (in an open command buffer, or committed)."""
+    found = []
+    with _uses_lock:
+        for metal_buffer in metal_buffers:
+            entry = _uses.get(id(metal_buffer))
+            if entry and any(owner is not queue and command_buffer.status() < _FINISHED
+                             for owner, command_buffer in entry.items()):
+                found.append(metal_buffer)
+    return found
+
+
+def _retire_completed(queue):
+    """Drop the command buffers at the front of ``queue.committed`` that have
+    finished, and what they kept alive, without waiting (under the backend's
+    ``_batch_lock``). A failure among them is recorded (`_waited`) and raised at
+    a host access of a buffer it used or at the next `synchronize`."""
+    committed = queue.committed
+    while committed and committed[0][0].status() >= _FINISHED:
+        command_buffer, _keep = committed.popleft()
+        _waited(command_buffer)
+
+
+def _retire_through(queue, command_buffer):
+    """Wait for ``command_buffer``, committed on ``queue``, and for those committed
+    before it, outside the backend's lock, then drop them. Nothing to do if it
+    has been dropped already, as those before it have."""
+    lock = queue.backend._batch_lock
+    with lock:
+        front = []
+        for committed, _keep in queue.committed:
+            front.append(committed)
+            if committed is command_buffer:
+                break
+        else:
+            front = []
+    for committed in front:
+        committed.waitUntilCompleted()
+        _waited(committed)
+    with lock:
+        _retire_completed(queue)
+
+
+def _wait_for(metal_buffer, but=None, report=True):
+    """Wait for the queued launches that use ``metal_buffer`` (committing an open
+    batch that holds one), but those of queue ``but``, and drop their command
+    buffers from their queues. With ``report``, raise the error of a failed launch
+    that used it (`_report`). Called holding no backend's ``_batch_lock``: it takes
+    each queue's in turn, and waits holding none."""
     with _uses_lock:
         entry = dict(_uses.get(id(metal_buffer), ()))
-    error = None
     for queue, command_buffer in entry.items():
         if queue is but:
             continue
         with queue.backend._batch_lock:
             if queue.open is not None and queue.open[0] is command_buffer:
                 queue.backend._commit_open(queue)
-        command_buffer.waitUntilCompleted()
-        if error is None:
-            error = command_buffer.error()
-        _waited(command_buffer)
-    if error is not None:
-        raise RuntimeError(f"Metal compute error: {error}")
+        _retire_through(queue, command_buffer)
+    if report:
+        _report(metal_buffer)
 
 
 class _Queue:
@@ -212,7 +309,7 @@ class _Queue:
     first. Each thread that launches has its own, so one thread's launches run
     beside another's rather than in a line behind them (a renderer's march waited
     seconds behind a pipeline thread's kernels in one queue); a launch that uses a
-    buffer another queue's launches use first waits for them (`_encode`)."""
+    buffer another queue's launches use first waits for them (`CompiledMetalKernel.__call__`)."""
 
     __slots__ = ("__weakref__", "backend", "command_queue", "committed", "open", "thread")
 
@@ -332,7 +429,7 @@ def _reusable_while_queued(buffer, backend):
     Safe as a stream-ordered pool is: a later array given the MTLBuffer is used
     by launches encoded after this one, on the same queue, which Metal runs
     after it (a compute pass each, hazards tracked), or on another thread's,
-    which waits for it first (`_encode`; the pool gives a thread a buffer
+    which waits for it first (`CompiledMetalKernel.__call__`; the pool gives a thread a buffer
     another thread's queued launches use only when it has no other,
     `_BufferPool.take`), and by the host only
     through `MetalBuffer` methods, which wait first for every queued launch
@@ -418,12 +515,17 @@ class MetalBuffer(DeviceBuffer):
         self._sync()
 
     def __del__(self):
-        pool = self._pool
-        if pool is not None and not self._shared:
-            try:
+        if "_root" in self.__dict__:          # a view: the memory is its root's
+            return
+        try:
+            # Before the pool gives the buffer to another array, whose host
+            # accesses a failure of this one's launches does not concern.
+            _forget_failure(self._metal_buffer)
+            pool = self._pool
+            if pool is not None and not self._shared:
                 pool.give(self._metal_buffer, self._capacity)
-            except Exception:       # interpreter shutdown
-                pass
+        except Exception:           # interpreter shutdown
+            pass
 
     # Reading waits for the queued command buffers that use the memory, so
     # `Array.numpy_async` reads in a worker thread. Metal needs no per-thread
@@ -584,23 +686,41 @@ class CompiledMetalKernel:
         if self._requires_full_workgroups:
             check_workgroup_launch(self._func_name, loop_end, backend_label='Metal',
                                    workgroup_size=self._workgroup_size)
-        with self._backend._batch_lock:
-            self._encode(kernel_args, loop_end, extents)
+        launch = self._prepare(kernel_args, loop_end, extents)
+        arrays = [value for kind, _, value in launch[0] if kind == "array"]
+        backend = self._backend
+        queue = backend._queue()
+        # A buffer another queue's launches use (another thread's, or another
+        # backend's) is waited for first, since two queues are not ordered; the
+        # wait holds no lock, so other threads launch meanwhile (and two backends
+        # waiting on each other's queues cannot deadlock). The check is made
+        # again under the lock, where the launch is encoded: a launch another
+        # queue encoded since then is waited for too, so this one runs after
+        # every launch encoded before it that uses its buffers.
+        while True:
+            with backend._batch_lock:
+                elsewhere = _used_elsewhere(arrays, queue)
+                if not elsewhere:
+                    full = self._encode(queue, *launch)
+                    break
+            for metal_buffer in elsewhere:
+                _wait_for(metal_buffer, but=queue, report=False)
+        if full:
+            backend._throttle(queue)
+        if launch[1]:
+            backend.synchronize()
 
-    def _encode(self, kernel_args, loop_end, extents):
-        """Encode one launch into the backend's open command buffer. It runs after
-        the launches before it (a compute pass per launch, buffers hazard-tracked)
-        and owns what it reads, since the host may move on before it runs: its
-        arrays' MTLBuffers, and for memory outside the pool their buffers
-        (`_reusable_while_queued`)."""
-        # Everything that can fail on an argument (an array from another backend
-        # has no metal_buffer) fails here, before an encoder is open: a command
-        # buffer committed with an encoder still open aborts the process.
+    def _prepare(self, kernel_args, loop_end, extents):
+        """What encoding a launch takes: its bindings, whether one is memory
+        handed outside Tack, and its grid and threadgroup sizes. Everything that
+        can fail on an argument (an array from another backend has no
+        metal_buffer) fails here, before an encoder is open: a command buffer
+        committed with an encoder still open aborts the process."""
         bindings = []
         shared = False
-        for i, (arg, ptype, is_array, is_tex) in enumerate(
-                zip(kernel_args, self._param_types, self._param_is_array,
-                    self._param_is_texture)):
+        for arg, ptype, is_array, is_tex in zip(kernel_args, self._param_types,
+                                                self._param_is_array,
+                                                self._param_is_texture):
             if is_tex:
                 bindings.append(("texture", arg, arg.texture))
             elif is_array:
@@ -620,14 +740,16 @@ class CompiledMetalKernel:
         else:
             grid_size = Metal.MTLSizeMake(loop_end, 1, 1)
             group_size = Metal.MTLSizeMake(threads_per_group, 1, 1)
+        return bindings, shared, grid_size, group_size
 
+    def _encode(self, queue, bindings, shared, grid_size, group_size):
+        """Encode one launch into ``queue``'s open command buffer (under the
+        backend's ``_batch_lock``). It runs after the launches before it (a
+        compute pass per launch, buffers hazard-tracked) and owns what it reads,
+        since the host may move on before it runs: its arrays' MTLBuffers, and
+        for memory outside the pool their buffers (`_reusable_while_queued`).
+        True if it filled the batch, which was committed (`_launched`)."""
         backend = self._backend
-        queue = backend._queue()
-        # A buffer another queue's launches use (another thread's, or another
-        # backend's) is waited for first: two queues are not ordered.
-        for kind, _, value in bindings:
-            if kind == "array":
-                _wait_for(value, but=queue)
         command_buffer, keep = backend._open_batch()
         argument_buffer = None
         if self._argument_encoder is not None:
@@ -669,9 +791,7 @@ class CompiledMetalKernel:
             encoder.dispatchThreads_threadsPerThreadgroup_(grid_size, group_size)
         finally:
             encoder.endEncoding()
-        backend._launched()
-        if shared:
-            backend.synchronize()
+        return backend._launched()
 
 
 def _compile_kernel(device, command_queue, ir_func: ir.IRFunction,
@@ -739,7 +859,7 @@ _REDUCE_MSL_MAX = array_reduction_source('metal', 'max')
 class _CommandBufferMarker:
     """Waits for committed command buffers (each queue's last), from any thread
     (`Backend.async_marker`); the backend's queues still drop them, and the
-    arguments they keep alive, at its next synchronize."""
+    arguments they keep alive, at a later commit or synchronize."""
 
     __slots__ = ("_command_buffers",)
 
@@ -747,13 +867,11 @@ class _CommandBufferMarker:
         self._command_buffers = list(command_buffers)
 
     def wait(self):
-        error = None
         for command_buffer in self._command_buffers:
             command_buffer.waitUntilCompleted()
-            if error is None:
-                error = command_buffer.error()
-        if error is not None:
-            raise RuntimeError(f"Metal compute error: {error}")
+            _waited(command_buffer)
+        waited = {id(command_buffer) for command_buffer in self._command_buffers}
+        _report_unreported(lambda command_buffer, _queue: id(command_buffer) in waited)
 
 
 class MetalBackend(GPUBackend):
@@ -847,31 +965,42 @@ class MetalBackend(GPUBackend):
         queue = self._queue()
         if queue.open is None:
             queue.open = [queue.command_queue.commandBuffer(), [], 0]
+            _opened(queue.open[0], queue)
         return queue.open[0], queue.open[1]
 
     def _launched(self):
-        """Count a launch; commit the batch when full, and bound what is in flight."""
+        """Count a launch, and commit the batch when full (under ``_batch_lock``):
+        True if it did, and the launch then bounds what is in flight outside the
+        lock (`_throttle`), as only a full batch's commit did before."""
         queue = self._queue()
         queue.open[2] += 1
         if queue.open[2] >= self._BATCH:
             self._commit_open(queue)
-            while len(queue.committed) > self._IN_FLIGHT:
-                self._wait_oldest(queue)
+            return True
+        return False
+
+    def _throttle(self, queue):
+        """Wait while ``queue`` has more than ``_IN_FLIGHT`` command buffers
+        committed, holding no lock, so other threads keep launching. A failure
+        among them surfaces at a host access of a buffer it used, or at the next
+        `synchronize`."""
+        while len(queue.committed) > self._IN_FLIGHT:
+            with self._batch_lock:
+                if len(queue.committed) <= self._IN_FLIGHT:
+                    return
+                oldest = queue.committed[0][0]
+            _retire_through(queue, oldest)
 
     def _commit_open(self, queue=None):
+        """Commit ``queue``'s open batch (under ``_batch_lock``), and drop the
+        committed ones that have finished, so a program that waits for one
+        buffer at a time (a launch, then a read) keeps a bounded queue."""
         queue = queue or self._queue()
         command_buffer, keep, _ = queue.open
         queue.open = None
         command_buffer.commit()
         queue.committed.append((command_buffer, keep))
-
-    def _wait_oldest(self, queue):
-        command_buffer, _keep = queue.committed.popleft()
-        command_buffer.waitUntilCompleted()
-        _waited(command_buffer)
-        error = command_buffer.error()
-        if error is not None:
-            raise RuntimeError(f"Metal compute error: {error}")
+        _retire_completed(queue)
 
     def synchronize(self):
         """Commit the open batches and wait for every queued launch, every
@@ -881,10 +1010,12 @@ class MetalBackend(GPUBackend):
         The wait itself is outside ``_batch_lock``, so other threads keep
         launching while one waits: `Array.numpy_async` reads in a worker
         thread, and an event loop that launches meanwhile would otherwise
-        block on the lock until the read was done. Launches only remove
-        command buffers from the front (`_wait_oldest`), so the ones waited
-        for here are still the front of ``_committed``, less any a launch
-        has already waited for, when they are dropped.
+        block on the lock until the read was done. Command buffers are only
+        ever removed from the front of a queue's ``committed``, so the ones
+        waited for here are its front, less any already removed, when they are
+        dropped (`_retire_completed`). The error raised is the first failure
+        of this backend's launches no host access has raised yet, including
+        those of command buffers dropped earlier without a wait.
         """
         with self._batch_lock:
             queues = list(self._queues)
@@ -896,16 +1027,10 @@ class MetalBackend(GPUBackend):
         for command_buffer in pending:
             command_buffer.waitUntilCompleted()
             _waited(command_buffer)
-        waited = {id(command_buffer) for command_buffer in pending}
-        error = None
         with self._batch_lock:
             for queue in queues:
-                while queue.committed and id(queue.committed[0][0]) in waited:
-                    command_buffer, _keep = queue.committed.popleft()
-                    if error is None:
-                        error = command_buffer.error()
-        if error is not None:
-            raise RuntimeError(f"Metal compute error: {error}")
+                _retire_completed(queue)
+        _report_unreported(lambda _command_buffer, queue: queue.backend is self)
 
     def async_marker(self):
         """Each queue's last command buffer committed, after committing the open

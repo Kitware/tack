@@ -3,6 +3,8 @@ message: "If you use Tack, please cite it as below."
 title: "Tack"
 abstract: "A Python-first GPU compute framework."
 type: software
+version: "0.7.0"
+date-released: "2026-11-06"
 authors:
   - family-names: Geveci
     given-names: Berk
@@ -10,4 +12,14 @@ authors:
     given-names: Jeffrey A.
   - name: "Kitware, Inc."
 repository-code: "https://github.com/Kitware/tack"
+url: "https://kitware.github.io/tack/"
 license: BSD-3-Clause
+keywords:
+  - GPU
+  - Python
+  - high-performance computing
+  - scientific visualization
+  - CUDA
+  - Metal
+  - HIP
+  - Level Zero

@@ -318,13 +318,26 @@ are resolved before an encoder opens, since committing an open encoder aborts. A
 MTLBuffer (`_wait_for`): each launch notes, by MTLBuffer, the command buffer it
 went into, the latest per queue (`_used`, `_uses`; one queue runs its command
 buffers in commit order, but two queues -- two threads', two backends' -- are
-not ordered), an open one is committed first, and an
-entry goes once its command buffer is waited for (`_waited`). By MTLBuffer, so a
+not ordered), an open one is committed first, and the wait drops the command
+buffers it covered from their queue (`_retire_through`); every commit also drops
+the finished ones at a queue's front (`_retire_completed`), so a launch-and-read
+loop keeps a bounded queue (`test_a_launch_and_a_read_each_time_keep_the_queue_bounded`).
+An entry goes once its command buffer has finished (`_waited`, once per command
+buffer). By MTLBuffer, so a
 view waits for its root's launches and a pooled buffer's next array for the last
 one's (#483); a buffer no launch used waits for nothing, so one thread's small
 uploads no longer wait for another's long launches
 (`test_another_threads_arrays_do_not_wait_for_this_ones_launch`). A launch's error
-surfaces at a host access of a buffer it used, or at `tack.sync()`. Wrapped
+surfaces at a host access of any buffer it used, though a later command buffer
+using the buffer succeeded (`_failed`, by every MTLBuffer a failed command buffer
+used, raised once, forgotten when the array dies), or else at `tack.sync()`
+(`_unreported`), never lost when its command buffer is dropped unwaited. A launch
+that uses a buffer another queue's unfinished launches use waits for them holding
+no lock, and checks again under `_batch_lock` before encoding (`_used_elsewhere`),
+so other threads keep launching meanwhile and two backends waiting on each
+other's queues cannot deadlock; a full batch's in-flight bound (`_throttle`) also
+waits outside the lock (`test_a_launch_waiting_for_another_queue_holds_no_lock`,
+`test_two_backends_launching_on_each_others_buffers_do_not_deadlock`). Wrapped
 buffers and texture uploads still wait for every backend (`_synchronize_all`). Memory
 handed outside Tack (DLPack, `export_memory`, `wrap_ptr`) is `_shared`: a
 launch using it completes before returning. Shared buffers are remembered by address (`_handed_out`), and `wrap_ptr` also takes a NumPy array of host memory (`_wrap_host`): a buffer Tack handed out comes back as itself, memory on whole pages through `newBufferWithBytesNoCopy`, anything else is refused for the caller to copy. The VTK interop's `copy=False` shares Metal arrays this way, with any VTK (`test_vtk_shared_metal.py`). Waiting after every launch cost

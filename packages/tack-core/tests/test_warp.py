@@ -10,6 +10,8 @@ semantics: Python's ``//`` and ``%``, typed locals, loops with ``break``,
 atomics, ``ndindex``, local arrays, constant tables and device classes.
 """
 
+import math
+
 import numpy as np
 import pytest
 
@@ -267,6 +269,43 @@ def test_negating_zero_gives_negative_zero(warp):
     out = tack.empty(2, tack.f32, device=warp)
     _negated(tack.array(np.array([0.0, -0.0], np.float32), device=warp), out)
     assert list(np.signbit(out.numpy())) == [True, False]
+
+
+_NAN = tack.constant(math.nan, tack.f32)
+_INFINITE = tack.constant(math.inf, tack.f32)
+_NEGATIVE_INFINITE = tack.constant(-math.inf, tack.f32)
+_NAN64 = tack.constant(math.nan, tack.f64)
+_INFINITE64 = tack.constant(math.inf, tack.f64)
+_NEGATIVE_INFINITE64 = tack.constant(-math.inf, tack.f64)
+
+
+@tack.kernel
+def _non_finite(out):
+    for i in range(out.shape[0] // 3):
+        out[3 * i] = _NAN
+        out[3 * i + 1] = _INFINITE
+        out[3 * i + 2] = _NEGATIVE_INFINITE
+
+
+@tack.kernel
+def _non_finite64(out):
+    for i in range(out.shape[0] // 3):
+        out[3 * i] = _NAN64
+        out[3 * i + 1] = _INFINITE64
+        out[3 * i + 2] = _NEGATIVE_INFINITE64
+
+
+@pytest.mark.parametrize("dtype, kernel", [(tack.f32, _non_finite), (tack.f64, _non_finite64)],
+                         ids=["f32", "f64"])
+def test_nan_and_infinite_constants(warp, dtype, kernel):
+    """The generator wrote NaN and the infinities as ``nan`` and ``inf``, names
+    Warp's Python does not define; ``test_constant``'s backends leave Warp out."""
+    out = tack.zeros(6, dtype, device=warp)
+    kernel(out)
+    values = out.numpy()
+    assert values.dtype == dtype.numpy_dtype
+    assert np.isnan(values[0::3]).all()
+    assert (values[1::3] == np.inf).all() and (values[2::3] == -np.inf).all()
 
 
 @tack.kernel

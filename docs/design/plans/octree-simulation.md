@@ -1,7 +1,7 @@
 # Simulating on octrees
 
 **Status: proposed.** Issue [#493](https://github.com/Kitware/tack/issues/493), 2026-12-01.
-Related: [Linear solvers](linear-solvers.md).
+Related: [Linear solvers](https://github.com/Kitware/tack/issues/492).
 
 ## Summary
 
@@ -23,7 +23,7 @@ every LBM code on Tack shares.
   regularized collision on a three-level octree, remeshed every 16 steps.
   They are complementary, and joining them needs a grid layer both can use.
 - **The same neighbours serve more than LBM.** A finite-volume flux, a
-  matrix-free operator for [Linear solvers](linear-solvers.md) on an
+  matrix-free operator for [Linear solvers](https://github.com/Kitware/tack/issues/492) on an
   octree, and a smoothing filter all read a leaf's neighbours across
   levels.
 - **The simulation's octree is the vis octree.** When a code steps an

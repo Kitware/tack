@@ -1479,7 +1479,13 @@ def test_a_dear_first_sample_does_not_buy_a_fan_out_calibration(cpu):
     backend._dispatch(compiled, args, n)
 
     # The state a first-touch sample leaves, made certain rather than
-    # left to whether this machine's page faults happen to be slow.
+    # left to whether this machine's page faults happen to be slow. The threshold
+    # also depends on what the first dispatch measured, so reset that too: on a
+    # busy runner it can put the threshold above the range.
+    backend.margin_override = 1.0
+    compiled.ns_per_elem_parallel = 0.0
+    compiled.serial_floor_ns = 0.0
+    compiled.contended = False
     backend._set_serial_cost(compiled, 4.0)
     assert n >= compiled.parallel_min_elems, "test did not set up the flip"
 

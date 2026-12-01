@@ -1,7 +1,7 @@
 # Linear solvers
 
 **Status: proposed.** Issue [#492](https://github.com/Kitware/tack/issues/492), 2026-12-01.
-Related: [Simulating on octrees](octree-simulation.md).
+Related: [Simulating on octrees](https://github.com/Kitware/tack/issues/493).
 
 ## Summary
 
@@ -89,7 +89,7 @@ matrix-free:
   assembled matrix on a GPU, since it never stores one.
 - **From a stencil:** a kernel over a grid's neighbours, on structured grids
   and on octrees through the neighbour plans of
-  [Simulating on octrees](octree-simulation.md).
+  [Simulating on octrees](https://github.com/Kitware/tack/issues/493).
 
 A `CSR(offsets, columns, values)` in Tack arrays is what AMG works on: the
 assembled low-order operator that preconditions a matrix-free one, and the

@@ -1236,6 +1236,12 @@ class _SideZeroGeometry(_Geometry):
 # ── Incidence (cells) ───────────────────────────────────────────────
 
 
+#: Added to a side's orientation when its cell's face has more corners than the
+#: face's row (a collapsed hexahedron's quadrilateral on a triangle): the cell's
+#: corners repeat, and ``face_position`` finds each one's place in the row.
+_COLLAPSED_SIDE = tack.constant(8)
+
+
 class _FaceIncidence:
     """A cell's faces: ``side_face``/``side_slot`` hold one entry per (cell, local face)."""
 
@@ -1252,17 +1258,47 @@ class _FaceIncidence:
     def face_orientation(self, c, f):
         """``2 * r + reflected``: the cell's first point of local face ``f`` is point
         ``r`` of the face's own row, going round it the same way or (``reflected``)
-        the other way."""
+        the other way; ``_COLLAPSED_SIDE`` more if the cell's face names a corner twice,
+        so has more points than the row."""
         return self.side_orientation[self.face_start + self.index(c) * self.NUM_FACES + f]
-
 
     @tack.func
     def face_position(self, c, f, k):
-        """Where point ``k`` of the cell's local face ``f`` is in the face's own row."""
+        """Where point ``k`` of the cell's local face ``f`` is in the face's own row:
+        a corner a collapsed face names twice is the row's one point."""
+        # The stored orientation, 2 * r + reflected (+ _COLLAPSED_SIDE for a collapsed
+        # face), and the number of corners of the cell's own face.
         o = self.face_orientation(c, f)
         n = self.face_num_points(f)
-        r = o >> 1
-        return (r + k) % n if (o & 1) == 0 else (r - k + n) % n
+        # r: the row's slot of the cell's first corner. & 7 drops the flag, >> 1 the
+        # reflected bit.
+        r = (o & 7) >> 1
+        # A normal face: corner k is step k of the walk, round a row of n points.
+        d = k
+        m = n
+        if o >= _COLLAPSED_SIDE:
+            # A collapsed face: d is the step of corner k among the distinct points
+            # of the cell's walk, round a row of m points.
+            d = 0
+            m = 1
+            # A corner that differs from the one before it is a new point; it counts
+            # in d if it is at or before k.
+            for j in range(1, n):
+                if (self.point_id(c, self.face_corner(f, j))
+                        != self.point_id(c, self.face_corner(f, j - 1))):
+                    m += 1
+                    if j <= k:
+                        d += 1
+            # The last corner naming the first point again is not a new point: it
+            # shares step 0.
+            if (self.point_id(c, self.face_corner(f, n - 1))
+                    == self.point_id(c, self.face_corner(f, 0))):
+                m -= 1
+                if k == n - 1:
+                    d = 0
+        # Forward (reflected bit 0): r + d steps round the row; backward: r - d. The
+        # % m wraps round it, and + m keeps the backward case from going negative.
+        return (r + d) % m if (o & 1) == 0 else (r - d + m) % m
 
 
 class _FaceWalk:

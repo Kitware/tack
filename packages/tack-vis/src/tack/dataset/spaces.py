@@ -194,6 +194,22 @@ def reference_cells(topology, what):
                                   "polygonal and polyline cells do not have")
 
 
+def refuse_collapsed_faces(space, faces, what):
+    """Refuse ``what`` on a topology with a collapsed face, a cell face that names a
+    corner twice (a hexahedron clip wrote): ``faces()`` reads it as the triangle it is,
+    and these layouts place a hexahedron's face values as a quadrilateral's. Checked
+    once per space."""
+    if space.__dict__.get("_collapsed_checked"):
+        return
+    if faces.num_faces and faces.side_orientation.max() >= views._COLLAPSED_SIDE:
+        raise NotImplementedError(
+            f"{what} is not supported yet where a cell has a collapsed face (a "
+            "hexahedron that names a corner twice, as clip writes one): the face is a "
+            "triangle in the face table, whose values this layout places as a "
+            "quadrilateral's")
+    space._collapsed_checked = True
+
+
 def _is_array(value):
     return isinstance(value, np.ndarray) or hasattr(value, "numpy")
 
@@ -575,6 +591,8 @@ class H1(Space):
             solid = (any(g.count and g.shape.QUADRATIC_FACES for g in topology.groups())
                      if p == 2 else 3 in dims)
             faces = topology.faces() if solid else None
+            if faces is not None:
+                refuse_collapsed_faces(self, faces, f"H1 of order {p}")
             nf = faces.num_faces if faces is not None else 0
             n = topology.num_cells
             idt = ids.at_least(topology.id_dtype, base + nf * (p - 1) ** 2 + n * (p - 1) ** 3)

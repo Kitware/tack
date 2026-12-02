@@ -18,7 +18,13 @@ from tack.dataset.carry import Pieces, Same, Take, _like, _take, carry, selected
 from tack.dataset.dataset import Field
 from tack.dataset.sets import Set
 from tack.dataset.spaces import H1, L2
-from tack.dataset.topology import UnstructuredTopology, _face_row, _same_key
+from tack.dataset.topology import (
+    UnstructuredTopology,
+    _face_row,
+    _row_kind,
+    _row_points,
+    _same_key,
+)
 from tack.runtime.dispatch import on_inputs_device
 
 __all__ = ['extract_surface']
@@ -66,7 +72,8 @@ def _open_side(cells, c, k, sides, marks):
 
 @tack.kernel
 def _open_face_counts(cells, sides, marks, faces, points):
-    # Each cell's faces on the boundary of the cells left, and their points.
+    # Each cell's faces on the boundary of the cells left, and their points (a
+    # collapsed face's distinct ones).
     for c in cells:
         e = cells.entity_id(c)
         n = 0
@@ -75,13 +82,13 @@ def _open_face_counts(cells, sides, marks, faces, points):
             for k in range(cells.NUM_FACES):
                 if _open_side(cells, c, k, sides, marks):
                     n += 1
-                    m += cells.side_num_points(c, k)
+                    m += _row_points(_face_row(cells, c, k))
         faces[e] = n
         points[e] = m
 
 
 @tack.kernel
-def _open_faces(cells, sides, marks, kinds, face_starts, point_starts, types, offsets,
+def _open_faces(cells, sides, marks, face_starts, point_starts, types, offsets,
                 connectivity, owners, ids):
     # Those faces, each going round outward for its cell -- the cell's own local
     # face, as the faces of the cells left once extracted would have it.
@@ -92,14 +99,14 @@ def _open_faces(cells, sides, marks, kinds, face_starts, point_starts, types, of
             p = point_starts[e]
             for k in range(cells.NUM_FACES):
                 if _open_side(cells, c, k, sides, marks):
-                    f = cells.face_id(c, k)
-                    n = cells.side_num_points(c, k)
-                    types[at] = tack.u8(kinds[f])
+                    row = _face_row(cells, c, k)
+                    n = _row_points(row)
+                    types[at] = tack.u8(_row_kind(row))
                     offsets[at] = p
                     for j in range(n):
-                        connectivity[p + j] = cells.side_point_id(c, k, j)
+                        connectivity[p + j] = row[j]
                     owners[at] = e
-                    ids[at] = f
+                    ids[at] = cells.face_id(c, k)
                     at += 1
                     p += n
 
@@ -131,7 +138,7 @@ def _masked_surface(data, marks, fields):
     chosen = tack.empty((count,), idt)
     if count:
         for group in groups:
-            _open_faces(data.domain_view("cells", group, incidence="faces"), faces.sides, marks, faces.kinds,
+            _open_faces(data.domain_view("cells", group, incidence="faces"), faces.sides, marks,
                         face_starts, point_starts, types, offsets, connectivity, owners,
                         chosen)
     _close(offsets, count, length)
@@ -200,7 +207,7 @@ def _boundary_rows(cells, start, slot_entry, starts, types, connectivity, source
             c = e // cells.NUM_FACES
             f = e % cells.NUM_FACES
             row = _face_row(cells, c, f)
-            n = cells.face_num_points(f)
+            n = 3 if row[3] == -1 else 4
             at = starts[s]
             for j in range(n):
                 connectivity[at + j] = row[j]

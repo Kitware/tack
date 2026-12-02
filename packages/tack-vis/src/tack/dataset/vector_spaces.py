@@ -23,7 +23,7 @@ keeps tangential integrals.
 import numpy as np
 
 import tack
-from tack.dataset.spaces import Space
+from tack.dataset.spaces import Space, refuse_collapsed_faces
 
 __all__ = ["HCurl", "HDiv", "hcurl_curl", "hcurl_value", "hdiv_div", "hdiv_value"]
 
@@ -480,6 +480,7 @@ class HDiv(Space):
                       "face_start": faces.group_starts[group.root]}
         p = self.order
         if p > 1:
+            refuse_collapsed_faces(self, faces, f"HDiv of order {p}")
             attributes.update(P=p, face_block=faces.num_faces * p * p, **_node_tables(self, dtype))
         return attributes
 
@@ -548,6 +549,7 @@ class HCurl(Space):
         p = self.order
         if p > 1:
             faces = self.topology.faces()
+            refuse_collapsed_faces(self, faces, f"HCurl of order {p}")
             attributes.update(side_face=faces.side_face, side_slot=faces.side_slot,
                               side_orientation=faces.side_orientation,
                               face_start=faces.group_starts[group.root], P=p,

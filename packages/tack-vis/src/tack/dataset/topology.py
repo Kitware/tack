@@ -975,6 +975,31 @@ def _row_kind(row):
 
 
 @tack.func
+def _degenerate(row):
+    # Whether a polygon's row (its pads, _NO_POINT, last) names fewer than three
+    # different point ids: a face collapsed to an edge or a point, which keeps its
+    # row. Only ids are compared.
+    # Count the distinct ids: each point after the first counts if it is real and
+    # equals none before it.
+    count = 1
+    if row[1] != row[0]:
+        count += 1
+    if row[2] != _NO_POINT and row[2] != row[0] and row[2] != row[1]:
+        count += 1
+    if row[3] != _NO_POINT and row[3] != row[0] and row[3] != row[1] and row[3] != row[2]:
+        count += 1
+    return 1 if count < 3 else 0
+
+
+@tack.func
+def _is_degenerate(kinds, rows, f):
+    # Whether face f is a polygon collapsed to an edge or a point (a line is a 2D
+    # mesh's face; a polygon has no row): 1 if so, never a boundary face.
+    return 1 if kinds[f] != shapes.LINE and kinds[f] != shapes.POLYGON and _degenerate(
+        rows[f]) == 1 else 0
+
+
+@tack.func
 def _kind_points(kind):
     return 2 if kind == shapes.LINE else (3 if kind == shapes.TRIANGLE else 4)
 
@@ -1757,7 +1782,7 @@ class Faces(_OnItsArrays):
     matching are the triangle's, so it is one face with its neighbour's, and
     its side's orientation has ``_COLLAPSED_SIDE`` (8) added, ``face_position``
     sending each repeated corner to the row's one point. A face collapsed to an
-    edge or a point keeps its row.
+    edge or a point is degenerate: it keeps its row, and ``boundary()`` leaves it out.
     """
 
     @classmethod
@@ -2203,7 +2228,7 @@ class Faces(_OnItsArrays):
             flags = tack.empty((n,), tack.i32)
             slots = tack.empty((n,), self.id_dtype)
             if n:
-                _one_sided(self.sides, flags)
+                _one_sided(self.sides, self.rows, self.kinds, flags)
             count = exclusive_scan(flags, slots, n) if n else 0
             boundary = tack.empty((count,), self.id_dtype)
             if count:
@@ -2213,9 +2238,10 @@ class Faces(_OnItsArrays):
 
 
 @tack.kernel
-def _one_sided(sides, flags):
+def _one_sided(sides, rows, kinds, flags):
+    # A face of one cell, unless it is degenerate (_is_degenerate).
     for f in range(flags.shape[0]):
-        flags[f] = 1 if sides[f][2] < 0 else 0
+        flags[f] = 1 if sides[f][2] < 0 and _is_degenerate(kinds, rows, f) == 0 else 0
 
 
 @tack.kernel

@@ -9078,8 +9078,8 @@ on top of a corner and clipped pieces match their points by position as
 they are. A hexahedral piece that loses an edge is no shape and stays a
 hexahedron, a corner named twice, as VTK writes a collapsed hexahedron; its
 collapsed face is a quadrilateral naming a point twice, which the faces
-derived from the topology do not match with the triangle its neighbour has
-there.
+derived from the topology read as the triangle it is, matching the one its
+neighbour has there.
 VTK's clip names each such crossing by its edge instead: a point on top of
 the corner and pieces of no volume, some inside out, for <code>vtkCleanGrid</code>
 to merge.</p>
@@ -9394,8 +9394,8 @@ between the lattice values does.</p>
 <span class="sd">    they are. A hexahedral piece that loses an edge is no shape and stays a</span>
 <span class="sd">    hexahedron, a corner named twice, as VTK writes a collapsed hexahedron; its</span>
 <span class="sd">    collapsed face is a quadrilateral naming a point twice, which the faces</span>
-<span class="sd">    derived from the topology do not match with the triangle its neighbour has</span>
-<span class="sd">    there.</span>
+<span class="sd">    derived from the topology read as the triangle it is, matching the one its</span>
+<span class="sd">    neighbour has there.</span>
 <span class="sd">    VTK&#39;s clip names each such crossing by its edge instead: a point on top of</span>
 <span class="sd">    the corner and pieces of no volume, some inside out, for ``vtkCleanGrid``</span>
 <span class="sd">    to merge.</span>
@@ -9994,22 +9994,7 @@ them where the pieces had no ghost cells).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-vis/src/tack/dataset/algorithms/extract_surface.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">330</span>
-<span class="normal">331</span>
-<span class="normal">332</span>
-<span class="normal">333</span>
-<span class="normal">334</span>
-<span class="normal">335</span>
-<span class="normal">336</span>
-<span class="normal">337</span>
-<span class="normal">338</span>
-<span class="normal">339</span>
-<span class="normal">340</span>
-<span class="normal">341</span>
-<span class="normal">342</span>
-<span class="normal">343</span>
-<span class="normal">344</span>
-<span class="normal">345</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">345</span>
 <span class="normal">346</span>
 <span class="normal">347</span>
 <span class="normal">348</span>
@@ -10114,7 +10099,22 @@ them where the pieces had no ghost cells).</p>
 <span class="normal">447</span>
 <span class="normal">448</span>
 <span class="normal">449</span>
-<span class="normal">450</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">450</span>
+<span class="normal">451</span>
+<span class="normal">452</span>
+<span class="normal">453</span>
+<span class="normal">454</span>
+<span class="normal">455</span>
+<span class="normal">456</span>
+<span class="normal">457</span>
+<span class="normal">458</span>
+<span class="normal">459</span>
+<span class="normal">460</span>
+<span class="normal">461</span>
+<span class="normal">462</span>
+<span class="normal">463</span>
+<span class="normal">464</span>
+<span class="normal">465</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">extract_surface</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">faces</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;The ``faces`` -- a face ``Set`` (as ``boundary_faces`` returns), a set&#39;s name</span>
 <span class="sd">    in ``data.sets``, or face ids (a field or an array); by default the boundary</span>

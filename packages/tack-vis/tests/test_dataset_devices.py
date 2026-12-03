@@ -10,6 +10,8 @@ simulated with a CPU backend of another memory domain, as tack-core's
 ``test_devices.py`` does, so these run anywhere; the default stays the CPU.
 """
 
+import re
+
 import numpy as np
 import pytest
 
@@ -485,3 +487,53 @@ def test_a_dataset_of_parts_on_two_devices_is_refused_by_its_name(second):
     positions = tack.array(np.zeros((27, 3), np.float32), tack.vec3())
     with pytest.raises(ValueError, match=r"^DataSet\(\) was given arrays on two devices"):
         td.DataSet(data.topology, positions)
+
+
+def _with_cell_fields(data):
+    """``data`` with a scalar and a 3-vector field of a value per cell (``Constant``)."""
+    rng = np.random.default_rng(1)
+    for name, shape, kind in (("cs", (data.num_cells,), tack.f32),
+                              ("cv", (data.num_cells, 3), tack.vec3())):
+        values = tack.array(rng.random(shape).astype(np.float32), kind, device=data.device)
+        data.fields[name] = td.Field(td.Constant(data), values)
+    return data
+
+
+def _implicit_fields(data):
+    """``data`` with every field's values an implicit concatenation of two halves, as a
+    reader's cell blocks or a view are: a vector's ``dtype`` is then its component
+    type, not its element type."""
+    for name, field in list(data.fields.items()):
+        values, half = field.values, field.values.shape[0] // 2
+        host = values.numpy()
+        data.fields[name] = td.Field(field.space, arrays.Concatenate(
+            tack.array(host[:half], values.dtype), tack.array(host[half:], values.dtype)),
+            field.unit)
+    return data
+
+
+@pytest.mark.parametrize("name", CALLS)
+@pytest.mark.parametrize("make", ["hexes", "grid"])
+def test_every_algorithm_takes_fields_of_implicit_values(name, make):
+    """An allocation by ``values.dtype`` drops an implicit vector's width, and the
+    kernel writing into it fails to lower (#443; `extract_surface`'s traces were
+    one). Every call, on point and cell fields, gives the answer it gives with
+    stored values, or is refused with the same message."""
+    device = dispatch.as_device(dispatch.get_backend())
+
+    def made():
+        return _with_cell_fields(MAKERS[make](device))
+
+    try:
+        expected = CALLS[name](made())
+    except (NotImplementedError, ValueError, TypeError) as refused:
+        with pytest.raises(type(refused), match=re.escape(str(refused))):
+            CALLS[name](_implicit_fields(made()))
+        return
+    got = CALLS[name](_implicit_fields(made()))
+    for want, have in zip(_results(expected), _results(got)):
+        if isinstance(want, td.DataSet):
+            assert set(want.fields) == set(have.fields)
+            for key in want.fields:
+                np.testing.assert_array_equal(have.fields[key].values.numpy(),
+                                              want.fields[key].values.numpy())

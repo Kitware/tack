@@ -11,6 +11,7 @@ import pytest
 
 import tack
 import tack.dataset as td
+from tack import arrays
 from tack.dataset import spaces
 
 pytestmark = pytest.mark.quick
@@ -125,9 +126,8 @@ def test_owned_values_drop_ghost_cells_values(f64_backend):
     assert len(owned["cells"]) == (data.num_cells - 2) * 64
 
 
-def test_moving_to_a_gpu_lays_out_again(f64_backend, monkeypatch):
-    """``"auto"`` resolves on the destination: a field moved where it chooses
-    cell-fastest is transposed, and back again (a second CPU stands in for a GPU)."""
+def _gpu_stand_in(monkeypatch):
+    """A second CPU that ``"auto"`` takes for a GPU: it resolves cell-fastest there."""
     from tack.runtime import dispatch
     from tack.runtime.cpu import CPUBackend
 
@@ -139,6 +139,13 @@ def test_moving_to_a_gpu_lays_out_again(f64_backend, monkeypatch):
     second = dispatch.as_device(_Second())
     monkeypatch.delenv("TACK_L2_LAYOUT", raising=False)             # "auto" by device
     monkeypatch.setattr(spaces, "_on_gpu", lambda topology: topology.device == second)
+    return second
+
+
+def test_moving_to_a_gpu_lays_out_again(f64_backend, monkeypatch):
+    """``"auto"`` resolves on the destination: a field moved where it chooses
+    cell-fastest is transposed, and back again (a second CPU stands in for a GPU)."""
+    second = _gpu_stand_in(monkeypatch)
     data = _hexes()
     data.fields["u"] = td.interpolate(data, _cubic, td.L2(data, order=3))
     assert data.fields["u"].space.layout == "blocks"
@@ -150,6 +157,28 @@ def test_moving_to_a_gpu_lays_out_again(f64_backend, monkeypatch):
     np.testing.assert_array_equal(
         there.fields["u"].space.blocks(there.fields["u"].values.numpy()),
         data.fields["u"].space.blocks(data.fields["u"].values.numpy()))
+
+
+@pytest.mark.parametrize("width", [None, 3])
+def test_moving_a_field_of_implicit_values_lays_out_again(f64_backend, monkeypatch, width):
+    """Values a reader's cell blocks concatenate are implicit, and `empty_like` refuses
+    one (#443): the transposed field is the stored one's."""
+    second = _gpu_stand_in(monkeypatch)
+    data = _hexes()
+    space = td.L2(data, order=3)
+    shape = (space.size,) if width is None else (space.size, width)
+    kind = tack.f64 if width is None else tack.vec(width, tack.f64)
+    host = np.random.default_rng(0).random(shape)
+    half = space.size // 2
+    data.fields["stored"] = td.Field(space, tack.array(host, kind))
+    data.fields["implicit"] = td.Field(space, arrays.Concatenate(
+        tack.array(host[:half], kind), tack.array(host[half:], kind)))
+    there = data.to_device(second)
+    assert there.fields["implicit"].space.layout == "cells"
+    np.testing.assert_array_equal(there.fields["implicit"].values.numpy(),
+                                  there.fields["stored"].values.numpy())
+    back = there.to_device(tack.device("cpu"))
+    np.testing.assert_array_equal(back.fields["implicit"].values.numpy(), host)
 
 
 def test_the_environment_overrides_auto(f64_backend, monkeypatch):

@@ -215,6 +215,42 @@ assert dict(zip(labels.tolist(), sizes.tolist())) == {-1: 1, 0: 200, 1: 300}
 box needs. The [points and particles page](points-and-particles.md) covers
 clustering and halo catalogues in full.
 
+### Split a surface at its sharp edges
+
+With `feature_angle` (degrees), a surface splits where it folds: two cells
+join only through an edge they share, and only where their normals are less
+than the angle apart. That is how CMB split a model's faces. A box's surface
+splits into its six sides at any angle under 90 degrees. A smooth fillet
+joins the faces on either side of it, so a part whose faces are connected
+somewhere by a rounded edge stays one region, even if a sharp edge separates
+them elsewhere. Cells that only touch at a corner point, and the cells around
+an edge three or more cells share, are not joined. The angle is the surface's
+however its cells are wound. A point takes its lowest cell's region.
+
+<!-- tack-check: split-faces -->
+```python
+import numpy as np
+
+import tack
+import tack.dataset as td
+
+tack.set_default_device("cpu")
+
+box = td.uniform_grid((5, 4, 3))
+surface = td.extract_surface(box, td.boundary_faces(box))
+
+sides = td.connected_components(surface, feature_angle=30)
+print(np.bincount(sides.fields["region"].values.numpy()))      # [12  8  6  6  8 12]
+whole = td.connected_components(surface)                       # through points: one
+assert sides.fields["region"].values.numpy().max() == 5
+assert whole.fields["region"].values.numpy().max() == 0
+```
+
+To find the walls of a flow, take the boundary of the volume mesh, split it by
+plain connectivity (a vehicle's body apart from the domain's box), then split
+the body at its edges. `feature_angle` takes a surface, one dataset (not
+pieces), and not with `radius`.
+
 ### Regions over pieces
 
 Over a `PartitionedDataSet`, regions are numbered across every piece of every

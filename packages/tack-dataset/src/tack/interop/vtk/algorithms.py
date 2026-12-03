@@ -1502,7 +1502,8 @@ class SurfaceNormals(TackAlgorithm):
 class ConnectedComponents(_Whole):
     """``td.connected_components``: ``region`` on the cells and ``point_region`` on the
     points, cells connected through shared points (or, with ``radius``, points
-    within it). Of pieces, regions are joined across them and numbered over the
+    within it; with ``feature_angle``, a surface's cells through edges where they
+    fold less than it). Of pieces, regions are joined across them and numbered over the
     whole. VTK's ``vtkConnectivityFilter``."""
 
     OUTPUT = None

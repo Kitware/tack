@@ -141,6 +141,71 @@ def _regions(labels, hidden, index, ncells, cell_region, point_region):
             point_region[v - ncells] = index[r] if r < ncells else -1
 
 
+@tack.kernel
+def _directed_sides(loops, offsets, positions, n_cells, keys, owners, forward, normals):
+    # Each cell's sides as (low, high) point pairs, whether the cell goes round
+    # them low to high, and its Newell normal.
+    for c in range(n_cells):
+        start = offsets[c]
+        size = offsets[c + 1] - start
+        origin = positions[loops[start]] if size > 0 else tack.vec3(0.0, 0.0, 0.0)
+        n = tack.vec3(0.0, 0.0, 0.0)
+        for j in range(size):
+            a = loops[start + j]
+            b = loops[start + (j + 1 if j + 1 < size else 0)]
+            keys[start + j] = [min(a, b), max(a, b)]
+            owners[start + j] = c
+            forward[start + j] = 1 if a < b else 0
+            n += (positions[a] - origin).cross(positions[b] - origin)
+        length = n.norm()
+        normals[c] = n / length if length > 0.0 else n
+
+
+@tack.kernel
+def _hook_edges(order, runs, keys, owners, forward, normals, cosine, labels, changed, count):
+    # Two cells sharing an edge join where their normals are less than the feature
+    # angle apart. Two cells that go round their edge the same way are wound
+    # against each other, so one normal is turned first: the angle is the
+    # surface's, however its cells are wound. An edge of one cell, or of three
+    # or more, joins nothing.
+    for r in range(count):
+        first = runs[r]
+        if runs[r + 1] - first == 2:
+            s0 = order[first]
+            s1 = order[first + 1]
+            key = keys[s0]
+            if key[0] != key[1]:
+                c0 = owners[s0]
+                c1 = owners[s1]
+                d = normals[c0].dot(normals[c1])
+                if forward[s0] == forward[s1]:
+                    d = -d
+                if d > cosine and c0 != c1:
+                    a = labels[c0]
+                    b = labels[c1]
+                    if a != b:
+                        tack.atomic_min(labels, max(a, b), min(a, b))
+                        if changed[0] == 0:
+                            tack.atomic_max(changed, 0, 1)
+
+
+@tack.kernel
+def _lowest_cells(cell_of, members, hidden, lowest):
+    # Each point's lowest visible cell.
+    for e in range(members.shape[0]):
+        c = cell_of[e]
+        if hidden[c] == 0:
+            tack.atomic_min(lowest, members[e], c)
+
+
+@tack.kernel
+def _points_take_cells(lowest, ncells, labels):
+    for p in range(lowest.shape[0]):
+        c = lowest[p]
+        if c < ncells:
+            labels[ncells + p] = labels[c]
+
+
 def _cell_points(data):
     """Each cell's points on the device, as ``(cell of each entry, point ids)``."""
     topology = data.topology
@@ -163,11 +228,14 @@ def _cell_points(data):
     return cell_of, members
 
 
-def _labels(data, radius=None, locator=None, periodic=None):
+def _labels(data, radius=None, locator=None, periodic=None, feature_angle=None):
     """Each cell's and point's component on ``data``'s device: ``(cell regions,
     point regions, count)``, regions numbered from 0 in order of their lowest
     cell, -1 for hidden cells and points no visible cell uses. With ``radius``,
-    points of visible cells within it of each other join too."""
+    points of visible cells within it of each other join too. With
+    ``feature_angle`` (degrees), a surface's cells join through the edges they
+    share where their normals are less than it apart, and a point takes its
+    lowest cell's region."""
     ncells, npoints = data.num_cells, data.num_points
     dtype = ids.at_least(tack.i32, ncells + npoints + 1)
     if dtype not in get_backend().supported_atomic_dtypes:
@@ -189,7 +257,13 @@ def _labels(data, radius=None, locator=None, periodic=None):
         found = _locator(data, locator, periodic)
         found.check_radius(radius)
         near = (found.grid(), used)
-    while members.shape[0]:
+    if feature_angle is not None:
+        _join_across_edges(data, feature_angle, labels, changed)
+        if npoints and members.shape[0]:
+            lowest = tack.full((npoints,), ncells, dtype)
+            _lowest_cells(cell_of, members, hidden, lowest)
+            _points_take_cells(lowest, ncells, labels)
+    while members.shape[0] and feature_angle is None:
         changed.fill(0)
         _hook(cell_of, members, ncells, hidden, labels, changed)
         if near is not None:
@@ -212,8 +286,44 @@ def _labels(data, radius=None, locator=None, periodic=None):
     return cell_region, point_region, count
 
 
+def _join_across_edges(data, feature_angle, labels, changed):
+    """Union-find over a surface's cells through the edges they share, where their
+    normals are less than ``feature_angle`` degrees apart (``_hook_edges``)."""
+    import math
+
+    from tack.dataset.algorithms._common import _vectors
+    from tack.dataset.algorithms.feature_edges import _cell_loops
+    from tack.dataset.buckets import key_order, run_offsets
+    from tack.dataset.carry import _point_values
+
+    visible, offsets, loops = _cell_loops(data, "connected_components(feature_angle=)")
+    if visible is not data:
+        raise NotImplementedError("connected_components(feature_angle=) of polygons with "
+                                  "hidden cells")
+    idt = data.id_dtype
+    total = int(loops.shape[0])
+    if not total:
+        return
+    positions = _point_values(data.geometry.values, data.num_points)
+    keys = tack.empty((total,), tack.vec(2, idt))
+    owners = tack.empty((total,), labels.dtype)
+    forward = tack.empty((total,), tack.u8)
+    normals = _vectors(data.num_cells, data.dtype)
+    _directed_sides(loops, offsets, positions, data.num_cells, keys, owners, forward, normals)
+    order = key_order(keys, data.num_points, idt)
+    runs, count = run_offsets(keys, order)
+    cosine = math.cos(math.radians(feature_angle))
+    while count:
+        changed.fill(0)
+        _hook_edges(order, runs, keys, owners, forward, normals, cosine, labels, changed, count)
+        _jump(labels)
+        if not int(changed.numpy()[0]):
+            break
+
+
 @on_inputs_device
-def connected_components(data, radius=None, min_size=None, periodic=None, locator=None):
+def connected_components(data, radius=None, min_size=None, periodic=None, locator=None,
+                         feature_angle=None):
     """Which cells are connected, through shared points: ``data`` with ``region``, a
     field on its cells and one on its points, the regions numbered from 0 in
     order of their lowest cell id, as VTK's vtkConnectivityFilter (``RegionId``,
@@ -243,7 +353,33 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     ``min_size`` gives regions of fewer points -1, the rest numbered again in
     the same order. ``periodic`` (a box, as ``PointLocator`` takes it) joins
     points across its faces, as a cosmology box needs. ``locator`` reuses a
-    ``PointLocator`` of ``data``."""
+    ``PointLocator`` of ``data``.
+
+    With ``feature_angle`` (degrees), a surface splits at its sharp edges, as CMB's
+    "split face" split a model's faces: two cells join only through an edge they
+    share, and only where their normals are less than ``feature_angle`` apart --
+    a box's six sides at any angle under 90, a smooth fillet kept with the faces
+    it joins. The angle is the surface's however its cells are wound (two cells
+    wound against each other have one normal turned first). An edge of three or
+    more cells, a boundary edge and a corner point join nothing; cells that are
+    not 2D (lines, vertices) are each a region of their own, as is a cell of no
+    area, whose normal is zero, below 90 degrees. A point takes the region of its
+    lowest cell, so a point on a split edge is in one of the regions that meet
+    there. A volume mesh's surface comes from ``extract_surface`` first; pieces
+    and ``radius`` are refused with it."""
+    if feature_angle is not None:
+        if not 0.0 <= feature_angle <= 180.0:
+            raise ValueError(f"the feature angle is in degrees, 0 to 180, not "
+                             f"{feature_angle!r}")
+        if isinstance(data, PartitionedDataSet):
+            raise NotImplementedError("connected_components(feature_angle=) of pieces: "
+                                      "merge them first (merge_pieces)")
+        if radius is not None:
+            raise ValueError("feature_angle splits a surface at its edges; radius joins "
+                             "points near each other: give one")
+        if data.topology.dimension == 3:
+            raise ValueError("feature_angle splits a surface: take a volume mesh's with "
+                             "extract_surface first")
     radius = _length(data, radius, "connected_components's radius")
     periodic = _length(data, periodic, "connected_components's periodic box")
     if radius is not None and not radius >= 0:
@@ -256,7 +392,8 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
         if periodic is not None:
             raise ValueError("periodic joins points within a radius across the box's faces")
         return _components_pieces(data, min_size)
-    cell_region, point_region, count = _labels(data, radius, locator, periodic)
+    cell_region, point_region, count = _labels(data, radius, locator, periodic,
+                                               feature_angle)
     if min_size is not None and count:
         _smallest_dropped(cell_region, point_region, count, int(min_size))
     return _with_regions(data, cell_region, point_region)

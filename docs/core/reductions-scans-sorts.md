@@ -43,8 +43,9 @@ device that holds the arrays.
 | one value per segment of a CSR layout | `segment_reduce`, `segment_scan`, `segment_broadcast`, `segment_ids` | arrays |
 | a sum inside a kernel, over a workgroup | `tack.block_sum`, `block_min`, `block_max` | a value in every lane |
 
-`import tack` does not load `tack.algorithms`. Import its functions as in
-the examples, or `import tack.algorithms` first.
+Import the functions as in the examples, or write
+`tack.algorithms.exclusive_scan` after `import tack`, which loads the
+submodule on first use.
 
 Everything here runs on every backend, except the block reductions, which
 need a GPU. The algorithms take stored arrays and the implicit arrays of

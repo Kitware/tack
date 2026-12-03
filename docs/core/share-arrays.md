@@ -127,7 +127,9 @@ Four rules govern an import:
   such as every second column, raises `ValueError`. Make it contiguous in
   the producing library first, or copy it.
 - **Write permission.** A tensor its producer marks read-only becomes a
-  read-only array. Host writes and kernel stores to it raise `ValueError`.
+  read-only array. Host writes (`fill`, `copyto`) to it raise `RuntimeError`,
+  and kernel stores raise `ValueError`. Make the source writable in the
+  producing library, or import a copy (see below).
 - **A copy on request.** `tack.from_dlpack(x, copy=True)` makes an
   independent array instead. It reads `x` through NumPy, so it works only
   for memory NumPy can read on the host.

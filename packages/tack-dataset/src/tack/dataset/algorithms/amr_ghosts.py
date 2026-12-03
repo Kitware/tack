@@ -1544,7 +1544,13 @@ def average_down(amr, field):
     takes the volume-weighted average of the fine cells over it, each refined
     coarse point (``REFINEDPOINT``) the value of the fine point at its location.
     ``field`` names a floating-point point or cell field every box has; finest
-    level first, so a value reaches the coarsest level in one call."""
+    level first, so a value reaches the coarsest level in one call.
+
+    An extensive field (``Field.kind.extent``: a mass, a count) is summed onto each
+    refined coarse cell instead. On points it is refused: a coarse point taking the
+    fine point's value there would lose the amounts of the fine points between, so
+    give such a field as a density, or on cells. Every box's field must agree on
+    whether it is extensive."""
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if not isinstance(amr, AMRDataSet):
@@ -1554,23 +1560,36 @@ def average_down(amr, field):
             if len(amr._boxes[level + 1]) and len(amr._boxes[level]) for k in (level, level + 1)}
 
     def check():
-        found = set()
+        found, extents = set(), set()
         for level, box in amr:
             found.add(_kind(box.fields[field]))
+            given = box.fields[field].kind
+            extents.add(given.extent if given is not None else None)
             array = box.fields[field].values
             scalar = getattr(array.dtype, "scalar_dtype", array.dtype)
             if level in used and (not isinstance(array, tack.Array)
                                   or scalar.numpy_dtype.kind != "f"):
                 raise TypeError(f"average_down averages floating-point values of explicit "
                                 f"arrays; {field!r} is not one")
-        return found
+        return found, extents
 
     # Every rank's boxes' say: a rank without boxes knows nothing of the field, and
     # one whose boxes fail the check fails on every rank.
-    kinds = set().union(*agree(amr.world, check))
+    said = agree(amr.world, check)
+    kinds = set().union(*(found for found, _ in said))
+    extents = set().union(*(given for _, given in said))
     if len(kinds) != 1 or None in kinds:
         raise TypeError(f"average_down averages a point or cell field; {field!r} is not one")
     kind = kinds.pop()
+    if "extensive" in extents and len(extents) > 1:
+        raise TypeError(f"average_down sums an extensive field and averages any other; "
+                        f"{field!r} is extensive on some boxes and not on others")
+    extensive = "extensive" in extents
+    if extensive and kind == "points":
+        raise ValueError(f"average_down does not coarsen an extensive point field, as "
+                         f"{field!r} is: a coarse point takes the fine point's value there, "
+                         f"losing the amounts of the fine points between; give it as a "
+                         f"density, or on cells, where it is summed")
     measures = {}                       # (level, index): the box's cell measures
     for level in range(amr.num_levels - 2, -1, -1):
         if not len(amr._boxes[level + 1]) or not len(amr._boxes[level]):
@@ -1580,8 +1599,8 @@ def average_down(amr, field):
         groups = _Groups(amr, amr._extents, levels=(level, level + 1))
         fill = _Fill(groups, kind, _down_parts(amr, groups, level, kind))
         values = [box.fields[field].values for box in groups.pieces]
-        if kind == "points":
-            fill.run(values)
+        if kind == "points" or extensive:
+            fill.run(values)                 # a point's value, or a cell's fine amounts summed
             continue
         if _average_cells_in_place(fill, groups, values):
             continue

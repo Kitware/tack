@@ -439,6 +439,42 @@ def test_average_down_puts_fine_data_into_coarse_cells_and_points(kind):
                                    box.world_positions()[:, 1], atol=1e-6)
 
 
+@pytest.mark.parametrize("kind", ["image", "curvilinear"])
+def test_average_down_sums_an_extensive_cell_field(kind):
+    """Each cell holding its own measure, an extensive field: a refined coarse cell
+    takes the sum of the fine cells over it, its own measure again, where averaging
+    them gave a fine cell's."""
+    amr = hierarchy(kind)
+    extensive = td.Kind(extent="extensive")
+    for _, box in amr:
+        measures = td.cell_geometry(box).measure.values.numpy()
+        values = np.where((box.ghosts.cells.numpy() & Ghosts.REFINEDCELL) != 0, -1.0, measures)
+        box.fields["m"] = td.Field(td.Constant(box), tack.array(values.astype(np.float32)),
+                                   kind=extensive)
+    td.average_down(amr, "m")
+    for _, box in amr:
+        np.testing.assert_allclose(box.fields["m"].values.numpy(),
+                                   td.cell_geometry(box).measure.values.numpy(), rtol=1e-5)
+
+
+def test_average_down_refuses_an_extensive_point_field():
+    amr = hierarchy()
+    for _, box in amr:
+        box.fields["p"] = td.Field(td.H1(box), box.fields["p"].values,
+                                   kind=td.Kind(extent="extensive"))
+    with pytest.raises(ValueError, match="'p'"):
+        td.average_down(amr, "p")
+
+
+def test_average_down_refuses_boxes_that_disagree_on_extent():
+    amr = hierarchy()
+    (_, first), *_ = amr
+    first.fields["c"] = td.Field(td.Constant(first), first.fields["c"].values,
+                                 kind=td.Kind(extent="extensive"))
+    with pytest.raises(TypeError, match="'c'"):
+        td.average_down(amr, "c")
+
+
 @pytest.mark.parametrize("kind", ["rectilinear", "curvilinear"])
 def test_ghost_geometry_is_interpolated_in_the_coarse_cells(kind):
     """A root stretched along x (rectilinear) or sheared (curvilinear), and a fine
@@ -566,6 +602,20 @@ def across(world):
         for box, whole in zip(boxes, keys[level]):
             out[(level, whole, "ghosts")] = (box.fields["c"].values.numpy().tolist(),
                                              box.fields["p"].values.numpy().tolist())
+    # An extensive field of each cell's measure sums down to the coarse cells' own,
+    # and a field extensive on rank 0's first box alone is refused on every rank.
+    extensive = td.Kind(extent="extensive")
+    for i, (_, box) in enumerate(amr):
+        measures = td.cell_geometry(box).measure.values
+        box.fields["m"] = td.Field(td.Constant(box), measures.copy(), kind=extensive)
+        box.fields["k"] = td.Field(td.Constant(box), box.fields["c"].values,
+                                   kind=extensive if world.rank == 0 and i == 0 else None)
+    td.average_down(amr, "m")
+    for _, box in amr:
+        np.testing.assert_allclose(box.fields["m"].values.numpy(),
+                                   td.cell_geometry(box).measure.values.numpy(), rtol=1e-5)
+    with pytest.raises(TypeError, match="'k'"):
+        td.average_down(amr, "k")
     return out, td.statistics(amr, "c").n
 
 

@@ -1,6 +1,6 @@
 # Field quantities
 
-**Status: proposed.** Issue [#467](https://github.com/Kitware/tack/issues/467),
+**Status: in progress.** Issue [#467](https://github.com/Kitware/tack/issues/467),
 2026-11-15. Related: [#459](https://github.com/Kitware/tack/issues/459), units per
 component.
 

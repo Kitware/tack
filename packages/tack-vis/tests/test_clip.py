@@ -13,6 +13,7 @@ from test_dataset_api import _scalars, _two_hexes_and_a_pyramid
 
 import tack
 import tack.dataset as td
+from tack.dataset import shapes
 
 try:
     import vtkmodules.all as vtk
@@ -309,12 +310,153 @@ def test_a_clip_through_mesh_points_oblique_to_the_cells_is_exact(backend, kind,
     what = "Volume" if SHAPES[kind] >= 10 else "Area"
     reference = _sizes(_vtk_clip(grid, values, 0.0, inside), what).sum()
     assert measure.sum() == pytest.approx(reference, rel=1e-5)
-    if SHAPES[kind] >= 10 and not any(twice):
-        # No face is left inside: the surface is the kept part's. (A collapsed
-        # hexahedron's collapsed face names a point twice; the faces derived from
-        # the topology do not match it with its neighbour's triangle.)
+    if SHAPES[kind] >= 10:
+        # No face is left inside: the surface is the kept part's, a collapsed
+        # hexahedron's collapsed face matched with its neighbour's triangle.
         area = td.cell_geometry(td.extract_surface(out)).measure.values.numpy().sum()
         assert area == pytest.approx(_closed_area(grid, normal, c, inside), rel=1e-5)
+
+
+def _collapsed_clip():
+    grid = vtk.vtkCellTypeSource(cell_type=SHAPES["hexahedron"], blocks_dimensions=(4, 4, 4))()
+    data = vtk_to_dataset(grid)
+    normal, c = (-1, 2, 2), 3.0
+    values = data.positions() @ np.asarray(normal, float) - c
+    out = td.clip(data, td.Field(td.H1(data), _scalars(values)), 0.0, inside=True)
+    offsets, connectivity = (a.numpy() for a in (out.topology.offsets, out.topology.connectivity))
+    assert any(len(set(connectivity[a:b])) < b - a for a, b in itertools.pairwise(offsets))
+    return grid, out, normal, c
+
+
+def _faces_of_one_cell(data):
+    """The number of faces of the 3D cells that no other cell has, by the positions of
+    a face's distinct points: independent of how Tack matches faces."""
+    grid = dataset_to_vtk(data)
+    points = np.asarray(grid.GetPoints().GetData())
+    seen = {}
+    for c in range(grid.GetNumberOfCells()):
+        cell = grid.GetCell(c)
+        if cell.GetCellDimension() != 3:
+            continue
+        for f in range(cell.GetNumberOfFaces()):
+            face = cell.GetFace(f)
+            corners = {tuple(np.round(points[face.GetPointId(i)], 6))
+                       for i in range(face.GetNumberOfPoints())}
+            if len(corners) >= 3:
+                key = tuple(sorted(corners))
+                seen[key] = seen.get(key, 0) + 1
+    return sum(1 for count in seen.values() if count == 1)
+
+
+@needs_vtk
+@pytest.mark.parametrize("derived", [False, True], ids=["from the cells", "from the faces"])
+def test_a_collapsed_hexahedrons_face_matches_its_neighbours_triangle(backend, derived):
+    """The surface of a clip with collapsed hexahedra has no face inside the volume:
+    a collapsed face, a quadrilateral naming a point twice, is the triangle its
+    neighbour has there, whether the surface is taken from the cells alone or
+    from the derived faces (#479, #481)."""
+    grid, out, normal, c = _collapsed_clip()
+    if derived:
+        out.topology.faces()
+    surface = td.extract_surface(out)
+    area = td.cell_geometry(surface).measure.values.numpy().sum()
+    assert area == pytest.approx(_closed_area(grid, normal, c, True), rel=1e-5)
+
+
+@needs_vtk
+def test_a_collapsed_face_is_one_face_with_its_neighbours_triangle(backend):
+    """The faces of a clip with collapsed hexahedra: a quadrilateral that names a
+    point twice is a face of the triangle it is, shared with the neighbour's where
+    it has one, and the boundary has no face inside (#479, #481)."""
+    grid, out, normal, c = _collapsed_clip()
+    faces = out.topology.faces()
+    flagged = faces.side_orientation.numpy() >= 8
+    assert flagged.any()
+    shared = faces.side_face.numpy()[flagged]
+    assert (faces.kinds.numpy()[shared] == shapes.TRIANGLE).all()
+    assert (faces.sides.numpy()[shared][:, 2] >= 0).any()          # the others are on the clip
+    matched = shared[faces.sides.numpy()[shared][:, 2] >= 0]
+    assert not np.isin(matched, faces.boundary().numpy()).any()
+    surface = td.extract_surface(out)
+    assert surface.topology.num_cells == faces.boundary().shape[0]
+
+
+@needs_vtk
+def test_a_collapsed_hexahedrons_traces_are_its_neighbours(backend):
+    """A cell's corners at a collapsed face go to the face's points: both sides of
+    every interior face of a clip with collapsed hexahedra have the field's
+    values at the face's points, in the face's order (``face_position``)."""
+    from tack.dataset.algorithms.traces import traces
+
+    grid, out, normal, c = _collapsed_clip()
+    truth = (out.positions() @ np.array([1.0, 2.0, 3.0])).astype(np.float32)
+    field = td.Field(td.H1(out), tack.array(truth))
+    values = traces(out, field).values.numpy().reshape(-1, 2, 4)
+    faces = out.topology.faces()
+    rows, sides = faces.rows.numpy(), faces.sides.numpy()
+    points = np.where(rows[:, 3] < 0, 3, 4)
+    for face in np.flatnonzero(sides[:, 0] >= 0):
+        for side in (0, 1):
+            if sides[face, 2 * side] >= 0:
+                np.testing.assert_allclose(values[face, side, :points[face]],
+                                           truth[rows[face, :points[face]]], atol=1e-5)
+
+
+@needs_vtk
+def test_a_collapsed_hexahedrons_face_is_a_triangle_in_a_surface_with_hidden_cells(backend):
+    """With cells hidden, the surface of the others has the faces that one cell has,
+    counted by the positions of their distinct points, so a collapsed face is the
+    triangle it is (#479, #481). It is also what extracting the visible cells first
+    gives."""
+    from tack.dataset.ghosts import visible
+
+    grid, out, normal, c = _collapsed_clip()
+    marks = np.zeros(out.num_cells, np.uint8)
+    marks[::7] = td.Ghosts.HIDDENCELL
+    out.ghosts = td.Ghosts(cells=tack.array(marks, tack.u8))
+    kept = visible(out)
+    surface = td.extract_surface(out)
+    assert surface.topology.num_cells == _faces_of_one_cell(kept)
+    assert surface.topology.num_cells == td.extract_surface(kept).topology.num_cells
+
+
+@needs_vtk
+def test_higher_order_face_values_refuse_a_collapsed_face(backend):
+    """A collapsed face is a triangle in the face table, so the layouts that place a
+    hexahedron's face values as a quadrilateral's refuse it, instead of reading a
+    face with no values; order 1 reads it as it is (#479, #481)."""
+    grid = vtk.vtkCellTypeSource(cell_type=SHAPES["hexahedron"], blocks_dimensions=(1, 1, 1))()
+    data = vtk_to_dataset(grid)
+    x, y, z = data.positions().T
+    values = np.where(z == 0, np.where((x == 0) & (y == 0), 0.0, 1.0 + x + y), -1.0 - x - 0.5 * y)
+    out = td.clip(data, td.Field(td.H1(data), _scalars(values)), 0.0, inside=False)
+    assert out.topology.types.numpy().tolist() == [12]
+    assert td.H1(out).size == out.num_points
+    group = next(g for g in out.topology.groups() if g.count)
+    with pytest.raises(NotImplementedError, match="collapsed face"):
+        td.H1(out, order=2).size  # noqa: B018
+    for space in (td.HDiv(out, order=2), td.HCurl(out, order=2)):
+        with pytest.raises(NotImplementedError, match="collapsed face"):
+            space.attributes(group)
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["from the cells", "from the faces"])
+@pytest.mark.parametrize("top", [[4, 4, 4, 4], [4, 4, 5, 5]], ids=["to a point", "to an edge"])
+def test_a_face_collapsed_to_a_point_or_an_edge_is_no_surface(backend, top, derived):
+    """A hexahedron whose top face has collapsed has the surface of the faces left:
+    a face collapsed to an edge or a point is no boundary face, and the others that lost a corner are
+    triangles."""
+    points = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0.5, 0.5, 1], [0.5, 1, 1]],
+                      np.float32)
+    topology = td.UnstructuredTopology(np.array([12], np.uint8), np.array([0, 8]),
+                                       np.array([0, 1, 2, 3, *top]), num_points=len(points))
+    if derived:
+        topology.faces()
+    surface = td.extract_surface(td.DataSet(topology, tack.array(points, tack.vec3(tack.f32))))
+    offsets, connectivity = (a.numpy() for a in (surface.topology.offsets,
+                                                 surface.topology.connectivity))
+    assert len(offsets) == 6 and connectivity.min() >= 0
+    assert all(len(set(connectivity[a:b])) == b - a >= 3 for a, b in itertools.pairwise(offsets))
 
 
 @needs_vtk

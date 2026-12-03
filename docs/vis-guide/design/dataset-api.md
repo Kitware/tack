@@ -427,8 +427,11 @@ What building it showed:
   - *Face orientation* is derived with the faces: per (cell, local face),
     `side_orientation = 2 * r + reflected`, where the cell's first point of
     the face is point `r` of the face's row and `reflected` is 1 when the
-    cell goes round the face the other way. On a consistently oriented
-    mesh that is exactly side 1. Cell views offer `face_orientation(c,
+    cell goes round the face the other way, plus 8 when the cell's face
+    names a corner twice (a collapsed hexahedron's quadrilateral, which the
+    row reads as the triangle of its distinct corners; `face_position` then
+    sends each repeated corner to the row's one point). On a consistently
+    oriented mesh that is exactly side 1. Cell views offer `face_orientation(c,
     f)`, `face_position(c, f, k)` (where the cell's point `k` of the face
     is in the face's row) and `face_corner(f, k)` (which corner it is; a
     voxel's pixel faces go round as quads). This is the index higher-order

@@ -40,6 +40,7 @@ from tack.dataset.buckets import (
     sorted_key_order,
 )
 from tack.dataset.views import (
+    _COLLAPSED_SIDE,
     DomainGroup,
     _Cells,
     _Edges,
@@ -905,28 +906,102 @@ def _order(a, b):
 
 @tack.kernel
 def _emit_faces(cells, start, rows, kinds, owners):
+    # kinds: the cell's own face shape, whose points a collapsed face's row has
+    # fewer of (_orientation).
     for c in cells:
         first = start + cells.index(c) * cells.NUM_FACES
         for f in range(cells.NUM_FACES):
-            n = cells.face_num_points(f)
-            p0 = cells.point_id(c, cells.face_corner(f, 0))
-            p1 = cells.point_id(c, cells.face_corner(f, 1))
-            p2 = cells.point_id(c, cells.face_corner(f, 2)) if n >= 3 else _NO_POINT
-            p3 = cells.point_id(c, cells.face_corner(f, 3)) if n == 4 else _NO_POINT
-            rows[first + f] = [p0, p1, p2, p3]
+            rows[first + f] = _face_row(cells, c, f)
             kinds[first + f] = cells.face_shape(f)
             owners[first + f] = [cells.entity_id(c), f]
 
 
 @tack.func
+def _without_repeats(row):
+    # The points that differ from the one before them, cyclically, in the cell's
+    # walk, padded with _NO_POINT: (a, a, b, c) is (a, b, c). A face left with fewer
+    # than three points is degenerate and keeps its row.
+    # Start from the first point; n counts the points kept.
+    out = [row[0], _NO_POINT, _NO_POINT, _NO_POINT]
+    n = 1
+    # Keep each real point that differs from the one before it.
+    for i in range(1, 4):
+        if row[i] != _NO_POINT and row[i] != row[i - 1]:
+            out[n] = row[i]
+            n += 1
+    # The walk is a loop: a last point equal to the first is the same point.
+    if n > 1 and out[n - 1] == out[0]:
+        out[n - 1] = _NO_POINT
+        n -= 1
+    # Fewer than three points is no polygon: give the row back as it was.
+    if n < 3:
+        out = row
+    return out
+
+
+@tack.func
 def _face_row(cells, c, f):
-    # Face f of cell c as the cell walks it, padded with _NO_POINT.
+    # Face f of cell c as the cell walks it, padded with _NO_POINT. A face that
+    # names a corner twice in a row (a collapsed hexahedron's) is the polygon of its
+    # distinct corners, so it matches its neighbour's; only such a face takes the
+    # slow branch.
+    # The face's point ids in the cell's walk, _NO_POINT for a line's or a
+    # triangle's missing ones.
     n = cells.face_num_points(f)
     p0 = cells.point_id(c, cells.face_corner(f, 0))
     p1 = cells.point_id(c, cells.face_corner(f, 1))
     p2 = cells.point_id(c, cells.face_corner(f, 2)) if n >= 3 else _NO_POINT
     p3 = cells.point_id(c, cells.face_corner(f, 3)) if n == 4 else _NO_POINT
-    return [p0, p1, p2, p3]
+    row = [p0, p1, p2, p3]
+    # Any two neighbours equal, the last and the first included, take the slow
+    # branch; a line has nothing to repeat.
+    last = p3 if n == 4 else p2
+    if n >= 3 and (p0 == p1 or p1 == p2 or p2 == p3 or last == p0):
+        row = _without_repeats(row)
+    return row
+
+
+@tack.func
+def _row_points(row):
+    # The number of points of a row: a line's, a triangle's or a quadrilateral's.
+    return 2 if row[2] == _NO_POINT else (3 if row[3] == _NO_POINT else 4)
+
+
+@tack.func
+def _row_kind(row):
+    # The shape a row is, from its padding (the cell's own face shape may have more points).
+    return (shapes.LINE if row[2] == _NO_POINT else
+            (shapes.TRIANGLE if row[3] == _NO_POINT else shapes.QUAD))
+
+
+@tack.func
+def _degenerate(row):
+    # Whether a polygon's row (its pads, _NO_POINT, last) names fewer than three
+    # different point ids: a face collapsed to an edge or a point, which keeps its
+    # row. Only ids are compared.
+    # Count the distinct ids: each point after the first counts if it is real and
+    # equals none before it.
+    count = 1
+    if row[1] != row[0]:
+        count += 1
+    if row[2] != _NO_POINT and row[2] != row[0] and row[2] != row[1]:
+        count += 1
+    if row[3] != _NO_POINT and row[3] != row[0] and row[3] != row[1] and row[3] != row[2]:
+        count += 1
+    return 1 if count < 3 else 0
+
+
+@tack.func
+def _is_degenerate(kinds, rows, f):
+    # Whether face f is a polygon collapsed to an edge or a point (a line is a 2D
+    # mesh's face; a polygon has no row): 1 if so, never a boundary face.
+    return 1 if kinds[f] != shapes.LINE and kinds[f] != shapes.POLYGON and _degenerate(
+        rows[f]) == 1 else 0
+
+
+@tack.func
+def _kind_points(kind):
+    return 2 if kind == shapes.LINE else (3 if kind == shapes.TRIANGLE else 4)
 
 
 @tack.func
@@ -1142,10 +1217,12 @@ def _side_zero_rows(cells, start, side_face, side_slot, face_rows, face_kinds, f
                 face = side_face[e]
                 row = _face_row(cells, c, f)
                 face_rows[face] = row
-                face_kinds[face] = (shapes.LINE if row[2] == _NO_POINT else
-                                    (shapes.TRIANGLE if row[3] == _NO_POINT else shapes.QUAD))
+                face_kinds[face] = _row_kind(row)
                 face_sides[face] = [cells.entity_id(c), f, -1, -1]
-                orientation[e] = 0
+                # Orientation 0, plus the collapsed flag when the cell's face has
+                # more points than the row.
+                collapsed = cells.face_num_points(f) > _row_points(row)
+                orientation[e] = _COLLAPSED_SIDE if collapsed else 0
 
 
 @tack.kernel
@@ -1159,7 +1236,8 @@ def _side_one_rows(cells, start, side_face, side_slot, face_rows, face_sides, or
                 face = side_face[e]
                 face_sides[face][2] = cells.entity_id(c)
                 face_sides[face][3] = f
-                o = _orientation(_face_row(cells, c, f), face_rows[face])
+                o = _orientation(_face_row(cells, c, f), face_rows[face],
+                                 cells.face_num_points(f))
                 if o < 0:
                     orientation[e] = 0
                     tack.atomic_add(bad, 0, 1)
@@ -1189,10 +1267,11 @@ def _face_keys(rows, keys):
 
 
 @tack.func
-def _orientation(mine, face):
+def _orientation(mine, face, corners):
     # ``2 * r + reflected``: where this side's first point sits in the face's
     # row (side 0's order), and whether the side lists the points the other
-    # way round; -1 if it goes round neither way.
+    # way round; -1 if it goes round neither way. ``corners``, the number of
+    # points of the cell's own face: more than the row's, and _COLLAPSED_SIDE is added.
     n = 2 if mine[2] == _NO_POINT else (3 if mine[3] == _NO_POINT else 4)
     r = 0
     for j in range(n):
@@ -1207,6 +1286,9 @@ def _orientation(mine, face):
         result = 2 * r
     elif face[before] == mine[1]:
         result = 2 * r + 1
+    # The cell's face has more points than the row: it is collapsed, say so.
+    if result >= 0 and corners > n:
+        result += _COLLAPSED_SIDE
     return result
 
 
@@ -1223,7 +1305,7 @@ def _faces_from_runs(order, offsets, rows, kinds, owners, face_rows, face_kinds,
         first = order[begin]
         face = rows[first]
         face_rows[r] = face
-        face_kinds[r] = kinds[first]
+        face_kinds[r] = _row_kind(face)
         o0 = owners[first]
         o1 = owners[order[begin + 1]] if end - begin > 1 else [-1, -1]
         face_sides[r] = [o0[0], o0[1], o1[0], o1[1]]
@@ -1233,7 +1315,7 @@ def _faces_from_runs(order, offsets, rows, kinds, owners, face_rows, face_kinds,
             s = order[i]
             side_face[s] = r
             side_slot[s] = i - begin
-            o = _orientation(rows[s], face)
+            o = _orientation(rows[s], face, _kind_points(kinds[s]))
             if o < 0:
                 orientation[s] = 0
                 tack.atomic_add(bad, 0, 1)
@@ -1474,7 +1556,7 @@ def _mixed_faces_from_runs(order, offsets, rows, kinds, owners, candidates, shap
             first = order[begin]
             row = rows[first]
             face_rows[face] = row
-            face_kinds[face] = kinds[first]
+            face_kinds[face] = _row_kind(row)
             o0 = owners[first]
             o1 = owners[order[begin + 1]] if end - begin > 1 else [-1, -1]
             face_sides[face] = [o0[0], o0[1], o1[0], o1[1]]
@@ -1482,7 +1564,7 @@ def _mixed_faces_from_runs(order, offsets, rows, kinds, owners, candidates, shap
                 s = order[i]
                 side_face[s] = face
                 side_slot[s] = i - begin
-                o = _orientation(rows[s], row)
+                o = _orientation(rows[s], row, _kind_points(kinds[s]))
                 if o < 0:
                     orientation[s] = 0
                     tack.atomic_add(problems, 2, 1)
@@ -1503,7 +1585,7 @@ def _mixed_faces_from_runs(order, offsets, rows, kinds, owners, candidates, shap
                 face_sides[face][2 * slot + 1] = owners[s][1]
                 side_face[s] = face
                 side_slot[s] = slot
-                o = _orientation(rows[s], face_rows[face])
+                o = _orientation(rows[s], face_rows[face], _kind_points(kinds[s]))
                 if o < 0:
                     orientation[s] = 0
                     tack.atomic_add(problems, 2, 1)
@@ -1669,7 +1751,8 @@ def _side_of_polyhedral_face(cells, start, side_face, side_slot, face_rows, face
                 face_sides[face][2 * slot] = cells.entity_id(c)
                 face_sides[face][2 * slot + 1] = f
                 side_slot[e] = slot
-                o = _orientation(_face_row(cells, c, f), face_rows[face])
+                o = _orientation(_face_row(cells, c, f), face_rows[face],
+                                 cells.face_num_points(f))
                 if o < 0:
                     orientation[e] = 0
                     tack.atomic_add(problems, 2, 1)
@@ -1693,6 +1776,13 @@ class Faces(_OnItsArrays):
     face's row, and ``reflected`` is 1 when the cell goes round the face the
     other way (as side 1 does, its outward normal being opposite). ``groups()`` are the faces by shape,
     for ``for_each``; ``boundary()`` the faces with one side.
+
+    A cell face that names a corner twice in a row (a collapsed hexahedron's
+    quadrilateral) is the polygon of its distinct corners: its row, kind and
+    matching are the triangle's, so it is one face with its neighbour's, and
+    its side's orientation has ``_COLLAPSED_SIDE`` (8) added, ``face_position``
+    sending each repeated corner to the row's one point. A face collapsed to an
+    edge or a point is degenerate: it keeps its row, and ``boundary()`` leaves it out.
     """
 
     @classmethod
@@ -2138,7 +2228,7 @@ class Faces(_OnItsArrays):
             flags = tack.empty((n,), tack.i32)
             slots = tack.empty((n,), self.id_dtype)
             if n:
-                _one_sided(self.sides, flags)
+                _one_sided(self.sides, self.rows, self.kinds, flags)
             count = exclusive_scan(flags, slots, n) if n else 0
             boundary = tack.empty((count,), self.id_dtype)
             if count:
@@ -2148,9 +2238,10 @@ class Faces(_OnItsArrays):
 
 
 @tack.kernel
-def _one_sided(sides, flags):
+def _one_sided(sides, rows, kinds, flags):
+    # A face of one cell, unless it is degenerate (_is_degenerate).
     for f in range(flags.shape[0]):
-        flags[f] = 1 if sides[f][2] < 0 else 0
+        flags[f] = 1 if sides[f][2] < 0 and _is_degenerate(kinds, rows, f) == 0 else 0
 
 
 @tack.kernel

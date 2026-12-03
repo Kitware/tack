@@ -325,6 +325,47 @@ def test_ghost_layers_come_from_siblings_and_the_coarser_level(kind):
     assert td.statistics(grown, "p").n == td.statistics(amr, "p").n
 
 
+def _same_boxes(got, expected, device):
+    """Marks exactly, positions and values to a few ulps (a device may fuse a
+    multiply into a sum)."""
+    assert [level for level, _ in got] == [level for level, _ in expected]
+    for (level, box), (_, want) in zip(got, expected):
+        where = f"level {level} on {device}"
+        assert box.device == tack.device(device), where
+        assert list(box.fields) == list(want.fields), where
+        for what, a, b in [("cell marks", box.ghosts.cells, want.ghosts.cells),
+                           ("point marks", box.ghosts.points, want.ghosts.points)]:
+            np.testing.assert_array_equal(a.numpy(), b.numpy(), err_msg=f"{what}, {where}")
+        np.testing.assert_allclose(box.world_positions(), want.world_positions(),
+                                   rtol=1e-6, atol=1e-6, err_msg=f"positions, {where}")
+        for name in want.fields:
+            np.testing.assert_allclose(box.fields[name].values.numpy(),
+                                       want.fields[name].values.numpy(), rtol=1e-6,
+                                       atol=1e-6, err_msg=f"{name!r}, {where}")
+
+
+@pytest.mark.parametrize("kind, d", [("image", 2), ("rectilinear", 2), ("curvilinear", 2),
+                                     ("image", 3), ("curvilinear", 3)])
+@pytest.mark.parametrize("layers", [1, 2])
+def test_ghost_cells_are_the_cpus_on_every_device(backend, kind, d, layers):
+    """A device's ghost marks, positions and values are the CPU's (#374)."""
+    with tack.device("cpu"):
+        expected = td.ghost_cells(hierarchy(kind, d), layers=layers)
+    _same_boxes(td.ghost_cells(hierarchy(kind, d), layers=layers), expected, backend)
+
+
+@pytest.mark.parametrize("kind", ["image", "curvilinear"])
+@pytest.mark.parametrize("field", ["c", "p"])
+def test_average_down_is_the_cpus_on_every_device(backend, kind, field):
+    """average_down gives the CPU's values on every device (#374)."""
+    with tack.device("cpu"):
+        expected = hierarchy(kind)
+        td.average_down(expected, field)
+    got = hierarchy(kind)
+    td.average_down(got, field)
+    _same_boxes(got, expected, backend)
+
+
 def test_every_kind_of_box_grows_alike():
     grown = [td.ghost_cells(hierarchy(kind)) for kind in ("image", "rectilinear",
                                                           "curvilinear")]

@@ -18,7 +18,15 @@ from tack.dataset.carry import Pieces, Same, Take, _like, _take, carry, selected
 from tack.dataset.dataset import Field
 from tack.dataset.sets import Set
 from tack.dataset.spaces import H1, L2
-from tack.dataset.topology import UnstructuredTopology, _face_row, _same_key
+from tack.dataset.topology import (
+    UnstructuredTopology,
+    _degenerate,
+    _face_row,
+    _is_degenerate,
+    _row_kind,
+    _row_points,
+    _same_key,
+)
 from tack.runtime.dispatch import on_inputs_device
 
 __all__ = ['extract_surface']
@@ -55,33 +63,35 @@ def _surface_cells(ids, kinds, rows, face_offsets, face_points, starts, types, o
 
 
 @tack.func
-def _open_side(cells, c, k, sides, marks):
+def _open_side(cells, c, k, sides, marks, rows, kinds):
     """Whether cell ``c``'s local face ``k`` bounds the cells left -- the cell is not
     hidden or refined (asked by the caller) and the face's other side is none,
-    or is."""
-    s = sides[cells.face_id(c, k)]
+    or is -- and is not degenerate (``_is_degenerate``)."""
+    f = cells.face_id(c, k)
+    s = sides[f]
     other = s[2] if cells.face_side(c, k) == 0 else s[0]
-    return other < 0 or (tack.i32(marks[other]) & 40) != 0
+    return (other < 0 or (tack.i32(marks[other]) & 40) != 0) and _is_degenerate(kinds, rows, f) == 0
 
 
 @tack.kernel
-def _open_face_counts(cells, sides, marks, faces, points):
-    # Each cell's faces on the boundary of the cells left, and their points.
+def _open_face_counts(cells, sides, marks, rows, kinds, faces, points):
+    # Each cell's faces on the boundary of the cells left, and their points (a
+    # collapsed face's distinct ones).
     for c in cells:
         e = cells.entity_id(c)
         n = 0
         m = 0
         if (tack.i32(marks[e]) & 40) == 0:
             for k in range(cells.NUM_FACES):
-                if _open_side(cells, c, k, sides, marks):
+                if _open_side(cells, c, k, sides, marks, rows, kinds):
                     n += 1
-                    m += cells.side_num_points(c, k)
+                    m += _row_points(_face_row(cells, c, k))
         faces[e] = n
         points[e] = m
 
 
 @tack.kernel
-def _open_faces(cells, sides, marks, kinds, face_starts, point_starts, types, offsets,
+def _open_faces(cells, sides, marks, rows, kinds, face_starts, point_starts, types, offsets,
                 connectivity, owners, ids):
     # Those faces, each going round outward for its cell -- the cell's own local
     # face, as the faces of the cells left once extracted would have it.
@@ -91,15 +101,15 @@ def _open_faces(cells, sides, marks, kinds, face_starts, point_starts, types, of
             at = face_starts[e]
             p = point_starts[e]
             for k in range(cells.NUM_FACES):
-                if _open_side(cells, c, k, sides, marks):
-                    f = cells.face_id(c, k)
-                    n = cells.side_num_points(c, k)
-                    types[at] = tack.u8(kinds[f])
+                if _open_side(cells, c, k, sides, marks, rows, kinds):
+                    row = _face_row(cells, c, k)
+                    n = _row_points(row)
+                    types[at] = tack.u8(_row_kind(row))
                     offsets[at] = p
                     for j in range(n):
-                        connectivity[p + j] = cells.side_point_id(c, k, j)
+                        connectivity[p + j] = row[j]
                     owners[at] = e
-                    ids[at] = f
+                    ids[at] = cells.face_id(c, k)
                     at += 1
                     p += n
 
@@ -117,8 +127,8 @@ def _masked_surface(data, marks, fields):
     point_counts = tack.zeros((n,), tack.i32)
     groups = [g for g in data.launch_groups("cells", []) if g.count]
     for group in groups:
-        _open_face_counts(data.domain_view("cells", group, incidence="faces"), faces.sides, marks, face_counts,
-                          point_counts)
+        _open_face_counts(data.domain_view("cells", group, incidence="faces"), faces.sides, marks,
+                          faces.rows, faces.kinds, face_counts, point_counts)
     odt = id_types.for_output(data, 24 * n)
     face_starts = tack.empty((n,), odt)
     point_starts = tack.empty((n,), odt)
@@ -131,8 +141,8 @@ def _masked_surface(data, marks, fields):
     chosen = tack.empty((count,), idt)
     if count:
         for group in groups:
-            _open_faces(data.domain_view("cells", group, incidence="faces"), faces.sides, marks, faces.kinds,
-                        face_starts, point_starts, types, offsets, connectivity, owners,
+            _open_faces(data.domain_view("cells", group, incidence="faces"), faces.sides, marks,
+                        faces.rows, faces.kinds, face_starts, point_starts, types, offsets, connectivity, owners,
                         chosen)
     _close(offsets, count, length)
     used, points = _used_points(connectivity, data.num_points, idt)
@@ -149,13 +159,18 @@ def _face_cells(ids, sides, out):
 
 
 @tack.func
-def _alone(records, i, begin, end):
+def _alone(records, i, begin, end, low):
     # 1 for a record whose key no neighbour in its bucket shares: a face of one
-    # cell. Records of another bucket have another lowest point, so another key.
+    # cell, unless it is degenerate (collapsed to an edge or a point: never a
+    # boundary face). Records of another bucket have another lowest point, so another
+    # key; ``low`` is this bucket's.
     alone = 1
     if i > begin and _same_key(records[i], records[i - 1]) == 1:
         alone = 0
     if i + 1 < end and _same_key(records[i], records[i + 1]) == 1:
+        alone = 0
+    # Most records are paired, so the degenerate test only runs for a lone one.
+    if alone == 1 and _degenerate([low, records[i][0], records[i][1], records[i][2]]) == 1:
         alone = 0
     return alone
 
@@ -169,7 +184,7 @@ def _bucket_boundary_counts(starts, records, counts, lo, hi, base):
         begin = starts[b] - base
         end = starts[b + 1] - base
         for i in range(begin, end):
-            k += _alone(records, i, begin, end)
+            k += _alone(records, i, begin, end, b)
         counts[b - lo] = k
 
 
@@ -182,7 +197,7 @@ def _boundary_slots(starts, records, first, slot_entry, sizes, lo, hi, base):
         begin = starts[b] - base
         end = starts[b + 1] - base
         for i in range(begin, end):
-            if _alone(records, i, begin, end) == 1:
+            if _alone(records, i, begin, end, b) == 1:
                 r = records[i]
                 slot_entry[slot] = r[3]
                 sizes[slot] = 2 if r[1] == -1 else (3 if r[2] == -1 else 4)
@@ -200,7 +215,7 @@ def _boundary_rows(cells, start, slot_entry, starts, types, connectivity, source
             c = e // cells.NUM_FACES
             f = e % cells.NUM_FACES
             row = _face_row(cells, c, f)
-            n = cells.face_num_points(f)
+            n = 3 if row[3] == -1 else 4
             at = starts[s]
             for j in range(n):
                 connectivity[at + j] = row[j]

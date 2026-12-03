@@ -1624,13 +1624,22 @@ def point_cloud(positions, fields=None, origin=None, dtype=None, device=None, un
     ``tack.f32``, or ``tack.f64`` on a device that has it. Floating-point fields
     become ``dtype`` too; integer fields (a LAS classification, intensities) keep
     their type. ``unit`` is the spatial unit (``DataSet.unit``), which ``origin``
-    is in, and ``units`` maps field names to their units."""
+    is in, and ``units`` maps field names to their units.
+
+    The cloud is on ``device``, by default that of ``positions`` or the fields'
+    values given as device arrays, else the default device."""
     dtype = tack.get_default_float() if dtype is None else dtype
     from tack.dataset import ids
     from tack.dataset.algorithms._extract import _vertex_cells
     from tack.dataset.topology import UnstructuredTopology
 
-    target = as_device(backend_of(device))
+    found = same_device("point_cloud()", [positions, *(fields or {}).values()])
+    target = as_device(found) if device is None and found is not None \
+        else as_device(backend_of(device))
+    if found is not None and found.memory_domain != target._backend.memory_domain:
+        raise ValueError(f"point_cloud() was given arrays on two devices ({target} and "
+                         f"{as_device(found)}); a launch runs on one. Copy them to one "
+                         f"device first (a.to_device(...)).")
     if dtype not in target._backend.supported_dtypes:
         raise TypeError(f"the {target} device has no {dtype} arrays; a point cloud there "
                         f"takes positions of {tack.f32} relative to an origin")

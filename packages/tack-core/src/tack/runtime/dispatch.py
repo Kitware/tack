@@ -320,12 +320,16 @@ def on_inputs_device(func):
 
     For library functions that allocate temporaries and launch kernels on
     their inputs (scans, sorts): both then happen where the inputs are.
-    Arrays on two devices are refused under ``func``'s name, rather than
-    under the name of whichever internal kernel meets them first.
+    Arrays on two devices are refused under ``func``'s name (a constructor's
+    under its class's), rather than under the name of whichever internal
+    kernel meets them first.
     """
+    what = (func.__qualname__.removesuffix(".__init__") if func.__name__ == "__init__"
+            else func.__name__) + "()"
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        dev = same_device(f"{func.__name__}()", (*args, *kwargs.values()))
+        dev = same_device(what, (*args, *kwargs.values()))
         if dev is None or dev is get_backend():   # already where it runs: no scope to push
             return func(*args, **kwargs)
         with as_device(dev):

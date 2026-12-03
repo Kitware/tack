@@ -438,10 +438,11 @@ def _relaid(values, source, space):
     to cell-fastest, or back -- a transpose."""
     n = space.topology.num_cells
     per_cell = space.size // max(n, 1)
+    values = arrays.materialize(values)           # an implicit array has no empty_like
     out = tack.empty_like(values)
     if arrays.size_of(values):
         rows, cols = (n, per_cell) if source.layout == "blocks" else (per_cell, n)
-        _transposed(arrays.materialize(values), rows, cols, out)
+        _transposed(values, rows, cols, out)
     return out
 
 

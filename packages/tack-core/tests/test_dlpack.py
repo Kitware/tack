@@ -149,6 +149,24 @@ def test_kernels_do_not_write_through_a_read_only_import():
     np.testing.assert_array_equal(source, np.arange(4))
 
 
+def test_a_read_only_imports_write_errors_name_its_remedies():
+    """A read-only import comes from the producer's flag, not array_from_ptr's
+    default: the errors say so and name a copy (#499)."""
+    @tack.kernel
+    def zero(out):
+        for i in range(out.shape[0]):
+            out[i] = 0.0
+
+    source = np.arange(4, dtype=np.float32)
+    source.flags.writeable = False
+    array = tack.from_dlpack(source)
+    for write in (lambda: array.fill(1.0), lambda: zero(array)):
+        with pytest.raises((RuntimeError, ValueError), match="read-only") as error:
+            write()
+        assert "DLPack" in str(error.value)
+        assert "copy=True" in str(error.value)
+
+
 def test_a_writable_array_exports_no_flag():
     array = _array(np.arange(4, dtype=np.float32), tack.f32)
     capsule = array.__dlpack__(max_version=(1, 0))

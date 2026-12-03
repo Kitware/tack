@@ -6978,6 +6978,10 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 <td>in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's <code>average_down</code>)</td>
 </tr>
 <tr>
+<td>storage</td>
+<td>the marks the hierarchy makes are one array per device, levels in order, each box's a view of it (<code>array[i:j]</code>); <code>vtk_to_dataset</code> (copying), <code>amr_gaussian_pulse</code> and <code>ghost_cells</code> lay fields out the same way (<code>tack.dataset.amr.in_device_buffers</code>), so statistics take a level, and ghost fills and <code>average_down</code> a device's boxes, without copying them</td>
+</tr>
+<tr>
 <td>interop</td>
 <td><code>vtk_to_dataset(vtkOverlappingAMR)</code> gives an <code>AMRDataSet</code> (blocks placed by their <code>vtkAMRBox</code>); <code>dataset_to_vtk(amr)</code> a <code>vtkOverlappingAMR</code> when every box is an image or a rectilinear grid and each ratio is the same along every axis, else a <code>vtkPartitionedDataSetCollection</code> of a partitioned dataset per level. VTK's <code>BlankCells</code> marks the export as Tack does</td>
 </tr>

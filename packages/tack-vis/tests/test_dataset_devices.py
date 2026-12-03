@@ -461,3 +461,27 @@ def test_a_point_locator_searches_on_its_datasets_device(second):
             for a, b in zip(found, expected):
                 assert _on(second, a)
                 np.testing.assert_array_equal(a.numpy(), b.numpy())
+
+
+def test_a_point_cloud_is_on_the_device_of_its_arrays(second):
+    """Found on Metal (#500): `point_cloud(positions)` made its topology on the
+    default device and met the positions on another."""
+    x = np.random.default_rng(0).random((5, 3)).astype(np.float32)
+    there = tack.array(x, tack.vec3(), device=second)
+    values = tack.array(np.arange(5, dtype=np.float32), device=second)
+    assert _on(second, td.point_cloud(there))
+    assert _on(second, td.point_cloud(there, {"s": values}))
+    assert _on(second, td.point_cloud(x, {"s": values}, origin=(0.0, 0.0, 0.0)))
+    with pytest.raises(ValueError, match=r"^point_cloud\(\) was given arrays on two devices"):
+        td.point_cloud(there, {"s": tack.array(np.zeros(5, np.float32))})
+    with pytest.raises(ValueError, match=r"^point_cloud\(\) was given arrays on two devices"):
+        td.point_cloud(there, device="cpu")
+    assert _on(second, td.point_cloud(there, device=second))
+
+
+def test_a_dataset_of_parts_on_two_devices_is_refused_by_its_name(second):
+    """The message named `__init__()`, which says nothing of whose it is."""
+    data = _hexes(second)
+    positions = tack.array(np.zeros((27, 3), np.float32), tack.vec3())
+    with pytest.raises(ValueError, match=r"^DataSet\(\) was given arrays on two devices"):
+        td.DataSet(data.topology, positions)

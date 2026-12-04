@@ -5960,7 +5960,7 @@
 
 
 <h1 id="dataset-api">Dataset API<a class="headerlink" href="#dataset-api" title="Permanent link">&para;</a></h1>
-<p><code>tack.dataset</code>, in the <code>tack-vis</code> package. This page describes the API as it
+<p><code>tack.dataset</code>, in the <code>tack-dataset</code> package. This page describes the API as it
 stands; the <a href="../../../visualization/">Visualization Guide</a>
 develops the model, mesh construction, field spaces, filters, mesh kernels and
 complete pipelines with checked examples. For why it is shaped this way and how it got here, see the
@@ -7308,7 +7308,7 @@ cells out (<code>Ghosts.MASKED_CELLS</code>); reductions leave out every skipped
 <span class="n">iso</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">PartitionedDataSet</span><span class="p">(</span><span class="n">td</span><span class="o">.</span><span class="n">contour</span><span class="p">(</span><span class="n">piece</span><span class="p">,</span> <span class="s2">&quot;RTData&quot;</span><span class="p">,</span> <span class="mf">160.0</span><span class="p">)</span> <span class="k">for</span> <span class="n">piece</span> <span class="ow">in</span> <span class="n">pieces</span><span class="p">)</span>
 <span class="n">s</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">statistics</span><span class="p">(</span><span class="n">iso</span><span class="p">,</span> <span class="s2">&quot;RTData&quot;</span><span class="p">)</span>                        <span class="c1"># the whole grid&#39;s isosurface&#39;s</span>
 </code></pre></div>
-<p><code>packages/tack-vis/examples/44_partitioned_data.py</code> runs all of it: pieces
+<p><code>packages/tack-dataset/examples/44_partitioned_data.py</code> runs all of it: pieces
 with ghost layers, their marks, work in a loop, reductions of the grid and
 of the pieces' isosurfaces checked against the whole, pieces spread over
 several GPUs where there are, and <code>.vtpd</code> files for ParaView.</p>

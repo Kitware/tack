@@ -5464,7 +5464,7 @@ named.</p>
 </tr>
 <tr>
 <td>Interop</td>
-<td><code>test_dlpack.py</code>, <code>test_level_zero_context.py</code>, <code>tack-vis/tests/test_vtk_interop.py</code></td>
+<td><code>test_dlpack.py</code>, <code>test_level_zero_context.py</code>, <code>tack-dataset/tests/test_vtk_interop.py</code></td>
 </tr>
 <tr>
 <td>Code generators (host-side, no device)</td>
@@ -5484,15 +5484,15 @@ named.</p>
 </tr>
 <tr>
 <td>Datasets (<code>tack.dataset</code>)</td>
-<td><code>tack-vis/tests/test_dataset_api.py</code>, <code>test_dataset_filters.py</code>, <code>test_shapes.py</code>, <code>test_polyhedra.py</code>, <code>test_faces_2d.py</code>, <code>test_polylines.py</code>, <code>test_project.py</code>, <code>test_sets.py</code>, <code>test_carry.py</code>, <code>test_arrays.py</code>, <code>test_ids.py</code>, <code>test_buckets.py</code>, <code>test_clip.py</code>, <code>test_gradients.py</code>, <code>test_transforms.py</code>, <code>test_implicit.py</code>, <code>test_probe.py</code>, <code>test_flow.py</code>, <code>test_refinement_and_sources.py</code>, <code>test_vtk_interop.py</code>, <code>test_mfem_interop.py</code>; most compare with VTK where it is installed, and <code>pytest --ids=i64</code> reruns them with 64-bit ids</td>
+<td><code>tack-dataset/tests/test_dataset_api.py</code>, <code>test_dataset_filters.py</code>, <code>test_shapes.py</code>, <code>test_polyhedra.py</code>, <code>test_faces_2d.py</code>, <code>test_polylines.py</code>, <code>test_project.py</code>, <code>test_sets.py</code>, <code>test_carry.py</code>, <code>test_arrays.py</code>, <code>test_ids.py</code>, <code>test_buckets.py</code>, <code>test_clip.py</code>, <code>test_gradients.py</code>, <code>test_transforms.py</code>, <code>test_implicit.py</code>, <code>test_probe.py</code>, <code>test_flow.py</code>, <code>test_refinement_and_sources.py</code>, <code>test_vtk_interop.py</code>, <code>test_mfem_interop.py</code>; most compare with VTK where it is installed, and <code>pytest --ids=i64</code> reruns them with 64-bit ids</td>
 </tr>
 <tr>
-<td>Core algorithms (<code>tack.algorithms</code>) from tack-vis</td>
-<td><code>tack-vis/tests/test_algorithms.py</code></td>
+<td>Core algorithms (<code>tack.algorithms</code>) from tack-dataset</td>
+<td><code>tack-dataset/tests/test_algorithms.py</code></td>
 </tr>
 <tr>
 <td>Package namespace</td>
-<td><code>tack-vis/tests/test_namespace.py</code></td>
+<td><code>tack-dataset/tests/test_namespace.py</code></td>
 </tr>
 <tr>
 <td>Validation tooling</td>
@@ -5541,7 +5541,7 @@ code under test. The suite uses these kinds of oracle:</p>
 <tr>
 <td>Structural invariants</td>
 <td>Properties that must hold whatever the output, such as surface watertightness and analytic surfaces</td>
-<td><code>tack-vis/tests/test_dataset_filters.py</code>, <code>test_polyhedra.py</code></td>
+<td><code>tack-dataset/tests/test_dataset_filters.py</code>, <code>test_polyhedra.py</code></td>
 </tr>
 <tr>
 <td>Negative controls</td>

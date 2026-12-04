@@ -5491,7 +5491,7 @@ did.</p>
   (<code>helpers.sample</code>) it finds the module through <code>resolve</code>, so the recorder
   hears of it too.</li>
 <li><strong>Dataset views</strong> are classes made by <code>views.view_class(kind, shape,
-  *mixins)</code> (tack-vis), once per <code>(kind, shape, mixins)</code>, after
+  *mixins)</code> (tack-dataset), once per <code>(kind, shape, mixins)</code>, after
   <code>_check_names</code> refuses two parts that define one name differently. So every
   method of a view has one defining class. The parts are themselves often
   made per order (<code>of_order</code>, <code>with_table</code>, <code>of_node_order</code>). A view is
@@ -5620,7 +5620,7 @@ Values are printed by Tack, never through an attribute's <code>repr</code>.</p>
 </ol>
 <p>For an order-1 H1 field view on <code>main</code> (lines are each <code>def</code>'s):</p>
 <div class="highlight"><pre><span></span><code>corner_value: defined by _Interpolated
-source: packages/tack-vis/src/tack/dataset/views.py:1400
+source: packages/tack-dataset/src/tack/dataset/views.py:1400
 signature: corner_value(self, i, j)
 calls in its source:
   self.dof(i, j)    -&gt; _H1Field.dof    views.py:1432
@@ -5638,7 +5638,7 @@ answer depends on the kernel and its arguments.</p>
 as <code>cls._tack_composition = (kind, shape, mixins)</code>. The underscore keeps it
 out of classification, and it is on the class, not the instance, so no view
 holds a dataset. tack-core reads the attribute by name and does not import
-tack-vis.</p>
+tack-dataset.</p>
 <p>The report shows it as the domain kind, the shape and the parts in order,
 with each part's own name (<code>_H1TensorField</code> of order 3), before the method
 resolution order. Methods already name their defining class, which with
@@ -5686,7 +5686,7 @@ few hundred lines and the parts are reviewed together:</p>
   device functions call.</li>
 <li>Bounded output for a long constant tuple and deep nesting.</li>
 </ul>
-<p>In tack-vis (<code>test_inspect_views.py</code>): a domain and a field view of
+<p>In tack-dataset (<code>test_inspect_views.py</code>): a domain and a field view of
 structured, unstructured, mixed-shape, selected, polyhedral, polygon and
 polyline meshes; varying-order and high-order (tensor, simplex, wedge,
 table-backed) fields; implicit and SOA storage; a node view. Each shows its
@@ -5700,7 +5700,7 @@ of its own.</p>
 recommended: <code>tack.inspect_template</code> in <code>lang/inspect_template.py</code>, the
 classification shared with lowering, <code>template_func_owners</code>,
 <code>CallBindings.lookup</code>, and <code>_tack_composition</code> on view classes. The tests
-are 29 in tack-core and 18 in tack-vis, all in the quick tier.</p>
+are 29 in tack-core and 18 in tack-dataset, all in the quick tier.</p>
 <p><strong>Where it departs from the plan:</strong></p>
 <ul>
 <li><strong>D6:</strong> two commits for the work, not three. The one-method query shares the

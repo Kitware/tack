@@ -5963,7 +5963,7 @@ accept a (cell, local DOF) -&gt; signed global DOF table per shape.</p>
    high-order cells start; the API should not change.</li>
 </ol>
 <h2 id="9-the-prototype">9. The prototype<a class="headerlink" href="#9-the-prototype" title="Permanent link">&para;</a></h2>
-<p><code>packages/tack-vis/src/tack/dataset/</code> implements phases 1 and 2 and the
+<p><code>packages/tack-dataset/src/tack/dataset/</code> implements phases 1 and 2 and the
 linear part of phase 3, for an unstructured grid of any of the linear
 shapes and a rectilinear grid:</p>
 <table>
@@ -6012,7 +6012,7 @@ shapes and a rectilinear grid:</p>
 </tr>
 </tbody>
 </table>
-<p><code>packages/tack-vis/examples/42_dataset_api_tour.py</code> runs every algorithm
+<p><code>packages/tack-dataset/examples/42_dataset_api_tour.py</code> runs every algorithm
 on both grids and writes VTK files, including the DG field with one copy
 of each point per cell. <code>tests/test_dataset_api.py</code> checks faces, edges,
 sides and orientations against VTK's cells for all five solid shapes, and

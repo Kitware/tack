@@ -5785,7 +5785,7 @@ reference element.</p>
 <li><code>vtkContour3DLinearGrid</code> (López) on the same cells, saddles included;</li>
 <li><code>vtkGeometryFilter</code> for external faces;</li>
 <li>VTK's own test meshes, copied with VTK's license into
-    <code>packages/tack-vis/tests/data/vtk/</code>: <code>onePolyhedron.vtu</code>,
+    <code>packages/tack-dataset/tests/data/vtk/</code>: <code>onePolyhedron.vtu</code>,
     <code>polyhedron2pieces.vtu</code>, <code>polyhedron_mesh.vtu</code> (wound inconsistently,
     and refused), <code>concavePolyhedron.vtu</code>, <code>sliceOfPolyhedron.vtu</code>,
     <code>vtkHDF/polyhedron.vtu</code> and <code>nonWatertightPolyhedron.vtu</code>;
@@ -5836,7 +5836,7 @@ reference element.</p>
    OpenFOAM, MPAS) as the data calls for them.</li>
 </ol>
 <h2 id="9-phase-1-as-built">9. Phase 1 as built<a class="headerlink" href="#9-phase-1-as-built" title="Permanent link">&para;</a></h2>
-<p><code>packages/tack-vis/src/tack/dataset/polyhedra.py</code>, with views in <code>views.py</code>
+<p><code>packages/tack-dataset/src/tack/dataset/polyhedra.py</code>, with views in <code>views.py</code>
 and VTK conversion in <code>interop/vtk/</code>:</p>
 <ul>
 <li><strong><code>PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces,

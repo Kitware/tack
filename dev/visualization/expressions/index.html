@@ -5454,12 +5454,13 @@
 <p>A quantity that no filter computes, such as a speed, a gauge pressure or a
 vorticity weighted by temperature, is a formula over fields. VTK and ParaView
 write one with <code>vtkArrayCalculator</code>, the Calculator filter. Tack's counterpart
-is a package of its own, <code>tack-expr</code>, imported as <code>tack_expr</code>. An expression
+is <code>tack.expr</code>, in the <code>tack-dataset</code> package. An expression
 is text in the calculator's syntax, or the same expression written with
-Python's operators on fields. <code>tack_expr</code> checks its types and units and
+Python's operators on fields. <code>tack.expr</code> checks its types and units and
 compiles it to one Tack kernel, which runs wherever the dataset lives.</p>
-<p><code>tack-expr</code> has its own version (0.1.0) and depends on <code>tack-vis</code>. In a clone
-of the repository, <code>uv sync</code> installs it with the rest of the workspace.</p>
+<p>It began as a package of its own, <code>tack-expr</code>, imported as <code>tack_expr</code>.
+That name still imports <code>tack.expr</code>, with a <code>tack.TackDeprecationWarning</code>,
+until 0.9.</p>
 <h2 id="evaluate-an-expression">Evaluate an expression<a class="headerlink" href="#evaluate-an-expression" title="Permanent link">&para;</a></h2>
 <p><code>fx.evaluate(text, data, at=...)</code> returns a field. <code>at="points"</code> gives one
 value per point and <code>at="cells"</code>, the default, one per cell, at the cell's
@@ -5469,7 +5470,7 @@ centre:</p>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tack_expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
 
 <span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
 
@@ -5506,7 +5507,7 @@ per operation. That source is cached by its hash in <code>~/.cache/tack_expr</co
 expressions that differ only in their constants share a kernel. Text you type
 never reaches the source.</p>
 <h2 id="write-expressions-in-python">Write expressions in Python<a class="headerlink" href="#write-expressions-in-python" title="Permanent link">&para;</a></h2>
-<p>The same expressions can be written without strings. Importing <code>tack_expr</code>
+<p>The same expressions can be written without strings. Importing <code>tack.expr</code>
 gives <code>td.Field</code>s Python's operators, so <code>T &gt; 305</code> or <code>U * 2</code> is an
 expression: a tree of operations, not yet computed. NumPy's ufuncs
 (<code>np.sqrt</code>, <code>np.sin</code>, <code>np.arctan2</code>, <code>np.minimum</code>, ...) take fields and
@@ -5516,7 +5517,7 @@ expressions too.</p>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tack_expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
 
 <span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
 
@@ -5624,7 +5625,7 @@ solver replaces between steps, or each piece's own field over a
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tack_expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
 
 <span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
 
@@ -5709,7 +5710,7 @@ operators:</p>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tack_expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
 
 <span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
 
@@ -5761,7 +5762,7 @@ from <code>compile_many</code> gives a field per name:</p>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">tack_expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.expr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">fx</span>
 
 <span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
 
@@ -5847,12 +5848,12 @@ cells are evaluated through each cell's own map:</p>
                    <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">reference</span><span class="o">.</span><span class="n">point_data</span><span class="p">[</span><span class="s2">&quot;result&quot;</span><span class="p">]),</span> <span class="n">rtol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">)</span>
 </code></pre></div>
 <h2 id="more">More<a class="headerlink" href="#more" title="Permanent link">&para;</a></h2>
-<p>tack-expr's own <a href="https://github.com/Kitware/tack/blob/main/packages/tack-expr/GUIDE.md">usage guide</a>
+<p><code>tack.expr</code>'s own <a href="https://github.com/Kitware/tack/blob/main/packages/tack-dataset/expr/GUIDE.md">usage guide</a>
 lists every function and operator, and covers tensors, complex values and the
 field dictionary in full. Its
-<a href="https://github.com/Kitware/tack/blob/main/packages/tack-expr/README.md">README</a>
+<a href="https://github.com/Kitware/tack/blob/main/packages/tack-dataset/expr/README.md">README</a>
 has the design, the checks against VTK and NumPy, and the measurements. Its
-examples, in <code>packages/tack-expr/examples/</code>, check their answers against
+examples, in <code>packages/tack-dataset/examples/</code>, check their answers against
 fields whose values are known.</p>
 
 

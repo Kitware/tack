@@ -5526,7 +5526,7 @@ and goes when 7.x support does.</p>
 <tr>
 <td>Every kernel requires sub-groups of 16 (<code>intel_reqd_sub_group_size(16)</code>), so none is compiled SIMD32.</td>
 <td>IGC 2.7.11 (compute runtime 25.05.32567.17, Max 1100)</td>
-<td>Five tack-vis kernels computed wrong crossings, lattice points and AMR ghost marks; see below.</td>
+<td>Five tack-dataset kernels computed wrong crossings, lattice points and AMR ghost marks; see below.</td>
 <td><code>opencl_gen.py</code> (<code>OCL_SUB_GROUP_SIZE</code>)</td>
 <td><code>test_opencl_gen.py</code> (<code>test_every_kernel_requires_sub_groups_of_16</code>); on Level Zero, with <code>--ids=i32</code> and <code>--ids=i64</code>, <code>test_high_order.py</code> (<code>test_everything_in_f32_on_every_backend</code>), <code>test_simplex_order.py</code> (contours and slices) and <code>test_bernstein.py</code> (<code>test_pieces_share_their_coefficients_to_the_bit</code>), and <code>vis2_amr</code></td>
 </tr>
@@ -5633,7 +5633,7 @@ wraps those two builtins at double width as <code>copysign(floor(x), x)</code>. 
 function ever changes the sign of its operand, so restoring it is exact for
 every input, and a no-op where the runtime is already correct.</p>
 <p><strong>Level Zero: no SIMD32 kernels.</strong> On an Intel Data Center GPU Max 1100
-(IGC 2.7.11, compute runtime 25.05.32567.17), five tack-vis kernels gave
+(IGC 2.7.11, compute runtime 25.05.32567.17), five tack-dataset kernels gave
 wrong answers as IGC compiled them: <code>_roots</code> and <code>_straight_rows</code> in
 <code>_crossings.py</code>, <code>_trace_simplex_straight</code> in <code>subdivide.py</code> (288 of 5914
 lattice points of a six-step subdivision misplaced) and

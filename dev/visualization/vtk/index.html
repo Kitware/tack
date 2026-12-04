@@ -6092,7 +6092,7 @@ new values their cell data.</p>
 </tr>
 <tr>
 <td>Fields from fields</td>
-<td><code>Calculator</code> (needs <code>tack-expr</code>)</td>
+<td><code>Calculator</code> (<code>tack.expr</code>)</td>
 <td><code>vtkArrayCalculator</code></td>
 <td>fields</td>
 </tr>
@@ -6504,7 +6504,7 @@ partitioned dataset and each block that is one dataset has a filter of its own,
 and the output is a tree of the same shape. See
 <a href="../over-time/#in-a-vtk-pipeline">Steps over time</a>.</p>
 <h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
-<p>Programs in <code>packages/tack-vis/examples/</code>, each a pipeline from a reader to a
+<p>Programs in <code>packages/tack-dataset/examples/</code>, each a pipeline from a reader to a
 rendered picture (<code>--png</code>), with checks against VTK's own filters. 50 to 53 read
 VTK's test data, fetched once by its content hashes, or from <code>TACK_VTK_DATA</code>, a
 VTK build's <code>ExternalData</code> directory. The pictures are drawn with VTK's views

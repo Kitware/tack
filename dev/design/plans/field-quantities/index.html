@@ -5540,7 +5540,7 @@ the caller knew to say something:</p>
   and not a quantity.</li>
 <li><strong>Rank, implicitly.</strong> A field's dtype (scalar, <code>vec3</code>, <code>mat3</code>) and its space
   (<code>HDiv</code> and <code>HCurl</code> are vectors, stored as one value per degree of
-  freedom). tack-expr's checker types every result as scalar, vector or
+  freedom). tack.expr's checker types every result as scalar, vector or
   tensor, and reads a symmetric tensor stored as six components in VTK's
   order (XX YY ZZ XY YZ XZ).</li>
 <li><strong>Location and orientation</strong>, explicitly, in the space: points, cells,
@@ -5549,7 +5549,7 @@ the caller knew to say something:</p>
 <li><strong>Roles named by the caller</strong>: <code>transform</code>'s <code>vectors</code> and <code>normals</code>,
   <code>deposit</code>'s <code>reduce</code> and <code>per_volume</code>. <code>transform</code> takes any affine map,
   a shear too, and gives <code>normals</code> the inverse transpose of its linear part.</li>
-<li><strong>Names.</strong> tack-expr's <code>fx.cgns()</code> dictionary maps CGNS's data-name
+<li><strong>Names.</strong> tack.expr's <code>fx.cgns()</code> dictionary maps CGNS's data-name
   identifiers (<code>Pressure</code>, <code>Density</code>, <code>VelocityX</code>, ...) to units.</li>
 </ul>
 <h2 id="decisions">Decisions<a class="headerlink" href="#decisions" title="Permanent link">&para;</a></h2>
@@ -5599,7 +5599,7 @@ values are.</p>
 the rank fits the space's value shape (not the values' width, which for
 <code>HDiv</code> and <code>HCurl</code> is one per degree of freedom, and for a 2D vector is 2).
 A symmetric tensor's six components are in VTK's order, XX YY ZZ XY YZ XZ,
-as tack-expr reads them. The unit stays the storage unit; a kind never
+as tack.expr reads them. The unit stays the storage unit; a kind never
 converts anything.</p>
 <p><em>Recommended.</em></p>
 <h3 id="d2-each-filter-declares-what-it-does-to-a-kind">D2. Each filter declares what it does to a kind<a class="headerlink" href="#d2-each-filter-declares-what-it-does-to-a-kind" title="Permanent link">&para;</a></h3>
@@ -5658,7 +5658,7 @@ how a value changes; the frame says which frame it is in.</p>
 later plan.</em></p>
 <h3 id="d5-the-registry">D5. The registry<a class="headerlink" href="#d5-the-registry" title="Permanent link">&para;</a></h3>
 <p>Kinds come from a registry seeded from CGNS's data-name identifiers, which
-tack-expr's dictionary already maps to units. Each entry has its dimensions,
+tack.expr's dictionary already maps to units. Each entry has its dimensions,
 rank, extent, parity and variance, and, for a density, the kind it is a
 density of (a mass density of a mass), which <code>integrate</code> uses. Kinds compare
 by value, and a check across pieces and ranks gives the one kind of several
@@ -5681,7 +5681,7 @@ It needs D1 and nothing in the filters.</p>
 </ul>
 <h2 id="open-questions">Open questions<a class="headerlink" href="#open-questions" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>tack-expr's inference.</strong> Which expressions name a kind: a field and its
+<li><strong>tack.expr's inference.</strong> Which expressions name a kind: a field and its
   scaling keep it, a sum of one kind keeps it, <code>grad</code> and <code>mag</code> make one,
   and anything mixed gives <code>None</code>, as units do. Is that enough?</li>
 <li><strong>Interop.</strong> VTK has no kind, and its units proposal is still under
@@ -5705,7 +5705,7 @@ It needs D1 and nothing in the filters.</p>
 <li>D2's rules for the other filters, a few at a time.</li>
 <li><code>transform</code> under any affine map (variance).</li>
 <li>D3, splitting a field into one per quantity (#459).</li>
-<li>tack-expr's inference.</li>
+<li>tack.expr's inference.</li>
 <li>This plan's status: done, with what changed on the way.</li>
 </ol>
 

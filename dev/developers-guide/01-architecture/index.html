@@ -5333,7 +5333,7 @@ for the full account.</p>
                 copy.py          # copy, fill_value
                 stats.py         # Statistics and histograms
 
-    tack-vis/                     # Scientific visualization algorithms
+    tack-dataset/                     # Scientific visualization algorithms
         src/tack/
             dataset/             # Datasets, spaces, views and their algorithms
                 algorithms/      # contour, clip, threshold, gradients, ... (one per file)
@@ -5341,12 +5341,12 @@ for the full account.</p>
                 vtk.py           # VTK ↔ Tack zero-copy exchange
 </code></pre></div>
 <p>Both packages share the <code>tack</code> namespace via <code>pkgutil.extend_path</code>;
-<code>tack-vis</code> depends on <code>tack-core</code>. The path tracer that was <code>tack-rendering</code>
+<code>tack-dataset</code> depends on <code>tack-core</code>. The path tracer that was <code>tack-rendering</code>
 is archived under <code>archive/tack-rendering</code> until the dataset API settles.</p>
 <h2 id="code-size">Code Size<a class="headerlink" href="#code-size" title="Permanent link">&para;</a></h2>
 <p><code>tack-core</code> is about 25,100 lines of Python, including docstrings and
 comments (<code>wc -l</code> over <code>packages/tack-core/src</code>, October 2026);
-<code>tack-vis</code> adds about 12,400:</p>
+<code>tack-dataset</code> adds about 12,400:</p>
 <table>
 <thead>
 <tr>

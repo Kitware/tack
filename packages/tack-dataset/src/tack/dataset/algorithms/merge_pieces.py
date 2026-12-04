@@ -457,6 +457,13 @@ def _merged_rings(messages, order, types, offsets, connectivity, num_points, id_
                             num_points, id_dtype=id_dtype, where="the merged pieces")
 
 
+def _key(name):
+    """A field's name as its messages' key: a string, as a message's keys are.
+    A point and a cell field of one name are keyed ``(name, space)``, and each
+    gets a string of its own, the same on every rank."""
+    return name if isinstance(name, str) else "\0".join(repr(part) for part in name)
+
+
 def _add_values(message, piece, names, kind_of, points, cells, device, explicit):
     """The values of a piece's chosen points and cells, into ``message``."""
     from tack.dataset.carry import _point_values, _take
@@ -466,17 +473,18 @@ def _add_values(message, piece, names, kind_of, points, cells, device, explicit)
     for name in names:
         field = piece.fields[name]
         kind = kind_of(field)
+        key = _key(name)
         if kind in ("nodes", "blocks"):
-            add_nodes(message, name, field, cells, device)
+            add_nodes(message, key, field, cells, device)
             if kind == "nodes":
                 # Points no owned cell uses keep their values.
-                message[f"points.{name}"] = _take(
+                message[f"points.{key}"] = _take(
                     _point_values(field.values, piece.num_points), point_ids)
             elif field.space.varies:
-                message[f"cells.\0order {name}"] = _take(field.space.cell_keys(), cell_ids)
+                message[f"cells.\0order {key}"] = _take(field.space.cell_keys(), cell_ids)
             continue
-        message[f"{kind}.{name}"] = _take(field.values, point_ids if kind == "points"
-                                          else cell_ids)
+        message[f"{kind}.{key}"] = _take(field.values, point_ids if kind == "points"
+                                         else cell_ids)
     if explicit:
         message["points.\0positions"] = _take(
             _point_values(piece.geometry.values, piece.num_points), point_ids)
@@ -533,23 +541,24 @@ def _assembled(topology, geometry, like, names, kind_of, parts, messages=()):
         field = like.fields[name]
         space = field.space
         kind = kind_of(field)
+        key = _key(name)
         if kind == "nodes":
             made = H1(out, **space_spec(space, None))
-            out.fields[name] = Field(made, nodes_placed(made, field.values, messages, name,
-                                                         parts["points"][name]), field.unit)
+            out.fields[name] = Field(made, nodes_placed(made, field.values, messages, key,
+                                                         parts["points"][key]), field.unit)
         elif kind == "blocks":
             spec = space_spec(space, lambda values: None)
             if space.varies:
-                spec["order"] = parts["cells"].pop(f"\0order {name}").numpy()
+                spec["order"] = parts["cells"].pop(f"\0order {key}").numpy()
             made = L2(out, **spec)
-            out.fields[name] = Field(made, nodes_placed(made, field.values, messages, name),
+            out.fields[name] = Field(made, nodes_placed(made, field.values, messages, key),
                                      field.unit)
         elif kind == "points":
             out.fields[name] = Field(H1(out) if isinstance(space, H1) else Values(out, "points"),
-                                     parts["points"][name], field.unit)
+                                     parts["points"][key], field.unit)
         else:
             out.fields[name] = Field(Constant(out) if isinstance(space, Constant)
-                                     else Values(out, "cells"), parts["cells"][name],
+                                     else Values(out, "cells"), parts["cells"][key],
                                      field.unit)
     point_ids, cell_ids = parts["points"].get("\0ids"), parts["cells"].get("\0ids")
     if point_ids is not None or cell_ids is not None:

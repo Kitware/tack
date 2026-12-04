@@ -147,6 +147,27 @@ def test_vtks_pieces_merge_into_the_image():
     assert described(_marked(merged)) == described(reference)
 
 
+def test_a_point_and_a_cell_field_of_one_name_both_merge():
+    """Fields keyed ``(name, space)``, as a VTK dataset's point and cell arrays of
+    one name arrive, merge as they would under names of their own (they were
+    lost to their messages' keys, a KeyError)."""
+    def grid(cell_name):
+        data = td.wavelet(4)
+        x = data.positions()
+        data.fields["p"] = td.Field(td.H1(data), tack.array(x[:, 0].astype(np.float32)))
+        data.fields[cell_name] = td.Field(
+            td.Constant(data), tack.array(np.arange(data.num_cells, dtype=np.float32)))
+        return td.split(data, (2, 2, 2), ghost_layers=1)
+
+    for pieces in (lambda p: p, _unstructured):
+        merged = td.merge_pieces(pieces(grid(("p", td.Constant))))
+        apart = td.merge_pieces(pieces(grid("c")))
+        np.testing.assert_array_equal(merged.fields["p", td.H1].values.numpy(),
+                                      apart.fields["p"].values.numpy())
+        np.testing.assert_array_equal(merged.fields["p", td.Constant].values.numpy(),
+                                      apart.fields["c"].values.numpy())
+
+
 def test_hidden_cells_global_ids_and_fields():
     whole = _with_fields(td.wavelet(4))
     marks = np.zeros(whole.num_cells, np.uint8)

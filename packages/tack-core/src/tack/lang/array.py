@@ -385,6 +385,17 @@ class ExportedMemory:
     device_uuid: bytes | None = None  # GPU device UUID (CUDA/HIP/L0)
 
 
+#: What to do about a read-only array, as `Array._check_writable` and
+#: `check_writable_arrays` say it: the array came from one of the places it lists.
+READ_ONLY_REMEDY = (
+    "It was wrapped from memory Tack may not write: by array_from_ptr(), "
+    "which takes writable=True if the owner allows writes, from a DLPack "
+    "tensor its producer marks read-only, or by a conversion that shares "
+    "memory (VTK's copy=False). Make the source writable, or take a copy: "
+    "tack.from_dlpack(x, copy=True) (host memory only) or tack.array(x), "
+    "or copy=True on the conversion.")
+
+
 class Array:
     """An n-dimensional array of scalar, vector or matrix elements on a device.
 
@@ -492,9 +503,7 @@ class Array:
         """Refuse a host write to a read-only array; count one to any other (every
         host write calls this first)."""
         if not self._writable:
-            raise RuntimeError(
-                "Array is read-only (created from an external pointer). "
-                "Use writable=True in array_from_ptr() to enable writes.")
+            raise RuntimeError(f"Array is read-only. {READ_ONLY_REMEDY}")
         self._buffer.version += 1
 
     def _vector_shape(self):

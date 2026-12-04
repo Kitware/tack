@@ -31,7 +31,7 @@ import weakref
 import numpy as np
 
 from tack.lang import ir
-from tack.lang.array import Array, SoaArray, Texture3D
+from tack.lang.array import READ_ONLY_REMEDY, Array, SoaArray, Texture3D
 from tack.lang.atomic_support import check_atomic_alignment, check_atomic_support
 from tack.lang.ir_traversal import clone_ir
 from tack.lang.ir_traversal import walk_ir as _walk_ir
@@ -523,8 +523,7 @@ def check_writable_arrays(kernel_name, written_arrays, args):
         if not array._writable:
             raise ValueError(
                 f"Kernel '{kernel_name}': {name} may be written, "
-                f"but its array is read-only. Pass writable=True to "
-                f"array_from_ptr() if the memory may be modified.")
+                f"but its array is read-only. {READ_ONLY_REMEDY}")
         array._buffer.version += 1
 
 

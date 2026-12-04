@@ -35,7 +35,7 @@ need NumPy and a Tack backend.
 
 ## Programs with VTK and MFEM
 
-Longer programs in `packages/tack-vis/examples/`, each a whole workflow. The
+Longer programs in `packages/tack-dataset/examples/`, each a whole workflow. The
 VTK and MFEM ones need the `interop` extra.
 
 | Question | Program |

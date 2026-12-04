@@ -56,12 +56,11 @@ first called.
 
 ## Related packages
 
-- `tack-vis`: `tack.dataset`, with meshes, fields and visualization algorithms,
-  and the VTK and MFEM interop. It is not on PyPI; install it from the
-  repository, at the tag of the `tack-core` release you have, for example:
+- `tack-dataset`: `tack.dataset`, with meshes, fields and visualization algorithms,
+  the VTK and MFEM interop, and field expressions (`tack.expr`):
 
   ```bash
-  pip install "tack-vis @ git+https://github.com/Kitware/tack@v0.7.0#subdirectory=packages/tack-vis"
+  pip install tack-dataset
   ```
 
 Full documentation, examples and the kernel-language reference are in the

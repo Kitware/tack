@@ -63,7 +63,7 @@ On `main` at `2d1325bd`:
   (`helpers.sample`) it finds the module through `resolve`, so the recorder
   hears of it too.
 - **Dataset views** are classes made by `views.view_class(kind, shape,
-  *mixins)` (tack-vis), once per `(kind, shape, mixins)`, after
+  *mixins)` (tack-dataset), once per `(kind, shape, mixins)`, after
   `_check_names` refuses two parts that define one name differently. So every
   method of a view has one defining class. The parts are themselves often
   made per order (`of_order`, `with_table`, `of_node_order`). A view is
@@ -205,7 +205,7 @@ For an order-1 H1 field view on `main` (lines are each `def`'s):
 
 ```text
 corner_value: defined by _Interpolated
-source: packages/tack-vis/src/tack/dataset/views.py:1400
+source: packages/tack-dataset/src/tack/dataset/views.py:1400
 signature: corner_value(self, i, j)
 calls in its source:
   self.dof(i, j)    -> _H1Field.dof    views.py:1432
@@ -227,7 +227,7 @@ answer depends on the kernel and its arguments.
 as `cls._tack_composition = (kind, shape, mixins)`. The underscore keeps it
 out of classification, and it is on the class, not the instance, so no view
 holds a dataset. tack-core reads the attribute by name and does not import
-tack-vis.
+tack-dataset.
 
 The report shows it as the domain kind, the shape and the parts in order,
 with each part's own name (`_H1TensorField` of order 3), before the method
@@ -281,7 +281,7 @@ In tack-core (`test_inspect_template.py`, quick tier):
   device functions call.
 - Bounded output for a long constant tuple and deep nesting.
 
-In tack-vis (`test_inspect_views.py`): a domain and a field view of
+In tack-dataset (`test_inspect_views.py`): a domain and a field view of
 structured, unstructured, mixed-shape, selected, polyhedral, polygon and
 polyline meshes; varying-order and high-order (tensor, simplex, wedge,
 table-backed) fields; implicit and SOA storage; a node view. Each shows its
@@ -298,7 +298,7 @@ of its own.
 recommended: `tack.inspect_template` in `lang/inspect_template.py`, the
 classification shared with lowering, `template_func_owners`,
 `CallBindings.lookup`, and `_tack_composition` on view classes. The tests
-are 29 in tack-core and 18 in tack-vis, all in the quick tier.
+are 29 in tack-core and 18 in tack-dataset, all in the quick tier.
 
 **Where it departs from the plan:**
 

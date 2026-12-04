@@ -119,7 +119,7 @@ for the parts and an example. Kinds and units meet in three places:
   whatever their kind.
 
 The registry (`tack.dataset.kinds`) is seeded with CGNS's data names and
-their units, the same names tack-expr's `fx.cgns()` reads, and a few
+their units, the same names tack.expr's `fx.cgns()` reads, and a few
 extensive totals the densities integrate to (`kinds.density_of("Density")`
 is `Kind("Mass")`). `kinds.add(name, unit, rank, ...)` registers another.
 Flux densities (`MagneticFluxDensity`, `CurrentDensity`, `HeatFlux`, the

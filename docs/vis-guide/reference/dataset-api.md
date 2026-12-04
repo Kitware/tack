@@ -1,6 +1,6 @@
 # Dataset API
 
-`tack.dataset`, in the `tack-vis` package. This page describes the API as it
+`tack.dataset`, in the `tack-dataset` package. This page describes the API as it
 stands; the [Visualization Guide](../../visualization/index.md)
 develops the model, mesh construction, field spaces, filters, mesh kernels and
 complete pipelines with checked examples. For why it is shaped this way and how it got here, see the
@@ -884,7 +884,7 @@ iso = td.PartitionedDataSet(td.contour(piece, "RTData", 160.0) for piece in piec
 s = td.statistics(iso, "RTData")                        # the whole grid's isosurface's
 ```
 
-`packages/tack-vis/examples/44_partitioned_data.py` runs all of it: pieces
+`packages/tack-dataset/examples/44_partitioned_data.py` runs all of it: pieces
 with ghost layers, their marks, work in a loop, reductions of the grid and
 of the pieces' isosurfaces checked against the whole, pieces spread over
 several GPUs where there are, and `.vtpd` files for ParaView.

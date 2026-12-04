@@ -109,7 +109,7 @@ packages/
                 copy.py          # copy, fill_value
                 stats.py         # Statistics and histograms
 
-    tack-vis/                     # Scientific visualization algorithms
+    tack-dataset/                     # Scientific visualization algorithms
         src/tack/
             dataset/             # Datasets, spaces, views and their algorithms
                 algorithms/      # contour, clip, threshold, gradients, ... (one per file)
@@ -118,14 +118,14 @@ packages/
 ```
 
 Both packages share the `tack` namespace via `pkgutil.extend_path`;
-`tack-vis` depends on `tack-core`. The path tracer that was `tack-rendering`
+`tack-dataset` depends on `tack-core`. The path tracer that was `tack-rendering`
 is archived under `archive/tack-rendering` until the dataset API settles.
 
 ## Code Size
 
 `tack-core` is about 25,100 lines of Python, including docstrings and
 comments (`wc -l` over `packages/tack-core/src`, October 2026);
-`tack-vis` adds about 12,400:
+`tack-dataset` adds about 12,400:
 
 | Directory | Lines | Role |
 |-----------|-------|------|

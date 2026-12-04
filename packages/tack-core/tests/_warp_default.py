@@ -3,7 +3,7 @@
 
 """A pytest plugin that runs the suite on the Warp backend (a prototype).
 
-    PYTHONPATH=packages/tack-core/tests uv run pytest -p _warp_default packages/tack-vis/tests -m quick
+    PYTHONPATH=packages/tack-core/tests uv run pytest -p _warp_default packages/tack-dataset/tests -m quick
 
 Every test starts with ``"warp"`` as the default device, and the root
 conftest's `backend` fixture, which sets the CPU after autouse fixtures

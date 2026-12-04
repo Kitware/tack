@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""A Griffe extension that puts tack-vis's subpackages (``tack.dataset``,
-``tack.interop``) under tack-core's ``tack``, as ``pkgutil.extend_path``
+"""A Griffe extension that puts tack-dataset's subpackages (``tack.dataset``,
+``tack.interop``, ``tack.expr``) under tack-core's ``tack``, as ``pkgutil.extend_path``
 does at run time.
 
 Griffe merges namespace portions only when no portion has an ``__init__``

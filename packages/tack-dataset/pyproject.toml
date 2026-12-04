@@ -1,0 +1,50 @@
+[project]
+name = "tack-dataset"
+version = "0.7.0"
+description = "Tack — datasets, the algorithms of scientific visualization, and field expressions"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Kitware, Inc." }]
+keywords = ["gpu", "visualization", "mesh", "finite elements", "expressions", "vtk", "cuda", "metal", "hip"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+dependencies = [
+    "tack-core>=0.7.0",
+    "unyt>=3.0",
+]
+
+[project.optional-dependencies]
+# Warp and warp-simdata, for tack.interop.warp (the Warp backend's arrays and
+# warp-simdata's datasets). No wheels for Intel macOS.
+warp = [
+    "tack-core[warp]",
+    "warp-simdata>=0.2; sys_platform != 'darwin' or platform_machine == 'arm64'",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# tack_expr: the deprecated name of tack.expr (until 0.9).
+packages = ["src/tack", "src/tack_expr"]
+
+# tack-dataset's deprecations (tack._deprecation's registry), declared without importing VTK.
+[project.entry-points."tack.deprecations"]
+tack-dataset = "tack.dataset._deprecations"
+
+[project.urls]
+Homepage = "https://github.com/Kitware/tack"
+Repository = "https://github.com/Kitware/tack"
+Documentation = "https://kitware.github.io/tack/"
+Issues = "https://github.com/Kitware/tack/issues"

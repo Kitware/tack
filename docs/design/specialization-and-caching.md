@@ -143,7 +143,7 @@ contributes one part per template parameter:
   under two names) holds is one kernel parameter: the rewrite names every
   holder's attribute by the first one's synthetic parameter, and the
   expansion passes it once (`template_rewrite.shared_arrays`). Objects
-  over one space hold its arrays, and a tack-expr divergence on a
+  over one space hold its arrays, and a tack.expr divergence on a
   quadratic grid passed 289 pointers before, past Level Zero's 2 KB of
   kernel arguments, and 35 since. Which arrays repeat which, by template
   index and flattened name, is a trailing `("shared", ...)` part, present

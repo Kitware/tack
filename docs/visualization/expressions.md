@@ -3,13 +3,14 @@
 A quantity that no filter computes, such as a speed, a gauge pressure or a
 vorticity weighted by temperature, is a formula over fields. VTK and ParaView
 write one with `vtkArrayCalculator`, the Calculator filter. Tack's counterpart
-is a package of its own, `tack-expr`, imported as `tack_expr`. An expression
+is `tack.expr`, in the `tack-dataset` package. An expression
 is text in the calculator's syntax, or the same expression written with
-Python's operators on fields. `tack_expr` checks its types and units and
+Python's operators on fields. `tack.expr` checks its types and units and
 compiles it to one Tack kernel, which runs wherever the dataset lives.
 
-`tack-expr` has its own version (0.1.0) and depends on `tack-vis`. In a clone
-of the repository, `uv sync` installs it with the rest of the workspace.
+It began as a package of its own, `tack-expr`, imported as `tack_expr`.
+That name still imports `tack.expr`, with a `tack.TackDeprecationWarning`,
+until 0.9.
 
 ## Evaluate an expression
 
@@ -23,7 +24,7 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-import tack_expr as fx
+import tack.expr as fx
 
 tack.set_default_device("cpu")
 
@@ -65,7 +66,7 @@ never reaches the source.
 
 ## Write expressions in Python
 
-The same expressions can be written without strings. Importing `tack_expr`
+The same expressions can be written without strings. Importing `tack.expr`
 gives `td.Field`s Python's operators, so `T > 305` or `U * 2` is an
 expression: a tree of operations, not yet computed. NumPy's ufuncs
 (`np.sqrt`, `np.sin`, `np.arctan2`, `np.minimum`, ...) take fields and
@@ -77,7 +78,7 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-import tack_expr as fx
+import tack.expr as fx
 
 tack.set_default_device("cpu")
 
@@ -175,7 +176,7 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-import tack_expr as fx
+import tack.expr as fx
 
 tack.set_default_device("cpu")
 
@@ -250,7 +251,7 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-import tack_expr as fx
+import tack.expr as fx
 
 tack.set_default_device("cpu")
 
@@ -308,7 +309,7 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-import tack_expr as fx
+import tack.expr as fx
 
 tack.set_default_device("cpu")
 
@@ -407,10 +408,10 @@ assert np.allclose(np.asarray(ours.point_data["result"]),
 
 ## More
 
-tack-expr's own [usage guide](https://github.com/Kitware/tack/blob/main/packages/tack-expr/GUIDE.md)
+`tack.expr`'s own [usage guide](https://github.com/Kitware/tack/blob/main/packages/tack-dataset/expr/GUIDE.md)
 lists every function and operator, and covers tensors, complex values and the
 field dictionary in full. Its
-[README](https://github.com/Kitware/tack/blob/main/packages/tack-expr/README.md)
+[README](https://github.com/Kitware/tack/blob/main/packages/tack-dataset/expr/README.md)
 has the design, the checks against VTK and NumPy, and the measurements. Its
-examples, in `packages/tack-expr/examples/`, check their answers against
+examples, in `packages/tack-dataset/examples/`, check their answers against
 fields whose values are known.

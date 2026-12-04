@@ -361,7 +361,7 @@ Every filter becomes "per shape, per domain, with field views":
 
 ## 9. The prototype
 
-`packages/tack-vis/src/tack/dataset/` implements phases 1 and 2 and the
+`packages/tack-dataset/src/tack/dataset/` implements phases 1 and 2 and the
 linear part of phase 3, for an unstructured grid of any of the linear
 shapes and a rectilinear grid:
 
@@ -377,7 +377,7 @@ shapes and a rectilinear grid:
 | `interop/mfem.py` | `mfem_to_dataset`, `mfem_field`: MFEM meshes (curved of order 2 too) and grid functions (H1 orders 1 and 2, L2 orders 0 and 1, vectors), through PyMFEM |
 | `interop/vtk/` | `vtk_to_dataset` / `dataset_to_vtk`: point data as `H1`, cell data as `Constant`; `algorithms`: the filters as VTK algorithms |
 
-`packages/tack-vis/examples/42_dataset_api_tour.py` runs every algorithm
+`packages/tack-dataset/examples/42_dataset_api_tour.py` runs every algorithm
 on both grids and writes VTK files, including the DG field with one copy
 of each point per cell. `tests/test_dataset_api.py` checks faces, edges,
 sides and orientations against VTK's cells for all five solid shapes, and

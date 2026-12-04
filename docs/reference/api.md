@@ -390,7 +390,7 @@ says what it guarantees.
 
 ## VTK interop
 
-`tack.interop.vtk` (in the `tack-vis` package) provides `vtk_to_array`,
+`tack.interop.vtk` (in the `tack-dataset` package) provides `vtk_to_array`,
 `array_to_vtk` and `init_level_zero`, and `vtk_to_dataset`/`dataset_to_vtk`.
 Their contracts are in [Runtime API: VTK](../contracts/runtime-api.md#vtk),
 and their entries, with MFEM's and Warp's, in the Visualization Guide's

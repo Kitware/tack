@@ -61,5 +61,5 @@ def test_casts_inside_kernels_are_unchanged(backend):
 def test_both_packages_are_marked_typed():
     packages = pathlib.Path(__file__).resolve().parents[2]
     assert (packages / "tack-core" / "src" / "tack" / "py.typed").exists()
-    for sub in ("dataset", "interop"):
-        assert (packages / "tack-vis" / "src" / "tack" / sub / "py.typed").exists()
+    for sub in ("dataset", "interop", "expr"):
+        assert (packages / "tack-dataset" / "src" / "tack" / sub / "py.typed").exists()

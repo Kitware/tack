@@ -5,22 +5,22 @@ anyone about to use Tack for the first time. After it you have both of Tack's
 packages installed, with the extras for your GPU, and a check that each device
 compiles and runs a kernel.
 
-Tack is two packages:
-- **`tack-core`** holds the core and communication layers, and is on PyPI.
-- **`tack-vis`** holds the data and visualization layers. It is installed from
-  Tack's repository, at the tag of the `tack-core` release you have.
+Tack is two packages, both on PyPI, released together at one version:
+- **`tack-core`** holds the core and communication layers.
+- **`tack-dataset`** holds the data and visualization layers (`tack.dataset`,
+  `tack.interop`) and field expressions (`tack.expr`).
 
 Tack needs Python 3.11 or newer. There is no build step: Tack is pure Python
 and compiles kernels when they are first called.
 
 ```bash
 python -m pip install 'tack-core[cpu]'
-python -m pip install 'tack-vis @ git+https://github.com/Kitware/tack@v0.7.0#subdirectory=packages/tack-vis'
+python -m pip install tack-dataset
 python -c "import tack; print(tack.device('cpu'))"          # prints: cpu
 ```
 
 Install `tack-core` first, with the extras for your devices (below), then
-`tack-vis`, which depends on it. Use a virtual environment (`python -m venv
+`tack-dataset`, which depends on it. Use a virtual environment (`python -m venv
 .venv`, then activate it) rather than the system's Python.
 
 ## Choose the extras for your devices

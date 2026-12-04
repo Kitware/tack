@@ -180,7 +180,7 @@ Tack does not render, provide a user interface, or read and write file formats
 itself; it leaves those to VTK, ParaView and their readers. It is not a drop-in
 replacement for NumPy, and it has no automatic differentiation. Kernels are
 written in a subset of Python. [Install](install.md) gets `tack-core` from PyPI
-and `tack-vis` from the repository.
+and `tack-dataset` from the repository.
 
 ## Where to go next
 

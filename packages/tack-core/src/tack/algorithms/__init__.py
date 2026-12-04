@@ -10,7 +10,7 @@ arrays a kernel indexes -- stored Tack arrays or the implicit arrays of
 their inputs' device (CPU, Metal, CUDA, HIP, Level Zero), reading back at
 most a scalar result.
 
-Visualization algorithms are in ``tack.dataset`` (tack-vis).
+Visualization algorithms are in ``tack.dataset`` (tack-dataset).
 """
 
 from pkgutil import extend_path

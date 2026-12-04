@@ -138,8 +138,8 @@ its input's space, with a derived unit.
 | `convert(data, unit, field)` | a field, or the geometry, in another unit | |
 
 `dot`, `cross` and `composite` need fields of one value type. A formula of
-your own, as VTK's `vtkArrayCalculator` writes one, is an expression of the
-`tack-expr` package: see [compute with expressions](expressions.md).
+your own, as VTK's `vtkArrayCalculator` writes one, is an expression of
+`tack.expr`: see [compute with expressions](expressions.md).
 
 ## Measure cells
 

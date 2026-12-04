@@ -228,7 +228,7 @@ new values their cell data.
 |  | `FaceGeometry` | — | faces (edges) |
 |  | `FaceCenters` | — | faces (edges) |
 |  | `EdgeLengths` | — | faces (edges) |
-| Fields from fields | `Calculator` (needs `tack-expr`) | `vtkArrayCalculator` | fields |
+| Fields from fields | `Calculator` (`tack.expr`) | `vtkArrayCalculator` | fields |
 |  | `Gradients` | `vtkGradientFilter` | fields |
 |  | `FlowQuantities` | `vtkGradientFilter` | fields |
 |  | `Project` | `vtkCellDataToPointData`, `vtkPointDataToCellData` | fields |
@@ -448,7 +448,7 @@ and the output is a tree of the same shape. See
 
 ### Examples
 
-Programs in `packages/tack-vis/examples/`, each a pipeline from a reader to a
+Programs in `packages/tack-dataset/examples/`, each a pipeline from a reader to a
 rendered picture (`--png`), with checks against VTK's own filters. 50 to 53 read
 VTK's test data, fetched once by its content hashes, or from `TACK_VTK_DATA`, a
 VTK build's `ExternalData` directory. The pictures are drawn with VTK's views

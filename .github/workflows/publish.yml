@@ -1,16 +1,15 @@
-# Publish tack-core to PyPI. tack-vis is not published: users install it from
-# this repository at the release tag (docs/install.md).
+# Publish tack-core and tack-dataset to PyPI, at one version.
 #
-# - A release tag (v0.7.0) builds tack-core, checks it, and publishes it to PyPI
+# - A release tag (v0.8.0) builds both, checks them, and publishes them to PyPI
 #   once the `pypi` environment's reviewers approve.
 # - Run by hand (Actions > Publish > Run workflow) it publishes the same build to
 #   TestPyPI instead: the dry run before a release. TestPyPI refuses a version it
-#   has, so a second dry run of one version needs a dev version
-#   (`0.7.0.dev1` in packages/tack-core/pyproject.toml) on a branch.
+#   has, so a second dry run of one version needs a dev version (`0.8.0.dev1` in
+#   both packages' pyproject.toml, and tack-dataset's tack-core>=) on a branch.
 #
 # Uploads use trusted publishing (GitHub's OIDC token): no API token is stored.
-# PyPI and TestPyPI each have a trusted publisher for this repository, this
-# workflow (publish.yml) and the environment (pypi, testpypi).
+# PyPI and TestPyPI each have a trusted publisher for each project, naming this
+# repository, this workflow (publish.yml) and the environment (pypi, testpypi).
 
 name: Publish
 
@@ -24,7 +23,7 @@ permissions:
 
 jobs:
   build:
-    name: Build and check tack-core
+    name: Build and check tack-core and tack-dataset
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,16 +34,29 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: The tag is the package's version
+      - name: One version, and tack-dataset needs the tack-core of it
+        run: |
+          python3 - <<'EOF'
+          import tomllib
+          core, data = (tomllib.load(open(f"packages/{p}/pyproject.toml", "rb"))["project"]
+                        for p in ("tack-core", "tack-dataset"))
+          assert core["version"] == data["version"], (core["version"], data["version"])
+          needs = f"tack-core>={core['version']}"
+          assert needs in data["dependencies"], f"tack-dataset needs {needs}: {data['dependencies']}"
+          print(core["version"])
+          EOF
+
+      - name: The tag is the packages' version
         if: github.ref_type == 'tag'
         run: |
           version=$(python3 -c "import tomllib; print(tomllib.load(open('packages/tack-core/pyproject.toml', 'rb'))['project']['version'])")
           test "v$version" = "$GITHUB_REF_NAME" || {
-            echo "::error::tag $GITHUB_REF_NAME, but tack-core's version is $version"; exit 1; }
+            echo "::error::tag $GITHUB_REF_NAME, but the packages' version is $version"; exit 1; }
 
-      - name: Build the wheel and the sdist
+      - name: Build the wheels and the sdists
         run: |
           uv build --out-dir dist packages/tack-core
+          uv build --out-dir dist packages/tack-dataset
           uvx twine check --strict dist/*
           ls -l dist
 
@@ -54,6 +66,18 @@ jobs:
             rm -rf /tmp/coreenv && uv venv -q /tmp/coreenv --python 3.13
             VIRTUAL_ENV=/tmp/coreenv uv pip install -q "${built}[cpu]"
             (cd /tmp && /tmp/coreenv/bin/python "$GITHUB_WORKSPACE/tools/check_core_install.py")
+          done
+
+      - name: tack-dataset over tack-core, from the wheels and from the sdists
+        run: |
+          for kind in whl tar.gz; do
+            rm -rf /tmp/dataenv && uv venv -q /tmp/dataenv --python 3.13
+            VIRTUAL_ENV=/tmp/dataenv uv pip install -q "$(ls dist/tack_core-*.$kind)[cpu]" \
+              "$(ls dist/tack_dataset-*.$kind)"
+            (cd /tmp && /tmp/dataenv/bin/python -c "import tack, tack.dataset as td, tack.expr as fx; \
+              assert 'site-packages' in tack.__file__, tack.__file__; \
+              print(td.contour(td.wavelet(4), 'RTData', 150.0).num_cells, 'triangles'); \
+              print(fx.evaluate('2*RTData', td.wavelet(4)).values.numpy().max(), 'at most')")
           done
 
       - uses: actions/upload-artifact@v4

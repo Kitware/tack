@@ -31,7 +31,7 @@ def test_the_registry_holds_each_packages_declarations():
         return
     assert any(d.what == 'vtk_to_dataset(..., polyhedral="split")' for d in found)
     # Once a package reaches removed_in, due names it.
-    assert any(d.package == "tack-vis" for d in due({"tack-vis": "0.9"}))
+    assert any(d.package == "tack-dataset" for d in due({"tack-dataset": "0.9"}))
 
 
 _SAMPLE = Deprecation("tack.something_old()", "0.8", "0.9", "tack.something_new()",
@@ -108,7 +108,7 @@ def test_an_editable_install_is_read_at_its_source_trees_version(tmp_path, monke
 
     from tack import _deprecation
 
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "tack-vis"\nversion = "0.9.0"\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "tack-dataset"\nversion = "0.9.0"\n')
 
     class Installed:
         version = "0.6.0"
@@ -122,6 +122,6 @@ def test_an_editable_install_is_read_at_its_source_trees_version(tmp_path, monke
                                "dir_info": {"editable": self.editable}})
 
     monkeypatch.setattr(importlib.metadata, "distribution", lambda name: Installed(True))
-    assert _deprecation._package_version("tack-vis") == "0.9.0"
+    assert _deprecation._package_version("tack-dataset") == "0.9.0"
     monkeypatch.setattr(importlib.metadata, "distribution", lambda name: Installed(False))
-    assert _deprecation._package_version("tack-vis") == "0.6.0"
+    assert _deprecation._package_version("tack-dataset") == "0.6.0"

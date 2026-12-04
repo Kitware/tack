@@ -55,7 +55,7 @@ the caller knew to say something:
   and not a quantity.
 - **Rank, implicitly.** A field's dtype (scalar, `vec3`, `mat3`) and its space
   (`HDiv` and `HCurl` are vectors, stored as one value per degree of
-  freedom). tack-expr's checker types every result as scalar, vector or
+  freedom). tack.expr's checker types every result as scalar, vector or
   tensor, and reads a symmetric tensor stored as six components in VTK's
   order (XX YY ZZ XY YZ XZ).
 - **Location and orientation**, explicitly, in the space: points, cells,
@@ -64,7 +64,7 @@ the caller knew to say something:
 - **Roles named by the caller**: `transform`'s `vectors` and `normals`,
   `deposit`'s `reduce` and `per_volume`. `transform` takes any affine map,
   a shear too, and gives `normals` the inverse transpose of its linear part.
-- **Names.** tack-expr's `fx.cgns()` dictionary maps CGNS's data-name
+- **Names.** tack.expr's `fx.cgns()` dictionary maps CGNS's data-name
   identifiers (`Pressure`, `Density`, `VelocityX`, ...) to units.
 
 ## Decisions
@@ -97,7 +97,7 @@ The constructor checks what it can: the unit has the name's dimensions, and
 the rank fits the space's value shape (not the values' width, which for
 `HDiv` and `HCurl` is one per degree of freedom, and for a 2D vector is 2).
 A symmetric tensor's six components are in VTK's order, XX YY ZZ XY YZ XZ,
-as tack-expr reads them. The unit stays the storage unit; a kind never
+as tack.expr reads them. The unit stays the storage unit; a kind never
 converts anything.
 
 *Recommended.*
@@ -169,7 +169,7 @@ later plan.*
 ### D5. The registry
 
 Kinds come from a registry seeded from CGNS's data-name identifiers, which
-tack-expr's dictionary already maps to units. Each entry has its dimensions,
+tack.expr's dictionary already maps to units. Each entry has its dimensions,
 rank, extent, parity and variance, and, for a density, the kind it is a
 density of (a mass density of a mass), which `integrate` uses. Kinds compare
 by value, and a check across pieces and ranks gives the one kind of several
@@ -197,7 +197,7 @@ It needs D1 and nothing in the filters.
 
 ## Open questions
 
-- **tack-expr's inference.** Which expressions name a kind: a field and its
+- **tack.expr's inference.** Which expressions name a kind: a field and its
   scaling keep it, a sum of one kind keeps it, `grad` and `mag` make one,
   and anything mixed gives `None`, as units do. Is that enough?
 - **Interop.** VTK has no kind, and its units proposal is still under
@@ -222,5 +222,5 @@ Each step is its own pull request, linking this plan:
 4. D2's rules for the other filters, a few at a time.
 5. `transform` under any affine map (variance).
 6. D3, splitting a field into one per quantity (#459).
-7. tack-expr's inference.
+7. tack.expr's inference.
 8. This plan's status: done, with what changed on the way.

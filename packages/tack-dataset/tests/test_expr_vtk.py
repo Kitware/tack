@@ -95,8 +95,8 @@ def test_cell_data_into_h1_on_tetrahedra_is_refused(backend):
 
 def test_polyhedra(backend):
     points, cells = grids()
-    poly = vtk_to_dataset(points, polyhedral=True)
-    cpoly = with_position_flux(vtk_to_dataset(cells, polyhedral=True))
+    poly = vtk_to_dataset(points, polyhedral="all")
+    cpoly = with_position_flux(vtk_to_dataset(cells, polyhedral="all"))
     assert_close(values("T * 2 + P", poly, at="points"), calc(points, "T * 2 + P"))
     assert_close(values("cells(T)", poly), array(vtkPointDataToCellData()(points), "T", cells=True))
     assert_close(values("T + P * 2", cpoly), calc(cells, "T + P * 2", cells=True))

@@ -207,7 +207,7 @@ def test_device_classes_methods_and_subclasses(warp):
 
 
 def test_a_dataset_algorithm_runs_on_warp(warp):
-    """tack-vis, unchanged, on the Warp device."""
+    """tack-dataset, unchanged, on the Warp device."""
     td = pytest.importorskip("tack.dataset")
     from tack.dataset import algorithms as alg
 
@@ -227,7 +227,7 @@ def _keywords(short, int, out):
 
 
 def test_names_that_are_cpp_keywords(warp):
-    """Warp copies names into C++ unchanged; tack-vis has a parameter called ``short``."""
+    """Warp copies names into C++ unchanged; tack-dataset has a parameter called ``short``."""
     out = tack.empty(4, tack.i32, device=warp)
     _keywords(tack.array(np.arange(4, dtype=np.int32), device=warp), 10, out)
     np.testing.assert_array_equal(out.numpy(), np.arange(4) + 10)

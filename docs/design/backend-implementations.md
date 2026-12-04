@@ -573,7 +573,7 @@ backend's batch lock. The CPU binds arguments per call and takes no lock.
 A device limits the total size of a kernel's arguments: `maxArgumentsSize`
 on Level Zero (2048 bytes on a Max 1100), 4 KB for CUDA (32 KB from Volta
 with CUDA 12.1, which NVRTC would have to be asked for) and for HIP. With
-scalars packed, what remains is one pointer per array, and a tack-expr
+scalars packed, what remains is one pointer per array, and a tack.expr
 kernel over curved quadratic cells passed 289 of them (#474). Arrays held by
 several device-class objects are one parameter
 (`template_rewrite.shared_arrays`), which brought that one to 35, but a

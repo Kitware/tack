@@ -433,7 +433,7 @@ def shared_arrays(template_args) -> tuple:
     each tree's arrays by flattened name; `_template_nodes`).
 
     Objects over one space hold its arrays, so a kernel reading several took
-    each array once per object: 289 pointers for a tack-expr divergence on a
+    each array once per object: 289 pointers for a tack.expr divergence on a
     quadratic grid, past Level Zero's 2 KB of kernel arguments. A repeat is
     one parameter, the first's: the rewrite reads it through that name and
     the expansion passes it once. Which arrays repeat is part of every key

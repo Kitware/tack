@@ -279,7 +279,7 @@ which D1 refuses. Not needed for stage 1's safety.
 ## Not in stage 1
 
 - Field and set mappings stay editable (`data.fields[name] = field`): 75 such
-  assignments in tack-vis and over 600 in tests, docs and examples.
+  assignments in tack-dataset and over 600 in tests, docs and examples.
 - Values are not locked: no leases, no generations, no `initialize()`,
   `snapshot()` or `with_fields`.
 - `update_ghosts`, communication plans and AMR fills keep writing values in

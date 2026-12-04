@@ -26,7 +26,7 @@ compare more than the libraries' designs. warp-simdata is not a dependency of
 Tack: install it beside Tack, e.g.
 
     uv venv /tmp/warp && uv pip install -p /tmp/warp "warp-lang==1.18.0" "vtk>=9.7.1" \\
-        git+https://github.com/NVIDIA/warp-simdata -e packages/tack-core[cpu] -e packages/tack-vis
+        git+https://github.com/NVIDIA/warp-simdata -e packages/tack-core[cpu] -e packages/tack-dataset
     /tmp/warp/bin/python benchmarks/warp_compare/run.py --device cpu --sizes 10k 100k 1M
 
 (add ``packages/tack-core[cuda]`` for ``--device cuda``). Results of the first

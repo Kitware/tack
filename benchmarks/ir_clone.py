@@ -32,7 +32,7 @@ def main():
         parser.error('--rounds must be at least 3 and --copies must be positive')
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root / 'packages' / package / 'src')
-                    for package in ('tack-core', 'tack-vis')]
+                    for package in ('tack-core', 'tack-dataset')]
 
     import llvmlite
     import numpy as np

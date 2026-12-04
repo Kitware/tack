@@ -6,8 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "tack-core",
-    "tack-vis",
-    "tack-expr",
+    "tack-dataset",
 ]
 
 [project.optional-dependencies]
@@ -18,7 +17,7 @@ hip = ["tack-core[hip]"]
 level_zero = ["tack-core[level_zero]"]
 mpi = ["tack-core[mpi]"]
 # The prototype Warp backend and tack.interop.warp, with warp-simdata.
-warp = ["tack-vis[warp]"]
+warp = ["tack-dataset[warp]"]
 dev = [
     "pytest",
     # `pytest -n auto` runs the suite across processes; see CLAUDE.md, Tests.
@@ -58,13 +57,12 @@ docs = [
 
 [tool.uv.sources]
 tack-core = { workspace = true }
-tack-vis = { workspace = true }
-tack-expr = { workspace = true }
+tack-dataset = { workspace = true }
 
 [tool.uv.workspace]
 # Listed, not globbed: a package directory left behind by a move (holding
 # only ignored __pycache__ files) would otherwise stop `uv sync`.
-members = ["packages/tack-core", "packages/tack-vis", "packages/tack-expr"]
+members = ["packages/tack-core", "packages/tack-dataset"]
 
 [tool.ruff]
 line-length = 100
@@ -157,6 +155,5 @@ markers = [
 ]
 testpaths = [
     "packages/tack-core/tests",
-    "packages/tack-vis/tests",
-    "packages/tack-expr/tests",
+    "packages/tack-dataset/tests",
 ]

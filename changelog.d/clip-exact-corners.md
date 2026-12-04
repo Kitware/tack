@@ -10,4 +10,4 @@
   triangle); a hexahedral piece that loses an edge is no shape and stays a
   hexahedron with that corner named twice, as VTK writes a collapsed
   hexahedron. The records for every case and set of corners at the value
-  are generated (`packages/tack-vis/tools/make_clip_snap_tables.py`).
+  are generated (`packages/tack-dataset/tools/make_clip_snap_tables.py`).

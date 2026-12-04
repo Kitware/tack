@@ -344,7 +344,7 @@ reference element.
   - `vtkContour3DLinearGrid` (López) on the same cells, saddles included;
   - `vtkGeometryFilter` for external faces;
   - VTK's own test meshes, copied with VTK's license into
-    `packages/tack-vis/tests/data/vtk/`: `onePolyhedron.vtu`,
+    `packages/tack-dataset/tests/data/vtk/`: `onePolyhedron.vtu`,
     `polyhedron2pieces.vtu`, `polyhedron_mesh.vtu` (wound inconsistently,
     and refused), `concavePolyhedron.vtu`, `sliceOfPolyhedron.vtu`,
     `vtkHDF/polyhedron.vtu` and `nonWatertightPolyhedron.vtu`;
@@ -396,7 +396,7 @@ reference element.
 
 ## 9. Phase 1 as built
 
-`packages/tack-vis/src/tack/dataset/polyhedra.py`, with views in `views.py`
+`packages/tack-dataset/src/tack/dataset/polyhedra.py`, with views in `views.py`
 and VTK conversion in `interop/vtk/`:
 
 - **`PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces,

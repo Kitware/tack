@@ -6,11 +6,11 @@
 import testmap as tm
 
 _CORE = "packages/tack-core/tests/"
-_VIS = "packages/tack-vis/tests/"
+_VIS = "packages/tack-dataset/tests/"
 _MAP = {"tests": {
-    _VIS + "test_clip.py": ["packages/tack-vis/src/tack/dataset/algorithms/clip.py",
+    _VIS + "test_clip.py": ["packages/tack-dataset/src/tack/dataset/algorithms/clip.py",
                             "packages/tack-core/src/tack/lang/kernel.py"],
-    _VIS + "test_probe.py": ["packages/tack-vis/src/tack/dataset/algorithms/probe.py",
+    _VIS + "test_probe.py": ["packages/tack-dataset/src/tack/dataset/algorithms/probe.py",
                              "packages/tack-core/src/tack/lang/kernel.py"],
     _CORE + "test_scan.py": ["packages/tack-core/src/tack/algorithms/scan.py",
                              "packages/tack-core/src/tack/lang/kernel.py"],
@@ -33,7 +33,7 @@ def test_a_diff_is_read_with_renames_as_a_deletion_and_an_addition():
 
 
 def test_a_source_file_selects_the_test_files_that_ran_it():
-    assert _select(("packages/tack-vis/src/tack/dataset/algorithms/clip.py", "M")) == (
+    assert _select(("packages/tack-dataset/src/tack/dataset/algorithms/clip.py", "M")) == (
         [_VIS + "test_clip.py"], None)
     tests, why = _select(("packages/tack-core/src/tack/lang/kernel.py", "M"))
     assert len(tests) == 3 and why is None
@@ -46,19 +46,19 @@ def test_a_test_file_selects_itself_unless_deleted():
 
 def test_build_and_ci_files_select_everything():
     for path in ("pyproject.toml", "packages/tack-core/pyproject.toml", "uv.lock", "conftest.py",
-                 "packages/tack-vis/tests/conftest.py", ".github/workflows/ci.yml",
+                 "packages/tack-dataset/tests/conftest.py", ".github/workflows/ci.yml",
                  "test-durations.json"):
         tests, why = _select((path, "M"))
         assert tests == tm.ALL and path in why, path
 
 
 def test_an_unmapped_file_selects_everything_unless_the_change_adds_it():
-    tests, why = _select(("packages/tack-vis/src/tack/dataset/algorithms/unused.py", "M"))
+    tests, why = _select(("packages/tack-dataset/src/tack/dataset/algorithms/unused.py", "M"))
     assert tests == tm.ALL and "unused.py" in why
-    tests, why = _select(("packages/tack-vis/tests/data/mesh.vtu", "M"))
+    tests, why = _select(("packages/tack-dataset/tests/data/mesh.vtu", "M"))
     assert tests == tm.ALL, "data a test reads is not in the map"
-    assert _select(("packages/tack-vis/src/tack/dataset/algorithms/new.py", "A"),
-                   ("packages/tack-vis/src/tack/dataset/algorithms/probe.py", "M")) == (
+    assert _select(("packages/tack-dataset/src/tack/dataset/algorithms/new.py", "A"),
+                   ("packages/tack-dataset/src/tack/dataset/algorithms/probe.py", "M")) == (
         [_VIS + "test_probe.py"], None)
 
 

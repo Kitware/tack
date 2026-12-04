@@ -7,11 +7,11 @@ Kernels are Python functions decorated with ``@tack.kernel``, compiled when
 first called for the device they run on: the CPU (through LLVM), Metal, CUDA,
 HIP or Level Zero. Arrays (``tack.empty``, ``tack.array``, ...) hold typed
 values on a device, and a kernel runs where its arrays are. ``tack.dataset``,
-in the tack-vis package, adds meshes, fields on them, and the algorithms of
-scientific visualization.
+in the tack-dataset package, adds meshes, fields on them, and the algorithms of
+scientific visualization; ``tack.expr``, in the same package, field expressions.
 """
 
-# Enable namespace package merging across tack-core and tack-vis
+# Enable namespace package merging across tack-core and tack-dataset
 from importlib.metadata import PackageNotFoundError as _NotInstalled
 from importlib.metadata import version as _installed_version
 from pkgutil import extend_path
@@ -193,16 +193,10 @@ def texture3d(source_array, shape=None, interp='linear'):
 
 
 #: Public submodules, loaded on first use, so ``import tack`` alone reaches
-#: ``tack.arrays.CountingArray``. ``dataset`` and ``interop`` are tack-vis's.
-#: How to install tack-vis, which is not on PyPI: from the repository, at this
-#: release's tag (a development install has no tag to name).
-_TACK_VIS_INSTALL = (
-    "pip install 'tack-vis @ git+https://github.com/Kitware/tack"
-    + ("" if "+" in __version__ or "dev" in __version__ else f"@v{__version__}")
-    + "#subdirectory=packages/tack-vis'")
-
+#: ``tack.arrays.CountingArray``. ``dataset``, ``interop`` and ``expr`` are tack-dataset's.
+_TACK_DATASET = frozenset({"dataset", "interop", "expr"})
 _SUBMODULES = frozenset({"algorithms", "arrays", "cache", "communication", "math", "random",
-                         "dataset", "interop"})
+                         *_TACK_DATASET})
 
 
 def __getattr__(name):
@@ -211,12 +205,11 @@ def __getattr__(name):
         try:
             return importlib.import_module(f"{__name__}.{name}")
         except ModuleNotFoundError as error:
-            if error.name != f"{__name__}.{name}":
+            if error.name != f"{__name__}.{name}" or name not in _TACK_DATASET:
                 raise
             raise AttributeError(f"module 'tack' has no attribute {name!r}: tack.{name} is "
-                                 f"in the tack-vis package, which is not installed. It is "
-                                 f"not on PyPI; install it from the repository:\n"
-                                 f"    {_TACK_VIS_INSTALL}") from error
+                                 f"in the tack-dataset package, which is not installed:\n"
+                                 f"    pip install tack-dataset") from error
     raise AttributeError(f"module 'tack' has no attribute {name!r}")
 
 

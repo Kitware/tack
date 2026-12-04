@@ -37,7 +37,7 @@ OCL_LAUNCH_INDEX = ("(long)get_group_id(0) * (long)get_local_size(0) "
                     "+ (long)get_local_id(0)")
 
 # Every kernel requires sub-groups of 16, so IGC never compiles one SIMD32:
-# on a Max 1100 (IGC 2.7.11) its code for five tack-vis kernels was wrong
+# on a Max 1100 (IGC 2.7.11) its code for five tack-dataset kernels was wrong
 # (for one, required SIMD32 failed the same way, and -ze-opt-disable hung),
 # and their SIMD16 code, fully optimized, was right. Intel GPUs from Gen9 on
 # have sub-groups of 16. See docs/design/vendor-workarounds.md.

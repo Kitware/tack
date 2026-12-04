@@ -197,7 +197,7 @@ def pytest_configure(config):
     if config.getoption("--ids") == "i64":
         try:
             from tack.dataset import ids
-        except ImportError:                    # tack-vis is not installed
+        except ImportError:                    # tack-dataset is not installed
             return
         ids._minimum = tack.i64
 

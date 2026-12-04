@@ -228,7 +228,7 @@ def _cache():
 # ── What Tack itself is ─────────────────────────────────────────────────
 
 _TACK_FINGERPRINT = None
-_DISTRIBUTIONS = ("tack-core", "tack-vis")
+_DISTRIBUTIONS = ("tack-core", "tack-dataset")
 
 
 def tack_fingerprint() -> str:

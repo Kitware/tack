@@ -233,8 +233,8 @@ jobs:
       - name: The reference pages name everything
         run: |
           uv run --with pytest pytest -q -p no:cacheprovider \
-            packages/tack-vis/tests/test_reference_pages.py \
-            packages/tack-vis/tests/test_vtk_algorithms.py::test_every_algorithm_has_a_wrapper
+            packages/tack-dataset/tests/test_reference_pages.py \
+            packages/tack-dataset/tests/test_vtk_algorithms.py::test_every_algorithm_has_a_wrapper
 
   # ── Publish ────────────────────────────────────────────────────────
   #
@@ -564,7 +564,7 @@ jobs:
         run: |
           printf '%s\n' "$SELECTION" > "$RUNNER_TEMP/selection.txt"
           uv run pytest -q --ids=i64 --shard ${{ matrix.shard }}/4 \
-            --select="$RUNNER_TEMP/selection.txt" packages/tack-vis/tests
+            --select="$RUNNER_TEMP/selection.txt" packages/tack-dataset/tests
 
   # ── The dataset tests with L2 cell-fastest ─────────────────────────
   #
@@ -611,7 +611,7 @@ jobs:
         run: |
           printf '%s\n' "$SELECTION" > "$RUNNER_TEMP/selection.txt"
           TACK_L2_LAYOUT=cells uv run pytest -q -n 4 --shard ${{ matrix.shard }}/2 \
-            --select="$RUNNER_TEMP/selection.txt" packages/tack-vis/tests
+            --select="$RUNNER_TEMP/selection.txt" packages/tack-dataset/tests
 
   # ── Warp ───────────────────────────────────────────────────────────
   # The prototype Warp backend (tack.device("warp")) and tack.interop.warp,
@@ -646,13 +646,13 @@ jobs:
       - name: Run the Warp tests
         run: >-
           uv run pytest -q packages/tack-core/tests/test_warp.py
-          packages/tack-vis/tests/test_warp_interop.py
-          packages/tack-vis/tests/test_simdata_interop.py
+          packages/tack-dataset/tests/test_warp_interop.py
+          packages/tack-dataset/tests/test_simdata_interop.py
 
       - name: Run the interop tests with i64 ids
         run: >-
-          uv run pytest -q --ids=i64 packages/tack-vis/tests/test_warp_interop.py
-          packages/tack-vis/tests/test_simdata_interop.py
+          uv run pytest -q --ids=i64 packages/tack-dataset/tests/test_warp_interop.py
+          packages/tack-dataset/tests/test_simdata_interop.py
 
   # ── VTK master ─────────────────────────────────────────────────────
   # The VTK interop's tests against VTK master's nightly wheel
@@ -690,13 +690,13 @@ jobs:
         continue-on-error: true
         run: >-
           uv run --no-sync pytest -q -rs -n auto
-          packages/tack-vis/tests/test_vtk_interop.py
-          packages/tack-vis/tests/test_vtk_polydata.py
-          packages/tack-vis/tests/test_vtk_shared.py
-          packages/tack-vis/tests/test_vtk_shared_device.py
-          packages/tack-vis/tests/test_vtk_algorithms.py
-          packages/tack-vis/tests/test_vtk_higher_order.py
-          packages/tack-vis/tests/test_vtk_cell_grid.py
+          packages/tack-dataset/tests/test_vtk_interop.py
+          packages/tack-dataset/tests/test_vtk_polydata.py
+          packages/tack-dataset/tests/test_vtk_shared.py
+          packages/tack-dataset/tests/test_vtk_shared_device.py
+          packages/tack-dataset/tests/test_vtk_algorithms.py
+          packages/tack-dataset/tests/test_vtk_higher_order.py
+          packages/tack-dataset/tests/test_vtk_cell_grid.py
 
       - name: Warn when VTK master fails
         if: steps.vtk-tests.outcome == 'failure'
@@ -741,26 +741,26 @@ jobs:
       - name: Run the communication tests
         run: >-
           uv run pytest -q -rs packages/tack-core/tests/test_communication.py
-          packages/tack-vis/tests/test_ghost_update.py
-          packages/tack-vis/tests/test_ghost_cells.py
-          packages/tack-vis/tests/test_global_ids.py
-          packages/tack-vis/tests/test_reductions_across_ranks.py
-          packages/tack-vis/tests/test_particles_across_pieces.py
-          packages/tack-vis/tests/test_probe_pieces.py
-          packages/tack-vis/tests/test_connected_components.py
-          packages/tack-vis/tests/test_merge_pieces.py
+          packages/tack-dataset/tests/test_ghost_update.py
+          packages/tack-dataset/tests/test_ghost_cells.py
+          packages/tack-dataset/tests/test_global_ids.py
+          packages/tack-dataset/tests/test_reductions_across_ranks.py
+          packages/tack-dataset/tests/test_particles_across_pieces.py
+          packages/tack-dataset/tests/test_probe_pieces.py
+          packages/tack-dataset/tests/test_connected_components.py
+          packages/tack-dataset/tests/test_merge_pieces.py
 
       # VTK's wheel has no MPI, so the world is given (an mpi4py communicator);
       # taking it from VTK's controller is tested where VTK is built with MPI.
       - name: Run Tack's VTK algorithms across ranks
         run: >-
-          uv run pytest -q -rs packages/tack-vis/tests/test_vtk_algorithms.py
+          uv run pytest -q -rs packages/tack-dataset/tests/test_vtk_algorithms.py
           -k "mpi or world"
 
       # Every algorithm over pieces with ranks that hold none: about 1.5 minutes a
       # layout of pieces, four layouts.
       - name: Run the algorithms over pieces with empty ranks
-        run: uv run pytest -q -rs packages/tack-vis/tests/test_empty_ranks.py
+        run: uv run pytest -q -rs packages/tack-dataset/tests/test_empty_ranks.py
 
   # ── Packaging gate ─────────────────────────────────────────────────
   # tack-core's [cuda]/[metal]/[hip]/[level_zero] extras deliberately do not
@@ -817,10 +817,10 @@ jobs:
   # ── Built wheels ───────────────────────────────────────────────────
   # Every other job runs the source tree. This one builds both wheels and
   # installs them in a fresh environment, as a user would, so a packaging
-  # mistake (tack-vis shipping its own tack/__init__.py, which runs instead
-  # of tack-core's when it comes first) fails here. tack-core goes to PyPI
-  # alone (its sdist too), so it is also installed alone, from the wheel and
-  # from the sdist, and must run without tack-vis.
+  # mistake (tack-dataset shipping its own tack/__init__.py, which runs instead
+  # of tack-core's when it comes first) fails here. tack-core is on PyPI
+  # without tack-dataset too, so it is also installed alone, from the wheel
+  # and from the sdist, and must run without tack-dataset.
   wheels:
     name: Built wheels install and import
     needs: changes
@@ -838,33 +838,35 @@ jobs:
           cache-dependency-glob: "**/uv.lock"
           python-version: "3.13"
 
-      - name: Build both wheels, and tack-core's sdist
+      - name: Build both wheels and both sdists
         run: |
           uv build --out-dir dist packages/tack-core
-          uv build --wheel --out-dir dist packages/tack-vis
-          uvx twine check --strict dist/tack_core-*
+          uv build --out-dir dist packages/tack-dataset
+          uvx twine check --strict dist/*
           python3 - <<'EOF'
           import glob, zipfile
-          vis = zipfile.ZipFile(glob.glob("dist/tack_vis-*.whl")[0]).namelist()
-          assert "tack/__init__.py" not in vis, "tack-vis's wheel ships tack/__init__.py"
-          assert any(n.startswith("tack/dataset/") for n in vis), "no tack.dataset in tack-vis"
-          print("OK: tack-vis's wheel is a namespace portion of tack")
+          names = zipfile.ZipFile(glob.glob("dist/tack_dataset-*.whl")[0]).namelist()
+          assert "tack/__init__.py" not in names, "tack-dataset's wheel ships tack/__init__.py"
+          for package in ("tack/dataset/", "tack/interop/", "tack/expr/", "tack_expr/"):
+              assert any(n.startswith(package) for n in names), f"no {package} in tack-dataset"
+          print("OK: tack-dataset's wheel is a namespace portion of tack")
           EOF
 
       - name: Install the wheels in a fresh environment
         run: |
           uv venv /tmp/wheelenv --python 3.13
           VIRTUAL_ENV=/tmp/wheelenv uv pip install "$(ls dist/tack_core-*.whl)[cpu]" \
-            dist/tack_vis-*.whl pytest
+            dist/tack_dataset-*.whl pytest
 
       - name: Import and run tests from the installed wheels
         run: |
-          (cd /tmp && /tmp/wheelenv/bin/python -c "import tack, tack.dataset as td; \
+          (cd /tmp && /tmp/wheelenv/bin/python -c "import tack, tack.dataset as td, tack.expr as fx; \
             assert 'site-packages' in tack.__file__, tack.__file__; \
-            print(td.contour(td.wavelet(4), 'RTData', 150.0).num_cells, 'triangles')")
+            print(td.contour(td.wavelet(4), 'RTData', 150.0).num_cells, 'triangles'); \
+            print(fx.evaluate('2*RTData', td.wavelet(4)).values.numpy().max(), 'at most')")
           /tmp/wheelenv/bin/python -m pytest -q \
-            packages/tack-vis/tests/test_namespace.py \
-            packages/tack-vis/tests/test_algorithm_contracts.py
+            packages/tack-dataset/tests/test_namespace.py \
+            packages/tack-dataset/tests/test_algorithm_contracts.py
 
       - name: tack-core alone, from its wheel and from its sdist
         run: |

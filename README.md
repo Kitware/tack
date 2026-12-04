@@ -30,14 +30,14 @@ result = out.numpy()
 
 ## Installation
 
-Tack is split into two packages: **tack-core** (compute framework), on PyPI, and
-**tack-vis** (datasets and visualization: `tack.dataset`), installed from this
-repository.
+Tack is split into two packages, both on PyPI: **tack-core** (compute framework)
+and **tack-dataset** (datasets, visualization and field expressions: `tack.dataset`,
+`tack.interop`, `tack.expr`).
 
 ```bash
 pip install "tack-core[cpu]"    # core + CPU backend (LLVM JIT); add metal, cuda or hip
                                 # for a GPU: "tack-core[cpu,cuda]"
-pip install "tack-vis @ git+https://github.com/Kitware/tack@v0.7.0#subdirectory=packages/tack-vis"
+pip install tack-dataset        # datasets, visualization, field expressions
 ```
 
 To work on Tack, install everything from a clone with uv:
@@ -390,7 +390,7 @@ as `grid.step(0.1)` and reaches the object's arrays through `self`.
 
 ## Datasets and Visualization
 
-`tack.dataset` (in tack-vis) holds meshes and the fields on them -- structured
+`tack.dataset` (in tack-dataset) holds meshes and the fields on them -- structured
 grids, unstructured meshes, polyhedra, polygons and
 polylines -- and the algorithms that work on them: contour, slice, clip,
 threshold, external faces, gradients, projections between spaces,
@@ -417,15 +417,15 @@ See the [Visualization layer](docs/visualization/index.md) and the
 ```bash
 uv run python packages/tack-core/examples/01_hello_tack.py              # simplest kernel
 uv run python packages/tack-core/examples/12_mandelbrot.py --arch metal # fractal on GPU
-uv run python packages/tack-vis/examples/42_dataset_api_tour.py --arch cuda # tack.dataset; needs --extra interop
+uv run python packages/tack-dataset/examples/42_dataset_api_tour.py --arch cuda # tack.dataset; needs --extra interop
 ```
 
 | Location | Count | Covers |
 |----------|------:|--------|
 | `packages/tack-core/examples/` | 28 | Kernels, arrays, math, control flow, vectors, templates, atomics, shared memory; then Mandelbrot, N-body, Jacobi, matmul, Game of Life, heat/wave, textures, DLPack |
-| `packages/tack-vis/examples/` | 7 | A tour of `tack.dataset` (every algorithm, checked), an MFEM solution through it, multi-block contour, VTK interop, partitioned data with ghost marks, flow (vorticity, particles, streamlines, Perot), cutting and sampling (clip, extract, slice, probe) |
+| `packages/tack-dataset/examples/` | 7 | A tour of `tack.dataset` (every algorithm, checked), an MFEM solution through it, multi-block contour, VTK interop, partitioned data with ghost marks, flow (vorticity, particles, streamlines, Perot), cutting and sampling (clip, extract, slice, probe) |
 
-Numbers are unique within a package but repeat across packages — `tack-vis/31_multiblock_contour.py`
+Numbers are unique within a package but repeat across packages — `tack-dataset/31_multiblock_contour.py`
 and `tack-core/31_dawn_interop.py` both exist.
 
 ## Testing
@@ -435,7 +435,7 @@ uv sync --extra cpu --extra dev --extra interop               # pytest, pytest-x
 uv run pytest packages/tack-core/tests/test_cpu_jit.py        # CPU backend
 uv run pytest packages/tack-core/tests/test_metal.py          # Metal backend
 uv run pytest packages/tack-core/tests/test_hip.py            # HIP backend
-uv run pytest packages/tack-vis/tests                         # datasets and vis algorithms
+uv run pytest packages/tack-dataset/tests                         # datasets and vis algorithms
 uv run pytest -m quick -n 4                                   # a module per area, on 4 workers
 uv run pytest -n auto                                         # all tests, across processes
 ```
@@ -472,7 +472,7 @@ packages/
     tests/                  # Core tests (CPU, Metal, CUDA, HIP, codegen)
     examples/               # Core examples
 
-  tack-vis/                  # Datasets and visualization
+  tack-dataset/                  # Datasets and visualization
     src/tack/
       dataset/              # tack.dataset: topologies, spaces, fields, sets, views
         algorithms/         # Every algorithm, one module each

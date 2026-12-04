@@ -8,7 +8,7 @@ import ci_failures as cf
 _LOG = """\
 2026-11-08T18:53:39.3387999Z =========================== short test summary info ============================
 2026-11-08T18:53:39.3387999Z FAILED packages/tack-core/tests/test_cpu_threading.py::test_timing_a_contended_kernel_settles_serial - AssertionError: fanned out 8 times in 12
-2026-11-08T18:53:39.3388999Z ERROR packages/tack-vis/tests/test_probe.py::test_probe[cpu-hex] - RuntimeError
+2026-11-08T18:53:39.3388999Z ERROR packages/tack-dataset/tests/test_probe.py::test_probe[cpu-hex] - RuntimeError
 2026-11-08T18:53:39.3389999Z FAILED packages/tack-core/tests/test_cpu_threading.py::test_timing_a_contended_kernel_settles_serial - again
 2026-11-08T18:53:39.3389837Z 1 failed, 1520 passed, 104 skipped in 722.34s (0:12:02)
 """
@@ -17,7 +17,7 @@ _LOG = """\
 def test_failing_tests_are_read_from_the_short_summary_once_each():
     assert cf.failing_tests(_LOG) == [
         "packages/tack-core/tests/test_cpu_threading.py::test_timing_a_contended_kernel_settles_serial",
-        "packages/tack-vis/tests/test_probe.py::test_probe[cpu-hex]",
+        "packages/tack-dataset/tests/test_probe.py::test_probe[cpu-hex]",
     ]
     assert cf.failing_tests("1520 passed in 700s\n") == []
 

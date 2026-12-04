@@ -12,10 +12,10 @@ import pytest
 
 @pytest.mark.parametrize("path, groups", [
     ("packages/tack-core/src/tack/runtime/cuda_backend.py", {"code"}),
-    ("packages/tack-vis/tests/test_streamlines.py", {"code"}),
-    ("packages/tack-vis/tests/data/vtk/README.md", {"code"}),
+    ("packages/tack-dataset/tests/test_streamlines.py", {"code"}),
+    ("packages/tack-dataset/tests/data/vtk/README.md", {"code"}),
     ("packages/tack-core/README.md", {"code"}),       # the package's description
-    ("packages/tack-vis/tools/make_tables.py", {"code"}),
+    ("packages/tack-dataset/tools/make_tables.py", {"code"}),
     ("pyproject.toml", {"code"}),
     ("uv.lock", {"code"}),
     ("conftest.py", {"code"}),
@@ -24,7 +24,7 @@ import pytest
     ("benchmarks/threading_decisions.py", {"code"}),  # test_threading_benchmark runs it
     ("something/new.txt", {"code"}),
     ("packages/tack-core/examples/01_hello_tack.py", {"examples"}),
-    ("packages/tack-vis/examples/data/README.md", {"examples"}),
+    ("packages/tack-dataset/examples/data/README.md", {"examples"}),
     ("docs/vis-guide/reference/algorithms.md", {"docs"}),
     ("docs/examples/validate.py", {"docs"}),
     ("docs/_ext/tack_namespace.py", {"docs"}),
@@ -33,7 +33,7 @@ import pytest
     ("README.md", {"docs"}),
     ("CONTRIBUTING.md", {"docs"}),
     ("CLAUDE.md", {"docs"}),
-    ("packages/tack-vis/CLAUDE.md", {"docs"}),
+    ("packages/tack-dataset/CLAUDE.md", {"docs"}),
     ("changelog.d/ci-path-filter.md", set()),
     ("tools/changelog.py", set()),
     ("archive/tack-rendering/NOTES.md", set()),

@@ -4,7 +4,7 @@
 """An array held by several device-class objects is one kernel parameter.
 
 Objects over the same space hold the same arrays, so a kernel reading
-several of them used to take each array once per object: a tack-expr
+several of them used to take each array once per object: a tack.expr
 tensor divergence on a quadratic grid passed 289 pointers, past Level
 Zero's 2 KB of kernel arguments (#474). The template rewrite now names a
 repeat by the first holder's parameter (`template_rewrite.shared_arrays`),

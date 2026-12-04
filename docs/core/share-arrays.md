@@ -207,7 +207,7 @@ launch.
 
 ## Share with VTK
 
-The `tack.interop.vtk` module, in the `tack-vis` package, shares VTK data
+The `tack.interop.vtk` module, in the `tack-dataset` package, shares VTK data
 arrays without copying:
 
 - `vtk_to_array(vtk_array)` wraps a `vtkDataArray`. A VTK array of tuples

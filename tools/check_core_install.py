@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Check an installed tack-core with no tack-vis, as PyPI users get it:
+"""Check an installed tack-core with no tack-dataset, as a PyPI install of tack-core alone is:
 ``python tools/check_core_install.py`` from outside the source tree.
 
 tack is the installed package (not a source tree on the path), a kernel runs on
-the CPU, and ``tack.dataset`` says that tack-vis is not installed and how to
-install it from the repository."""
+the CPU, and ``tack.dataset`` says that tack-dataset is not installed and how to
+install it from PyPI."""
 
 import sys
 
@@ -33,9 +33,9 @@ try:
     tack.dataset  # noqa: B018  (the attribute is the check)
 except AttributeError as error:
     message = str(error)
-    assert "tack-vis" in message and "git+https://github.com/Kitware/tack" in message, message
+    assert "pip install tack-dataset" in message, message
 else:
-    sys.exit("tack.dataset imported: tack-vis is installed, so this checks nothing")
+    sys.exit("tack.dataset imported: tack-dataset is installed, so this checks nothing")
 
 print(f"OK: tack-core {tack.__version__} alone runs a kernel on the CPU, and "
-      "tack.dataset names tack-vis's install")
+      "tack.dataset names tack-dataset's install")

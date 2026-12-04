@@ -94,9 +94,9 @@ plugins:
         python:
           paths:
             - packages/tack-core/src
-            - packages/tack-vis/src
+            - packages/tack-dataset/src
           options:
-            # tack-vis's tack.dataset and tack.interop, under tack-core's tack.
+            # tack-dataset's tack.dataset, tack.interop and tack.expr, under tack-core's tack.
             extensions:
               - docs/_ext/tack_namespace.py:TackNamespace
             docstring_style: google

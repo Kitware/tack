@@ -5,13 +5,13 @@
 
 A package declares each deprecation once, at import, in its declaration module
 -- tack-core's here, any other's named under the ``tack.deprecations`` entry
-point group (``ENTRY_POINTS``; tack-vis's ``tack.dataset._deprecations``), so a
+point group (``ENTRY_POINTS``; tack-dataset's ``tack.dataset._deprecations``), so a
 package built on Tack declares its own without tack-core knowing it -- and the
 code it deprecates warns through it::
 
     SPLIT = deprecated('vtk_to_dataset(..., polyhedral="split")', since="0.8",
                        removed_in="0.9", use="the default reading",
-                       package="tack-vis")
+                       package="tack-dataset")
     ...
     SPLIT.warn()
 

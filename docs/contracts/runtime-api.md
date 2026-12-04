@@ -463,7 +463,7 @@ On Metal, use `copy=True` with a host tensor.
 
 ### VTK
 
-`tack.interop.vtk` (package `tack-vis`) provides `vtk_to_array(vtk_array, flatten=False)`,
+`tack.interop.vtk` (package `tack-dataset`) provides `vtk_to_array(vtk_array, flatten=False)`,
 `array_to_vtk(array, n_components=None, name=None)` and `init_level_zero()`.
 Both directions are zero-copy through DLPack and need VTK with
 `vtkmodules.util.dlpack_support`. Without it they raise `RuntimeError`.

@@ -5503,8 +5503,9 @@ device that holds the arrays.</p>
 </tr>
 </tbody>
 </table>
-<p><code>import tack</code> does not load <code>tack.algorithms</code>. Import its functions as in
-the examples, or <code>import tack.algorithms</code> first.</p>
+<p>Import the functions as in the examples, or write
+<code>tack.algorithms.exclusive_scan</code> after <code>import tack</code>, which loads the
+submodule on first use.</p>
 <p>Everything here runs on every backend, except the block reductions, which
 need a GPU. The algorithms take stored arrays and the implicit arrays of
 <code>tack.arrays</code> alike. For example,

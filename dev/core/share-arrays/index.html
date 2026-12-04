@@ -5618,7 +5618,9 @@ consumer can take it:</p>
   such as every second column, raises <code>ValueError</code>. Make it contiguous in
   the producing library first, or copy it.</li>
 <li><strong>Write permission.</strong> A tensor its producer marks read-only becomes a
-  read-only array. Host writes and kernel stores to it raise <code>ValueError</code>.</li>
+  read-only array. Host writes (<code>fill</code>, <code>copyto</code>) to it raise <code>RuntimeError</code>,
+  and kernel stores raise <code>ValueError</code>. Make the source writable in the
+  producing library, or import a copy (see below).</li>
 <li><strong>A copy on request.</strong> <code>tack.from_dlpack(x, copy=True)</code> makes an
   independent array instead. It reads <code>x</code> through NumPy, so it works only
   for memory NumPy can read on the host.</li>

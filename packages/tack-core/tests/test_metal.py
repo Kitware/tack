@@ -588,6 +588,128 @@ def test_a_dropped_array_goes_back_to_the_pool_before_its_launches_complete():
         del again
 
 
+def _slow_launch(n=1 << 18, rounds=100_000, device=None):
+    """A launch that runs a while (a few hundred ms), committed but not waited
+    for, so the GPU is running it while the test goes on: its output."""
+    from tack.runtime.dispatch import get_backend
+
+    src = tack.array(np.arange(n, dtype=np.int32), device=device)
+    out = tack.empty((n,), tack.i32, device=device)
+    _churn(src, out, 1)                       # compiled before it is timed
+    get_backend().synchronize()
+    _churn(src, out, rounds)
+    get_backend().async_marker()              # commits the open batches, waits for none
+    return out
+
+
+def test_a_host_access_waits_only_for_the_launches_using_its_buffer():
+    """A host access waits for the queued launches that use its buffer, not for
+    every launch queued: a new array uploaded, read back and filled while a long
+    launch on other arrays runs does not wait for it (another thread's long launch
+    held a renderer's small uploads until it was done); the launch's output waits."""
+    import time
+
+    out = _slow_launch()
+    t = time.perf_counter()
+    other = tack.array(np.arange(1000, dtype=np.int32))
+    np.testing.assert_array_equal(other.numpy(), np.arange(1000))
+    other.fill(7)
+    np.testing.assert_array_equal(other.numpy(), np.full(1000, 7))
+    quick = time.perf_counter() - t
+    out.numpy()                               # waits for the launch
+    whole = time.perf_counter() - t
+    assert whole > 0.05, f"the launch took {whole * 1e3:.0f} ms: too short to tell"
+    assert quick < whole / 4, f"{quick * 1e3:.0f} ms of the launch's {whole * 1e3:.0f}"
+
+
+def test_another_threads_arrays_do_not_wait_for_this_ones_launch():
+    """As a rendering thread uploads and reads its own arrays while a pipeline
+    thread's long launch is queued: the second thread's host accesses go at once."""
+    import threading
+    import time
+
+    out = _slow_launch()
+    took = {}
+
+    def other_thread():
+        t = time.perf_counter()
+        a = tack.array(np.full(4096, 3.0, np.float32))
+        b = tack.empty((4096,), tack.f32)
+        _copy_kernel(a, b)                    # a launch of its own, and its read
+        values = b.numpy()
+        took["own"] = time.perf_counter() - t, values
+
+    thread = threading.Thread(target=other_thread)
+    t = time.perf_counter()
+    thread.start()
+    thread.join()
+    out.numpy()
+    whole = time.perf_counter() - t
+    own, values = took["own"]
+    np.testing.assert_array_equal(values, np.full(4096, 3.0, np.float32))
+    assert own < whole / 3, f"{own * 1e3:.0f} ms against {whole * 1e3:.0f} ms"
+
+
+def test_a_launch_on_another_thread_waits_for_the_launches_writing_its_input():
+    """Each thread launches on a queue of its own, and two queues are not ordered:
+    a launch on one thread that reads what a long launch queued on another wrote
+    waits for it first (a pipeline thread's output, drawn by a rendering thread)."""
+    import threading
+
+    out = _slow_launch()                          # queued on this thread's queue
+    got = {}
+
+    def reader():
+        copy = tack.empty(out.shape, tack.i32)
+        _copy_kernel(out, copy)                   # on the other thread's queue
+        got["copy"] = copy.numpy()
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    thread.join()
+    np.testing.assert_array_equal(got["copy"], out.numpy())
+
+
+def test_sync_waits_for_every_threads_launches():
+    """``tack.sync()`` waits for the launches every thread queued, not only its own."""
+    import threading
+
+    made = {}
+
+    def launcher():
+        made["out"] = _slow_launch()              # queued, not waited for
+
+    thread = threading.Thread(target=launcher)
+    thread.start()
+    thread.join()
+    tack.sync()
+    from tack.runtime.dispatch import get_backend
+
+    backend = get_backend()
+    assert all(q.open is None and not q.committed for q in backend._queues)
+    expected = made["out"].numpy()
+    assert expected.any()
+
+
+@tack.kernel
+def _copy_kernel(a, b):
+    for i in range(a.shape[0]):
+        b[i] = a[i]
+
+
+def test_a_view_and_its_root_wait_for_each_others_launches():
+    """A view's binding is its root's MTLBuffer: a launch writing through a view is
+    waited for by a read of the root, and one writing the root by a read of a view."""
+    whole = tack.zeros((1 << 16,), tack.i32)
+    part = whole[100:200]
+    _overwrite(part)
+    expected = np.zeros(1 << 16, np.int32)
+    expected[100:200] = -1
+    np.testing.assert_array_equal(whole.numpy(), expected)
+    _overwrite(whole)
+    np.testing.assert_array_equal(whole[5000:5010].numpy(), np.full(10, -1))
+
+
 def test_which_buffers_a_queued_launch_lets_go():
     """A queued launch keeps only the MTLBuffer of an array from its own backend's
     pool, not handed outside Tack; anything else it keeps whole: another
@@ -609,3 +731,181 @@ def test_which_buffers_a_queued_launch_lets_go():
     assert not metal._reusable_while_queued(shared._buffer, backend)
     scalars = metal._Uniforms(backend._device, tack.i32, [(None, 0, 0)], [3])
     assert not metal._reusable_while_queued(scalars, backend)
+
+
+def test_a_launch_and_a_read_each_time_keep_the_queue_bounded():
+    """A loop that launches and reads one buffer each time commits every batch
+    early, before it reaches ``_BATCH`` launches: the command buffers that have
+    completed are dropped, with what they kept alive, rather than piling up until
+    the next ``tack.sync()``."""
+    from tack.runtime.dispatch import get_backend
+
+    backend = get_backend()
+    a = tack.array(np.arange(4096, dtype=np.int32))
+    b = tack.empty((4096,), tack.i32)
+    for _ in range(100):
+        _copy_kernel(a, b)
+        np.testing.assert_array_equal(b.numpy(), np.arange(4096))
+    assert len(backend._committed) <= 1
+    assert sum(len(keep) for _, keep in backend._committed) <= 4
+
+
+class _FakeCommandBuffer:
+    """A finished command buffer, failed when given an error."""
+
+    def __init__(self, error=None):
+        self._error = error
+
+    def status(self):
+        return 5 if self._error else 4
+
+    def error(self):
+        return self._error
+
+    def waitUntilCompleted(self):
+        pass
+
+
+class _FakeBackend:
+    def __init__(self):
+        import threading
+
+        self._batch_lock = threading.RLock()
+
+
+def _fake_queue():
+    import threading
+
+    from tack.runtime import metal
+
+    return metal._Queue(_FakeBackend(), None, threading.current_thread())
+
+
+def _queue_use(queue, buffer, command_buffer):
+    from tack.runtime import metal
+
+    metal._opened(command_buffer, queue)
+    metal._used(buffer, queue, command_buffer)
+    queue.committed.append((command_buffer, []))
+
+
+def test_a_read_raises_the_failure_of_an_earlier_launch_using_its_buffer():
+    """The latest command buffer that used a buffer succeeded, an earlier one
+    failed: a host access of the buffer raises the earlier one's error (once),
+    rather than return what it left; so does one whose failed command buffer was
+    dropped from its queue without a wait."""
+    from tack.runtime import metal
+
+    queue = _fake_queue()
+    buffer = bytearray(1)                     # stands for an MTLBuffer
+    _queue_use(queue, buffer, _FakeCommandBuffer("first failed"))
+    _queue_use(queue, buffer, _FakeCommandBuffer())
+    with pytest.raises(RuntimeError, match="first failed"):
+        metal._wait_for(buffer)
+    metal._wait_for(buffer)                   # raised once
+    assert not queue.committed
+
+    _queue_use(queue, buffer, _FakeCommandBuffer("dropped unwaited"))
+    with queue.backend._batch_lock:
+        metal._retire_completed(queue)
+    assert not queue.committed
+    with pytest.raises(RuntimeError, match="dropped unwaited"):
+        metal._wait_for(buffer)
+
+
+def test_sync_raises_a_failure_no_read_raised():
+    """A failed launch whose buffers nobody reads is raised by the next
+    synchronize of its backend, though its command buffer was dropped unwaited."""
+    from tack.runtime import metal
+
+    queue = _fake_queue()
+    buffer = bytearray(1)
+    _queue_use(queue, buffer, _FakeCommandBuffer("nobody read it"))
+    with queue.backend._batch_lock:
+        metal._retire_completed(queue)
+    with pytest.raises(RuntimeError, match="nobody read it"):
+        metal._report_unreported(lambda _cb, q: q.backend is queue.backend)
+    metal._report_unreported(lambda _cb, q: q.backend is queue.backend)   # raised once
+    metal._forget_failure(buffer)
+
+
+def test_a_launch_waiting_for_another_queue_holds_no_lock():
+    """A launch that waits for another thread's long launch (it reads that one's
+    output) waits outside the backend's lock: a third thread's launch and read of
+    its own arrays go meanwhile."""
+    import threading
+    import time
+
+    out = _slow_launch()                          # running on this thread's queue
+    started = threading.Event()
+    got = {}
+
+    def reader():
+        copy = tack.empty(out.shape, tack.i32)
+        started.set()
+        _copy_kernel(out, copy)                   # waits for the long launch
+        got["copy"] = copy.numpy()
+
+    def third():
+        t = time.perf_counter()
+        a = tack.array(np.full(4096, 2, np.int32))
+        b = tack.empty((4096,), tack.i32)
+        _copy_kernel(a, b)
+        values = b.numpy()
+        got["third"] = time.perf_counter() - t, values
+
+    t = time.perf_counter()
+    waiting = threading.Thread(target=reader)
+    waiting.start()
+    started.wait()
+    time.sleep(0.02)                              # the reader is in its wait
+    other = threading.Thread(target=third)
+    other.start()
+    other.join()
+    waiting.join()
+    whole = time.perf_counter() - t
+    took, values = got["third"]
+    np.testing.assert_array_equal(values, np.full(4096, 2))
+    np.testing.assert_array_equal(got["copy"], out.numpy())
+    assert whole > 0.05, f"the launch took {whole * 1e3:.0f} ms: too short to tell"
+    assert took < whole / 3, f"{took * 1e3:.0f} ms against {whole * 1e3:.0f} ms"
+
+
+def test_two_backends_launching_on_each_others_buffers_do_not_deadlock():
+    """Backend A's queue writes x and B's writes y; at once, a thread launches on A
+    reading y and another on B reading x. Each waits for the other backend's
+    queue, holding no lock, so neither waits for the other's lock. (The launches
+    are short: two long ones at once on two queues hog the GPU, and macOS fails
+    them as "Impacting Interactivity". The deadlock was over the locks, which a
+    queued launch's entry made each thread take, however long it ran.)"""
+    import threading
+
+    from tack.runtime import dispatch, metal
+
+    a = dispatch.as_device(dispatch.get_backend())
+    b = dispatch.as_device(metal.MetalBackend())
+    for _ in range(3):
+        with a:
+            x = _slow_launch(rounds=5_000, device=a)
+        with b:
+            y = _slow_launch(rounds=5_000, device=b)
+        barrier = threading.Barrier(2)
+        got = {}
+
+        def copy_on(device, source, name, barrier=barrier, got=got):
+            with device:
+                into = tack.empty(source.shape, tack.i32, device=device)
+                barrier.wait()
+                _copy_kernel(source, into)
+                got[name] = into.numpy()
+
+        threads = [threading.Thread(target=copy_on, args=(a, y, "y"), daemon=True),
+                   threading.Thread(target=copy_on, args=(b, x, "x"), daemon=True)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not any(thread.is_alive() for thread in threads), "deadlocked"
+        np.testing.assert_array_equal(got["x"], x.numpy())
+        np.testing.assert_array_equal(got["y"], y.numpy())
+    b.synchronize()

@@ -810,6 +810,24 @@ def _boundary_of(piece):
         sizes = (rows >= 0).sum(axis=1)
         points = rows[rows >= 0]
         cells = np.asarray(arrays.to_host(faces.sides), np.int64).reshape(-1, 4)[ids, 0]
+        # Beside shapes, a polyhedron's face of more than four points has no row:
+        # its points are the topology's (a polyhedral face keeps its stored id).
+        polygon = np.asarray(arrays.to_host(faces.kinds)).reshape(-1)[ids] == shapes.POLYGON
+        if polygon.any():
+            face_offsets = np.asarray(arrays.to_host(topology.face_offsets), np.int64)
+            face_points = np.asarray(arrays.to_host(topology.face_points), np.int64)
+            first = face_offsets[ids[polygon]]
+            sizes[polygon] = face_offsets[ids[polygon] + 1] - first
+            offsets = np.concatenate(([0], np.cumsum(sizes))).astype(np.int64)
+            points = np.empty(offsets[-1], np.int64)
+            rowed = rows[~polygon]
+            at = offsets[:-1][~polygon][:, None] + np.arange(4)
+            points[at[rowed >= 0]] = rowed[rowed >= 0]
+            counts = sizes[polygon]
+            within = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+            points[np.repeat(offsets[:-1][polygon], counts) + within] = \
+                face_points[np.repeat(first, counts) + within]
+            return ids, offsets, points, marks[np.maximum(cells, 0)]
     else:
         face_offsets, face_points, cell_offsets, cell_faces, sides = (
             np.asarray(a, np.int64) for a in topology.arrays())

@@ -391,6 +391,18 @@ def test_pentagons_are_polygon_faces_and_a_hexahedron_shares_a_prisms_side():
     assert len(faces.boundary().numpy()) == faces.num_faces - 2
 
 
+@pytest.mark.parametrize("cut", [[0], [1], [2]])
+def test_the_surface_of_mixed_pieces_matches_their_polygon_faces(cut):
+    """Pieces of shapes and polyhedra lose the faces between them, pentagons too:
+    a polyhedron's polygon face has no row, and its points were left out."""
+    data = _pentagonal_prisms()
+    rest = [c for c in range(data.num_cells) if c not in cut]
+    pieces = td.PartitionedDataSet([td.extract_cells(data, np.array(cut)),
+                                    td.extract_cells(data, np.array(rest))])
+    surfaces = td.extract_surface(pieces)
+    assert sum(s.num_cells for s in surfaces) == td.extract_surface(data).num_cells
+
+
 @pytest.mark.parametrize("chosen", [[0, 3, 5], list(range(12))], ids=["some", "all"])
 def test_a_mixed_mesh_has_the_edges_of_the_shaped_one(chosen):
     shaped = _hexes().topology

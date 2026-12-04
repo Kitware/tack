@@ -6,7 +6,13 @@
 A harmonic response of a plate stored the way a solver writes it, in mm and MPa: a complex
 displacement as two real arrays and a complex stress as twelve components. The expressions
 name quantities, not arrays; units are checked and converted; the stress is a tensor.
+
+Run:
+  uv run python packages/tack-dataset/examples/56_engineering_quantities.py
+  uv run python packages/tack-dataset/examples/56_engineering_quantities.py --arch cuda
 """
+
+import argparse
 
 import numpy as np
 
@@ -14,7 +20,10 @@ import tack
 import tack.dataset as td
 import tack.expr as fx
 
-tack.set_default_device("cpu")
+_parser = argparse.ArgumentParser()
+_parser.add_argument("--arch", default="cpu",
+                     choices=["cpu", "metal", "cuda", "hip", "level_zero"])
+tack.set_default_device(_parser.parse_args().arch)
 
 data = td.uniform_grid((21, 11, 3), spacing=(5.0, 5.0, 2.0), unit="mm")
 cells = td.Constant(data)

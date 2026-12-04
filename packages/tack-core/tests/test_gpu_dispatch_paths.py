@@ -434,10 +434,13 @@ def test_gpu_dispatch_path(name, tmp_path):
 
     # The backend is a stub made with __new__, so a disk cache's target (the
     # device, queried in __init__) is meaningless here: the cache stays off
-    # even when the suite runs through one.
+    # even when the suite runs through one. The checks are of plain mode's
+    # dispatch (debug mode appends two hidden arrays to every kernel's
+    # parameters), so TACK_DEBUG is not passed on.
+    env = {k: v for k, v in os.environ.items() if k != "TACK_DEBUG"}
     proc = subprocess.run([sys.executable, str(script_path)],
                           capture_output=True, text=True,
-                          env={**os.environ, "TACK_CACHE": "off"})
+                          env={**env, "TACK_CACHE": "off"})
     assert proc.returncode == 0, (
         f"{name} dispatch path failed:\n{proc.stdout}\n{proc.stderr}")
     assert "OK" in proc.stdout

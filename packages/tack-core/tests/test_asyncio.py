@@ -304,13 +304,15 @@ def test_without_a_marker_the_wait_is_inline(backend, monkeypatch):
     """A backend with no marker -- the CPU, or one that has not added it --
     waits on the calling thread and never starts a worker."""
     monkeypatch.setattr(type(get_backend()), "async_marker", lambda self: None)
+    monkeypatch.setattr(aio, "_workers", lambda: pytest.fail("a worker was started"))
+    out = tack.empty((100,))
+    _ramp(out, 1.0)
+    # Counted from here: in debug mode the launch waits too, to read its
+    # bounds errors.
     calls = []
     real = type(get_backend()).synchronize
     monkeypatch.setattr(type(get_backend()), "synchronize",
                         lambda self: calls.append(1) or real(self))
-    monkeypatch.setattr(aio, "_workers", lambda: pytest.fail("a worker was started"))
-    out = tack.empty((100,))
-    _ramp(out, 1.0)
     asyncio.run(aio.sync_async(get_backend()))
     assert calls == [1]
     np.testing.assert_array_equal(out.numpy(), np.arange(100, dtype=np.float32))

@@ -43,7 +43,7 @@ def polyhedra(_):
 
     from tack.interop.vtk import vtk_to_dataset
 
-    return vtk_to_dataset(vtkAppendFilter()(grid), polyhedral=True)
+    return vtk_to_dataset(vtkAppendFilter()(grid), polyhedral="all")
 
 
 def mixed_vtk():

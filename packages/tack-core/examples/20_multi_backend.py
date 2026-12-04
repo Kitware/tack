@@ -53,14 +53,21 @@ def saxpy(x, y, out, alpha, n):
 
 
 @tack.kernel
-def dot_product(x, y, result):
-    for i in range(x.shape[0]):
-        tack.atomic_add(result, 0, x[i] * y[i])
+def dot_product(x, y, result, n, chunk):
+    # Each thread sums a chunk and adds it once: an atomic per element, all on
+    # one address, waits in line (half a million of them ran into macOS's
+    # watchdog for the GPU that drives the display).
+    for c in range((n + chunk - 1) // chunk):
+        s = 0.0
+        for i in range(c * chunk, min(c * chunk + chunk, n)):
+            s += x[i] * y[i]
+        tack.atomic_add(result, 0, s)
 
 
 BACKENDS = detect_backends()
 N = 500_000
 ALPHA = 2.5
+CHUNK = 256
 
 np.random.seed(42)
 np_x = np.random.randn(N).astype(np.float32)
@@ -84,7 +91,7 @@ for backend in BACKENDS:
     # Warm up
     saxpy(x, y, out, ALPHA, N)
     dot_result.fill(0.0)
-    dot_product(x, y, dot_result)
+    dot_product(x, y, dot_result, N, CHUNK)
 
     # Benchmark SAXPY
     times_saxpy = []
@@ -98,7 +105,7 @@ for backend in BACKENDS:
     for _ in range(5):
         dot_result.fill(0.0)
         t0 = time.perf_counter()
-        dot_product(x, y, dot_result)
+        dot_product(x, y, dot_result, N, CHUNK)
         times_dot.append(time.perf_counter() - t0)
 
     # Verify

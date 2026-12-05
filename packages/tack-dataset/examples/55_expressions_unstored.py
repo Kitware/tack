@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""51 -- Field expressions without storing them: in a kernel of your own, in a contour, on pieces.
+"""55 -- Field expressions without storing them: in a kernel of your own, in a contour, on pieces.
 
-The rotation of example 50, v = (-y, x, w), whose speed |v| = s on the cylinder of radius
+The rotation of example 54, v = (-y, x, w), whose speed |v| = s on the cylinder of radius
 sqrt(s^2 - w^2), so each result is checked:
 
 - fx.function: an expression as a device function that a threshold kernel calls at each cell

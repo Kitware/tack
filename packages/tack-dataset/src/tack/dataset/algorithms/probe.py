@@ -7,7 +7,7 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.dataset import ids, units
+from tack.dataset import ids, units, views
 from tack.dataset.algorithms._common import _field, _stand_in
 from tack.dataset.algorithms._extract import _vertices
 from tack.dataset.buckets import bucket_groups
@@ -42,7 +42,8 @@ def _evaluate_in_tets(cells, u, links, link_points, tets, pcs, out):
 def _evaluate_in_moved_tets(cells, u, starts, weights, links, link_points, tets, pcs, out):
     # As _evaluate_in_tets, point data in polyhedra whose cell points the locator
     # moved (CellLocator.moved_cell_points): there, the cell point's value is the
-    # sum of the points' values by its weights.
+    # sum of the points' values by its weights. In a cell with no kernel
+    # (views.NO_KERNEL_TET), the value is its mean value coordinates' sum.
     for c in cells:
         e = cells.entity_id(c)
         if links[e + 1] > links[e]:
@@ -55,7 +56,10 @@ def _evaluate_in_moved_tets(cells, u, starts, weights, links, link_points, tets,
                     u0 += (u.corner_value(c, j) - first) * weights[s + j]
             for n in range(links[e], links[e + 1]):
                 q = link_points[n]
-                out[q] = u.tet_value_from(c, tets[q], pcs[q], u0)
+                if tets[q] == views.NO_KERNEL_TET:
+                    out[q] = cells.mvc_value(c, cells.cell_point(c) + pcs[q], u)
+                else:
+                    out[q] = u.tet_value_from(c, tets[q], pcs[q], u0)
 
 
 @tack.kernel

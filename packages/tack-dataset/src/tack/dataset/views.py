@@ -33,6 +33,8 @@ group as the domain's, so ``u.value(c, pc)`` in ``for c in cells`` reads
 the cell ``c`` the loop is at.
 """
 
+import math
+
 import tack
 from tack.dataset.ghosts import _before
 from tack.dataset.shapes import HOLD_TOLERANCE, NEWTON_DIVERGED, NEWTON_TOLERANCE, _symmetric
@@ -327,7 +329,8 @@ class _PolyhedralCells(_CellsById):
         edge by edge, as ``side_point_id`` walks them."""
         k = 0
         j = t
-        while j >= self.side_num_points(c, k):
+        last = self.num_faces(c) - 1
+        while j >= self.side_num_points(c, k) and k < last:
             j -= self.side_num_points(c, k)
             k += 1
         return k, j
@@ -389,6 +392,26 @@ def _closest_on_triangle(p, a, b, c):
         inverse = 1.0 / (va + vb + vc)
         w = [1.0 - (vb + vc) * inverse, vb * inverse, vc * inverse]
     return w
+
+
+#: A polyhedral location's sub-tetrahedron in a cell with no kernel, where no
+#: point inside sees all of its faces (tangled, inside out, a face whose own fan
+#: folds), so its sub-tetrahedra overlap: the cell holds a point by its winding
+#: number (``locate_by_winding``), the location's ``pc`` is the point less the
+#: cell point, and point data there is its mean value coordinates' sum
+#: (``mvc_value``). Positive and past any cell's sub-tetrahedra, so callers that
+#: test ``t >= 0`` for "found" need no change.
+NO_KERNEL_TET = tack.constant(1 << 30, tack.i32)
+
+#: Mean value coordinates' tolerances: a point this close to a triangle's vertex
+#: (a share of the triangle's farthest vertex) takes the vertex's value; one whose
+#: triangle's arcs sum this close to 2 pi is on it, and takes its barycentric
+#: weights; a triangle whose sines are this small is edge-on and skipped. The
+#: angle's is VTK's (``vtkMeanValueCoordinatesInterpolator``): the arcs' shortfall
+#: shrinks as the square of the distance to the triangle, so 1e-5 snapped points
+#: 0.3% of a triangle away onto it.
+_MVC_VERTEX = tack.constant(1e-6)
+_MVC_ANGLE = tack.constant(1e-8)
 
 
 class _PolyhedralLocation:
@@ -525,6 +548,137 @@ class _PolyhedralLocation:
             k += 1
         return tet, pc
 
+    @tack.func
+    def winding_number(self, c, x):
+        """How many times the cell's faces wind round ``x``: the sum of the solid
+        angles of its face triangles (each face fanned from its face point, as
+        its neighbour fans it, so the cells' surfaces meet) over 4 pi, by Van
+        Oosterom and Strackee's formula. 1 inside a cell wound outward, -1 inside
+        one wound inward, 0 outside, whatever the cell's shape."""
+        total = x[0] - x[0]
+        for k in range(self.num_faces(c)):
+            n = self.side_num_points(c, k)
+            f = self.face_point(c, k) - x
+            lf = f.norm()
+            first = self.side_position(c, k, 0) - x
+            a = first
+            for j in range(n):
+                b = first
+                if j + 1 < n:
+                    b = self.side_position(c, k, j + 1) - x
+                la = a.norm()
+                lb = b.norm()
+                num = f.dot(a.cross(b))
+                den = lf * la * lb + f.dot(a) * lb + f.dot(b) * la + a.dot(b) * lf
+                total += 2.0 * atan2(num, den)
+                a = b
+        return total / (4.0 * math.pi)
+
+    @tack.func
+    def locate_by_winding(self, c, p, x, slack):
+        """``(t, pc, inside)`` in a cell with no kernel: ``t`` `NO_KERNEL_TET` and
+        ``inside`` 1 where its winding number round ``x`` is 1 or -1; else, where a
+        face triangle is within ``slack`` of ``x``, ``inside`` 0; else ``t`` -1.
+        ``pc`` is ``x - p``, ``p`` the cell point, where `mvc_value` evaluates."""
+        t = -1
+        inside = 0
+        if abs(self.winding_number(c, x)) > 0.5:
+            t = NO_KERNEL_TET
+            inside = 1
+        else:
+            best = slack * slack
+            for k in range(self.num_faces(c)):
+                n = self.side_num_points(c, k)
+                f = self.face_point(c, k) - x
+                first = self.side_position(c, k, 0) - x
+                a = first
+                for j in range(n):
+                    b = first
+                    if j + 1 < n:
+                        b = self.side_position(c, k, j + 1) - x
+                    r = _closest_on_triangle(x - x, f, a, b)
+                    e = r[0] * f + r[1] * a + r[2] * b
+                    if e.dot(e) <= best:
+                        t = NO_KERNEL_TET
+                    a = b
+        return t, x - p, inside
+
+    @tack.func
+    def mvc_value(self, c, x, u):
+        """Point data at ``x`` by mean value coordinates over the cell's face
+        triangles (Ju, Schaefer and Warren, 2005, in its robust form, as
+        ``vtkMeanValueCoordinatesInterpolator``): defined in any closed
+        polyhedron, convex or not, and exact for a linear field. A face point
+        takes the mean of its face's values, as its position is the mean of its
+        positions. ``u.get(p)`` is point ``p``'s value."""
+        zero = u.get(self.point_id(c, 0))
+        zero = zero - zero
+        acc = zero
+        weight = x[0] - x[0]
+        exact = 0
+        result = zero
+        for k in range(self.num_faces(c)):
+            n = self.side_num_points(c, k)
+            fv = u.get(self.side_point_id(c, k, 0))
+            for j in range(1, n):
+                fv += u.get(self.side_point_id(c, k, j))
+            fv = fv / n
+            f = self.face_point(c, k) - x
+            for j in range(n):
+                nxt = j + 1 if j + 1 < n else 0
+                if exact == 0:
+                    a = self.side_position(c, k, j) - x
+                    b = self.side_position(c, k, nxt) - x
+                    av = u.get(self.side_point_id(c, k, j))
+                    bv = u.get(self.side_point_id(c, k, nxt))
+                    d0 = f.norm()
+                    d1 = a.norm()
+                    d2 = b.norm()
+                    m = max(d0, d1, d2) * _MVC_VERTEX
+                    if d0 <= m:
+                        result = fv
+                        exact = 1
+                    elif d1 <= m:
+                        result = av
+                        exact = 1
+                    elif d2 <= m:
+                        result = bv
+                        exact = 1
+                    else:
+                        u0 = f / d0
+                        u1 = a / d1
+                        u2 = b / d2
+                        t0 = 2.0 * asin(min((u1 - u2).norm() * 0.5, 1.0))
+                        t1 = 2.0 * asin(min((u2 - u0).norm() * 0.5, 1.0))
+                        t2 = 2.0 * asin(min((u0 - u1).norm() * 0.5, 1.0))
+                        h = 0.5 * (t0 + t1 + t2)
+                        if math.pi - h < _MVC_ANGLE:
+                            # On the triangle: its barycentric weights.
+                            w0 = sin(t0) * d1 * d2
+                            w1 = sin(t1) * d2 * d0
+                            w2 = sin(t2) * d0 * d1
+                            result = (w0 * fv + w1 * av + w2 * bv) / (w0 + w1 + w2)
+                            exact = 1
+                        else:
+                            sh = sin(h)
+                            c0 = 2.0 * sh * sin(h - t0) / (sin(t1) * sin(t2)) - 1.0
+                            c1 = 2.0 * sh * sin(h - t1) / (sin(t2) * sin(t0)) - 1.0
+                            c2 = 2.0 * sh * sin(h - t2) / (sin(t0) * sin(t1)) - 1.0
+                            sign = 1.0 if u0.dot(u1.cross(u2)) >= 0.0 else -1.0
+                            s0 = sign * sqrt(max(1.0 - c0 * c0, 0.0))
+                            s1 = sign * sqrt(max(1.0 - c1 * c1, 0.0))
+                            s2 = sign * sqrt(max(1.0 - c2 * c2, 0.0))
+                            if (abs(s0) > _MVC_ANGLE and abs(s1) > _MVC_ANGLE
+                                    and abs(s2) > _MVC_ANGLE):
+                                w0 = (t0 - c1 * t2 - c2 * t1) / (d0 * sin(t1) * s2)
+                                w1 = (t1 - c2 * t0 - c0 * t2) / (d1 * sin(t2) * s0)
+                                w2 = (t2 - c0 * t1 - c1 * t0) / (d2 * sin(t0) * s1)
+                                acc += w0 * fv + w1 * av + w2 * bv
+                                weight += w0 + w1 + w2
+        if exact == 0:
+            result = acc / weight
+        return result
+
 
 class _PolygonLocation:
     """Where a point is in a polygon, a 2D cell with no parametric coordinates: in
@@ -546,6 +700,13 @@ class _PolygonLocation:
         for j in range(1, n):
             x += self.point_position(self.point_id(c, j))
         return x / n
+
+    @tack.func
+    def locate_by_winding(self, c, p, x, slack):
+        """``locate_from``: a polygon is never marked as having no kernel, but the
+        locator's search over polyhedra, which it shares, names this method."""
+        t, pc, inside = self.locate_from(c, p, x, slack)
+        return t, pc, inside
 
     @tack.func
     def locate(self, c, x, slack):
@@ -597,6 +758,13 @@ class _PolylineLocation:
         for j in range(1, n):
             x += self.point_position(self.point_id(c, j))
         return x / n
+
+    @tack.func
+    def locate_by_winding(self, c, p, x, slack):
+        """``locate_from``: a polyline is never marked as having no kernel, but the
+        locator's search over polyhedra, which it shares, names this method."""
+        t, pc, inside = self.locate_from(c, p, x, slack)
+        return t, pc, inside
 
     @tack.func
     def locate(self, c, x, slack):

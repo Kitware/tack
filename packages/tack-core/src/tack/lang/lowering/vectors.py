@@ -606,7 +606,8 @@ class VectorValues:
         (``rows[f][j + 1 if j + 1 < size else 0]`` in a sequential loop):
         the first component for an even selector, the last for an odd one
         (TA-48, ``docs/design/vendor-workarounds.md``). Compared as an i32
-        the chain compiles right.
+        the chain compiles right. Requiring sub-groups of 16, which fixed
+        IGC's SIMD32 miscompiles, does not fix this one (#375).
         """
         return ir.IRCast(value=selector, dtype=i32)
 

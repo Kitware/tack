@@ -6161,7 +6161,7 @@ describes each pass in detail.</p>
 <td>CUDA</td>
 <td>same as Metal</td>
 <td><code>generate_cuda_source</code></td>
-<td>NVRTC → PTX → <code>cuModuleLoadData</code></td>
+<td>NVRTC → CUBIN (PTX where NVRTC does not know the device, or the driver refuses the CUBIN) → <code>cuModuleLoadData</code></td>
 </tr>
 <tr>
 <td>HIP</td>

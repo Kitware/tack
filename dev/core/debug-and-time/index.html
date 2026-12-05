@@ -5578,6 +5578,13 @@ dimension 1 is outside [0, 64). The access was skipped (a load gives 0).
 <p>An access inside a device function names the function and its line. Debug
 mode works on every device. It is for finding bugs, not for timing. Kernels
 compile again with the checks, run slower, and every launch waits to finish.</p>
+<p>Debug mode also fills every new array with the byte <code>0xFF</code>, so a kernel that
+reads an element nothing wrote reads NaN for a float and -1 for a signed
+integer, rather than whatever the memory held. <code>TACK_FILL_NEW=0xFF</code> fills
+new arrays outside debug mode too, without the bounds checks, and
+<code>TACK_FILL_NEW=off</code> keeps debug mode's checks without the fill. Outside
+debug mode a new array's contents are unspecified on every device: use
+<code>tack.zeros</code> for an array a kernel adds into.</p>
 <h2 id="print-from-a-kernel">Print from a kernel<a class="headerlink" href="#print-from-a-kernel" title="Permanent link">&para;</a></h2>
 <p><code>print</code> works inside kernels on the CPU, CUDA and HIP. It is useful for a few
 iterations at a time:</p>

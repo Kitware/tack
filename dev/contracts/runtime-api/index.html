@@ -6401,7 +6401,12 @@ The buffer belongs to the array's device (<code>a.device</code>; see
 <tr>
 <td><code>a[i]</code>, <code>a[i, j]</code>, <code>a[()]</code></td>
 <td>Reads one element: a Python number, or a NumPy array for a vector or matrix element. <code>a[()]</code> reads a 0-d array, as in NumPy. There is no host assignment: <code>a[i] = x</code> and iteration raise <code>TypeError</code></td>
-<td><code>TypeError</code> for anything but one integer per dimension, including <code>a[None]</code>, whose message names <code>a[()]</code>; <code>IndexError</code> out of range</td>
+<td><code>TypeError</code> for anything but one integer per dimension or a slice (below), including <code>a[None]</code>, whose message names <code>a[()]</code>; <code>IndexError</code> out of range</td>
+</tr>
+<tr>
+<td><code>a[i:j]</code></td>
+<td>A <strong>view</strong>: rows <code>i</code> to <code>j</code> of the first dimension over the same storage, bounds as NumPy's (negative from the end, clamped). Kernels, <code>fill</code>, <code>tack.copyto</code>, reductions, copies and DLPack take it as any array; writes through it land in <code>a</code> and count as writes to all of <code>a</code>'s memory. It keeps <code>a</code> alive and is read-only if <code>a</code> is. A structure-of-arrays array slices component by component. <code>tack.copyto</code> between overlapping views (<code>copyto(a[1:], a[:-1])</code>) reads the whole source first, as NumPy does</td>
+<td><code>TypeError</code> for a step other than 1 (<code>tack.arrays.Strided</code> reads every k-th element) or a zero-dimensional array</td>
 </tr>
 <tr>
 <td><code>a.reshape(*shape)</code></td>
@@ -7089,6 +7094,26 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
 <td><code>TACK_CACHE_DIR</code></td>
 <td>The disk cache, at the first kernel compiled</td>
 <td>The cache directory. Default: the platform's per-user cache directory. It must belong to the user and be writable by nobody else, or it is not used (with a <code>RuntimeWarning</code>)</td>
+</tr>
+<tr>
+<td><code>TACK_EXPR_CACHE</code></td>
+<td><code>import tack.expr</code></td>
+<td>The directory of <code>tack.expr</code>'s generated kernel sources. Default <code>~/.cache/tack_expr</code></td>
+</tr>
+<tr>
+<td><code>TACK_EXPR_CACHE_DAYS</code></td>
+<td><code>import tack.expr</code></td>
+<td>Generated sources unused for this many days are removed when <code>tack.expr</code> is imported; default <code>30</code>, <code>0</code> never removes them</td>
+</tr>
+<tr>
+<td><code>TACK_VERIFY_ALL</code></td>
+<td><code>import tack</code> (<code>lang/ir_verify.py</code>)</td>
+<td>A boolean flag read like <code>TACK_NO_REINIT</code>. When on, checks the IR after every compiler pass, as debug mode does, so a pass that breaks an invariant is named. The root <code>conftest.py</code> sets it for the test suite</td>
+</tr>
+<tr>
+<td><code>TACK_L2_LAYOUT</code></td>
+<td><code>tack.dataset.L2</code>, per space</td>
+<td><code>cells</code> or <code>blocks</code>: overrides <code>layout="auto"</code> for tensor bases, to run everything one way. Anything else raises <code>ValueError</code></td>
 </tr>
 <tr>
 <td><code>TACK_DUMP_MSL</code></td>

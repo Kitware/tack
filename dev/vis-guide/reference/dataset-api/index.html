@@ -6010,6 +6010,13 @@ of faces of any size, with no reference element. They are separate paths
 that share everything else: spaces without a basis, fields, sets,
 <code>for_each</code>, the face conventions, and a common set of methods on cell views.
 <code>topology.reference_cells</code> says which kind a topology is.</p>
+<p>An <code>UnstructuredTopology</code> may also be <strong>mixed</strong>: polygons (type 7) and
+polyhedra (type 42) beside the shaped cells, as in a <code>vtkUnstructuredGrid</code>
+(<code>topology.mixed</code>). Its <code>reference_cells</code> is false. Every algorithm takes
+it, each shape group through its basis and the polygons and polyhedra on the
+polyhedral path (<code>group.shape.REFERENCE</code> says which), except what needs a
+reference element in every cell (<code>H1</code> above order 1, <code>L2</code>, <code>shrink</code>,
+<code>subdivide</code>), which refuses it by name.</p>
 <table>
 <thead>
 <tr>
@@ -6020,9 +6027,9 @@ that share everything else: spaces without a basis, fields, sets,
 </thead>
 <tbody>
 <tr>
-<td><code>UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None)</code></td>
-<td>VTK cell types and point rows, of the linear shapes (vertex to pyramid)</td>
-<td>shape-based</td>
+<td><code>UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None, polyhedra=None)</code></td>
+<td>VTK cell types and point rows, of the linear shapes (vertex to pyramid); polygons (type 7) with their loops as their rows; polyhedra (type 42) with their distinct points as their rows and their faces in <code>polyhedra=(face_offsets, face_points, cell_face_offsets, cell_faces, cell_face_sides)</code>, laid out as a <code>PolyhedralTopology</code>'s, each face stored once and <code>cell_face_offsets</code> indexed by cell id</td>
+<td>shape-based; mixed with polygons or polyhedra</td>
 </tr>
 <tr>
 <td><code>StructuredTopology(point_dims, id_dtype=None, offset=None)</code>, usually through <code>rectilinear_grid(x, y, z)</code></td>

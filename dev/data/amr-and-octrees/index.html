@@ -5645,6 +5645,13 @@ cell <code>(2, 2)</code> of level 0. Because the hierarchy needs nothing but ind
 box's geometry can be an image, a rectilinear grid or a curvilinear grid.
 <code>domain</code> is level 0's index box, <code>(lo, hi)</code> with <code>hi</code> exclusive; by default
 it is the bounding box of level 0's boxes.</p>
+<p>The values Tack makes for a hierarchy live in one array per device, levels
+in order, and each box's field is a view of its rows (<code>array[i:j]</code>): the
+ghost marks, the fields <code>vtk_to_dataset</code> copies from a <code>vtkOverlappingAMR</code>,
+and the boxes <code>ghost_cells</code> grows. A write through one box lands in that
+array, and a filter such as <code>statistics</code> reduces each level as one array
+rather than box by box. <code>vtk_to_dataset(..., copy=False)</code> still shares VTK's
+arrays box by box.</p>
 <p>Tack checks the hierarchy when it is made, and refuses:</p>
 <ul>
 <li>boxes of one level that overlap;</li>

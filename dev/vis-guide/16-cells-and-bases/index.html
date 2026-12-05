@@ -5737,7 +5737,7 @@ linear sub-cells; exact crossings need cells of one family.</p>
 lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
 <a href="../../data/connect-simulation-data/">Connect Simulation Data</a> shows importing and sharing.</p>
 <h2 id="planned">Planned<a class="headerlink" href="#planned" title="Permanent link">&para;</a></h2>
-<p>For 0.8:</p>
+<p>For 0.9 or later:</p>
 <ul>
 <li>
 <p><strong>T-junctions as interfaces:</strong> <code>faces()</code> pairing a coarse face with the
@@ -5750,8 +5750,10 @@ lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
   bases are rational, so they come with:</p>
 </li>
 <li><strong>Rational Bezier cells:</strong> VTK's Bezier cells with weights other than 1.</li>
-<li><strong><code>H(curl)</code> and <code>H(div)</code></strong> at order 1, with Piola maps, on every shape but
-  the pyramid. These are cell grids' <code>HCURL</code> and <code>HDIV</code>, now left out.</li>
+<li><strong><code>H(curl)</code> and <code>H(div)</code></strong> on every shape but the pyramid: <code>HCurl</code> and
+  <code>HDiv</code> exist on hexahedra, voxels and tetrahedra (above order 1 on
+  hexahedra and voxels only), and cell grids' <code>HCURL</code> and <code>HDIV</code> are still
+  left out when read.</li>
 <li><strong>More bases natively:</strong></li>
 <li>the Gauss-point bases on triangles, tetrahedra and wedges (now resampled
     into equispaced ones);</li>

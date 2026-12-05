@@ -11,8 +11,12 @@ inputs accumulate in f64, and the error budget and repeatability are those
 of array reductions. ``count_nonzero`` scans its 0/1 flags into i64. (They used to combine into a
 one-element f32 or i32 accumulator with atomics: f64 data was summed in
 f32, counts wrapped past 2^31, and the order of the additions was
-whatever order the launches arrived in.) ``histogram`` still bins with
-atomics: each bin's count is an exact integer whatever the order.
+whatever order the launches arrived in.) ``histogram``'s counts are exact
+integers whatever the order. A GPU bins with one atomic per element; the
+CPU gives each block of elements its own row of counts and sums the rows,
+since atomics on a few hundred bins put every worker on the same few cache
+lines: about 6x slower than private rows on 8 cores of an M1 Max (256^3
+f32 values, 256 bins), and 3x slower than VTK's vtkImageHistogram.
 """
 
 import tack
@@ -69,17 +73,53 @@ def _products(a, b, one, out, n):
         out[i] = (a[i] * one) * (b[i] * one)
 
 
+@tack.func
+def _bin_of(val, lo, inv_bin_width, n_bins):
+    """The bin of ``val``: below the range the first, above it the last."""
+    b = int((val - lo) * inv_bin_width)
+    if b < 0:
+        b = 0
+    if b >= n_bins:
+        b = n_bins - 1
+    return b
+
+
 @tack.kernel
 def _histogram_kernel(data, counts, lo, inv_bin_width, n_bins, n):
     """Bin data into histogram using atomics."""
     for i in range(n):
-        val = data[i]
-        b = int((val - lo) * inv_bin_width)
-        if b < 0:
-            b = 0
-        if b >= n_bins:
-            b = n_bins - 1
-        tack.atomic_add(counts, b, 1)
+        tack.atomic_add(counts, _bin_of(data[i], lo, inv_bin_width, n_bins), 1)
+
+
+# On the CPU, a block of at least _BLOCK elements, and of 16 per bin, counts
+# into a row of its own: zeroing and summing the rows then costs at most a
+# sixteenth of the binning. Fewer than _MIN_BLOCKS blocks would leave
+# workers idle, and there the atomics are used: few elements, or many bins
+# to spread them.
+_BLOCK = 4096
+_MIN_BLOCKS = 64
+
+
+@tack.kernel
+def _histogram_rows(data, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
+    """Bin block ``b`` of the elements into row ``b`` of ``rows``, in order."""
+    for b in range(n_blocks):
+        row = b * n_bins
+        for t in range(n_bins):
+            rows[row + t] = 0
+        for i in range(b * block, min(b * block + block, n)):
+            k = row + _bin_of(data[i], lo, inv_bin_width, n_bins)
+            rows[k] += 1
+
+
+@tack.kernel
+def _sum_rows(rows, counts, n_bins, n_blocks):
+    """Each bin's count: its entries in every row, summed."""
+    for t in range(n_bins):
+        s = 0
+        for b in range(n_blocks):
+            s += rows[b * n_bins + t]
+        counts[t] = s
 
 
 # ================================================================
@@ -230,7 +270,7 @@ def dot(a, b, n=None):
 
 @on_inputs_device
 def histogram(data, bins=10, range=None, n=None):
-    """Compute a histogram of array values with atomic bin counts.
+    """Compute a histogram of array values.
 
     Values below the range are counted in the first bin and values above it
     in the last, unlike numpy.histogram, which drops them.
@@ -274,9 +314,19 @@ def histogram(data, bins=10, range=None, n=None):
     bin_width = (hi - lo) / bins
     inv_bw = 1.0 / bin_width
 
+    from tack.runtime.dispatch import get_backend
+
+    bins = int(bins)
     counts = tack.empty((bins,), tack.i32)
-    counts.fill(0)
-    _histogram_kernel(data, counts, lo, inv_bw, bins, n)
+    block = max(_BLOCK, 16 * bins)
+    n_blocks = -(-n // block)
+    if not get_backend().supports_workgroups and n_blocks >= _MIN_BLOCKS:
+        rows = tack.empty((n_blocks * bins,), tack.i32)
+        _histogram_rows(data, rows, lo, inv_bw, bins, block, n_blocks, n)
+        _sum_rows(rows, counts, bins, n_blocks)
+    else:
+        counts.fill(0)
+        _histogram_kernel(data, counts, lo, inv_bw, bins, n)
 
     edges = np.linspace(lo, hi, bins + 1)
     return counts, edges

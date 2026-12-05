@@ -218,6 +218,43 @@ def test_histogram_of_no_elements_needs_a_range(backend):
     np.testing.assert_array_equal(counts.numpy(), [0, 0, 0])
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int32])
+def test_histogram_on_the_cpu_counts_what_the_atomics_counted(dtype, monkeypatch):
+    """The CPU bins block by block into rows of its own, summed per bin: the
+    counts are the atomics' exactly, out-of-range values in the end bins, for
+    a prefix that ends inside a block."""
+    from tack.algorithms import stats
+    rng = np.random.default_rng(7)
+    size = stats._BLOCK * stats._MIN_BLOCKS * 2
+    values = rng.normal(0.0, 40.0, size).astype(dtype)
+    with tack.device("cpu"):
+        data = tack.array(values)
+        n = size - 123
+        rows, edges = histogram(data, bins=100, range=(-50.0, 50.0), n=n)
+        monkeypatch.setattr(stats, "_MIN_BLOCKS", 1 << 62)
+        atomics, _ = histogram(data, bins=100, range=(-50.0, 50.0), n=n)
+    np.testing.assert_array_equal(rows.numpy(), atomics.numpy())
+    assert int(rows.numpy().sum()) == n
+    assert rows.numpy()[0] > 0 and rows.numpy()[-1] > 0
+
+
+def test_histogram_on_the_cpu_bins_without_atomics(monkeypatch):
+    """Atomics on a few hundred bins put every CPU worker on the same cache
+    lines: 3x slower than VTK's vtkImageHistogram on an M1 Max's 8 cores.
+    With enough elements the CPU never calls them."""
+    from tack.algorithms import stats
+
+    def refuse(*args):
+        raise AssertionError("the CPU binned with atomics")
+
+    monkeypatch.setattr(stats, "_histogram_kernel", refuse)
+    values = np.random.default_rng(3).random(stats._BLOCK * stats._MIN_BLOCKS, dtype=np.float32)
+    with tack.device("cpu"):
+        counts, _ = histogram(tack.array(values), bins=256, range=(0.0, 1.0))
+    expected = np.clip(((values - np.float32(0.0)) * np.float32(256.0)).astype(np.int32), 0, 255)
+    np.testing.assert_array_equal(counts.numpy(), np.bincount(expected, minlength=256))
+
+
 @pytest.mark.parametrize("call", [
     lambda a, b, n: var(a, n=n),
     lambda a, b, n: std(a, n=n),

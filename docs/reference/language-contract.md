@@ -878,7 +878,8 @@ extrema guarantees do not imply those atomic semantics. Atomic scope and support
 workgroup participation follows its separate contract. The statistical algorithms in
 `tack.algorithms.stats` form their terms in the inputs' precision (f64 if any
 input is f64) and reduce them as arrays, so array reductions' accuracy and
-repeatability rules apply to them; `histogram` counts bins with atomics.
+repeatability rules apply to them; `histogram`'s counts are exact integers (atomics
+on a GPU, private rows per block summed on the CPU).
 
 `test_reduction_semantics.py` covers full-range extrema, NaNs and zero ties
 across groups and tails, exact and bounded-error sums, allowed cancellation

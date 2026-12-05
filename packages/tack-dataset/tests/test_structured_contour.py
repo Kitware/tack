@@ -385,9 +385,9 @@ def test_a_sheets_values_on_points_nans_and_hidden_cells(backend, monkeypatch):
 
 def test_a_new_grid_size_compiles_nothing_new(backend):
     """No flying-edges kernel bakes a grid's size into its code: contours of solids
-    and sheets, and slices, on grids of three sizes compile each kernel once (after
-    the first size). ``_points`` read its windows' count in its body, and compiled
-    anew for every size."""
+    and sheets, and slices, on grids of three sizes compile each kernel at the first
+    size only. ``_points`` read its windows' count in its body, and compiled anew for
+    every size."""
     from tack.lang.kernel import Kernel
     from tack.runtime.dispatch import get_backend
 
@@ -408,5 +408,5 @@ def test_a_new_grid_size_compiles_nothing_new(backend):
         y = sheet.geometry.values.numpy().astype(float)
         td.contour(_with(sheet, np.sin(y[:, 0]) + np.cos(y[:, 1]), tack.f32), "s", 0.5)
         seen.append(counts())
-    assert seen[1] == seen[2], {k: (seen[1][k], seen[2][k]) for k in seen[1]
-                                if seen[1][k] != seen[2][k]}
+    assert seen[0] == seen[1] == seen[2], {
+        k: tuple(s[k] for s in seen) for k in seen[0] if len({s[k] for s in seen}) > 1}

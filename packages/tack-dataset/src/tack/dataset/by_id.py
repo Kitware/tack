@@ -184,19 +184,28 @@ class _PolyhedralMesh(_FannedCells, views._PolyhedralLocation, views._Polyhedral
 
     @tack.func
     def locate(self, c, x, slack):
-        """``_PolyhedralLocation.locate`` from its cell point; a cell the locator found
-        no kernel for (``moved_cell_points``' -2) holds nothing."""
+        """``_PolyhedralLocation.locate`` from its cell point; in a cell the locator
+        found no kernel for (``moved_cell_points``' -2), by its winding number
+        (``locate_by_winding``)."""
         t, pc, inside = self.locate_held(c, x, slack, 1)
         return t, pc, inside
 
     @tack.func
     def locate_held(self, c, x, slack, near):
         """``locate``, seeking the nearest sub-tetrahedron only where ``near`` is 1
-        (``_PolyhedralLocation.locate_held_from``)."""
-        t, pc, inside = self.locate_held_from(c, self.cell_point(c), x, slack, near)
+        (``_PolyhedralLocation.locate_held_from``); in a cell with no kernel, one
+        within the slack only where ``near`` is 1."""
+        p = self.cell_point(c)
         skipped = self.moved_starts[c] if self.MOVED == 1 else -1
+        t = -1
+        pc = x - x
+        inside = 0
         if skipped == -2:
-            t = -1
+            t, pc, inside = self.locate_by_winding(c, p, x, slack)
+            if inside == 0 and near == 0:
+                t = -1
+        else:
+            t, pc, inside = self.locate_held_from(c, p, x, slack, near)
         return t, pc, inside
 
     @tack.func
@@ -220,28 +229,37 @@ class _PolyhedralMesh(_FannedCells, views._PolyhedralLocation, views._Polyhedral
     @tack.func
     def tet_value_of(self, field, e, t, pc):
         """Point data at ``pc`` in sub-tetrahedron ``t``: linear there, the cell point
-        taking its points' values as its position takes their positions."""
-        k, j = self.tet_face(e, t)
-        n = self.side_num_points(e, k)
-        nxt = j + 1 if j + 1 < n else 0
-        count = self.num_points(e)
-        s = self.moved_starts[e] if self.MOVED == 1 else -1
-        v0 = field.values[self.point_id(e, 0)]
-        if s >= 0:
-            first = v0
-            for i in range(1, count):
-                v0 += (field.values[self.point_id(e, i)] - first) * self.moved_weights[s + i]
+        taking its points' values as its position takes their positions. In a cell
+        with no kernel (``views.NO_KERNEL_TET``), ``pc`` is the point less the cell
+        point, and the value its mean value coordinates' sum (``mvc_value``)."""
+        result = field.values[self.point_id(e, 0)]
+        # MOVED is compiled in: a mesh whose cells all have kernels (most) compiles
+        # the mean value coordinates out.
+        if self.MOVED == 1 and t == views.NO_KERNEL_TET:
+            result = self.mvc_value(e, self.cell_point(e) + pc, field)
         else:
-            for i in range(1, count):
-                v0 += field.values[self.point_id(e, i)]
-            v0 = v0 / count
-        vf = field.values[self.side_point_id(e, k, 0)]
-        for i in range(1, n):
-            vf += field.values[self.side_point_id(e, k, i)]
-        vf = vf / n
-        return (v0 + pc[0] * (vf - v0)
-                + pc[1] * (field.values[self.side_point_id(e, k, j)] - v0)
-                + pc[2] * (field.values[self.side_point_id(e, k, nxt)] - v0))
+            k, j = self.tet_face(e, t)
+            n = self.side_num_points(e, k)
+            nxt = j + 1 if j + 1 < n else 0
+            count = self.num_points(e)
+            s = self.moved_starts[e] if self.MOVED == 1 else -1
+            v0 = field.values[self.point_id(e, 0)]
+            if s >= 0:
+                first = v0
+                for i in range(1, count):
+                    v0 += (field.values[self.point_id(e, i)] - first) * self.moved_weights[s + i]
+            else:
+                for i in range(1, count):
+                    v0 += field.values[self.point_id(e, i)]
+                v0 = v0 / count
+            vf = field.values[self.side_point_id(e, k, 0)]
+            for i in range(1, n):
+                vf += field.values[self.side_point_id(e, k, i)]
+            vf = vf / n
+            result = (v0 + pc[0] * (vf - v0)
+                      + pc[1] * (field.values[self.side_point_id(e, k, j)] - v0)
+                      + pc[2] * (field.values[self.side_point_id(e, k, nxt)] - v0))
+        return result
 
 
 @tack.device_class
@@ -737,7 +755,10 @@ class _MeshSearch:
         kind = 0
         pc = p - p
         t = -1
-        if (held == 1 and tet >= 0 and min(tpc[0], tpc[1], tpc[2]) >= shapes.WELL_INSIDE
+        # A cell with no kernel (views.NO_KERNEL_TET) may overlap its neighbours, so
+        # holding p is not enough to stop the search there.
+        if (held == 1 and tet >= 0 and tet != views.NO_KERNEL_TET
+                and min(tpc[0], tpc[1], tpc[2]) >= shapes.WELL_INSIDE
                 and tpc[0] + tpc[1] + tpc[2] <= 1.0 - shapes.WELL_INSIDE):
             found = e
             kind = self.cells.cell_type(e)
@@ -1126,6 +1147,11 @@ class _PointValues:
 
     def __init__(self, values):
         self.values = values
+
+    @tack.func
+    def get(self, p):
+        """Point ``p``'s value (as a field view's ``get``, for ``mvc_value``)."""
+        return self.values[p]
 
     @tack.func
     def value(self, mesh, e, kind, pc, tet):

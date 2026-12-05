@@ -40,7 +40,6 @@ points bucketed by the cell found.
 """
 
 import copy
-import warnings
 from typing import NamedTuple
 
 import numpy as np
@@ -77,8 +76,9 @@ class Locations(NamedTuple):
 _TOLERANCE = 1e-3
 
 #: ``moved_cell_points``' start for a polyhedron with no kernel: no point inside it
-#: sees all of its faces, so it holds no points (found, if anywhere, in a neighbour
-#: it overlaps).
+#: sees all of its faces, so its sub-tetrahedra overlap. It holds a point by its
+#: winding number (``views._PolyhedralLocation.locate_by_winding``), the location's
+#: sub-tetrahedron ``views.NO_KERNEL_TET``.
 _SKIPPED = tack.constant(-2)
 
 
@@ -374,7 +374,7 @@ def _unmoved(cells, starts):
 
 @tack.kernel
 def _skip(bad, starts):
-    # A cell still not star-shaped from its point holds no points.
+    # A cell still not star-shaped from its point is located by its winding number.
     for e in range(bad.shape[0]):
         if bad[e] == 1:
             starts[e] = _SKIPPED
@@ -416,8 +416,6 @@ def _test_points_in_polyhedra(cells, points, lo, hi, bin_offsets, bin_points, ox
         j1 = min(tack.i64(floor((b[1] + slack - oy) * iy)), ny - 1)
         k1 = min(tack.i64(floor((b[2] + slack - oz) * iz)), nz - 1)
         skipped = starts[e] if moved == 1 else -1
-        if skipped == _SKIPPED:
-            k1 = k0 - 1                          # no kernel: it holds no points
         if hidden == 1 and (tack.i32(marks[e]) & _MASKED) != 0:
             k1 = k0 - 1                          # left out: it holds no points
         for k in range(k0, k1 + 1):
@@ -430,7 +428,13 @@ def _test_points_in_polyhedra(cells, points, lo, hi, bin_offsets, bin_points, ox
                         if (x[0] >= a[0] - slack and x[0] <= b[0] + slack
                                 and x[1] >= a[1] - slack and x[1] <= b[1] + slack
                                 and x[2] >= a[2] - slack and x[2] <= b[2] + slack):
-                            t, pc, inside = cells.locate_from(c, middle, x, slack)
+                            t = -1
+                            pc = x - x
+                            inside = 0
+                            if skipped == _SKIPPED:
+                                t, pc, inside = cells.locate_by_winding(c, middle, x, slack)
+                            else:
+                                t, pc, inside = cells.locate_from(c, middle, x, slack)
                             if t >= 0:
                                 rank = e if inside == 1 else e + ncells
                                 if write == 0:
@@ -694,10 +698,10 @@ class CellLocator:
         #: sum of its points by ``weights[starts[c] + j]`` (``starts[c]`` -1 for a cell
         #: that keeps the mean). ``find``'s ``tets`` and ``pcs`` there are relative to
         #: that point; ``probe`` and advection evaluate there. A polyhedron with no
-        #: kernel (tangled, inside out, a face whose fan folds, no volume) has
-        #: ``starts[c]`` -2 and holds no points: one inside it is found in a
-        #: neighbour it overlaps, or nowhere, and a particle reaching it stops as at
-        #: the mesh's edge. Making it is warned about.
+        #: kernel (tangled, inside out, a face whose fan folds) has ``starts[c]`` -2:
+        #: it holds a point by its winding number, and point data there is
+        #: interpolated by mean value coordinates (``views.NO_KERNEL_TET``). One with
+        #: no volume winds round nothing, so holds nothing.
         self.moved_cell_points = None
         if n and self.polyhedral:
             bad = tack.zeros((n,), tack.i32)
@@ -714,12 +718,6 @@ class CellLocator:
             count = int(bad.numpy().sum())
             if count and dimension == 3:
                 _skip(bad, self.moved_cell_points[0])
-                warnings.warn(
-                    f"{count} of the {n} cells are not star-shaped from any point found "
-                    "inside them -- none sees all of their faces (tangled or inside-out "
-                    "cells) -- or have no volume: they hold no points. A point inside "
-                    "one is found in a neighbour it overlaps, or nowhere; a particle "
-                    "reaching one stops.", stacklevel=2)
             elif count:
                 raise NotImplementedError(
                     f"{count} of the {n} cells are not star-shaped from their cell point "

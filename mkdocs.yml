@@ -191,6 +191,7 @@ nav:
               - Points and particles: visualization/points-and-particles.md
               - Adaptive data: visualization/adaptive-data.md
               - Finite-volume data and fluxes: visualization/finite-volume.md
+              - Finite-difference data: visualization/finite-difference.md
           - At scale and over time:
               - Filters over pieces: visualization/over-pieces.md
               - Steps over time: visualization/over-time.md

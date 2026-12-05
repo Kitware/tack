@@ -97,7 +97,8 @@ algorithm's full signature and its Viskores counterpart.
 Other tasks have pages of their own:
 [point clouds and particles](points-and-particles.md) (VTK's
 vtkFiltersPoints), [AMR and octrees](adaptive-data.md),
-[finite-volume fluxes](finite-volume.md), [filters over pieces](over-pieces.md)
+[finite-volume fluxes](finite-volume.md), [finite-difference
+data](finite-difference.md), [filters over pieces](over-pieces.md)
 (`vtkGhostCellsGenerator`, `vtkGenerateGlobalIds`, `vtkMergeBlocks`), and
 [steps over time](over-time.md) (`vtkParticlePathFilter`,
 `vtkStreaklineFilter`, temporal statistics).

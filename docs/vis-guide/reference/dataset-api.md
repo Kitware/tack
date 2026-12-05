@@ -60,9 +60,17 @@ that share everything else: spaces without a basis, fields, sets,
 `for_each`, the face conventions, and a common set of methods on cell views.
 `topology.reference_cells` says which kind a topology is.
 
+An `UnstructuredTopology` may also be **mixed**: polygons (type 7) and
+polyhedra (type 42) beside the shaped cells, as in a `vtkUnstructuredGrid`
+(`topology.mixed`). Its `reference_cells` is false. Every algorithm takes
+it, each shape group through its basis and the polygons and polyhedra on the
+polyhedral path (`group.shape.REFERENCE` says which), except what needs a
+reference element in every cell (`H1` above order 1, `L2`, `shrink`,
+`subdivide`), which refuses it by name.
+
 | Topology | Built from | Kind |
 |---|---|---|
-| `UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None)` | VTK cell types and point rows, of the linear shapes (vertex to pyramid) | shape-based |
+| `UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None, polyhedra=None)` | VTK cell types and point rows, of the linear shapes (vertex to pyramid); polygons (type 7) with their loops as their rows; polyhedra (type 42) with their distinct points as their rows and their faces in `polyhedra=(face_offsets, face_points, cell_face_offsets, cell_faces, cell_face_sides)`, laid out as a `PolyhedralTopology`'s, each face stored once and `cell_face_offsets` indexed by cell id | shape-based; mixed with polygons or polyhedra |
 | `StructuredTopology(point_dims, id_dtype=None, offset=None)`, usually through `rectilinear_grid(x, y, z)` | grid dimensions; cells addressed by (i, j, k); `offset`, the grid index of its first point in a larger grid (VTK's extent's start: `split`'s pieces, an image whose extent starts elsewhere) | shape-based |
 | `PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces, cell_face_sides, num_points=None, id_dtype=None)` | faces stored once, as point rings wound out of side 0; each cell a list of faces, with the side (u8, 0 or 1) it is on | polyhedral, 3D |
 | `PolyhedralTopology.from_cell_faces(cells, num_points, positions=None, orient=False, id_dtype=None)` | each cell's own face rings, as VTK and most readers give them; copies of a face matched by point set | polyhedral, 3D |

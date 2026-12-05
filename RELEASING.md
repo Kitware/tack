@@ -23,6 +23,8 @@ token.
    - Set `version` in `packages/tack-core/pyproject.toml` and
      `packages/tack-dataset/pyproject.toml` (say `0.8.0`), and in
      `CITATION.cff` with its `date-released`.
+   - Update the release named in `docs/reference/language-contract.md`'s
+     opening paragraph ("updated for the X.Y.0 release on <date>").
    - Raise tack-dataset's `tack-core>=` requirement to the new version, so
      tack-dataset never pairs with an older tack-core from PyPI. The workflow
      refuses a build whose versions or requirement disagree.

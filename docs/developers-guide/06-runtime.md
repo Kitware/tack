@@ -182,7 +182,7 @@ widths, baked-in shapes, disjointness, the backend name and
 whatever `variant_artifact()` returned; `load_variant()` rebuilds the
 payload from it, so a hit skips the passes, code generation and as much of
 compilation as the backend can (the CPU stores object code, Metal its MSL,
-CUDA PTX, HIP code objects, Level Zero a native binary with its SPIR-V).
+CUDA the device's CUBIN or PTX, HIP code objects, Level Zero a native binary with its SPIR-V).
 The target must name everything the artifact depends on besides the
 kernel and its argument types: the device, the compiler's and driver's
 versions, and the compile options, which the backends keep in module

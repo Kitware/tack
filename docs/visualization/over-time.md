@@ -268,10 +268,12 @@ written to files step by step can be joined into paths afterwards this way.
 A `PartitionedDataSet` streams piece by piece. Each piece keeps its own
 state, so every step must bring the same pieces, and the output is pieces
 too. Over MPI ranks each rank feeds its own pieces. The statistics and
-derivatives need nothing from other ranks. `Advection` over pieces probes
-each point on the rank whose cells hold it, so particles stay on the rank
-that released them. Every rank takes part in each probe, so a rank may hold
-no seeds at all. [Filters over pieces](over-pieces.md) explains pieces and
+derivatives need nothing from other ranks. `Advection` over pieces of one
+mesh runs each piece's advection kernel on the particles its own cells hold,
+whatever their rank, and sends them back, so particles stay on the rank that
+released them. A step that would leave its piece or reach one of its ghost
+cells is taken on the host, which probes every piece for it. Every rank
+takes part, so a rank may hold no seeds at all. [Filters over pieces](over-pieces.md) explains pieces and
 ranks.
 
 ## In a VTK pipeline
@@ -337,12 +339,16 @@ assert so_far.GetFieldData().GetArray("count").GetValue(0) == 3
 
 ## Details
 
-**How many particles.** The particles live on the host in double precision.
-Each substep probes both steps for every particle. Point location runs on the
-device, but each probe is its own set of launches, so `Advection` and the
-line filters suit thousands of particles more than millions. For a steady
-field, `advect` and `streamlines` run every particle on the device, one
-thread each; see [Sample and trace](sample-and-trace.md).
+**How many particles.** When both steps are one mesh (the same topology, or
+a new one of the same arrays and positions, as a reader gives each step),
+`Advection`, `Pathlines` and `Streaklines` integrate the step in one launch
+of the kernel `advect` and `streamlines` use, one thread a particle, with
+the velocity blended in time between the steps, on the steps' device. Steps
+on different meshes, and steps with hidden or refined cells, are integrated
+on the host in double precision, probing both steps at every stage: there
+each probe is its own set of launches, so they suit thousands of particles
+more than millions. For a steady field, see
+[Sample and trace](sample-and-trace.md).
 
 **Pieces and hierarchies at one time.** The pieces of a
 `PartitionedDataSet` and the boxes of an AMR dataset must share one time, in

@@ -56,7 +56,7 @@ names the VTK class you may already use.
 | `vtkRectilinearGrid` | `td.rectilinear_grid(x, y, z)` | one array per axis |
 | `vtkStructuredGrid` | `td.DataSet(td.StructuredTopology(dims), positions)` | a position per point |
 | `vtkUnstructuredGrid` | `td.DataSet(td.UnstructuredTopology(types, offsets, connectivity), positions)` | a position per point |
-| `vtkUnstructuredGrid` of polyhedra | `td.PolyhedralTopology.from_cell_faces(...)` | a position per point |
+| `vtkUnstructuredGrid` of polyhedra | `td.UnstructuredTopology(types, offsets, connectivity, polyhedra=(...))`, type 42 a polyhedron beside shaped cells; or `td.PolyhedralTopology.from_cell_faces(...)`, every cell a polyhedron | a position per point |
 | `vtkPolyData` of polygons | `td.UnstructuredTopology(types, offsets, loops)`, type 7 a polygon beside triangles (5) and quads (9); or `td.PolygonalTopology`, every cell a polygon | a position per point |
 | `vtkPolyData` of lines | `td.PolylineTopology` | a position per point |
 | `vtkPolyData` of vertices | `td.point_cloud(positions, fields)` | a position per point |

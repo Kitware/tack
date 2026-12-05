@@ -163,9 +163,11 @@ On unstructured pieces, fields of higher order and a curved geometry come
 along too: an `H1` field above order 1, an `L2` field (an order per cell
 too). Each ghost cell brings its nodes, placed through the grown piece's own
 numbering, so a node it shares with the piece's cells is one value.
-Structured pieces carry point and cell fields only, and `update_ghosts`
-refreshes point and cell fields only: a field of higher order comes with
-its ghost cells.
+Structured pieces carry them too, remade on the grown blocks with the
+ghosts' values from the pieces that own them. `update_ghosts` refreshes
+fields of higher order as it does point and cell fields: each value a piece
+holds but does not own comes from its owner, so a node on an edge or face
+that pieces share stays one value along it.
 
 <div class="grid cards" markdown>
 

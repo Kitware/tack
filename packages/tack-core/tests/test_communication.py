@@ -445,6 +445,25 @@ def test_binned_box_tests_find_what_testing_every_box_finds():
             assert np.array_equal(np.sort(binned[d]), brute[d]), (trial, d)
 
 
+def test_blocks_asking_nothing_do_not_test_boxes(cpu, monkeypatch):
+    """A block with no points looks at no box: routing over B blocks of which one
+    asks widens B boxes, not B * B (the 0.8 round's AMR probe over 15,598 boxes
+    widened 243M boxes, 1.6 ks a call)."""
+    from tack.communication import _route
+
+    widened = []
+    original = _route._widened
+    monkeypatch.setattr(_route, "_widened", lambda box: widened.append(1) or original(box))
+    n = 50
+    blocks = tc.Blocks([cpu] * n)
+    x = {g: np.zeros((0, 3)) for g in range(n)}
+    x[0] = np.array([[0.5, 0.5, 0.5], [7.5, 0.5, 0.5]])
+    boxes = {g: ((float(g), 0.0, 0.0), (g + 1.0, 1.0, 1.0)) for g in range(n)}
+    routing = tc.Routing(blocks, x, boxes, lambda g, p: np.ones(len(p), np.int32))
+    assert routing.destination[0].tolist() == [0, 7]
+    assert len(widened) == n
+
+
 def test_routing_over_many_blocks_in_one_process(cpu):
     # 27 blocks tiling a cube, their boxes touching: each point to the lowest
     # block holding it, as testing every box gives.

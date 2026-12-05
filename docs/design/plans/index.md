@@ -30,3 +30,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Inspecting device-class objects](inspect-template.md) | [#324](https://github.com/Kitware/tack/issues/324) | Done |
 | [Mutation rules, stage 1](mutation-rules.md) | [#323](https://github.com/Kitware/tack/issues/323) | Accepted |
 | [Field quantities](field-quantities.md) | [#467](https://github.com/Kitware/tack/issues/467) | Proposed |
+| [Finite-difference data](finite-difference-data.md) | [#321](https://github.com/Kitware/tack/issues/321) | Proposed |

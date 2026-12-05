@@ -413,10 +413,12 @@ def _triangle_counts(cells, u, hexa, flags, windows, point_counts, levels, nleve
 
 
 @tack.kernel
-def _points(grid, flags, windows, levels, nlevels, nx, ny, starts, total, positions,
-            edges, weights):
+def _points(grid, flags, windows, levels, nlevels, nx, ny, starts, total, nwindows,
+            positions, edges, weights):
     # Each (row of points, value)'s points, in its order: a point a crossing lands
-    # on, then its edges' crossings between their ends along x, y and z.
+    # on, then its edges' crossings between their ends along x, y and z. The
+    # windows' count comes as a scalar: read from windows.shape[0] in the body, it
+    # was baked into the code, and every grid of another size compiled anew.
     for q in range(windows.shape[0]):
         w = windows[q]
         r = q // nlevels
@@ -425,7 +427,7 @@ def _points(grid, flags, windows, levels, nlevels, nx, ny, starts, total, positi
         k = r // ny
         level = levels[v]
         at = starts[q]
-        end = starts[q + 1] if q + 1 < windows.shape[0] else total
+        end = starts[q + 1] if q + 1 < nwindows else total
         for i in range(w[0], w[1] + 1 if end > at else w[0]):
             p = i + nx * r
             f = tack.i32(flags[w[2] + i - w[0]])
@@ -1057,7 +1059,7 @@ def _surface(data, values, u, levels, nlevels, weight_dtype, windows, nflags, co
     weights = tack.empty((count,), weight_dtype)
     if count:
         _points(grid, flags, windows, levels, nlevels, nx, ny, point_counts, count,
-                positions, edges, weights)
+                nrows * nlevels, positions, edges, weights)
     rows = tack.empty((width * triangles,), odt)
     sources = tack.empty((triangles,), idt)
     which = tack.empty((triangles,), tack.i32)

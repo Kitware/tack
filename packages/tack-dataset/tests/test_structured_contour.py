@@ -381,3 +381,32 @@ def test_a_sheets_values_on_points_nans_and_hidden_cells(backend, monkeypatch):
         fast = _check(monkeypatch, hidden, [0.0, 0.5])
         assert _same(_cell_marks(fast), _cell_marks(_general(monkeypatch, hidden, "s",
                                                              [0.0, 0.5])))
+
+
+def test_a_new_grid_size_compiles_nothing_new(backend):
+    """No flying-edges kernel bakes a grid's size into its code: contours of solids
+    and sheets, and slices, on grids of three sizes compile each kernel at the first
+    size only. ``_points`` read its windows' count in its body, and compiled anew for
+    every size."""
+    from tack.lang.kernel import Kernel
+    from tack.runtime.dispatch import get_backend
+
+    kernels = [k for k in vars(_flying_edges).values() if isinstance(k, Kernel)]
+
+    def counts():
+        cache = get_backend()._cache
+        return {k.name: len(cache.get(k) or ()) for k in kernels}
+
+    seen = []
+    for n in (12, 17, 23):
+        solid = td.uniform_grid((n, n + 2, n - 3), spacing=(0.5, 0.5, 0.5))
+        x = solid.geometry.values.numpy().astype(float)
+        solid = _with(solid, np.linalg.norm(x - x.mean(axis=0), axis=1), tack.f32)
+        td.contour(solid, "s", [1.0, 2.0])
+        td.slice(solid, td.Plane(origin=x.mean(axis=0), normal=(0.2, 0.3, 1.0)))
+        sheet = td.uniform_grid((n, n + 4), spacing=(0.5, 0.5))
+        y = sheet.geometry.values.numpy().astype(float)
+        td.contour(_with(sheet, np.sin(y[:, 0]) + np.cos(y[:, 1]), tack.f32), "s", 0.5)
+        seen.append(counts())
+    assert seen[0] == seen[1] == seen[2], {
+        k: tuple(s[k] for s in seen) for k in seen[0] if len({s[k] for s in seen}) > 1}

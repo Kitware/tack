@@ -47,6 +47,9 @@ VTK and MFEM ones need the `interop` extra.
 | How does an OpenFOAM case's multiblock go through gradients, a slice and integrals over its patches? | `51_vtk_openfoam.py` |
 | How do pathlines follow a time series, driving the pipeline and in situ? | `52_vtk_pathlines.py` |
 | How do Tack's filters take an AMR file, the hierarchy whole and box by box? | `53_vtk_amr.py` |
+| How do VTK calculator expressions compute fields, with derivatives at cells, several in one kernel? | `54_field_expressions.py` |
+| How is an expression used without storing it: in a kernel of your own, in a contour, on pieces? | `55_expressions_unstored.py` |
+| How do expressions take units, a dictionary of quantities, tensors and complex values? | `56_engineering_quantities.py` |
 | How do arrays pass between Tack and VTK without copies, Tack, then VTK, then Tack again? | `39_vtk_interop.py` |
 | How does an MFEM solution on a curved, quadratic mesh come into Tack, and does it match MFEM? | `43_mfem_poisson.py` |
 | What does the dataset API look like on one mixed grid of hexahedra, wedges, pyramids and tetrahedra? | `42_dataset_api_tour.py` |

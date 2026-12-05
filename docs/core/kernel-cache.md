@@ -200,8 +200,9 @@ compile it. To time a cold compile, run with `TACK_CACHE=off`. See
 ## Details
 
 - **What each device stores.** The CPU stores object code, and Metal its
-  generated source. CUDA stores PTX, which the driver compiles for the GPU
-  when it loads. HIP stores the code object, machine code for the GPU's
+  generated source. CUDA stores the GPU's own code (CUBIN), which loads
+  without compiling, or PTX, which the driver compiles when it loads, where
+  NVRTC does not know the GPU or the driver refused the CUBIN. HIP stores the code object, machine code for the GPU's
   architecture. Level Zero stores the GPU's native code, which loads without
   compiling, and the SPIR-V it was made from, used if a driver update or
   another stepping of the GPU refuses the native code. The Warp prototype

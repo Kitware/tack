@@ -179,8 +179,8 @@ faster. [Performance](performance.md) has the measurements.
 Tack does not render, provide a user interface, or read and write file formats
 itself; it leaves those to VTK, ParaView and their readers. It is not a drop-in
 replacement for NumPy, and it has no automatic differentiation. Kernels are
-written in a subset of Python. [Install](install.md) gets `tack-core` from PyPI
-and `tack-dataset` from the repository.
+written in a subset of Python. [Install](install.md) gets `tack-core` and
+`tack-dataset` from PyPI.
 
 ## Where to go next
 

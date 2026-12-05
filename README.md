@@ -91,7 +91,7 @@ offline compiler (`intel-opencl-icd`).
     → Backend codegen:
         CPU:   LLVM IR → llvmlite JIT → native code
         Metal: MSL source → Metal compile → compute pipeline
-        CUDA:  CUDA C source → NVRTC → PTX → cuLaunchKernel
+        CUDA:  CUDA C source → NVRTC → CUBIN (or PTX) → cuLaunchKernel
         HIP:   HIP C source → hipRTC → code object → hipModuleLaunchKernel
         Level Zero: OpenCL C source → libocloc → SPIR-V → zeCommandListAppendLaunchKernel
 ```
@@ -412,7 +412,7 @@ See the [Visualization layer](docs/visualization/index.md) and the
 
 ## Examples
 
-35 progressive examples split across packages. All accept `--arch cpu|metal|cuda|hip|level_zero`.
+45 progressive examples split across packages. Most accept `--arch cpu|metal|cuda|hip|level_zero` (47-49, VTK pipelines, run on the CPU).
 
 ```bash
 uv run python packages/tack-core/examples/01_hello_tack.py              # simplest kernel
@@ -423,7 +423,7 @@ uv run python packages/tack-dataset/examples/42_dataset_api_tour.py --arch cuda 
 | Location | Count | Covers |
 |----------|------:|--------|
 | `packages/tack-core/examples/` | 28 | Kernels, arrays, math, control flow, vectors, templates, atomics, shared memory; then Mandelbrot, N-body, Jacobi, matmul, Game of Life, heat/wave, textures, DLPack |
-| `packages/tack-dataset/examples/` | 7 | A tour of `tack.dataset` (every algorithm, checked), an MFEM solution through it, multi-block contour, VTK interop, partitioned data with ghost marks, flow (vorticity, particles, streamlines, Perot), cutting and sampling (clip, extract, slice, probe) |
+| `packages/tack-dataset/examples/` | 17 | A tour of `tack.dataset` (every algorithm, checked), an MFEM solution through it, multi-block contour, VTK interop, partitioned data with ghost marks, flow (vorticity, particles, streamlines, Perot), cutting and sampling (clip, extract, slice, probe); VTK pipelines with Tack's filters on Exodus, OpenFOAM, time series and AMR files (47-53); field expressions with `tack.expr` (54-56) |
 
 Numbers are unique within a package but repeat across packages — `tack-dataset/31_multiblock_contour.py`
 and `tack-core/31_dawn_interop.py` both exist.

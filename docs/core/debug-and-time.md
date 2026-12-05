@@ -153,6 +153,14 @@ An access inside a device function names the function and its line. Debug
 mode works on every device. It is for finding bugs, not for timing. Kernels
 compile again with the checks, run slower, and every launch waits to finish.
 
+Debug mode also fills every new array with the byte `0xFF`, so a kernel that
+reads an element nothing wrote reads NaN for a float and -1 for a signed
+integer, rather than whatever the memory held. `TACK_FILL_NEW=0xFF` fills
+new arrays outside debug mode too, without the bounds checks, and
+`TACK_FILL_NEW=off` keeps debug mode's checks without the fill. Outside
+debug mode a new array's contents are unspecified on every device: use
+`tack.zeros` for an array a kernel adds into.
+
 ## Print from a kernel
 
 `print` works inside kernels on the CPU, CUDA and HIP. It is useful for a few

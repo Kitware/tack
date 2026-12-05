@@ -95,6 +95,14 @@ box's geometry can be an image, a rectilinear grid or a curvilinear grid.
 `domain` is level 0's index box, `(lo, hi)` with `hi` exclusive; by default
 it is the bounding box of level 0's boxes.
 
+The values Tack makes for a hierarchy live in one array per device, levels
+in order, and each box's field is a view of its rows (`array[i:j]`): the
+ghost marks, the fields `vtk_to_dataset` copies from a `vtkOverlappingAMR`,
+and the boxes `ghost_cells` grows. A write through one box lands in that
+array, and a filter such as `statistics` reduces each level as one array
+rather than box by box. `vtk_to_dataset(..., copy=False)` still shares VTK's
+arrays box by box.
+
 Tack checks the hierarchy when it is made, and refuses:
 
 - boxes of one level that overlap;

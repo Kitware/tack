@@ -198,6 +198,7 @@ new values their cell data.
 |  | `Slice` | `vtkCutter` | `vtkPolyData` |
 |  | `SlicePlane` | `vtkCutter` | `vtkPolyData` |
 |  | `Clip` | `vtkTableBasedClipDataSet` | `vtkUnstructuredGrid`; `vtkPolyData` for a `vtkPolyData` input |
+|  | `Isovolume` | ParaView's Iso Volume | `vtkUnstructuredGrid`; `vtkPolyData` for a `vtkPolyData` input |
 | Surfaces and edges | `ExtractSurface` | `vtkDataSetSurfaceFilter` | `vtkPolyData` |
 |  | `BoundaryFaces` | — | `vtkPolyData` |
 |  | `ExtractEdges` | `vtkExtractEdges` | `vtkPolyData` |
@@ -230,6 +231,7 @@ new values their cell data.
 |  | `EdgeLengths` | — | faces (edges) |
 | Fields from fields | `Calculator` (`tack.expr`) | `vtkArrayCalculator` | fields |
 |  | `Gradients` | `vtkGradientFilter` | fields |
+|  | `FiniteDifferences` | `vtkGradientFilter` (structured data) | fields |
 |  | `FlowQuantities` | `vtkGradientFilter` | fields |
 |  | `Project` | `vtkCellDataToPointData`, `vtkPointDataToCellData` | fields |
 |  | `ValuesAtCenters` | — | fields |

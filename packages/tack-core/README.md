@@ -50,7 +50,7 @@ first called.
 |---------|---------|---------------------|
 | CPU | LLVM IR | llvmlite JIT |
 | Metal | MSL | Metal API |
-| CUDA | CUDA C | NVRTC → PTX |
+| CUDA | CUDA C | NVRTC → CUBIN (or PTX) |
 | HIP | HIP C | hipRTC |
 | Level Zero | OpenCL C | libocloc → SPIR-V |
 

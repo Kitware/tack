@@ -128,7 +128,7 @@ lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
 
 ## Planned
 
-For 0.8:
+For 0.9 or later:
 
 - **T-junctions as interfaces:** `faces()` pairing a coarse face with the
   finer faces that cover it, from MFEM's nonconforming mesh or an octree's
@@ -138,8 +138,10 @@ For 0.8:
   Lagrange and Bezier pyramids, and cell grids' `C2` and `pyramid19`. Their
   bases are rational, so they come with:
 - **Rational Bezier cells:** VTK's Bezier cells with weights other than 1.
-- **`H(curl)` and `H(div)`** at order 1, with Piola maps, on every shape but
-  the pyramid. These are cell grids' `HCURL` and `HDIV`, now left out.
+- **`H(curl)` and `H(div)`** on every shape but the pyramid: `HCurl` and
+  `HDiv` exist on hexahedra, voxels and tetrahedra (above order 1 on
+  hexahedra and voxels only), and cell grids' `HCURL` and `HDIV` are still
+  left out when read.
 - **More bases natively:**
   - the Gauss-point bases on triangles, tetrahedra and wedges (now resampled
     into equispaced ones);

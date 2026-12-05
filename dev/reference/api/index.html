@@ -21423,7 +21423,9 @@ holds it. <code>send</code> moves values with the points to their destinations, 
 <span class="normal">77</span>
 <span class="normal">78</span>
 <span class="normal">79</span>
-<span class="normal">80</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">boxes</span><span class="p">,</span> <span class="n">holds</span><span class="p">):</span>
+<span class="normal">80</span>
+<span class="normal">81</span>
+<span class="normal">82</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">blocks</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">boxes</span><span class="p">,</span> <span class="n">holds</span><span class="p">):</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">blocks</span> <span class="o">=</span> <span class="n">blocks</span>
     <span class="n">blocks</span><span class="o">.</span><span class="n">_every_local</span><span class="p">(</span><span class="n">positions</span><span class="p">,</span> <span class="s2">&quot;Routing&#39;s positions&quot;</span><span class="p">)</span>
     <span class="n">blocks</span><span class="o">.</span><span class="n">_every_local</span><span class="p">(</span><span class="n">boxes</span><span class="p">,</span> <span class="s2">&quot;Routing&#39;s boxes&quot;</span><span class="p">)</span>
@@ -21437,6 +21439,8 @@ holds it. <code>send</code> moves values with the points to their destinations, 
     <span class="k">for</span> <span class="n">g</span> <span class="ow">in</span> <span class="n">blocks</span><span class="o">.</span><span class="n">local</span><span class="p">:</span>
         <span class="n">x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_positions</span><span class="p">[</span><span class="n">g</span><span class="p">]</span>
         <span class="n">asked</span><span class="p">[</span><span class="n">g</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>              <span class="c1"># most of an AMR hierarchy&#39;s boxes ask nothing</span>
+            <span class="k">continue</span>
         <span class="k">for</span> <span class="n">d</span><span class="p">,</span> <span class="n">rows</span> <span class="ow">in</span> <span class="n">_in_boxes</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">every</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">rows</span><span class="p">):</span>
                 <span class="n">message</span> <span class="o">=</span> <span class="n">_bits</span><span class="p">(</span><span class="n">x</span><span class="p">[</span><span class="n">rows</span><span class="p">],</span> <span class="n">blocks</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">g</span><span class="p">))</span>
@@ -21510,9 +21514,7 @@ points there. <code>reply</code> answers in that order.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-core/src/tack/communication/_route.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 82</span>
-<span class="normal"> 83</span>
-<span class="normal"> 84</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 84</span>
 <span class="normal"> 85</span>
 <span class="normal"> 86</span>
 <span class="normal"> 87</span>
@@ -21548,7 +21550,9 @@ points there. <code>reply</code> answers in that order.</p>
 <span class="normal">117</span>
 <span class="normal">118</span>
 <span class="normal">119</span>
-<span class="normal">120</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">send</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">120</span>
+<span class="normal">121</span>
+<span class="normal">122</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">send</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Move ``values`` (``{gid: {name: array}}``, an element per point, on the</span>
 <span class="sd">    block&#39;s device; may be omitted) with the points to their destinations.</span>
 <span class="sd">    Returns ``{gid: (positions, {name: array})}`` for every block on this</span>
@@ -21616,9 +21620,7 @@ none of whose points were taken.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-core/src/tack/communication/_route.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">122</span>
-<span class="normal">123</span>
-<span class="normal">124</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">124</span>
 <span class="normal">125</span>
 <span class="normal">126</span>
 <span class="normal">127</span>
@@ -21649,7 +21651,9 @@ none of whose points were taken.</p>
 <span class="normal">152</span>
 <span class="normal">153</span>
 <span class="normal">154</span>
-<span class="normal">155</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">reply</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">like</span><span class="p">):</span>
+<span class="normal">155</span>
+<span class="normal">156</span>
+<span class="normal">157</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">reply</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">like</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Send ``values`` -- ``{gid: {name: array}}``, an element for each point</span>
 <span class="sd">    that arrived at the block (``send``&#39;s order) -- back to where the points</span>
 <span class="sd">    came from. Returns ``{gid: {name: array}}`` for the blocks on this rank,</span>

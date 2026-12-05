@@ -11,9 +11,3 @@
 - VTK cell grids: pyramids' `HGRAD G` attributes of any order, per cell, are read
   into Tack's pyramid of that order (resampled by VTK, exactly). They were left
   out.
-
-### Fixed
-
-- `jump` above order 1 compared two different points of a pyramid's triangle
-  face (its corners' mean in each cell's collapsed coordinates), so a continuous
-  field of order 2 on pyramids had jumps there.

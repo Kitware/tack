@@ -579,8 +579,16 @@ To keep the number of variants down:
 - **Define `@tack.device_class` classes once, at module level.** A class
   defined per call is a new identity each time. Its variants are released
   when it is collected, but each call still pays a cold compile.
-- **Expect re-specialization when a template's array changes shape.** Its
-  full shape is part of the template key.
+- **Expect re-specialization when a template's array changes rank or
+  type.** Its rank, element type and layout are in the template key; its
+  sizes count only where the code bakes them in, as a plain array's do.
+
+`TACK_LOG_COMPILES=1` shows which of these is happening: one line per new
+variant, naming the key parts that changed since the kernel's last logged
+variant (`variant_key_parts`, below `kernel_variant_key` in
+`runtime/kernel_utils.py`, which reads the real key's positions; the log is
+`runtime/compile_log.py`). It runs on the slow path only. A new part of the
+key needs a name there, or it is shown by its position.
 
 Specializing on baked-in dimensions is usually worth it: a known row
 stride lets LLVM and the vendor compilers fold and vectorize around it.

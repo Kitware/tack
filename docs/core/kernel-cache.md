@@ -126,6 +126,46 @@ compiles.
 Debug mode is part of the key. A kernel compiled with bounds checks is a
 different kernel, so switching modes never mixes the two.
 
+## See why a call compiled
+
+Set `TACK_LOG_COMPILES=1` before Tack is imported, and every call that makes
+a new variant writes one line to stderr, saying what about the call made it
+new:
+
+```bash
+TACK_LOG_COMPILES=1 python my_pipeline.py
+```
+
+```text
+tack: compiled kernel=scale (pipeline.py:7) device=cpu outcome=built variants=2 frontend_ms=0.0 passes_ms=0.3 backend_ms=12.2 disk_ms=0.9 changed="a.shape[1] (baked): 32 -> 64; out.shape[1] (baked): 32 -> 64"
+```
+
+- `changed` compares the new variant with the last one logged for that
+  kernel on that device, part by part: an argument's type (`a: f32 array ->
+  f64 array`), a dimension the code bakes in (`a.shape[1] (baked)`, a row
+  stride), a device class's constant (`m.K (class constant): 2.0 -> 3.0`), or
+  the class itself (`m class: Model#1 -> Model#2`, a class defined afresh,
+  even under the same name). The first variant of a kernel has nothing to
+  compare with, and says so.
+- `outcome` is `built`, or `loaded` from this cache. A loaded variant skips
+  Tack's passes and code generation, but Metal still compiles the stored MSL
+  and CUDA loads its PTX through the driver.
+- `variants` is how many variants the kernel holds on the device now.
+- The times are the host's: the kernel's translation (or the cache's copy of
+  it), Tack's passes, the backend's code generation and compilation, and
+  storing the entry.
+
+A call that finds its variant writes nothing, so a quiet log means nothing is
+recompiling. Run a filter twice on grids of two sizes, and only the kernels
+that bake a size in show up the second time:
+
+```text
+tack: compiled kernel=_points (_flying_edges.py:415) device=cpu outcome=built variants=2 ... changed="windows.shape[0] (baked): 1024 -> 2304"
+```
+
+Changing a length that only bounds the parallel loop, or a scalar argument's
+value, never makes a variant, so it never shows up.
+
 ## Keep it to a size
 
 The entries of every Tack version share one limit, `TACK_CACHE_SIZE`. Each

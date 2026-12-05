@@ -275,6 +275,8 @@ argument type signature + array/scalar/texture categories + vector widths + text
 
 That last one matters for correctness, not speed. `ir_resolve` substitutes dimension sizes as literals — `a[i, j]` linearizes to `i * dim1 + j` with `dim1` baked in — so the row stride is part of the compiled code's identity. `shape_signature()` reports exactly the dimensions a kernel bakes in (memoized per IR; empty for 1-D kernels, so varying a flat length does **not** re-specialize).
 
+`variant_key_parts` beside `kernel_variant_key` names each position of the key for `TACK_LOG_COMPILES` (`runtime/compile_log.py`: one stderr line per new variant, built or loaded, with the parts changed since the kernel's last logged variant and the stages' times, slow path only; class tokens carry a name and serial for it): a new key part needs a name there (`test_compile_log.py`).
+
 Because the passes mutate IR in place, the template from `get_ir()` must be treated as immutable — a pass that consumed its `IRDimSize` nodes would leave nothing for a later shape to resolve.
 
 Arrays may share storage, including distinct views and imported pointers. Preserve program order within each race-free iteration; array parameters must not carry unconditional `noalias`/`restrict` promises.

@@ -241,7 +241,6 @@ def wedge_bernstein(order):
     return m
 
 
-@functools.cache
 # ── Pyramids, at levels 1 and 2 ─────────────────────────────────────
 
 def _pyramid_level(level):
@@ -288,6 +287,7 @@ def _pyramid_dof_tables(order):
     return tables
 
 
+@functools.cache
 def pyramid_subdivision(level):
     """A pyramid's lattice (``pyramid_lattice``) cut into linear cells: ``(types, rows)``,
     the cells' VTK types and their lattice nodes, flat. Level 1 is the pyramid
@@ -328,6 +328,7 @@ def pyramid_subdivision(level):
     return out
 
 
+@functools.cache
 def wedge_subdivision(level):
     """A wedge's order-``level`` lattice as ``level^3`` sub-wedges: each of Freudenthal's
     triangles (``simplex_subdivision``) in each layer, corners as the wedge's own

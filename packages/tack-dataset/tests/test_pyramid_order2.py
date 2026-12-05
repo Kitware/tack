@@ -254,6 +254,30 @@ def test_the_surface_of_order_2_pyramids(curved):
             rtol=0, atol=1e-12)
 
 
+@pytest.mark.parametrize("kind", ["pyramids", "conforming"])
+@pytest.mark.parametrize("space", ["H1", "L2"])
+def test_a_continuous_field_has_no_jumps(kind, space):
+    """``jump`` reads each side above order 1 at the face's centre, which on a
+    pyramid's triangle face is over its base edge's middle at a third of the height
+    in its collapsed coordinates, not the mean of its corners there: a quadratic,
+    continuous in either space, has no jumps."""
+    data = _mesh(kind, 2)
+    fs = td.H1(data, order=2) if space == "H1" else td.L2(data, order=2)
+    data.fields["u"] = td.interpolate(data, _quadratic, fs, dtype=tack.f64)
+    np.testing.assert_allclose(td.jump(data, "u").values.numpy(), 0.0, rtol=0, atol=1e-12)
+
+
+def test_refining_no_pyramid_gives_no_cells():
+    """A refinement of pyramids that takes none of them is empty, its offsets [0]."""
+    import importlib
+
+    subdivide = importlib.import_module("tack.dataset.algorithms.subdivide")
+    data = _mesh("pyramids", 1)
+    refined, parent = subdivide._refined(data, tack.zeros((data.num_cells,), tack.i32), 2, {})
+    assert refined.num_cells == 0 and len(parent) == 0
+    assert refined.topology.offsets.numpy().tolist() == [0]
+
+
 def test_what_pyramids_refuse():
     data = _mesh("pyramids", 1)
     with pytest.raises(NotImplementedError, match="order 2 on pyramids"):

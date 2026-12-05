@@ -1080,9 +1080,12 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
         offsets = tack.empty((count * subs + 1,), idt)
         starts = np.concatenate([[0], np.cumsum(np.where(np.asarray(sub_types)
                                                           == int(shapes.PYRAMID), 5, 4))])
-        _pattern_rows(tack.array(np.asarray(sub_types, np.uint8)),
-                      tack.array(starts[:-1].astype(np.int64)), subs, size, count,
-                      types, offsets)
+        if count:
+            _pattern_rows(tack.array(np.asarray(sub_types, np.uint8)),
+                          tack.array(starts[:-1].astype(np.int64)), subs, size, count,
+                          types, offsets)
+        else:
+            offsets.fill(0)                  # no cells: _pattern_rows writes no end
     else:
         shape = (shapes.WEDGE if cell_family == "wedge" else
                  {3: shapes.TETRA, 2: shapes.TRIANGLE}[dimension] if simplex else

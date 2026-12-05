@@ -37,6 +37,13 @@ class _DeviceCPU(CPUBackend):
         return ("cpu", 7)
 
 
+def _told(caught):
+    """What the conversion told the user: its warnings, less VTK's deprecations, which
+    the device path, reading a VTK array more often, can raise more of (VTK master
+    deprecates ``GetPolyhedronFaceLocations``, which ``dataset_adapter`` calls)."""
+    return [str(w.message) for w in caught if not issubclass(w.category, DeprecationWarning)]
+
+
 def _gpus():
     from conftest import available_backends
 
@@ -221,14 +228,16 @@ def test_inside_out_cells_warn_or_turn_on_the_device(on_device):
     with pytest.warns(UserWarning, match="cells are inside out") as device:
         got, taken = on_device(lambda: vtk_to_dataset(grid))
     assert taken
-    assert [str(w.message) for w in device] == [str(w.message) for w in host]
+    assert _told(device) == _told(host)
     with pytest.warns(UserWarning, match="cells are inside out") as device:
         on_device(lambda: vtk_to_dataset(grid), spy=False)
-    assert {w.filename for w in device} == {__file__}             # the caller's line
+    assert {w.filename for w in device
+            if not issubclass(w.category, DeprecationWarning)} == {__file__}   # the caller's line
     _assert_same(expected, got, on_device.device)
     expected = vtk_to_dataset(grid, orient=True, merge_points=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        warnings.simplefilter("ignore", DeprecationWarning)     # VTK's, as in _told
         got, taken = on_device(lambda: vtk_to_dataset(grid, orient=True, merge_points=True))
     assert taken
     _assert_same(expected, got, on_device.device)
@@ -296,7 +305,7 @@ def test_what_the_device_does_not_do_the_host_does(on_device, case, options, war
     with warnings.catch_warnings(record=True) as device:
         warnings.simplefilter("always")
         got, taken = on_device(lambda: vtk_to_dataset(grid, **options))
-    assert [str(w.message) for w in device] == [str(w.message) for w in host]
+    assert _told(device) == _told(host)
     if warns:
         assert taken and any(warns in str(w.message) for w in device)
     else:

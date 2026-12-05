@@ -44,6 +44,8 @@ class Routing:
         for g in blocks.local:
             x = self._positions[g]
             asked[g] = {}
+            if not len(x):              # most of an AMR hierarchy's boxes ask nothing
+                continue
             for d, rows in _in_boxes(x, every).items():
                 if len(rows):
                     message = _bits(x[rows], blocks.device(g))
@@ -215,8 +217,10 @@ def _in_boxes(x, boxes):
     cells. Testing every point against every box was 2.6 s of a probe of 2M
     points over 64 pieces."""
     n = len(x)
+    if not n:                       # before the boxes: a block asking nothing costs nothing
+        return {}
     widened = {d: _widened(box) for d, box in enumerate(boxes) if box is not None}
-    if not n or not widened:
+    if not widened:
         return {}
     columns = np.ascontiguousarray(x.T)
     every = np.arange(n, dtype=np.int64)

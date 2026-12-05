@@ -867,7 +867,7 @@ def _plus_one(kernel):
     np.testing.assert_array_equal(out.numpy(), np.arange(8, dtype=np.float32) + 1)
 
 
-def test_a_refused_cubin_falls_back_to_ptx_once(monkeypatch):
+def test_a_refused_cubin_falls_back_to_ptx_once(monkeypatch, no_disk_cache):
     """A driver older than the NVRTC that made a CUBIN refuses it: the kernel is
     compiled again as PTX, which the driver compiles for itself, and the device
     takes PTX from then on, the disk cache's target saying so."""

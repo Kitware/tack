@@ -12,7 +12,7 @@ def test_block_sum(workgroup_backend):
     """Each workgroup sums its elements and writes to partial_sums."""
     n = 256
     data = tack.empty((n,))
-    partial = tack.empty((1,))
+    partial = tack.zeros((1,))   # accumulated into: new arrays are not cleared (#477)
     tack.copyto(data, np.ones(n, dtype=np.float32))
 
     @tack.kernel
@@ -70,7 +70,7 @@ def test_block_sum_multi_workgroup(workgroup_backend):
     """Sum across multiple workgroups using atomic accumulation."""
     n = 1024  # 4 workgroups of 256
     data = tack.empty((n,))
-    partial = tack.empty((1,))
+    partial = tack.zeros((1,))   # accumulated into: new arrays are not cleared (#477)
     tack.copyto(data, np.ones(n, dtype=np.float32) * 2.0)
 
     @tack.kernel

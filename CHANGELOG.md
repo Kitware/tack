@@ -5,42 +5,41 @@ All notable changes to Tack are recorded here. Rules cited by name live in
 
 ## 0.8.0 — 2026-12-06
 
-The headline: Tack is two packages on PyPI, `tack-core` and
-`tack-dataset` (tack-vis renamed, imports unchanged), released together at
-one version: `pip install 'tack-core[cpu]' tack-dataset`. tack-dataset brings
-field expressions, `tack.expr`: VTK's calculator syntax compiled to one
-kernel over any field, with derivatives, units, tensors and complex values,
-and VTK's `Calculator` on top (examples 54-56). Mixed cells: polyhedra and
-polygons sit beside shaped cells in one `UnstructuredTopology`, through
-every algorithm, pieces and ghosts included. Higher orders: `L2` with an
-order per cell, ghost cells, ghost updates and merges of fields above order
-1 and of curved cells, `L2` fields carried to the surface, glyphs at cells,
-and `isovolume`. Clip cuts exactly through mesh points and works in batches
-with less memory. AMR hierarchies keep each level in one array per device,
-with their marks made on the device and their boxes made in bulk. Search and
-flow gain a structured locator, cheaper location in polyhedra, temporal
-advection over pieces and `finite_differences`. In the core: array views (`a[i:j]`), arrays
-past a device's argument limit read from a table, CUDA compiled to the
-device's own code where NVRTC can, NaN and infinite constants, and `histogram` counted per
+The headline: Tack is two packages on PyPI, `tack-core` and `tack-dataset`
+(tack-vis renamed, imports unchanged), released together at one version:
+`pip install 'tack-core[cpu]' tack-dataset`. tack-dataset brings field
+expressions, `tack.expr`: VTK's calculator syntax compiled to one kernel over any field,
+with derivatives, units, tensors and complex values, and VTK's `Calculator` on
+top (examples 54-56). Mixed cells: polyhedra and polygons sit beside shaped
+cells in one `UnstructuredTopology`, through every algorithm, pieces and
+ghosts included. Higher orders: `L2` with an order per cell, ghost cells,
+ghost updates and merges of fields above order 1 and of curved cells, `L2`
+fields carried to the surface, glyphs at cells, and `isovolume`. Clip cuts
+exactly through mesh points and works in batches with less memory. AMR
+hierarchies keep each level in one array per device, with their marks made on
+the device and their boxes made in bulk. Search and flow gain a structured
+locator, cheaper location in polyhedra, temporal advection over pieces and
+`finite_differences`. In the core: array views (`a[i:j]`), arrays past a
+device's argument limit read from a table, CUDA compiled to the device's own
+code where NVRTC can, NaN and infinite constants, and `histogram` counted per
 block on CPU threads. GPU backends no longer clear new arrays, which nothing
-read; `TACK_FILL_NEW` fills them with a byte, to find a kernel reading
-memory it never wrote. Deprecations now warn through one registry and are
-listed in the documentation.
+read; `TACK_FILL_NEW` fills them with a byte, to find a kernel reading memory
+it never wrote. Deprecations now warn through one registry and are listed in
+the documentation.
 
-Three changes break code written for 0.7, and they lead the Changed
-section. `vtk_to_dataset` of a grid with polyhedra, or with polygons, gives
-an `UnstructuredTopology` with them beside the shaped cells
-(`polyhedral="all"` reads them as before), and `tack-vis` is now
-`tack-dataset`.
+Three changes break code written for 0.7, and they lead the Changed section.
+`vtk_to_dataset` of a grid with polyhedra, or with polygons, gives an
+`UnstructuredTopology` with them beside the shaped cells (`polyhedral="all"`
+reads them as before), and `tack-vis` is now `tack-dataset`.
 
 Validated on Linux (CPU; CUDA on an RTX 6000 Ada; HIP on two MI210s; Level
 Zero on an Intel Max 1100), macOS (CPU and Metal on an M1 Max) and Windows
-(CPU, and CUDA on a T4 in TCC mode), one machine at a time with each
-machine's fixes merged before the next started. Every round ran debug mode,
-every new array filled with `0xFF`, both id widths of the dataset tests, the
-disk cache twice, and MPI, against VTK 9.7.1, VTK master and VTK builds
-holding CUDA, HIP and Level Zero arrays, together with tack-examples' ports
-of production datasets.
+(CPU, and CUDA on a T4 in TCC mode), one machine at a time with each machine's
+fixes merged before the next started. Every round ran debug mode, every new
+array filled with `0xFF`, both id widths of the dataset tests, the disk cache
+twice and, on Linux, MPI, against VTK 9.7.1, VTK master and VTK builds holding
+CUDA, HIP and Level Zero arrays, together with tack-examples' ports of
+production datasets.
 
 ### Added
 

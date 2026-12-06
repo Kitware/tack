@@ -341,7 +341,13 @@ def _components_pieces(data, least=None):
             columns = [piece.global_ids.points.numpy()[chosen].astype(np.int64).view(np.uint64)]
         else:
             columns = _matching.position_bits(piece.positions()[chosen])
-        entries[g] = (chosen, columns, np.zeros(len(chosen), np.uint8))
+        # Each copy's duplicate mark goes to its partners: a point's owner (for
+        # min_size) is the lowest piece holding it unmarked, not a ghost layer's copy,
+        # which may touch none of the region's cells there.
+        marks = piece.ghosts.points.numpy() if piece.ghosts is not None and \
+            piece.ghosts.points is not None else np.zeros(piece.num_points, np.uint8)
+        flags = ((marks[chosen] & Ghosts.DUPLICATEPOINT) != 0).astype(np.uint8)
+        entries[g] = (chosen, columns, flags)
     partners = _matching.match(blocks, entries)
 
     # Each piece tells its partners its region at each shared point.

@@ -65,7 +65,9 @@ def _ramp(sizes):
 def value_places(space, values):
     """Where each cell's nodes are in ``space``'s values, ``(sizes, starts, places)``
     on the host: cell ``c``'s node ``n`` (lexicographic, as ``carry`` lists an
-    ``H1`` space's; an ``L2`` cell's in its order) at ``places[starts[c] + n]``."""
+    ``H1`` space's; an ``L2`` cell's in its order) at ``places[starts[c] + n]``;
+    ``space.size`` for a node the space does not keep (an order-2 pyramid's
+    triangle centre on a face shared with a tetrahedron or a wedge)."""
     from tack.dataset.carry import _node_entries
 
     topology = space.topology
@@ -96,9 +98,34 @@ def add_nodes(message, name, field, cells, device):
     mine = sizes[cells]
     chosen = places[np.repeat(starts[cells], mine) + _ramp(mine)] if len(cells) else \
         np.zeros(0, np.int64)
-    message[f"\0nodes {name}"] = _take(field.values,
-                                       tack.array(chosen, tack.i64, device=device))
+    size = field.space.size
+    if np.any(chosen >= size):
+        message[f"\0nodes {name}"] = _with_centres(field.values, chosen, mine, size, device)
+    else:
+        message[f"\0nodes {name}"] = _take(field.values,
+                                           tack.array(chosen, tack.i64, device=device))
     message[f"\0sizes {name}"] = tack.array(mine, tack.i64, device=device)
+
+
+def _with_centres(values, chosen, mine, size, device):
+    """The values at ``chosen``, cell by cell (``mine`` nodes each), where some are not
+    kept (``size``): an order-2 pyramid's triangle centre on a face it shares
+    with a tetrahedron or a wedge, which takes the quadratic's value there from
+    the face's corners and edges' middles, as ``views._PyramidCentres`` does
+    (nodes 14 to 17 of the 18, in the view's order). On the host: only pieces
+    with such faces come here."""
+    host = np.asarray(arrays.to_host(values))
+    out = np.zeros((len(chosen), *host.shape[1:]), host.dtype)
+    kept = chosen < size
+    out[kept] = host[chosen[kept]]
+    first = np.repeat(np.cumsum(mine) - mine, mine)
+    for i in np.flatnonzero(~kept):
+        s, f = first[i], int(i - first[i]) - 14
+        g = (f + 1) % 4
+        middles = host[chosen[s + 5 + f]] + host[chosen[s + 9 + f]] + host[chosen[s + 9 + g]]
+        corners = host[chosen[s + f]] + host[chosen[s + g]] + host[chosen[s + 4]]
+        out[i] = (4.0 * middles - corners) / 9.0
+    return tack.array(out, values.dtype, device=device)
 
 
 def by_piece(messages):
@@ -139,8 +166,11 @@ def nodes_placed(space, like, messages, name, points=None):
                              "mesh they are placed on")
         at = places[np.repeat(starts[cells], came) + _ramp(came)]
         values = m[key].to_device(out.device)
-        if corners:
-            inner = np.flatnonzero(at >= corners)           # corners are the points'
+        # Corners are the points'; a node this space does not keep (at its size)
+        # takes no value.
+        placed = (at >= corners) & (at < space.size)
+        if not placed.all():
+            inner = np.flatnonzero(placed)
             values = gather(values, tack.array(inner, tack.i64, device=out.device))
             at = at[inner]
         scatter(values, tack.array(at, tack.i64, device=out.device), out)

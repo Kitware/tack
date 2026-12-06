@@ -56,11 +56,15 @@ def _corner_keys(cells, start, keys):
 
 
 @tack.kernel
-def _node_keys(cells, t, start, keys):
+def _node_keys(cells, t, start, missing, keys):
+    # A node the space does not keep (an order-2 pyramid's triangle centre on a face
+    # shared with a tetrahedron or a wedge, dof_index negative) is keyed `missing`,
+    # a bucket past the space's, which nothing writes.
     for c in cells:
         first = start + cells.index(c) * cells.NUM_QUADRATIC
         for k in range(cells.NUM_QUADRATIC):
-            keys[first + k] = t.dof_index(c, k)
+            d = t.dof_index(c, k)
+            keys[first + k] = d if d >= 0 else missing
 
 
 @tack.kernel
@@ -175,16 +179,19 @@ def _writers(data, space, target):
             for group in groups:
                 starts[group] = total
                 total += group.count * group.shape.NUM_QUADRATIC
-        keys = tack.empty((total,), ids.at_least(data.id_dtype, space.size))
+        keys = tack.empty((total,), ids.at_least(data.id_dtype, space.size + 1))
         for group in groups:
             if group.count:
                 if space.order == 1:
                     _corner_keys(group.view(), starts[group], keys)
                 else:
-                    _node_keys(group.view(), target.view(group), starts[group], keys)
+                    _node_keys(group.view(), target.view(group), starts[group], space.size,
+                               keys)
         writers = tack.zeros((total,), tack.i32)
         if total:
-            order, offsets = bucket_order(keys, space.size, ids.at_least(data.id_dtype, total))
+            # One bucket more than the space's nodes: the nodes it does not keep.
+            order, offsets = bucket_order(keys, space.size + 1,
+                                          ids.at_least(data.id_dtype, total))
             _first_of_each(order, offsets, writers, space.size)
         space.__dict__["_writers"] = (starts, writers)
     return space.__dict__["_writers"]

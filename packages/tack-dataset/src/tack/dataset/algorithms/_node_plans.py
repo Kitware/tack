@@ -167,8 +167,14 @@ def _node_keys(space, values, point_identity, cell_identity, cells):
             cell.append(mine)
     if not index:
         return np.zeros(0, np.int64), [np.zeros(0, np.uint64)] * 9, np.zeros(0, np.int64)
-    return (np.concatenate(index), [np.concatenate(c) for c in zip(*columns)],
-            np.concatenate(cell))
+    index, cell = np.concatenate(index), np.concatenate(cell)
+    columns = [np.concatenate(c) for c in zip(*columns)]
+    # A node the space does not keep (value_places gives its size) is not sent:
+    # each piece computes it from the nodes that are.
+    kept = index < space.size
+    if not kept.all():
+        index, cell, columns = index[kept], cell[kept], [c[kept] for c in columns]
+    return index, columns, cell
 
 
 def _entries(g, field, identity, layers):

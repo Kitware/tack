@@ -440,8 +440,11 @@ pyramids. A pyramid's order 2 is VTK's 18-node pyramid: its corners, the
 middles of its eight edges, the centre of its base and the centroids of its
 four triangle faces. Its functions are polynomials in the pyramid's collapsed
 coordinates, and the space holds every quadratic. An `H1` field of order 2 on
-a mesh with pyramids keeps a value at each triangle face a pyramid has, as the
-18-node pyramid needs; a triangle face no pyramid touches keeps none.
+a mesh with pyramids keeps a value at the centre of each triangle face between
+two pyramids or on the boundary, as the 18-node pyramid needs. A tetrahedron's
+or a wedge's order 2 has no node there, so on a face a pyramid shares with one
+the pyramid takes the quadratic's value of the face's corners and edges'
+middles, and the field is continuous across it.
 `L2` of order 2 on pyramids is equispaced and stored in blocks. An
 `UnstructuredTopology` may mix shapes, and every space applies to the mix: a
 mesh of hexahedra and wedges holds one `H1` field of order 3. Polyhedra,

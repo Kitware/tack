@@ -267,6 +267,106 @@ def test_a_continuous_field_has_no_jumps(kind, space):
     np.testing.assert_allclose(td.jump(data, "u").values.numpy(), 0.0, rtol=0, atol=1e-12)
 
 
+@tack.func
+def _cubic(x):
+    return 1.0 + x[0] * x[0] * x[1] + 2.0 * x[1] * x[1] * x[2] - x[2] * x[2] * x[2] + 0.3 * x[0]
+
+
+def _cubic_at(x):
+    return (1.0 + x[:, 0] ** 2 * x[:, 1] + 2 * x[:, 1] ** 2 * x[:, 2] - x[:, 2] ** 3
+            + 0.3 * x[:, 0])
+
+
+def _beside(other):
+    """One pyramid (the unit square at z = 0, its apex over the middle) with
+    ``other`` on its triangle face (0, 1, apex): a tetrahedron, a wedge, a second
+    pyramid, or nothing."""
+    points = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0.5, 0.5, 1.0]]
+    cells = [(shapes.PYRAMID, [0, 1, 2, 3, 4])]
+    if other == "tetrahedron":
+        points.append([0.5, -1.0, 0.3])
+        cells.append((shapes.TETRA, [0, 1, 4, 5]))
+    elif other == "wedge":
+        points += [[0, -1, 0], [1, -1, 0], [0.5, -1, 1]]
+        cells.append((shapes.WEDGE, [0, 1, 4, 5, 6, 7]))
+    elif other == "pyramid":
+        points += [[0, 0, 1], [1, 0, 1]]
+        cells.append((shapes.PYRAMID, [0, 5, 6, 1, 4]))
+    types = np.array([int(t) for t, _ in cells], np.uint8)
+    offsets = np.concatenate([[0], np.cumsum([len(c) for _, c in cells])])
+    topology = td.UnstructuredTopology(types, offsets, np.concatenate([c for _, c in cells]),
+                                       num_points=len(points))
+    return td.DataSet(topology, np.array(points, float), dtype=tack.f64)
+
+
+#: Nodes 0 to 4 and the edges' middles: 5 + 8 a pyramid; what each neighbour adds.
+_SIZES = {"tetrahedron": 13 + 1 + 3 + 4, "wedge": 13 + 3 + 6 + 3 + 4,
+          "pyramid": 13 + 2 + 4 + 1 + 3 + 3 + 3, None: 13 + 1 + 4}
+
+
+@pytest.mark.parametrize("other", ["tetrahedron", "wedge", "pyramid", None])
+def test_a_triangle_face_beside_a_tetrahedron_or_a_wedge_keeps_no_centre(other):
+    """H1 of order 2 keeps a value at a pyramid's triangle face's centre only where
+    the face's other side is a pyramid or nothing: beside a tetrahedron or a
+    wedge, whose order 2 has no node there, a value only the pyramid read would
+    make the field jump across the face (a cubic by 0.03 at its centre). There the
+    pyramid takes the quadratic's value of the face's corners and edges' middles,
+    so both sides' traces are the same quadratic."""
+    data = _beside(other)
+    assert (td.cell_geometry(data)[0].values.numpy() > 0).all()
+    space = td.H1(data, order=2)
+    assert space.size == _SIZES[other]
+    data.fields["u"] = td.interpolate(data, _cubic, space, dtype=tack.f64)
+    np.testing.assert_allclose(td.jump(data, "u").values.numpy(), 0.0, rtol=0, atol=1e-12)
+    # A quadratic is still every cell's own: the centre's quadratic value is its value.
+    data.fields["q"] = td.interpolate(data, _quadratic, space, dtype=tack.f64)
+    pcs = _pcs()
+    where = tack.empty((data.num_cells * pcs.shape[0],), tack.vec3(tack.f64))
+    for group in data.launch_groups("cells", [data.geometry]):
+        if group.count:
+            _samples(data.domain_view("cells", group), data.geometry.view(group), pcs, where)
+    np.testing.assert_allclose(_values_at(data, "q", pcs), _quadratic_at(where.numpy()),
+                               rtol=0, atol=1e-12)
+
+
+def _pcs():
+    return tack.array(np.array([[0.2, 0.3, 0.1], [0.5, 0.2, 0.3], [0.4, 0.4, 0.5]]),
+                      tack.vec3(tack.f64))
+
+
+def _values_at(data, name, pcs):
+    out = tack.empty((data.num_cells * pcs.shape[0],), tack.f64)
+    for group in data.launch_groups("cells", [data.fields[name]]):
+        if group.count:
+            _samples(data.domain_view("cells", group), data.fields[name].view(group), pcs, out)
+    return out.numpy()
+
+
+@pytest.mark.parametrize("other", ["tetrahedron", "wedge"])
+def test_the_centre_a_face_does_not_keep_reaches_the_filters(other):
+    """Projected, carried onto the pyramid alone (whose face is then on the
+    boundary and keeps its centre: the quadratic's value there) and merged from
+    pieces, a field keeps its values."""
+    data = _beside(other)
+    data.fields["u"] = td.interpolate(data, _cubic, td.H1(data, order=2), dtype=tack.f64)
+    pcs = _pcs()
+    want = _values_at(data, "u", pcs)
+    data.fields["p"] = td.project(data, td.interpolate(data, _quadratic, td.L2(data, order=2),
+                                                       dtype=tack.f64), td.H1(data, order=2))
+    data.fields["q"] = td.interpolate(data, _quadratic, td.H1(data, order=2), dtype=tack.f64)
+    np.testing.assert_allclose(data.fields["p"].values.numpy(), data.fields["q"].values.numpy(),
+                               rtol=0, atol=1e-12)
+    alone = td.extract_cells(data, np.array([0]))
+    assert alone.fields["u"].space.size == 18
+    np.testing.assert_allclose(_values_at(alone, "u", pcs), want[:3], rtol=0, atol=1e-12)
+    # A piece a cell, ghosted: each piece's pyramid face is then shared again and
+    # keeps no centre, which its owner sends as the quadratic's value.
+    pieces = td.PartitionedDataSet([td.extract_cells(data, np.array([c])) for c in (0, 1)])
+    for merged in (td.merge_pieces(pieces), td.merge_pieces(td.ghost_cells(pieces))):
+        assert merged.fields["u"].space.size == data.fields["u"].space.size
+        np.testing.assert_allclose(_values_at(merged, "u", pcs), want, rtol=0, atol=1e-12)
+
+
 def test_refining_no_pyramid_gives_no_cells():
     """A refinement of pyramids that takes none of them is empty, its offsets [0]."""
     import importlib

@@ -872,6 +872,36 @@ class _QuadraticDofs:
             return self.quadratic_face_dof(c, i)
         return self.cell_dofs[self.entity_id(c)]
 
+    @tack.func
+    def dof_value(self, c, k):
+        """Cell ``c``'s value ``k``: where ``dof_index`` keeps it (a pyramid computes
+        the ones it does not keep, ``_PyramidCentres``)."""
+        return self.get(self.dof_index(c, k))
+
+
+class _PyramidCentres:
+    """An order-2 pyramid's triangle faces' centres (nodes 14 to 17): kept where the
+    face's other side is a pyramid or nothing; on a face shared with a
+    tetrahedron or a wedge, whose order 2 has no node there, the quadratic's
+    value at the centre (-1/9 of the face's corners, 4/9 of its edges' middles),
+    so the pyramid's trace on the face is its neighbour's. ``face_dofs`` says
+    which: ``-(2 + face)`` where the face keeps none."""
+
+    @tack.func
+    def dof_value(self, c, k):
+        d = self.dof_index(c, k)
+        if d >= 0:
+            return self.get(d)
+        # Triangle face f + 1: corners f, (f + 1) % 4 and the apex; edges f (the
+        # base's), 4 + f and 4 + (f + 1) % 4 (to the apex), nodes 5 + f, 9 + f, 9 + g.
+        f = k - 14
+        g = (f + 1) % 4
+        middles = (self.get(self.dof_index(c, 5 + f)) + self.get(self.dof_index(c, 9 + f))
+                   + self.get(self.dof_index(c, 9 + g)))
+        corners = (self.get(self.point_id(c, f)) + self.get(self.point_id(c, g))
+                   + self.get(self.point_id(c, 4)))
+        return (4.0 / 9.0) * middles - (1.0 / 9.0) * corners
+
 
 class _QuadraticFaces:
     """A shape with quadratic face nodes (a hexahedron's quads, a wedge's): its
@@ -1092,7 +1122,7 @@ class _QuadraticNewton:
         py = tack.local_array_like(self.values, 27)
         pz = tack.local_array_like(self.values, 27)
         for k in range(self.NUM_QUADRATIC):
-            p = self.get(self.dof_index(i, k))
+            p = self.dof_value(i, k)
             px[k] = p[0]
             py[k] = p[1]
             pz[k] = p[2]
@@ -1199,7 +1229,7 @@ class _H1Order2Geometry(_QuadraticDofs, _Geometry):
     def position(self, c, pc):
         x = tack.vec3(0.0, 0.0, 0.0)
         for k in range(self.NUM_QUADRATIC):
-            x += self.quadratic_function(k, pc) * self.get(self.dof_index(c, k))
+            x += self.quadratic_function(k, pc) * self.dof_value(c, k)
         return x
 
     @tack.func
@@ -1207,23 +1237,23 @@ class _H1Order2Geometry(_QuadraticDofs, _Geometry):
         # Relative to the first node, as the linear geometry's (the quadratic
         # functions' gradients sum to zero too).
         m = tack.mat3([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
-        p0 = self.get(self.dof_index(c, 0))
+        p0 = self.dof_value(c, 0)
         for k in range(1, self.NUM_QUADRATIC):
-            m += (self.get(self.dof_index(c, k)) - p0).outer_product(
+            m += (self.dof_value(c, k) - p0).outer_product(
                 self.quadratic_gradient(k, pc))
         return m
 
     @tack.func
     def geometry_curvature(self, c, pc, g):
         m = tack.mat3([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
-        p0 = self.get(self.dof_index(c, 0))
+        p0 = self.dof_value(c, 0)
         for k in range(1, self.NUM_QUADRATIC):
-            m += (self.get(self.dof_index(c, k)) - p0).dot(g) * self.quadratic_hessian(k, pc)
+            m += (self.dof_value(c, k) - p0).dot(g) * self.quadratic_hessian(k, pc)
         return m
 
 
 
-class _H1PyramidGeometry(_H1Order2Geometry):
+class _H1PyramidGeometry(_PyramidCentres, _H1Order2Geometry):
     """A curved pyramid of order 2 (VTK's 18 nodes): its box from the Bernstein
     coefficients of its positions (``Pyramid.quadratic_coefficient``), which hold
     it, where the order-2 formulas are for quad faces."""
@@ -1237,7 +1267,7 @@ class _H1PyramidGeometry(_H1Order2Geometry):
             for k in range(18):
                 w = self.quadratic_coefficient(k, m)
                 if w != 0:
-                    p += w * self.get(self.dof_index(c, k))
+                    p += w * self.dof_value(c, k)
             p = p / 12.0
             a = min(a, p)
             b = max(b, p)
@@ -1635,7 +1665,7 @@ class _QuadraticValues:
 
     @tack.func
     def dof(self, c, k):
-        return self.get(self.dof_index(c, k))
+        return self.dof_value(c, k)
 
     @tack.func
     def node_parametric(self, k):
@@ -1758,7 +1788,8 @@ class _PyramidRange:
         return worst
 
 
-class _H1PyramidField(_QuadraticDofs, _PyramidRange, _QuadraticValues, _Interpolated):
+class _H1PyramidField(_PyramidCentres, _QuadraticDofs, _PyramidRange, _QuadraticValues,
+                      _Interpolated):
     """H1 of order 2 on pyramids: VTK's 18-node pyramid, its values shared by entity
     (points, edges, the base's centre on its quad face, a centre on each triangle
     face) as ``_H1Order2Field``'s, its bounds from its Bernstein coefficients."""

@@ -309,12 +309,35 @@ def _face_counts(kinds, per_quad, per_triangle, counts):
 
 
 @tack.kernel
-def _mark_pyramid_faces(cells, side_face, start, counts):
-    # One value at each of a pyramid's triangle faces (local faces 1 to 4); a face
-    # two pyramids share is marked twice, alike.
+def _count_pyramid_sides(cells, side_face, start, pyramid_sides):
+    # How many of each face's sides are a pyramid's triangle faces (local faces 1
+    # to 4): 0, 1 or 2.
     for c in cells:
         for f in range(1, 5):
-            counts[side_face[start + cells.index(c) * 5 + f]] = 1
+            tack.atomic_add(pyramid_sides, side_face[start + cells.index(c) * 5 + f], 1)
+
+
+@tack.kernel
+def _pyramid_face_values(sides, pyramid_sides, counts):
+    # A value at a pyramid's triangle face where every side of it is a pyramid's:
+    # two pyramids', or one on the boundary. A face a pyramid shares with a
+    # tetrahedron or a wedge holds none, so that both sides' traces are the
+    # quadratic of its corners and edges: the pyramid takes the quadratic's value
+    # at the centre (views._PyramidCentres).
+    for f in range(counts.shape[0]):
+        n = pyramid_sides[f]
+        if n > 0:
+            both = 1 if sides[f][2] < 0 else 2
+            counts[f] = 1 if n == both else 0
+
+
+@tack.kernel
+def _pyramid_face_markers(pyramid_sides, counts, face_dofs):
+    # A pyramid's triangle face without a value: -(2 + face), so a reader tells it
+    # from a face no pyramid has (-1) and can still name the face.
+    for f in range(counts.shape[0]):
+        if pyramid_sides[f] > 0 and counts[f] == 0:
+            face_dofs[f] = -2 - f
 
 
 @tack.kernel
@@ -630,16 +653,24 @@ class H1(Space):
             if nf:
                 _face_counts(faces.kinds, 0 if serendipity else (p - 1) ** 2,
                              (p - 1) * (p - 2) // 2 if p > 2 else 0, counts)
-                if p == 2 and not serendipity:
+                pyramid_sides = None
+                if p == 2 and not serendipity and any(
+                        g.count and g.shape is shapes.Pyramid for g in topology.groups()):
                     # VTK's order-2 pyramid has a node at each triangle face's
                     # centre, which no other shape's order 2 has: a value on the
-                    # triangle faces pyramids have, and on those alone.
+                    # triangle faces between pyramids or on the boundary, and on
+                    # those alone: one shared with a tetrahedron or a wedge would
+                    # make the field jump there, the other side having no node.
+                    pyramid_sides = tack.zeros((nf,), tack.i32)
                     for group in topology.groups():
                         if group.count and group.shape is shapes.Pyramid:
-                            _mark_pyramid_faces(group.view(), faces.side_face,
-                                                faces.group_starts[group.root], counts)
+                            _count_pyramid_sides(group.view(), faces.side_face,
+                                                 faces.group_starts[group.root], pyramid_sides)
+                    _pyramid_face_values(faces.sides, pyramid_sides, counts)
                 on_faces = exclusive_scan(counts, slots, nf)
                 _place(counts, slots, base, face_dofs)
+                if pyramid_sides is not None:
+                    _pyramid_face_markers(pyramid_sides, counts, face_dofs)
             counts = tack.zeros((n,), tack.i32)
             for group in topology.groups():
                 if group.count and not serendipity:

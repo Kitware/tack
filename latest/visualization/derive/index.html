@@ -13,13 +13,13 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/derive/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/derive/">
       
       
         <link rel="prev" href="../extract/">
       
       
-        <link rel="next" href="../sample-and-trace/">
+        <link rel="next" href="../expressions/">
       
       
         
@@ -2477,6 +2477,8 @@
       
         
       
+        
+      
     
     
     
@@ -2629,6 +2631,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#finite-differences-on-grids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Finite differences on grids
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#other-fields-from-fields" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2714,6 +2727,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -3449,6 +3490,8 @@
       
         
       
+        
+      
     
     
     
@@ -4075,6 +4118,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4488,6 +4559,8 @@
       
         
       
+        
+      
     
     
     
@@ -4828,6 +4901,201 @@
   
   
   
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     <li class="md-nav__item">
       <a href="../../contracts/" class="md-nav__link">
         
@@ -4978,6 +5246,17 @@
   
     <nav class="md-nav" aria-label="Compute gradients and flow quantities">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#finite-differences-on-grids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Finite differences on grids
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#other-fields-from-fields" class="md-nav__link">
@@ -5231,6 +5510,48 @@ gradient in space.</p>
 gradient, per point from a point gradient. See the reference for
 <a href="../../vis-guide/reference/algorithms/#tack.dataset.algorithms.gradients.gradients"><code>gradients</code></a>
 and <a href="../../vis-guide/reference/algorithms/#tack.dataset.algorithms.flow_quantities.flow_quantities"><code>flow_quantities</code></a>.</p>
+<h3 id="finite-differences-on-grids">Finite differences on grids<a class="headerlink" href="#finite-differences-on-grids" title="Permanent link">&para;</a></h3>
+<p>On an image, a rectilinear or a curvilinear grid, <code>finite_differences(data,
+field)</code> takes the gradient by differences along the grid's index axes instead,
+of the field and of the positions alike, turned to world axes by the grid's own
+differences. At <code>order=2</code> that is what VTK's <code>vtkGradientFilter</code> does on
+structured data, and it gives VTK's values. It is much cheaper than
+<code>gradients(at="points")</code>, about 15 times on 17.6 million points of a
+curvilinear grid, and the right method for data sampled on a grid; <code>gradients</code>
+stays the one for finite element data. <code>order=4</code> and <code>order=6</code> take wider
+stencils, of five and seven points, and the error on a smooth field falls as the
+spacing to that power, edges included. <code>derivative=2</code> gives the second
+derivatives, the Hessian, 9 values per component.</p>
+<!-- tack-check: finite-differences -->
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+
+<span class="n">data</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">uniform_grid</span><span class="p">((</span><span class="mi">21</span><span class="p">,</span> <span class="mi">21</span><span class="p">,</span> <span class="mi">21</span><span class="p">),</span> <span class="n">origin</span><span class="o">=</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">spacing</span><span class="o">=</span><span class="p">(</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">),</span>
+                       <span class="n">dtype</span><span class="o">=</span><span class="n">tack</span><span class="o">.</span><span class="n">f64</span><span class="p">,</span> <span class="n">unit</span><span class="o">=</span><span class="s2">&quot;m&quot;</span><span class="p">)</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">positions</span><span class="p">()</span>
+<span class="n">data</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;T&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">Field</span><span class="p">(</span><span class="n">td</span><span class="o">.</span><span class="n">H1</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">x</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">])</span> <span class="o">*</span> <span class="n">x</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]),</span> <span class="n">unit</span><span class="o">=</span><span class="s2">&quot;K&quot;</span><span class="p">)</span>
+
+<span class="n">grad_T</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">finite_differences</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;T&quot;</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>        <span class="c1"># one 3-vector per point</span>
+<span class="n">hessian</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">finite_differences</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;T&quot;</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span> <span class="n">derivative</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+<span class="n">expected</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">c_</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">cos</span><span class="p">(</span><span class="n">x</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">])</span> <span class="o">*</span> <span class="n">x</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">x</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]),</span> <span class="mi">0</span> <span class="o">*</span> <span class="n">x</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">grad_T</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">-</span> <span class="n">expected</span><span class="p">)</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">1e-4</span><span class="p">,</span> <span class="n">grad_T</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>  <span class="c1"># True K/m</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">hessian</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>                                                         <span class="c1"># K/m**2</span>
+<span class="k">assert</span> <span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">hessian</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">cos</span><span class="p">(</span><span class="n">x</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]),</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-4</span><span class="p">)</span>
+</code></pre></div>
+<p>The differences assume a grid whose spacing varies smoothly. On spacing that
+jumps from one cell to the next, orders 4 and 6 amplify the jumps; order 2 is
+the safe choice there. A grid of two dimensions gives gradients in its plane.
+Point data is differenced over the points and cell data over the cells'
+centres. Hidden points (for point data) and hidden cells (for cell data) hold
+no values: the stencils stop at them as at the grid's edges, one-sided beside
+them, and their own derivatives are NaN. The cells of an AMR box that a finer
+level covers hold values and are differenced like the rest. See the reference for
+<a href="../../vis-guide/reference/algorithms/#tack.dataset.algorithms.finite_differences.finite_differences"><code>finite_differences</code></a>.</p>
 <h3 id="other-fields-from-fields">Other fields from fields<a class="headerlink" href="#other-fields-from-fields" title="Permanent link">&para;</a></h3>
 <p>Smaller filters compute a field from fields pointwise. Each returns a field in
 its input's space, with a derived unit.</p>
@@ -5275,9 +5596,9 @@ its input's space, with a derived unit.</p>
 </tr>
 </tbody>
 </table>
-<p><code>dot</code>, <code>cross</code> and <code>composite</code> need fields of one value type. VTK's
-<code>vtkArrayCalculator</code> has no counterpart: a formula of your own is a short
-kernel, as <a href="../write-a-mesh-algorithm/">write a mesh algorithm</a> shows.</p>
+<p><code>dot</code>, <code>cross</code> and <code>composite</code> need fields of one value type. A formula of
+your own, as VTK's <code>vtkArrayCalculator</code> writes one, is an expression of
+<code>tack.expr</code>: see <a href="../expressions/">compute with expressions</a>.</p>
 <h2 id="measure-cells">Measure cells<a class="headerlink" href="#measure-cells" title="Permanent link">&para;</a></h2>
 <p><code>cell_geometry(data)</code> gives each cell's measure (volume, area or length) and
 its centroid, as VTK's <code>vtkCellSizeFilter</code> does, as a named tuple of two cell
@@ -5559,13 +5880,13 @@ from. The <a href="../../data/polyhedra/">polyhedra page</a> explains why.</p>
         
         
           
-          <a href="../sample-and-trace/" class="md-footer__link md-footer__link--next" aria-label="Next: Sample and trace">
+          <a href="../expressions/" class="md-footer__link md-footer__link--next" aria-label="Next: Compute with expressions">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Sample and trace
+                Compute with expressions
               </div>
             </div>
             <div class="md-footer__button md-icon">

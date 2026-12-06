@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/views/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/views/">
       
       
         <link rel="prev" href="../over-time/">
@@ -2475,6 +2475,8 @@
       
         
       
+        
+      
     
     
     
@@ -2563,6 +2565,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3476,6 +3506,8 @@
       
         
       
+        
+      
     
     
     
@@ -4102,6 +4134,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4515,6 +4575,8 @@
       
         
       
+        
+      
     
     
     
@@ -4844,6 +4906,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5463,6 +5720,31 @@ class of methods:</p>
 </ul>
 <p>The parts share one namespace. A view refuses to build if two of them define
 the same name differently, so every method has one meaning.</p>
+<p><code>tack.inspect_template</code> shows a view's parts, and which part defines each
+method:</p>
+<!-- tack-check: views-inspect -->
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+
+<span class="n">data</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">uniform_grid</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
+<span class="n">data</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;T&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">Field</span><span class="p">(</span><span class="n">td</span><span class="o">.</span><span class="n">H1</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">tack</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">,)))</span>
+<span class="n">temperature</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;T&quot;</span><span class="p">]</span>
+<span class="n">group</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">g</span> <span class="k">for</span> <span class="n">g</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">launch_groups</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="p">[</span><span class="n">temperature</span><span class="p">])</span> <span class="k">if</span> <span class="n">g</span><span class="o">.</span><span class="n">count</span><span class="p">)</span>
+<span class="n">u</span> <span class="o">=</span> <span class="n">temperature</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">group</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">tack</span><span class="o">.</span><span class="n">inspect_template</span><span class="p">(</span><span class="n">u</span><span class="p">))</span>                    <span class="c1"># its parts, constants, arrays, methods</span>
+<span class="n">text</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">inspect_template</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="s2">&quot;corner_value&quot;</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">text</span><span class="p">)</span>
+<span class="k">assert</span> <span class="n">text</span><span class="o">.</span><span class="n">splitlines</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s2">&quot;corner_value: defined by _Interpolated&quot;</span>
+<span class="k">assert</span> <span class="s2">&quot;self.dof(i, j)  -&gt; _H1Field.dof&quot;</span> <span class="ow">in</span> <span class="n">text</span>
+</code></pre></div>
+<p><code>corner_value</code> comes from the part shared by every interpolated field, and
+reads the value through <code>dof</code>, which the space's part (<code>_H1Field</code> here)
+defines. Inspection describes the view it is given and runs nothing.</p>
 <p>A group keeps what its views read. On a mixed unstructured mesh, that is a
 copy of each shape's connectivity as rows. On a mesh of one shape whose
 offsets step evenly, the rows are the connectivity itself, reshaped. Each

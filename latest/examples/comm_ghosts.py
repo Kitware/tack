@@ -45,9 +45,10 @@ def run(arch="cpu", check=False, mpi=False):
 
     # Block g owns cells g * CELLS to (g + 1) * CELLS - 1. It stores them at
     # 1 to CELLS, with a ghost cell at each end, 0 and CELLS + 1.
+    real = tack.f32 if arch == "metal" else tack.f64   # Metal has no f64
     start = np.exp(-((np.arange(n) - n / 3) / 8.0) ** 2)
-    u = {g: tack.array(np.pad(start[g * CELLS:(g + 1) * CELLS], 1)) for g in blocks.local}
-    v = {g: tack.zeros(CELLS + 2, tack.f64) for g in blocks.local}
+    u = {g: tack.array(np.pad(start[g * CELLS:(g + 1) * CELLS], 1), real) for g in blocks.local}
+    v = {g: tack.zeros(CELLS + 2, real) for g in blocks.local}
 
     # The plan: each block sends its first owned cell to the block before it
     # and its last to the block after it, which write them into their ghosts.
@@ -71,7 +72,7 @@ def run(arch="cpu", check=False, mpi=False):
     line = np.concatenate(owned)
     # --8<-- [end:ghosts]
     if check:
-        whole, other = tack.array(np.pad(start, 1)), tack.zeros(n + 2, tack.f64)
+        whole, other = tack.array(np.pad(start, 1), real), tack.zeros(n + 2, real)
         for step in range(STEPS):
             diffuse(whole, other)
             whole, other = other, whole

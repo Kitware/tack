@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/core/debug-and-time/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/core/debug-and-time/">
       
       
         <link rel="prev" href="../asyncio/">
@@ -2634,6 +2634,8 @@
       
         
       
+        
+      
     
     
     
@@ -2722,6 +2724,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3465,6 +3495,8 @@
       
         
       
+        
+      
     
     
     
@@ -4091,6 +4123,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4504,6 +4564,8 @@
       
         
       
+        
+      
     
     
     
@@ -4833,6 +4895,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5321,6 +5578,13 @@ dimension 1 is outside [0, 64). The access was skipped (a load gives 0).
 <p>An access inside a device function names the function and its line. Debug
 mode works on every device. It is for finding bugs, not for timing. Kernels
 compile again with the checks, run slower, and every launch waits to finish.</p>
+<p>Debug mode also fills every new array with the byte <code>0xFF</code>, so a kernel that
+reads an element nothing wrote reads NaN for a float and -1 for a signed
+integer, rather than whatever the memory held. <code>TACK_FILL_NEW=0xFF</code> fills
+new arrays outside debug mode too, without the bounds checks, and
+<code>TACK_FILL_NEW=off</code> keeps debug mode's checks without the fill. Outside
+debug mode a new array's contents are unspecified on every device: use
+<code>tack.zeros</code> for an array a kernel adds into.</p>
 <h2 id="print-from-a-kernel">Print from a kernel<a class="headerlink" href="#print-from-a-kernel" title="Permanent link">&para;</a></h2>
 <p><code>print</code> works inside kernels on the CPU, CUDA and HIP. It is useful for a few
 iterations at a time:</p>

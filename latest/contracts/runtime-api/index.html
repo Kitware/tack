@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/contracts/runtime-api/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/contracts/runtime-api/">
       
       
         <link rel="prev" href="../../vis-guide/mfem-gallery/">
@@ -2456,6 +2456,8 @@
       
         
       
+        
+      
     
     
     
@@ -2544,6 +2546,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3289,6 +3319,8 @@
       
         
       
+        
+      
     
     
     
@@ -3729,6 +3761,17 @@
     <span class="md-ellipsis">
       
         tack.inspect(kernel, *args, mode="source")
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tackinspect_templateobj-namenone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        tack.inspect_template(obj, name=None)
       
     </span>
   </a>
@@ -4342,6 +4385,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4755,6 +4826,8 @@
       
         
       
+        
+      
     
     
     
@@ -5084,6 +5157,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5489,6 +5757,17 @@
     <span class="md-ellipsis">
       
         tack.inspect(kernel, *args, mode="source")
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tackinspect_templateobj-namenone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        tack.inspect_template(obj, name=None)
       
     </span>
   </a>
@@ -5935,7 +6214,8 @@ It is <code>f32</code> until set, and process-wide.</p>
 <p>Turns debug mode on or off for every kernel launched from then on.
 <code>TACK_DEBUG</code> (a boolean flag, read like <code>TACK_NO_REINIT</code>) turns it on when
 Tack is imported. <code>tack.runtime.dispatch.debug_enabled()</code> reports the
-current setting.</p>
+current setting. Debug mode also fills every new array with 0xFF, unless
+<code>TACK_FILL_NEW</code> gives another byte or <code>off</code> (below).</p>
 <p><strong>Debug mode</strong> checks every index of every array access, one
 dimension at a time: an array's leading dimension against its length, the
 others against theirs, a flat index against the element count (a component
@@ -6121,7 +6401,12 @@ The buffer belongs to the array's device (<code>a.device</code>; see
 <tr>
 <td><code>a[i]</code>, <code>a[i, j]</code>, <code>a[()]</code></td>
 <td>Reads one element: a Python number, or a NumPy array for a vector or matrix element. <code>a[()]</code> reads a 0-d array, as in NumPy. There is no host assignment: <code>a[i] = x</code> and iteration raise <code>TypeError</code></td>
-<td><code>TypeError</code> for anything but one integer per dimension, including <code>a[None]</code>, whose message names <code>a[()]</code>; <code>IndexError</code> out of range</td>
+<td><code>TypeError</code> for anything but one integer per dimension or a slice (below), including <code>a[None]</code>, whose message names <code>a[()]</code>; <code>IndexError</code> out of range</td>
+</tr>
+<tr>
+<td><code>a[i:j]</code></td>
+<td>A <strong>view</strong>: rows <code>i</code> to <code>j</code> of the first dimension over the same storage, bounds as NumPy's (negative from the end, clamped). Kernels, <code>fill</code>, <code>tack.copyto</code>, reductions, copies and DLPack take it as any array; writes through it land in <code>a</code> and count as writes to all of <code>a</code>'s memory. It keeps <code>a</code> alive and is read-only if <code>a</code> is. A structure-of-arrays array slices component by component. <code>tack.copyto</code> between overlapping views (<code>copyto(a[1:], a[:-1])</code>) reads the whole source first, as NumPy does</td>
+<td><code>TypeError</code> for a step other than 1 (<code>tack.arrays.Strided</code> reads every k-th element) or a zero-dimensional array</td>
 </tr>
 <tr>
 <td><code>a.reshape(*shape)</code></td>
@@ -6353,7 +6638,7 @@ are refused up front on every backend, because their data is an opaque
 <code>MTLBuffer</code> handle plus a byte offset, which nothing in Tack can wrap yet.
 On Metal, use <code>copy=True</code> with a host tensor.</p>
 <h3 id="vtk">VTK<a class="headerlink" href="#vtk" title="Permanent link">&para;</a></h3>
-<p><code>tack.interop.vtk</code> (package <code>tack-vis</code>) provides <code>vtk_to_array(vtk_array, flatten=False)</code>,
+<p><code>tack.interop.vtk</code> (package <code>tack-dataset</code>) provides <code>vtk_to_array(vtk_array, flatten=False)</code>,
 <code>array_to_vtk(array, n_components=None, name=None)</code> and <code>init_level_zero()</code>.
 Both directions are zero-copy through DLPack and need VTK with
 <code>vtkmodules.util.dlpack_support</code>. Without it they raise <code>RuntimeError</code>.
@@ -6510,6 +6795,53 @@ first argument isn't a <code>Kernel</code>. <code>ValueError</code> "Unknown ins
 doesn't wrap errors. For example, a workgroup primitive on CPU raises
 <code>NotImplementedError</code> directly, and an unsupported array dtype raises the
 dtype check's <code>TypeError</code>.</p>
+<h3 id="tackinspect_templateobj-namenone"><code>tack.inspect_template(obj, name=None)</code><a class="headerlink" href="#tackinspect_templateobj-namenone" title="Permanent link">&para;</a></h3>
+<p>Defined in <code>packages/tack-core/src/tack/lang/inspect_template.py</code>
+(<a href="https://github.com/Kitware/tack/issues/324">#324</a>). Describes an object of a <code>@tack.device_class</code> class that exists already (a
+user's object, an implicit array of <code>tack.arrays</code>, a dataset view) and
+returns a string.</p>
+<ul>
+<li><strong>Without <code>name</code>:</strong> the class, its bases and method resolution order (and a
+  dataset view's parts); the class constants compiled in, each with the class
+  that defines it, an instance number over one marked as still compiled in;
+  the instance numbers and tuples passed at run time; each array's shape,
+  element type, layout and the device recorded on it; the device functions
+  and objects it holds, each object described the same way under its path;
+  attributes that reach no kernel; and every <code>@tack.func</code> method with its
+  defining class and the file and line of its <code>def</code>.</li>
+<li><strong>With <code>name</code></strong>, a method of the object's class or a device function it
+  holds: its defining class, source location and signature, then the calls in
+  its source that reach another method or device function, in source order,
+  each with what it resolves to: <code>self.m(...)</code> and <code>self.a.m(...)</code>, a held
+  device function, <code>self[i]</code>, <code>self[i] = v</code>, <code>self[i] += v</code> (both protocol
+  methods) and <code>len(self)</code>, and a free <code>@tack.func</code> given <code>self</code>. As in
+  lowering, a device function the object holds shadows a method of the same
+  name, and <code>len(self)</code> is <code>__len__</code> whatever <code>len</code> is bound to. The calls
+  are read from the source text, not from what a kernel inlines: a call in a
+  branch that constants decide against is listed, and a call through a local
+  name is "unresolved".</li>
+</ul>
+<p><strong>Guarantees:</strong> it classifies attributes by the compiler's rules
+(<code>template_rewrite</code>), reading instance attributes from the instance's
+dictionary, so no property runs (an attribute a class property hides is "not
+read"), and class values from the classes' dictionaries, so no metaclass code
+runs (a value only such code gives is "not read"; a metaclass's own
+<code>__getattribute__</code>, through which lowering reads, is named). It keeps none of the per-class state lowering keeps, enters no
+template scope and reports to no disk-cache recorder. It reads no device
+memory, launches nothing, compiles nothing, looks nothing up in the disk
+cache and makes no backend. A tree lowering would refuse (an object that
+holds itself, two attributes flattening to one name) is described, with
+lowering's message, rather than raised. Output is bounded: a tuple shows
+eight entries and a count, and held objects deeper than eight levels are
+counted, not described. The text's layout and the internal class names in
+it are not a stable interface.</p>
+<p><strong>Errors:</strong> <code>TypeError</code> for a class rather than an object ("inspect_template
+takes an object, not the class <code>C</code>: what is compiled depends on its
+attributes"), for an object of a class that
+is not a device class, and for a <code>name</code> that is not a device function
+(naming what it is: a compiled-in constant, an array, a value passed at run
+time, a held object, a Python method). <code>AttributeError</code> for a <code>name</code> the
+object does not have.</p>
 <h2 id="decorators">Decorators<a class="headerlink" href="#decorators" title="Permanent link">&para;</a></h2>
 <h3 id="tackkernel"><code>@tack.kernel</code><a class="headerlink" href="#tackkernel" title="Permanent link">&para;</a></h3>
 <p>Returns a <code>Kernel</code> (<code>lang/kernel.py</code>). Decoration reads the function's
@@ -6739,6 +7071,11 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
 <td>A boolean flag read like <code>TACK_NO_REINIT</code>: turns on debug mode's bounds checks. <code>tack.set_debug</code> overrides it (above)</td>
 </tr>
 <tr>
+<td><code>TACK_FILL_NEW</code></td>
+<td><code>import tack</code> (<code>lang/array.py</code>)</td>
+<td>A byte, <code>0xFF</code> or <code>255</code> (Python's integer spelling), <code>off</code>, or unset or empty. Every new array (<code>tack.empty</code> and every constructor over it) is filled with that byte on every backend, so code that reads an array before writing it reads with <code>0xFF</code> NaN floats, -1 signed integers and an unsigned type's largest value (255 for <code>u8</code>). Unset, debug mode fills with 0xFF; <code>off</code> fills nothing, debug mode included, which keeps its bounds checks. Anything else raises <code>ValueError</code> at import. No backend clears a new array otherwise (#386)</td>
+</tr>
+<tr>
 <td><code>TACK_NO_REINIT</code></td>
 <td><code>tack.set_default_device</code></td>
 <td>A boolean flag (<code>dispatch.env_flag</code>): when on, <code>set_default_device</code> leaves an existing default alone. <code>0</code>, <code>false</code>, <code>no</code>, <code>off</code> and empty mean off. See above</td>
@@ -6757,6 +7094,26 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
 <td><code>TACK_CACHE_DIR</code></td>
 <td>The disk cache, at the first kernel compiled</td>
 <td>The cache directory. Default: the platform's per-user cache directory. It must belong to the user and be writable by nobody else, or it is not used (with a <code>RuntimeWarning</code>)</td>
+</tr>
+<tr>
+<td><code>TACK_EXPR_CACHE</code></td>
+<td><code>import tack.expr</code></td>
+<td>The directory of <code>tack.expr</code>'s generated kernel sources. Default <code>~/.cache/tack_expr</code></td>
+</tr>
+<tr>
+<td><code>TACK_EXPR_CACHE_DAYS</code></td>
+<td><code>import tack.expr</code></td>
+<td>Generated sources unused for this many days are removed when <code>tack.expr</code> is imported; default <code>30</code>, <code>0</code> never removes them</td>
+</tr>
+<tr>
+<td><code>TACK_VERIFY_ALL</code></td>
+<td><code>import tack</code> (<code>lang/ir_verify.py</code>)</td>
+<td>A boolean flag read like <code>TACK_NO_REINIT</code>. When on, checks the IR after every compiler pass, as debug mode does, so a pass that breaks an invariant is named. The root <code>conftest.py</code> sets it for the test suite</td>
+</tr>
+<tr>
+<td><code>TACK_L2_LAYOUT</code></td>
+<td><code>tack.dataset.L2</code>, per space</td>
+<td><code>cells</code> or <code>blocks</code>: overrides <code>layout="auto"</code> for tensor bases, to run everything one way. Anything else raises <code>ValueError</code></td>
 </tr>
 <tr>
 <td><code>TACK_DUMP_MSL</code></td>

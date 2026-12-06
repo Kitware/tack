@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/developers-guide/01-architecture/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/developers-guide/01-architecture/">
       
       
         <link rel="prev" href="../">
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4420,6 +4480,8 @@
       
         
       
+        
+      
     
     
     
@@ -4760,6 +4822,201 @@
   
   
   
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     <li class="md-nav__item">
       <a href="../../contracts/" class="md-nav__link">
         
@@ -5005,7 +5262,9 @@
     → Bind texture storage and arguments, launch (queued on GPU backends)
     → Debug mode: raise IndexError for an out-of-bounds access [debug_bounds.py]
 </code></pre></div>
-<p><code>verify_ir()</code> checks the IR after each of these stages. The IR template
+<p><code>verify_ir()</code> checks the IR after each of these stages in debug mode and in
+the test suite (<code>TACK_VERIFY_ALL</code>), and otherwise after lowering and at the
+end. The IR template
 cached on the <code>Kernel</code> is never mutated; each new variant clones it and the
 passes mutate the clone. Compiled variants are cached per backend and per
 kernel object, under a key built from argument dtypes and array/scalar/texture
@@ -5074,7 +5333,7 @@ for the full account.</p>
                 copy.py          # copy, fill_value
                 stats.py         # Statistics and histograms
 
-    tack-vis/                     # Scientific visualization algorithms
+    tack-dataset/                     # Scientific visualization algorithms
         src/tack/
             dataset/             # Datasets, spaces, views and their algorithms
                 algorithms/      # contour, clip, threshold, gradients, ... (one per file)
@@ -5082,12 +5341,12 @@ for the full account.</p>
                 vtk.py           # VTK ↔ Tack zero-copy exchange
 </code></pre></div>
 <p>Both packages share the <code>tack</code> namespace via <code>pkgutil.extend_path</code>;
-<code>tack-vis</code> depends on <code>tack-core</code>. The path tracer that was <code>tack-rendering</code>
+<code>tack-dataset</code> depends on <code>tack-core</code>. The path tracer that was <code>tack-rendering</code>
 is archived under <code>archive/tack-rendering</code> until the dataset API settles.</p>
 <h2 id="code-size">Code Size<a class="headerlink" href="#code-size" title="Permanent link">&para;</a></h2>
 <p><code>tack-core</code> is about 25,100 lines of Python, including docstrings and
 comments (<code>wc -l</code> over <code>packages/tack-core/src</code>, October 2026);
-<code>tack-vis</code> adds about 12,400:</p>
+<code>tack-dataset</code> adds about 12,400:</p>
 <table>
 <thead>
 <tr>

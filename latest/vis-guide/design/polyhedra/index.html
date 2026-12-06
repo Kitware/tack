@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/vis-guide/design/polyhedra/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/vis-guide/design/polyhedra/">
       
       
         <link rel="prev" href="../dataset-api/">
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../performance/" class="md-nav__link">
         
   
@@ -4326,6 +4386,8 @@
       
         
       
+        
+      
     
     
     
@@ -4658,6 +4720,204 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5525,7 +5785,7 @@ reference element.</p>
 <li><code>vtkContour3DLinearGrid</code> (López) on the same cells, saddles included;</li>
 <li><code>vtkGeometryFilter</code> for external faces;</li>
 <li>VTK's own test meshes, copied with VTK's license into
-    <code>packages/tack-vis/tests/data/vtk/</code>: <code>onePolyhedron.vtu</code>,
+    <code>packages/tack-dataset/tests/data/vtk/</code>: <code>onePolyhedron.vtu</code>,
     <code>polyhedron2pieces.vtu</code>, <code>polyhedron_mesh.vtu</code> (wound inconsistently,
     and refused), <code>concavePolyhedron.vtu</code>, <code>sliceOfPolyhedron.vtu</code>,
     <code>vtkHDF/polyhedron.vtu</code> and <code>nonWatertightPolyhedron.vtu</code>;
@@ -5576,7 +5836,7 @@ reference element.</p>
    OpenFOAM, MPAS) as the data calls for them.</li>
 </ol>
 <h2 id="9-phase-1-as-built">9. Phase 1 as built<a class="headerlink" href="#9-phase-1-as-built" title="Permanent link">&para;</a></h2>
-<p><code>packages/tack-vis/src/tack/dataset/polyhedra.py</code>, with views in <code>views.py</code>
+<p><code>packages/tack-dataset/src/tack/dataset/polyhedra.py</code>, with views in <code>views.py</code>
 and VTK conversion in <code>interop/vtk/</code>:</p>
 <ul>
 <li><strong><code>PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces,

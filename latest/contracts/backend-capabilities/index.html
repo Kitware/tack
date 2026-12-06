@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/contracts/backend-capabilities/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/contracts/backend-capabilities/">
       
       
         <link rel="prev" href="../../reference/backends/">
@@ -2456,6 +2456,8 @@
       
         
       
+        
+      
     
     
     
@@ -2544,6 +2546,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3278,6 +3308,8 @@
   
     
     
+      
+        
       
         
       
@@ -4126,6 +4158,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4539,6 +4599,8 @@
       
         
       
+        
+      
     
     
     
@@ -4868,6 +4930,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5590,7 +5847,7 @@ the portable subset below is the five supported backends'. "All ten" means <code
 <td>Disk-cache artifact</td>
 <td>object code</td>
 <td>MSL source</td>
-<td>PTX</td>
+<td>CUBIN, or PTX where NVRTC does not know the device</td>
 <td>code object</td>
 <td>native binary, with SPIR-V to fall back on</td>
 <td>none: Warp's kernel cache keeps the compiled code</td>
@@ -5821,7 +6078,8 @@ defines results, precision and ordering for both paths.</p>
 <code>tack.device("cpu", num_threads=n)</code> makes a CPU device with that worker count;
 it shares memory with the other CPU devices.
 Kernels that use shared memory, barriers, <code>thread_id</code> or block reductions
-are rejected even when the primitive is unreachable. For private scratch
+are rejected even when the primitive is unreachable (but not when it sits
+in an arm that constants decide against, which lowering drops). For private scratch
 storage, use <code>local_array</code> or <code>local_array_like</code>. Parallelism comes from a
 thread pool JIT'd from LLVM IR, or a <code>ThreadPoolExecutor</code> with
 <code>TACK_CPU_POOL=python</code>, on Windows, or where the pool cannot be made. See

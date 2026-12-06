@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/data/cells-and-meshes/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/data/cells-and-meshes/">
       
       
         <link rel="prev" href="../units-coordinates-time/">
@@ -2634,6 +2634,8 @@
       
         
       
+        
+      
     
     
     
@@ -2722,6 +2724,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3465,6 +3495,8 @@
       
         
       
+        
+      
     
     
     
@@ -4091,6 +4123,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4504,6 +4564,8 @@
       
         
       
+        
+      
     
     
     
@@ -4833,6 +4895,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5477,8 +5734,10 @@ own:</p>
 </tbody>
 </table>
 <p>Triangles and quads are polygons too, and a line is a two-point polyline.
-These topologies hold one kind of cell each, so polygons cannot sit beside
-tetrahedra in one mesh. A field on such cells is linear on pieces of each
+These topologies hold one kind of cell each. An <code>UnstructuredTopology</code> may
+also hold polyhedra beside solid shapes, or polygons beside triangles and
+quads, and that is how <code>vtk_to_dataset</code> reads them; polygons still cannot sit
+beside tetrahedra in one mesh. A field on such cells is linear on pieces of each
 cell, such as the triangles that fan a polygon from its centre.
 <a href="../polyhedra/">Polyhedra, polygons and polylines</a> explains how values live in them and
 how to build them.</p>
@@ -5505,13 +5764,13 @@ the searches over them.</p>
 </tr>
 <tr>
 <td><code>UnstructuredTopology</code></td>
-<td>any mix of the shapes with a reference element</td>
-<td><code>vtkUnstructuredGrid</code>, or a <code>vtkPolyData</code> of triangles and quads</td>
+<td>any mix of the shapes with a reference element, with polyhedra beside the solids or polygons beside the triangles and quads</td>
+<td><code>vtkUnstructuredGrid</code>, or a <code>vtkPolyData</code> of polygons</td>
 </tr>
 <tr>
 <td><code>PolygonalTopology</code></td>
 <td>polygons</td>
-<td>a <code>vtkPolyData</code> with larger polygons</td>
+<td><code>vtk_to_dataset(..., polyhedral="all")</code> of polygons</td>
 </tr>
 <tr>
 <td><code>PolylineTopology</code></td>
@@ -5521,7 +5780,7 @@ the searches over them.</p>
 <tr>
 <td><code>PolyhedralTopology</code></td>
 <td>polyhedra</td>
-<td>a <code>vtkUnstructuredGrid</code> of <code>VTK_POLYHEDRON</code> cells</td>
+<td><code>vtk_to_dataset(..., polyhedral="all")</code> of a grid with <code>VTK_POLYHEDRON</code> cells</td>
 </tr>
 </tbody>
 </table>

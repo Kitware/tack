@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/design/backend-implementations/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/design/backend-implementations/">
       
       
         <link rel="prev" href="../cpu-threading/">
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4296,6 +4356,8 @@
       
         
           
+        
+      
         
       
         
@@ -4762,6 +4824,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#array-arguments-past-a-devices-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Array arguments past a device's limit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#textures" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4865,6 +4938,204 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5132,6 +5403,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#array-arguments-past-a-devices-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Array arguments past a device's limit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#textures" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5372,7 +5654,7 @@ Capabilities</a>.</p>
 <td>Compiler</td>
 <td>llvmlite, O3 pipeline, MCJIT</td>
 <td><code>newLibraryWithSource</code></td>
-<td>NVRTC → PTX</td>
+<td>NVRTC → CUBIN (or PTX)</td>
 <td>hipRTC → code object</td>
 <td><code>libocloc</code> → SPIR-V → <code>zeModuleCreate</code></td>
 </tr>
@@ -5436,7 +5718,7 @@ Capabilities</a>.</p>
 <td>Disk-cache artifact</td>
 <td>object code</td>
 <td>MSL source</td>
-<td>PTX</td>
+<td>CUBIN (or PTX)</td>
 <td>code object</td>
 <td>native binary and SPIR-V</td>
 </tr>
@@ -5501,10 +5783,15 @@ over <code>[__loop_start__, __loop_end__)</code>. <code>CompiledKernel</code> bu
 <code>bind()</code> marshals the array addresses (<code>NumpyBuffer.address</code>, computed once
 per array) and scalars once per dispatch; <code>call_range()</code> then runs each
 chunk with its own bounds, because chunks run concurrently. The JIT'd pool
-does not call through ctypes at all: <code>cpu_pool.chunk_wrapper</code> JITs, once per
-compiled kernel and under a lock, a <code>__tack_chunk(pack, start, end)</code> that
-loads the arguments from 8-byte slots (<code>pack_args</code>) and calls the kernel at
-its address.</p>
+does not call through ctypes at all: it runs the kernel's
+<code>&lt;entry&gt;__chunk(pack, start, end)</code>, which loads the arguments from 8-byte
+slots (<code>pack_args</code>) and calls the kernel. <code>cpu_pool.add_chunk_wrapper</code> puts it
+in the kernel's own module, the kernel kept out of line (<code>noinline</code>), so it is
+compiled with the kernel and stored with its object code. Each wrapper had been
+a JIT module of its own, made at the kernel's first fan-out in every process:
+2-3 ms each, about 0.7 s over AhmedML's analysis sweep, which the disk cache
+did not hold. <code>chunk_wrapper</code> still builds one apart, once and under a lock,
+for object code stored without it.</p>
 <p><strong>Disk cache.</strong> <code>set_object_cache</code> captures the object code MCJIT emits, and
 <code>variant_artifact</code> stores it after a header and the entry's unique name
 (<code>_STORED</code>); <code>load_variant</code> adds it to the shared engine with
@@ -5554,7 +5841,14 @@ committed ones outstanding; <code>synchronize()</code> commits the open one and 
 for all of them, and a command-buffer error raises <code>RuntimeError</code> there,
 at the next host access, rather than at the launch's call. Each launch
 owns what it reads: a fresh argument buffer, its packed scalars in a buffer
-of their own (<code>_Uniforms</code>), and references to its arrays until it
+of their own (<code>_Uniforms</code>), and references to its arrays' <code>MTLBuffer</code>s until
+it completes. An array from the backend's own pool, not shared, may die
+meanwhile: its <code>MTLBuffer</code> goes back to the pool at once, and the next array
+given it is used by later launches, which the queue runs after (a compute
+pass each, hazards tracked), and by the host only after a wait, as a
+stream-ordered pool hands memory out again on CUDA and HIP
+(<code>_reusable_while_queued</code>, #483). Other memory (wrapped, shared, another
+backend's, under the pool's 1 MiB) keeps its <code>MetalBuffer</code> until the launch
 completes. A launch that binds memory handed outside Tack (<code>_shared</code>: an
 exported or wrapped buffer) completes before returning. An
 empty range returns before encoding anything. The loop index is declared
@@ -5619,9 +5913,13 @@ target also names:</p>
 </tr>
 </tbody>
 </table>
-<p><code>--use_fast_math</code> is never passed. No target architecture is given, so
-NVRTC emits PTX for its default virtual architecture and the driver
-JIT-compiles that PTX in <code>cuModuleLoadData</code>. A compile failure raises
+<p><code>--use_fast_math</code> is never passed. Where NVRTC supports the device's
+architecture (<code>nvrtcGetSupportedArchs</code>, <code>_cubin_arch</code>) it compiles for it
+(<code>-arch=sm_XY</code>) and returns the device's code (CUBIN), which
+<code>cuModuleLoadData</code> loads as it is. Otherwise, as on a device newer than the
+NVRTC, it emits PTX for its default virtual architecture and the driver
+JIT-compiles that in <code>cuModuleLoadData</code>. Cold, the two cost the same, since
+NVRTC then does the driver's work; but a stored CUBIN loads with no compile. A compile failure raises
 <code>RuntimeError</code> with the NVRTC log and the source; the program is destroyed
 on both paths.</p>
 <p>The first compile in a process checks <code>nvrtcVersion</code> and warns if NVRTC is
@@ -5659,7 +5957,7 @@ context and freed once the stream is idle, at the next allocation or sync
 (<code>_free_dropped</code>). <code>from_numpy</code>, <code>fill</code> and the
 allocation's zeroing are queued in order with the launches; <code>to_numpy</code> and
 <code>read_range</code> queue their copy and wait with <code>cuStreamSynchronize</code>.</p>
-<p><strong>Disk cache.</strong> The PTX NVRTC made is stored with the entry name, the
+<p><strong>Disk cache.</strong> The CUBIN or PTX NVRTC made is stored with the entry name, the
 parameter layout and the scalar pack layout, and loaded with
 <code>cuModuleLoadData</code>; <code>load_variant</code> makes the pack arrays anew from the
 call's arguments, since they are device memory of the process.</p>
@@ -5865,7 +6163,9 @@ a hundred small launches went from 8.7 to 2.6 ms.</p>
 <li><strong>Lifetimes.</strong> An array Python drops while a queued launch still uses it
   outlives that launch: CUDA and HIP allocate and free in stream order,
   Level Zero frees with the driver's deferred policy, and a Metal launch
-  holds references to its arrays until it completes.</li>
+  holds references to its arrays' <code>MTLBuffer</code>s until it completes (a pooled
+  one may meanwhile go back to the pool and to a later array, in queue
+  order).</li>
 <li><strong>Memory outside Tack.</strong> A wrapped pointer (<code>wrap_ptr</code>, so
   <code>array_from_ptr</code> and DLPack imports), a DLPack export and Metal's
   <code>export_memory()</code> mark the buffer shared (<code>DeviceBuffer.share()</code>): the
@@ -5922,6 +6222,40 @@ against a 95 µs CUDA dispatch. Level Zero takes its backend-wide
 <code>_launch_lock</code> instead (see <a href="#level-zero">Level Zero</a>). Metal launches own
 their argument buffer and scalars and encode one at a time under the
 backend's batch lock. The CPU binds arguments per call and takes no lock.</p>
+<h2 id="array-arguments-past-a-devices-limit">Array arguments past a device's limit<a class="headerlink" href="#array-arguments-past-a-devices-limit" title="Permanent link">&para;</a></h2>
+<p>A device limits the total size of a kernel's arguments: <code>maxArgumentsSize</code>
+on Level Zero (2048 bytes on a Max 1100), 4 KB for CUDA (32 KB from Volta
+with CUDA 12.1, which NVRTC would have to be asked for) and for HIP. With
+scalars packed, what remains is one pointer per array, and a tack.expr
+kernel over curved quadratic cells passed 289 of them (#474). Arrays held by
+several device-class objects are one parameter
+(<code>template_rewrite.shared_arrays</code>), which brought that one to 35, but a
+kernel over enough distinct arrays would still not build. So a variant
+whose arguments would pass <code>GPUBackend._max_argument_bytes</code> (an upper bound,
+<code>ir_array_table.argument_bytes</code>: 8 bytes a parameter, and the launch
+arguments) takes one u64 array instead, its <em>array table</em>
+(<code>ir_array_table.table_arrays</code>, after annotation in <code>_build_variant</code>): every
+array but hardware textures is marked with its slot (<code>IRParam._table_slot</code>)
+and stays in <code>params</code>, so the analyses and the GPU renaming are unchanged,
+and the table parameter (<code>_is_array_table</code>) is appended. The generators
+leave marked arrays out of the signature and declare each as a typed
+pointer read from its slot at kernel entry; the backends' parameter lists
+leave them out too (<code>launch_params</code>). Like the scalar packs, the table is
+the variant's (the payload's fourth entry, <code>(positions, array, written)</code>),
+and a launch writes its arrays' addresses into it under <code>_launch_guard</code>
+(<code>_tabled_args</code>), a copy queued before the launch, unless they are the
+addresses last written: only the variant's own launches write its table, so
+those are there when the launch runs. The write is a pageable host copy, 18
+µs of a 73 µs launch on an RTX 4060 Ti, against 73 µs with the arrays as
+arguments, and a kernel called again on the same arrays is the common case. <code>_must_complete</code> still
+looks at the arrays themselves. Level Zero must be told a kernel reads
+memory that is not among its arguments, or the driver need not make it
+resident: such a kernel gets <code>zeKernelSetIndirectAccess</code> for host, device
+and shared allocations. Metal binds arrays through its argument buffer and
+has no limit. The disk cache keeps the table's positions with the artifact
+and makes the table afresh when it loads one. See <code>test_array_table.py</code>,
+which checks the generated CUDA, HIP and OpenCL on the host and runs on
+the GPU backends with a limit of 16 bytes.</p>
 <h2 id="textures">Textures<a class="headerlink" href="#textures" title="Permanent link">&para;</a></h2>
 <p><code>tack.texture3d(array, shape)</code> creates a <code>Texture3D</code> (<code>lang/array.py</code>)
 holding a copy of the array; in a kernel, <code>tex.sample(u, v, w)</code>

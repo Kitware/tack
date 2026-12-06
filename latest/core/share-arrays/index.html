@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/core/share-arrays/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/core/share-arrays/">
       
       
         <link rel="prev" href="../choose-a-device/">
@@ -2651,6 +2651,8 @@
       
         
       
+        
+      
     
     
     
@@ -2739,6 +2741,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3482,6 +3512,8 @@
       
         
       
+        
+      
     
     
     
@@ -4108,6 +4140,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4521,6 +4581,8 @@
       
         
       
+        
+      
     
     
     
@@ -4850,6 +4912,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5361,7 +5618,9 @@ consumer can take it:</p>
   such as every second column, raises <code>ValueError</code>. Make it contiguous in
   the producing library first, or copy it.</li>
 <li><strong>Write permission.</strong> A tensor its producer marks read-only becomes a
-  read-only array. Host writes and kernel stores to it raise <code>ValueError</code>.</li>
+  read-only array. Host writes (<code>fill</code>, <code>copyto</code>) to it raise <code>RuntimeError</code>,
+  and kernel stores raise <code>ValueError</code>. Make the source writable in the
+  producing library, or import a copy (see below).</li>
 <li><strong>A copy on request.</strong> <code>tack.from_dlpack(x, copy=True)</code> makes an
   independent array instead. It reads <code>x</code> through NumPy, so it works only
   for memory NumPy can read on the host.</li>
@@ -5429,7 +5688,7 @@ pointer or a DLPack import. The other library can therefore read the
 results as soon as the Tack call returns. The cost is a wait at each such
 launch.</p>
 <h2 id="share-with-vtk">Share with VTK<a class="headerlink" href="#share-with-vtk" title="Permanent link">&para;</a></h2>
-<p>The <code>tack.interop.vtk</code> module, in the <code>tack-vis</code> package, shares VTK data
+<p>The <code>tack.interop.vtk</code> module, in the <code>tack-dataset</code> package, shares VTK data
 arrays without copying:</p>
 <ul>
 <li><code>vtk_to_array(vtk_array)</code> wraps a <code>vtkDataArray</code>. A VTK array of tuples
@@ -5517,7 +5776,11 @@ arguments of <code>__dlpack__</code> are ignored, and <code>copy=True</code> rai
 Metal array's memory, with a handle another API such as Vulkan can import:
 a file descriptor or Windows handle on CUDA, the <code>MTLBuffer</code> on Metal. An
 array allocated with <code>tack.empty(..., exportable=True)</code> is exported
-directly. Any other array is first copied once into exportable memory.</p>
+directly. Any other array is first copied once into exportable memory.
+The copy is done when <code>export_memory</code> returns, but on CUDA, launches and
+fills on exported memory afterwards are queued, as any are: call
+<code>tack.sync()</code> before the other API reads what they wrote. (Metal's export
+completes them, as its DLPack export does.)</p>
 <h2 id="where-to-go-next">Where to go next<a class="headerlink" href="#where-to-go-next" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../choose-a-device/">Choose a device</a>, for where arrays live and when

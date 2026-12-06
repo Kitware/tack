@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/examples/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/examples/">
       
       
         <link rel="prev" href="../mfem-warp-and-others/">
@@ -2475,6 +2475,8 @@
       
         
       
+        
+      
     
     
     
@@ -2563,6 +2565,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3421,6 +3451,8 @@
       
         
       
+        
+      
     
     
     
@@ -4047,6 +4079,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4460,6 +4520,8 @@
       
         
       
+        
+      
     
     
     
@@ -4789,6 +4851,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5181,7 +5438,7 @@ need NumPy and a Tack backend.</p>
 </tbody>
 </table>
 <h2 id="programs-with-vtk-and-mfem">Programs with VTK and MFEM<a class="headerlink" href="#programs-with-vtk-and-mfem" title="Permanent link">&para;</a></h2>
-<p>Longer programs in <code>packages/tack-vis/examples/</code>, each a whole workflow. The
+<p>Longer programs in <code>packages/tack-dataset/examples/</code>, each a whole workflow. The
 VTK and MFEM ones need the <code>interop</code> extra.</p>
 <table>
 <thead>
@@ -5218,6 +5475,18 @@ VTK and MFEM ones need the <code>interop</code> extra.</p>
 <tr>
 <td>How do Tack's filters take an AMR file, the hierarchy whole and box by box?</td>
 <td><code>53_vtk_amr.py</code></td>
+</tr>
+<tr>
+<td>How do VTK calculator expressions compute fields, with derivatives at cells, several in one kernel?</td>
+<td><code>54_field_expressions.py</code></td>
+</tr>
+<tr>
+<td>How is an expression used without storing it: in a kernel of your own, in a contour, on pieces?</td>
+<td><code>55_expressions_unstored.py</code></td>
+</tr>
+<tr>
+<td>How do expressions take units, a dictionary of quantities, tensors and complex values?</td>
+<td><code>56_engineering_quantities.py</code></td>
 </tr>
 <tr>
 <td>How do arrays pass between Tack and VTK without copies, Tack, then VTK, then Tack again?</td>

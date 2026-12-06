@@ -13,13 +13,13 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/design/interoperability/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/design/interoperability/">
       
       
         <link rel="prev" href="../vendor-workarounds/">
       
       
-        <link rel="next" href="../../contracts/">
+        <link rel="next" href="../plans/">
       
       
         
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4296,6 +4356,8 @@
       
         
           
+        
+      
         
       
         
@@ -4887,6 +4949,204 @@
     </ul>
   
 </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
       
     </li>
   
@@ -5546,18 +5806,21 @@ read it, and dispatches on <code>handle_type</code>.</p>
 </table>
 <p>Other buffers raise <code>RuntimeError</code> (<code>Backend ... does not support memory
 export</code>). CUDA memory from <code>cuMemAllocAsync</code> cannot be exported as an OS handle,
-so <code>CUDABuffer.export_memory()</code> waits for the launches queued on the
-array, copies it once, device to device, into a lazily created
-<code>ExportableCUDABuffer</code> and exports that — later kernel writes to the
-original are not reflected in the export. Metal's <code>export_memory()</code> calls
+so <code>CUDABuffer.export_memory()</code> copies the array once, device to device,
+into a lazily created <code>ExportableCUDABuffer</code>, queued on Tack's stream
+behind the launches that write it, and exports that — later kernel writes
+to the original are not reflected in the export. Metal's <code>export_memory()</code> calls
 <code>share()</code>, as a DLPack export does. An array
 allocated with <code>tack.empty(..., exportable=True)</code> is an
 <code>ExportableCUDABuffer</code> from the start, and its export is zero-copy. The
 exportable buffer is allocated through CUDA's virtual memory management API
 (<code>cuMemCreate</code>, <code>cuMemAddressReserve</code>, <code>cuMemMap</code>, <code>cuMemSetAccess</code>),
 rounded up to the allocation granularity, which is why <code>allocation_size</code>
-can exceed <code>size</code>. The handle is created once and cached; the device UUID
-lets the consumer match devices across APIs.</p>
+can exceed <code>size</code>; the padding past the array is cleared before the first
+export, which then waits for Tack's stream, so the copy and the clear are
+done when the handle leaves Tack. Later launches and fills are the
+consumer's to order with <code>tack.sync()</code>. The handle is created once and
+cached; the device UUID lets the consumer match devices across APIs.</p>
 <div class="admonition warning">
 <p class="admonition-title">Who closes the descriptor</p>
 <p><code>ExportableCUDABuffer.__del__</code> closes a POSIX descriptor it exported. A
@@ -5567,7 +5830,7 @@ import a duplicate made with <code>os.dup()</code>. A Win32 KMT handle is not a
 kernel handle and is never closed.</p>
 </div>
 <h2 id="vtk">VTK<a class="headerlink" href="#vtk" title="Permanent link">&para;</a></h2>
-<p><code>tack.interop.vtk</code> (<code>packages/tack-vis/src/tack/interop/vtk/</code>) is a thin
+<p><code>tack.interop.vtk</code> (<code>packages/tack-dataset/src/tack/interop/vtk/</code>) is a thin
 layer over DLPack and VTK's <code>vtkmodules.util.dlpack_support</code>. If that module
 is missing, both functions raise <code>RuntimeError</code> saying so. Host arrays work
 with any VTK that has it; device arrays need VTK built with Viskores.</p>
@@ -5886,13 +6149,13 @@ operated on a Tack-allocated array with writes through VTK visible to Tack.</p>
         
         
           
-          <a href="../../contracts/" class="md-footer__link md-footer__link--next" aria-label="Next: Contracts">
+          <a href="../plans/" class="md-footer__link md-footer__link--next" aria-label="Next: Plans">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Contracts
+                Plans
               </div>
             </div>
             <div class="md-footer__button md-icon">

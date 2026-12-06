@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/vis-guide/reference/dataset-api/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/vis-guide/reference/dataset-api/">
       
       
         <link rel="prev" href="../../../contracts/backend-capabilities/">
@@ -2456,6 +2456,8 @@
       
         
       
+        
+      
     
     
     
@@ -2544,6 +2546,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3278,6 +3308,8 @@
   
     
     
+      
+        
       
         
       
@@ -4352,6 +4384,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../performance/" class="md-nav__link">
         
   
@@ -4765,6 +4825,8 @@
       
         
       
+        
+      
     
     
     
@@ -5094,6 +5156,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5703,7 +5960,7 @@
 
 
 <h1 id="dataset-api">Dataset API<a class="headerlink" href="#dataset-api" title="Permanent link">&para;</a></h1>
-<p><code>tack.dataset</code>, in the <code>tack-vis</code> package. This page describes the API as it
+<p><code>tack.dataset</code>, in the <code>tack-dataset</code> package. This page describes the API as it
 stands; the <a href="../../../visualization/">Visualization Guide</a>
 develops the model, mesh construction, field spaces, filters, mesh kernels and
 complete pipelines with checked examples. For why it is shaped this way and how it got here, see the
@@ -5753,6 +6010,13 @@ of faces of any size, with no reference element. They are separate paths
 that share everything else: spaces without a basis, fields, sets,
 <code>for_each</code>, the face conventions, and a common set of methods on cell views.
 <code>topology.reference_cells</code> says which kind a topology is.</p>
+<p>An <code>UnstructuredTopology</code> may also be <strong>mixed</strong>: polygons (type 7) and
+polyhedra (type 42) beside the shaped cells, as in a <code>vtkUnstructuredGrid</code>
+(<code>topology.mixed</code>). Its <code>reference_cells</code> is false. Every algorithm takes
+it, each shape group through its basis and the polygons and polyhedra on the
+polyhedral path (<code>group.shape.REFERENCE</code> says which), except what needs a
+reference element in every cell (<code>H1</code> above order 1, <code>L2</code>, <code>shrink</code>,
+<code>subdivide</code>), which refuses it by name.</p>
 <table>
 <thead>
 <tr>
@@ -5763,9 +6027,9 @@ that share everything else: spaces without a basis, fields, sets,
 </thead>
 <tbody>
 <tr>
-<td><code>UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None)</code></td>
-<td>VTK cell types and point rows, of the linear shapes (vertex to pyramid)</td>
-<td>shape-based</td>
+<td><code>UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None, polyhedra=None)</code></td>
+<td>VTK cell types and point rows, of the linear shapes (vertex to pyramid); polygons (type 7) with their loops as their rows; polyhedra (type 42) with their distinct points as their rows and their faces in <code>polyhedra=(face_offsets, face_points, cell_face_offsets, cell_faces, cell_face_sides)</code>, laid out as a <code>PolyhedralTopology</code>'s, each face stored once and <code>cell_face_offsets</code> indexed by cell id</td>
+<td>shape-based; mixed with polygons or polyhedra</td>
 </tr>
 <tr>
 <td><code>StructuredTopology(point_dims, id_dtype=None, offset=None)</code>, usually through <code>rectilinear_grid(x, y, z)</code></td>
@@ -5947,7 +6211,7 @@ array accesses.</p>
 </tr>
 <tr>
 <td><code>L2(data, order=1)</code></td>
-<td>each cell's own copies: order 1 one per corner, order 0 one per cell; <code>order</code> may be an array, one order per cell; a tensor basis' values in blocks or cell-fastest (<code>layout=</code>, by device by default)</td>
+<td>each cell's own copies: order 1 one per corner, order 0 one per cell; <code>order</code> may be an array, one order per cell (0 to 15, in one <code>basis</code>, values in blocks); a tensor basis' values in blocks or cell-fastest (<code>layout=</code>, by device by default)</td>
 <td>yes, discontinuous</td>
 <td>shape-based</td>
 </tr>
@@ -6057,9 +6321,14 @@ and <code>Constant</code>, as source and as target.</p>
 <td>the source is constant in the cell</td>
 </tr>
 <tr>
-<td>order-1 <code>L2</code> (or an order per cell)</td>
-<td>the source's value at each corner (the cell's average at order 0)</td>
+<td>order-1 <code>L2</code></td>
+<td>the source's value at each corner</td>
 <td>the source's order is at most 1</td>
+</tr>
+<tr>
+<td><code>L2</code> of an order per cell</td>
+<td>the source's value at each cell's nodes of its order (its average at order 0)</td>
+<td>the source's order in the cell is at most the cell's</td>
 </tr>
 <tr>
 <td><code>SideTraces</code></td>
@@ -6323,6 +6592,14 @@ a unit. See <a href="../../../data/units-coordinates-time/">Coordinates, Units a
 <tr>
 <td><code>Field(..., unit=)</code>, <code>field.unit</code></td>
 <td>the values' unit, or <code>None</code></td>
+</tr>
+<tr>
+<td><code>Field(..., kind=)</code>, <code>field.kind</code></td>
+<td>what the values are, a <code>Kind</code> or a registered name, or <code>None</code>; checked against the unit's dimensions, the values' rank and the space (see <a href="../units/#kinds">Units and quantities reference</a>)</td>
+</tr>
+<tr>
+<td><code>tack.dataset.kinds</code></td>
+<td>the registry, seeded with CGNS's data names: <code>add</code>, <code>names</code>, <code>density_of</code>, <code>common</code></td>
 </tr>
 <tr>
 <td><code>DataSet(..., unit=)</code>, <code>data.unit</code></td>
@@ -6708,6 +6985,10 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 <td>in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's <code>average_down</code>)</td>
 </tr>
 <tr>
+<td>storage</td>
+<td>the marks the hierarchy makes are one array per device, levels in order, each box's a view of it (<code>array[i:j]</code>); <code>vtk_to_dataset</code> (copying), <code>amr_gaussian_pulse</code> and <code>ghost_cells</code> lay fields out the same way (<code>tack.dataset.amr.in_device_buffers</code>), so statistics take a level, and ghost fills and <code>average_down</code> a device's boxes, without copying them</td>
+</tr>
+<tr>
 <td>interop</td>
 <td><code>vtk_to_dataset(vtkOverlappingAMR)</code> gives an <code>AMRDataSet</code> (blocks placed by their <code>vtkAMRBox</code>); <code>dataset_to_vtk(amr)</code> a <code>vtkOverlappingAMR</code> when every box is an image or a rectilinear grid and each ratio is the same along every axis, else a <code>vtkPartitionedDataSetCollection</code> of a partitioned dataset per level. VTK's <code>BlankCells</code> marks the export as Tack does</td>
 </tr>
@@ -6893,8 +7174,9 @@ combine pieces.</p>
   (<code>DUPLICATEPOINT</code>); a shared point belongs to the lowest piece holding it,
   and is <code>DUPLICATEPOINT</code> in the others. That is VTK's rule too: the cells,
   points, marks and values equal <code>vtkGhostCellsGenerator</code>'s, and <code>split</code>'s
-  ghost layer's. Point and cell fields come along (<code>fields</code> chooses), and
-  point and cell sets keep their members. Boundary points are matched by a
+  ghost layer's. Point and cell fields come along (<code>fields</code> chooses), fields
+  of higher order (<code>H1</code> above order 1, <code>L2</code>) and a curved geometry with each
+  ghost cell's nodes, and point and cell sets keep their members. Boundary points are matched by a
   sort of their positions over every piece
   (<code>tack.communication.sort_by_key</code>), and each piece sends each neighbour
   its cells around their shared points. <code>layers=n</code> grows each further layer
@@ -6905,7 +7187,9 @@ combine pieces.</p>
   <code>split</code>'s and VTK's image pieces are) become their blocks grown by <code>n</code>
   cells, with their offsets, their values from the pieces that own them, and
   their coordinates grown with them (uniform, rectilinear, or explicit
-  positions); the result is <code>split</code>'s ghost layers exactly.
+  positions); the result is <code>split</code>'s ghost layers exactly. Fields of higher
+  order and a curved geometry are remade on the grown blocks, the ghosts'
+  values from their owners.
 - <strong>Global ids.</strong> <code>data.global_ids</code> is a <code>tack.dataset.GlobalIds</code> (or
   <code>None</code>), kept apart from the fields as the marks are: an <code>i64</code> per point
   (<code>points</code>) and per cell (<code>cells</code>), either of which may be <code>None</code>, the same
@@ -6953,7 +7237,10 @@ combine pieces.</p>
 - <strong><code>update_ghosts(pds, *fields)</code></strong> copies the named point and cell fields'
   values on ghost points and cells from their owners, in place, for pieces
   <code>ghost_cells</code> or <code>ghost_points</code> made (they keep the exchanges as
-  <code>tack.communication.Plan</code>s). A filter that needs each entity's neighbours
+  <code>tack.communication.Plan</code>s); on pieces <code>ghost_cells</code> made, fields of higher
+  order too: each value a piece holds but does not own from the lowest piece
+  with a cell of its own that has it, so a node on an edge or face pieces
+  share is owned with that edge's or face's points. A filter that needs each entity's neighbours
   (<code>project</code> to points, point gradients) is right on what a piece owns and
   wrong on the ghost layer's rim; refreshing the ghosts in between makes a
   second such filter right too.</p>
@@ -7009,8 +7296,11 @@ cells out (<code>Ghosts.MASKED_CELLS</code>); reductions leave out every skipped
   <code>extract_geometry</code>, <code>mask</code>, <code>extract_surface</code>, <code>extract_edges</code>,
   <code>triangulate</code>, <code>tetrahedralize</code>) and the source of <code>probe</code>, <code>advect</code> and
   <code>streamlines</code> leave them out, as if they were not there. Faces or edges
-  chosen by id, and a reused <code>CellLocator</code>, are refused on data with hidden
-  cells. Outputs on the same cells keep their values there, marked.
+  chosen by id are refused on data with hidden cells. The cell search leaves
+  hidden and refined cells out itself (<code>CellLocator.find(points,
+  hidden=data.ghosts.cells)</code>), so <code>probe</code> and advection keep the dataset's
+  locator, and take one given. Outputs on the same cells keep their values
+  there, marked.
 - <strong><code>remove_ghosts(data)</code></strong> takes out the duplicate and hidden cells and the
   points no remaining cell uses, as VTK's <code>vtkRemoveGhosts</code>: the last step
   before rendering, writing one file, or code that does not know ghost
@@ -7025,7 +7315,7 @@ cells out (<code>Ghosts.MASKED_CELLS</code>); reductions leave out every skipped
 <span class="n">iso</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">PartitionedDataSet</span><span class="p">(</span><span class="n">td</span><span class="o">.</span><span class="n">contour</span><span class="p">(</span><span class="n">piece</span><span class="p">,</span> <span class="s2">&quot;RTData&quot;</span><span class="p">,</span> <span class="mf">160.0</span><span class="p">)</span> <span class="k">for</span> <span class="n">piece</span> <span class="ow">in</span> <span class="n">pieces</span><span class="p">)</span>
 <span class="n">s</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">statistics</span><span class="p">(</span><span class="n">iso</span><span class="p">,</span> <span class="s2">&quot;RTData&quot;</span><span class="p">)</span>                        <span class="c1"># the whole grid&#39;s isosurface&#39;s</span>
 </code></pre></div>
-<p><code>packages/tack-vis/examples/44_partitioned_data.py</code> runs all of it: pieces
+<p><code>packages/tack-dataset/examples/44_partitioned_data.py</code> runs all of it: pieces
 with ghost layers, their marks, work in a loop, reductions of the grid and
 of the pieces' isosurfaces checked against the whole, pieces spread over
 several GPUs where there are, and <code>.vtpd</code> files for ParaView.</p>
@@ -7730,7 +8020,16 @@ each field's mean over it, as cell data, by <code>samples</code> probes a side p
 (the same bits every run; batched); voxels the data does not reach are
 <code>HIDDENCELL</code>. It takes what <code>probe</code> takes (datasets, pieces, AMR hierarchies,
 octrees); with one sample it is the probe at the voxel centres.</p>
-<p><code>CellLocator(data, density=1.0, levels=2)</code> bins the cells' bounding boxes on a
+<p><code>CellLocator(data, density=1.0, levels=None)</code> of an image (<code>UniformCoordinates</code>)
+or a rectilinear grid (<code>CartesianProduct</code>, its axes increasing) builds nothing:
+a point's candidate cells come from its index coordinates, or a binary search
+of each axis, as VTK's <code>vtkImageData::FindCell</code> and Viskores'
+<code>CellLocatorUniformGrid</code> and <code>CellLocatorRectilinearGrid</code> find them, and each is
+tested and ranked as a binned locator's candidates are, so the cells and
+coordinates are the same bit for bit (<code>locator.structured</code> says which). At 1M
+points a warm <code>find</code> took 17 ms on 64^3 and 256^3 images, against 34 and 113 ms
+through the bins, which also took 0.4 to 1 s to build (CPU, M1 Max). Of any
+other dataset, or given <code>levels</code>, it bins the cells' bounding boxes on a
 two-level grid over the dataset, as Viskores' <code>CellLocatorTwoLevel</code> does: a
 coarse uniform grid of about 32 cells a bin, each bin split into a uniform
 grid of leaves sized by its count, about 8 cells a leaf. A point is searched
@@ -7852,7 +8151,8 @@ from where they stopped, with their times and the steps they took (<code>steps</
 counts those too), and a particle that stopped outside, at zero velocity
 or after the new limit stays. Two calls of 20 and then 40 steps give 40
 steps' particles exactly; a <code>seed</code> field comes along.</p>
-<p><strong>Over pieces.</strong> Given a <code>PartitionedDataSet</code> (and the field's name),
+<p><strong>Over pieces.</strong> Given a <code>PartitionedDataSet</code> (and the field's name, or an
+object whose <code>on(piece)</code> gives each piece's field, as a field expression does),
 <code>advect</code> and <code>streamlines</code> let particles cross from piece to piece, in
 rounds: each particle in flight goes to the lowest piece one of whose own
 cells (not a ghost) holds it, found from the pieces' boxes and their
@@ -7864,7 +8164,7 @@ so the paths are the whole mesh's, up to rounding, wherever a step
 a particle crosses by the short step to the boundary and the push out, so
 it differs by about a step. Pieces whose shared faces are not one surface
 (a hexahedron's bilinear face against a polyhedron's fanned one, in a
-<code>polyhedral="split"</code> reading) leave slivers that no piece holds: a particle
+deprecated <code>polyhedral="split"</code> reading) leave slivers that no piece holds: a particle
 pushed into one goes on from where the push would have ended going the way
 to the boundary again, if a piece holds that, the move counted in its time
 and length and drawn in its stretch. <code>advect</code> returns a <code>PartitionedDataSet</code> of the
@@ -7913,7 +8213,7 @@ surfaces search the bins as before, and polyhedra after their last cell.</p>
 <tbody>
 <tr>
 <td><code>tack.interop.vtk.vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtype=None, merge_points=None)</code></td>
-<td>a <code>vtkUnstructuredGrid</code>, <code>vtkPolyData</code> (as the unstructured grid of its cells; strips as their triangles), rectilinear grid or image (<code>vtkImageData</code>, as <code>UniformCoordinates</code>). Point data becomes <code>H1</code>, cell data <code>Constant</code>. A grid with polyhedra becomes polyhedral (<code>polyhedral=True</code> forces it); <code>orient</code> repairs inconsistent winding; <code>merge_points</code> (<code>True</code> or a tolerance) merges an unstructured grid's coincident points first</td>
+<td>a <code>vtkUnstructuredGrid</code>, <code>vtkPolyData</code> (as the unstructured grid of its cells; strips as their triangles), rectilinear grid or image (<code>vtkImageData</code>, as <code>UniformCoordinates</code>). Point data becomes <code>H1</code>, cell data <code>Constant</code>. A grid with polyhedra holds them beside its shaped cells, and polygons stand beside triangles and quads, in one <code>UnstructuredTopology</code> (<code>polyhedral="all"</code> makes every cell a polyhedron or polygon); <code>orient</code> repairs inconsistent winding; <code>merge_points</code> (<code>True</code> or a tolerance) merges an unstructured grid's coincident points first</td>
 </tr>
 <tr>
 <td><code>tack.interop.vtk.dataset_to_vtk(data)</code></td>

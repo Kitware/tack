@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/vis-guide/design/dataset-api/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/vis-guide/design/dataset-api/">
       
       
         <link rel="prev" href="../../../contracts/">
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../performance/" class="md-nav__link">
         
   
@@ -4326,6 +4386,8 @@
       
         
       
+        
+      
     
     
     
@@ -4658,6 +4720,204 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5703,7 +5963,7 @@ accept a (cell, local DOF) -&gt; signed global DOF table per shape.</p>
    high-order cells start; the API should not change.</li>
 </ol>
 <h2 id="9-the-prototype">9. The prototype<a class="headerlink" href="#9-the-prototype" title="Permanent link">&para;</a></h2>
-<p><code>packages/tack-vis/src/tack/dataset/</code> implements phases 1 and 2 and the
+<p><code>packages/tack-dataset/src/tack/dataset/</code> implements phases 1 and 2 and the
 linear part of phase 3, for an unstructured grid of any of the linear
 shapes and a rectilinear grid:</p>
 <table>
@@ -5752,7 +6012,7 @@ shapes and a rectilinear grid:</p>
 </tr>
 </tbody>
 </table>
-<p><code>packages/tack-vis/examples/42_dataset_api_tour.py</code> runs every algorithm
+<p><code>packages/tack-dataset/examples/42_dataset_api_tour.py</code> runs every algorithm
 on both grids and writes VTK files, including the DG field with one copy
 of each point per cell. <code>tests/test_dataset_api.py</code> checks faces, edges,
 sides and orientations against VTK's cells for all five solid shapes, and
@@ -5795,8 +6055,11 @@ vtkGeometryFilter.</p>
 <li><em>Face orientation</em> is derived with the faces: per (cell, local face),
     <code>side_orientation = 2 * r + reflected</code>, where the cell's first point of
     the face is point <code>r</code> of the face's row and <code>reflected</code> is 1 when the
-    cell goes round the face the other way. On a consistently oriented
-    mesh that is exactly side 1. Cell views offer <code>face_orientation(c,
+    cell goes round the face the other way, plus 8 when the cell's face
+    names a corner twice (a collapsed hexahedron's quadrilateral, which the
+    row reads as the triangle of its distinct corners; <code>face_position</code> then
+    sends each repeated corner to the row's one point). On a consistently
+    oriented mesh that is exactly side 1. Cell views offer <code>face_orientation(c,
     f)</code>, <code>face_position(c, f, k)</code> (where the cell's point <code>k</code> of the face
     is in the face's row) and <code>face_corner(f, k)</code> (which corner it is; a
     voxel's pixel faces go round as quads). This is the index higher-order
@@ -6181,6 +6444,14 @@ takes the visible cells first (<code>visible</code>) where hidden cells exist, o
 place for every filter, at the cost of one extraction on the rare data
 that has them. Ids the caller chose (faces, edges) and a reused locator
 refer to the whole dataset, so they are refused there instead.</p>
+<p><em>Revisited (2026-11, #402).</em> The data is not rare: every AMR box below the
+finest level has refined cells, and the extraction cost more than a copy, as
+each call's new topology built itself a new locator (a repeated probe of a
+128^3 box with a tenth of its cells refined: 31 ms against 190). The cell
+search now leaves hidden and refined cells out itself, the marks given with
+each query (<code>CellLocator.find</code>'s <code>hidden</code>), so <code>probe</code>, <code>advect</code> and
+<code>streamlines</code> keep the dataset, its locator, and a locator given. Other
+filters still extract (#403, #404, #405).</p>
 <h2 id="13-questions-to-settle">13. Questions to settle<a class="headerlink" href="#13-questions-to-settle" title="Permanent link">&para;</a></h2>
 <ol>
 <li><strong>Truth for continuity.</strong> This proposal follows MFEM -- continuity

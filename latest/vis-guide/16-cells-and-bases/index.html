@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/vis-guide/16-cells-and-bases/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/vis-guide/16-cells-and-bases/">
       
       
         <link rel="prev" href="../reference/data-model/">
@@ -2456,6 +2456,8 @@
       
         
       
+        
+      
     
     
     
@@ -2544,6 +2546,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3278,6 +3308,8 @@
   
     
     
+      
+        
       
         
       
@@ -4053,6 +4085,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4466,6 +4526,8 @@
       
         
       
+        
+      
     
     
     
@@ -4795,6 +4857,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5401,7 +5658,8 @@ pieces (<a href="../../data/polyhedra/">Polyhedra and Polygons</a>).</p>
 </tbody>
 </table>
 <p>There is no fixed upper order (the tests go to order 6). An <code>L2</code> order may
-also vary per cell (orders 0 and 1, <code>L2(data, order=array)</code>).</p>
+also vary per cell (orders 0 to 15 in one basis, <code>L2(data, order=array)</code>), each
+cell read as the space of its order, where that space exists for its shape.</p>
 <p>A <strong>curved geometry</strong> is a geometry field above order 1, in <code>H1</code>, or in <code>L2</code> for
 cells that do not meet (a mesh displaced by a DG field, a periodic mesh). Cells
 are then located, probed, measured, integrated, cut and drawn as they are, not
@@ -5479,7 +5737,7 @@ linear sub-cells; exact crossings need cells of one family.</p>
 lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
 <a href="../../data/connect-simulation-data/">Connect Simulation Data</a> shows importing and sharing.</p>
 <h2 id="planned">Planned<a class="headerlink" href="#planned" title="Permanent link">&para;</a></h2>
-<p>For 0.8:</p>
+<p>For 0.9 or later:</p>
 <ul>
 <li>
 <p><strong>T-junctions as interfaces:</strong> <code>faces()</code> pairing a coarse face with the
@@ -5492,8 +5750,10 @@ lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
   bases are rational, so they come with:</p>
 </li>
 <li><strong>Rational Bezier cells:</strong> VTK's Bezier cells with weights other than 1.</li>
-<li><strong><code>H(curl)</code> and <code>H(div)</code></strong> at order 1, with Piola maps, on every shape but
-  the pyramid. These are cell grids' <code>HCURL</code> and <code>HDIV</code>, now left out.</li>
+<li><strong><code>H(curl)</code> and <code>H(div)</code></strong> on every shape but the pyramid: <code>HCurl</code> and
+  <code>HDiv</code> exist on hexahedra, voxels and tetrahedra (above order 1 on
+  hexahedra and voxels only), and cell grids' <code>HCURL</code> and <code>HDIV</code> are still
+  left out when read.</li>
 <li><strong>More bases natively:</strong></li>
 <li>the Gauss-point bases on triangles, tetrahedra and wedges (now resampled
     into equispaced ones);</li>

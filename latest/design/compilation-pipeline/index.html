@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/design/compilation-pipeline/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/design/compilation-pipeline/">
       
       
         <link rel="prev" href="../principles/">
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4296,6 +4356,8 @@
       
         
           
+        
+      
         
       
         
@@ -4960,6 +5022,204 @@
   
   
   
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     <li class="md-nav__item">
       <a href="../../contracts/" class="md-nav__link">
         
@@ -5444,7 +5704,7 @@ process may load both instead of building them.</p>
     hit -- no --&gt; dvar{".variant entry on disk?"}
     dvar -- "yes: backend.load_variant" --&gt; cache
     dvar -- no --&gt; clone["clone_ir(template)"]
-    clone --&gt; passes["resolve → infer → check types →&lt;br/&gt;localize scalars → atomics/workgroups →&lt;br/&gt;optimize (verify after each)"]
+    clone --&gt; passes["resolve → infer → check types →&lt;br/&gt;localize scalars → atomics/workgroups →&lt;br/&gt;optimize (verified after each in&lt;br/&gt;debug mode or with TACK_VERIFY_ALL)"]
     passes --&gt; build["backend build callback:&lt;br/&gt;[GPU: clone + pack_scalars] →&lt;br/&gt;annotate_types → codegen → native compile"]
     build --&gt; cache["store KernelVariant"]
     cache --&gt; launch
@@ -5744,7 +6004,10 @@ unloadable entry is ignored. Otherwise it runs the common passes on a
 private copy, and afterwards stores the new variant on disk
 (<code>_store_variant</code>) when the backend has a <code>cache_target()</code>. The
 order matters: each step relies on annotations an earlier one established,
-and each verification boundary rechecks the whole tree.</p>
+and each verification boundary rechecks the whole tree. Outside debug mode
+only the lowered and final (<code>typed</code>) boundaries run; the ones between
+(<code>verify_stage</code>) run in debug mode or with <code>TACK_VERIFY_ALL</code> set, which the
+test suite sets (see <a href="#verification-at-pass-boundaries">below</a>).</p>
 <table>
 <thead>
 <tr>
@@ -5773,7 +6036,7 @@ and each verification boundary rechecks the whole tree.</p>
 <tr>
 <td></td>
 <td></td>
-<td><code>verify_ir(…, 'resolved')</code></td>
+<td><code>verify_stage(…, 'resolved')</code></td>
 <td></td>
 <td></td>
 </tr>
@@ -5787,7 +6050,7 @@ and each verification boundary rechecks the whole tree.</p>
 <tr>
 <td></td>
 <td></td>
-<td><code>verify_ir(…, 'inferred')</code></td>
+<td><code>verify_stage(…, 'inferred')</code></td>
 <td></td>
 <td></td>
 </tr>
@@ -5808,7 +6071,7 @@ and each verification boundary rechecks the whole tree.</p>
 <tr>
 <td></td>
 <td></td>
-<td><code>verify_ir(…, 'localized')</code></td>
+<td><code>verify_stage(…, 'localized')</code></td>
 <td></td>
 <td></td>
 </tr>
@@ -5836,7 +6099,7 @@ and each verification boundary rechecks the whole tree.</p>
 <tr>
 <td></td>
 <td></td>
-<td><code>verify_ir(…, 'optimized')</code></td>
+<td><code>verify_stage(…, 'optimized')</code></td>
 <td></td>
 <td></td>
 </tr>
@@ -5890,7 +6153,7 @@ describes each pass in detail.</p>
 </tr>
 <tr>
 <td>Metal</td>
-<td><code>clone_ir</code> → <code>pack_scalars</code> → <code>verify_ir('packed')</code> → <code>annotate_types</code> → <code>verify_ir('typed')</code></td>
+<td><code>clone_ir</code> → <code>pack_scalars</code> → <code>verify_packed</code> → <code>annotate_types</code> → <code>verify_ir('typed')</code></td>
 <td><code>generate_msl_source</code></td>
 <td><code>newLibraryWithSource_options_error_</code> (fast math off), then a compute pipeline</td>
 </tr>
@@ -5898,7 +6161,7 @@ describes each pass in detail.</p>
 <td>CUDA</td>
 <td>same as Metal</td>
 <td><code>generate_cuda_source</code></td>
-<td>NVRTC → PTX → <code>cuModuleLoadData</code></td>
+<td>NVRTC → CUBIN (PTX where NVRTC does not know the device, or the driver refuses the CUBIN) → <code>cuModuleLoadData</code></td>
 </tr>
 <tr>
 <td>HIP</td>
@@ -6028,6 +6291,20 @@ example <code>function.body[0].body[2].value</code>.</p>
 </tr>
 </tbody>
 </table>
+<p><strong>Which stages run.</strong> <code>lowered</code> checks each template once, and <code>typed</code>
+checks each variant's final IR before code generation. <code>typed</code> runs every
+check of the stages before it but <code>packed</code>'s, so a pass that breaks an
+invariant is still stopped before code generation. The stages between are
+called through <code>verify_stage</code>, which runs them only in debug mode
+(<code>tack.set_debug(True)</code>) or with <code>TACK_VERIFY_ALL</code> set (read at import, or
+<code>tack.lang.ir_verify.verify_all</code>). Those name the pass that broke the
+invariant rather than finding it at <code>typed</code>. The root <code>conftest.py</code> sets
+<code>TACK_VERIFY_ALL</code>, so the test suite checks every boundary. <code>packed</code>'s own
+check, that no scalar parameter is left, reads only the parameters and runs
+on every compile (<code>verify_packed</code>): <code>typed</code> does not repeat it, and a broken
+packing would otherwise reach the device compiler. On AhmedML's
+analysis sweep (244 kernels, 337 variants, cold, CPU) the five full checks a
+variant took 2.6 s of 15.5; with two, 1.1 s (#322).</p>
 <p>The verifier deliberately does <strong>not</strong> prove definite assignment: its
 binding check asks whether a name is bound anywhere in the function, not on
 every path. Nor does it prove bounds safety, race freedom, barrier
@@ -6036,9 +6313,8 @@ equivalence. Those remain the job of the contract tests, the differential
 tests and hardware validation (see
 <a href="../../contracts/conformance/">Conformance and Validation</a>).</p>
 <h3 id="why-verification-runs-only-on-misses">Why verification runs only on misses<a class="headerlink" href="#why-verification-runs-only-on-misses" title="Permanent link">&para;</a></h3>
-<p>Verification walks the entire tree several times per variant, and for
-large kernels such as the path tracer it is a noticeable part of cold
-compilation. What it checks is a property of the IR, and a cached
+<p>Verification walks the entire tree at each stage it runs, and for
+large kernels it is a noticeable part of cold compilation. What it checks is a property of the IR, and a cached
 variant's IR does not change, so re-verifying on a hit would re-prove a
 fact already established for the same tree. The warm path therefore
 performs no verification walks, and its cost does not grow with kernel
@@ -6096,6 +6372,10 @@ unregistered kind:</p>
 <li><code>transform_ir(root, rewrite, copy_nodes=False)</code> rewrites children in
   postorder, in place. With <code>copy_nodes=True</code> it shallow-copies each node
   first, which is how <code>rename_gpu_bindings</code> makes its codegen-only copy.</li>
+<li><code>substitute_ir(root, replace)</code> changes nothing in place: a node with no
+  replacement below it is returned as it is, one with a replacement below is
+  a shallow copy with new children. Copy propagation and the weak-literal
+  rewrite use it.</li>
 </ul>
 <h2 id="inspection">Inspection<a class="headerlink" href="#inspection" title="Permanent link">&para;</a></h2>
 <p><code>tack.inspect(kernel, *args, mode=...)</code>

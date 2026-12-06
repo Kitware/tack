@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/vtk/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/vtk/">
       
       
         <link rel="prev" href="../write-a-filter/">
@@ -2475,6 +2475,8 @@
       
         
       
+        
+      
     
     
     
@@ -2563,6 +2565,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3548,6 +3578,8 @@
       
         
       
+        
+      
     
     
     
@@ -4174,6 +4206,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4587,6 +4647,8 @@
       
         
       
+        
+      
     
     
     
@@ -4916,6 +4978,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5429,11 +5686,15 @@ an image: its positions are computed from its origin and spacing, never stored.<
 </tr>
 <tr>
 <td><code>vtkUnstructuredGrid</code> with polyhedra</td>
-<td><code>PolyhedralTopology</code>, every cell a polyhedron of its faces</td>
+<td><code>UnstructuredTopology</code>, the polyhedra beside the shaped cells (<code>polyhedral="all"</code>: a <code>PolyhedralTopology</code>, every cell a polyhedron of its faces)</td>
 </tr>
 <tr>
-<td>polygons, polylines</td>
-<td><code>PolygonalTopology</code>, <code>PolylineTopology</code></td>
+<td>polygons</td>
+<td><code>UnstructuredTopology</code>, the polygons beside the triangles and quads (<code>polyhedral="all"</code>: a <code>PolygonalTopology</code>, every cell a polygon)</td>
+</tr>
+<tr>
+<td>polylines</td>
+<td><code>PolylineTopology</code></td>
 </tr>
 <tr>
 <td><code>vtkPolyData</code></td>
@@ -5650,6 +5911,12 @@ new values their cell data.</p>
 <td><code>vtkUnstructuredGrid</code>; <code>vtkPolyData</code> for a <code>vtkPolyData</code> input</td>
 </tr>
 <tr>
+<td></td>
+<td><code>Isovolume</code></td>
+<td>ParaView's Iso Volume</td>
+<td><code>vtkUnstructuredGrid</code>; <code>vtkPolyData</code> for a <code>vtkPolyData</code> input</td>
+</tr>
+<tr>
 <td>Surfaces and edges</td>
 <td><code>ExtractSurface</code></td>
 <td><code>vtkDataSetSurfaceFilter</code></td>
@@ -5831,8 +6098,20 @@ new values their cell data.</p>
 </tr>
 <tr>
 <td>Fields from fields</td>
+<td><code>Calculator</code> (<code>tack.expr</code>)</td>
+<td><code>vtkArrayCalculator</code></td>
+<td>fields</td>
+</tr>
+<tr>
+<td></td>
 <td><code>Gradients</code></td>
 <td><code>vtkGradientFilter</code></td>
+<td>fields</td>
+</tr>
+<tr>
+<td></td>
+<td><code>FiniteDifferences</code></td>
+<td><code>vtkGradientFilter</code> (structured data)</td>
 <td>fields</td>
 </tr>
 <tr>
@@ -6237,7 +6516,7 @@ partitioned dataset and each block that is one dataset has a filter of its own,
 and the output is a tree of the same shape. See
 <a href="../over-time/#in-a-vtk-pipeline">Steps over time</a>.</p>
 <h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
-<p>Programs in <code>packages/tack-vis/examples/</code>, each a pipeline from a reader to a
+<p>Programs in <code>packages/tack-dataset/examples/</code>, each a pipeline from a reader to a
 rendered picture (<code>--png</code>), with checks against VTK's own filters. 50 to 53 read
 VTK's test data, fetched once by its content hashes, or from <code>TACK_VTK_DATA</code>, a
 VTK build's <code>ExternalData</code> directory. The pictures are drawn with VTK's views
@@ -6342,14 +6621,14 @@ so.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>polyhedral=True</code></td>
+<td><code>polyhedral="all"</code></td>
 <td>reads every cell as a polyhedron of its faces</td>
-<td>a mesh to treat as polyhedra throughout</td>
+<td>a mesh to treat as polyhedra throughout, or an algorithm that does not take polyhedra beside shaped cells yet</td>
 </tr>
 <tr>
 <td><code>polyhedral="split"</code></td>
 <td>gives a <code>PartitionedDataSet</code> of two pieces over the same points: the shaped cells, and the polyhedra</td>
-<td>a large mesh with a few polyhedra, so the shaped cells stay shaped</td>
+<td>nothing new: <a href="../../reference/deprecations/">deprecated</a> since 0.8 and removed in 0.9, now that the default reading keeps the shaped cells shaped in one topology</td>
 </tr>
 <tr>
 <td><code>merge_points=True</code> (or a tolerance)</td>
@@ -6368,10 +6647,13 @@ so.</p>
 </tr>
 </tbody>
 </table>
-<p>A topology holds either shaped cells or polyhedra for now, which is why a grid
-that has any polyhedra reads as polyhedra. With <code>polyhedral="split"</code>, each
-point is owned by one of the two pieces, so reductions count it once; see
-<a href="../../data/pieces/">Pieces</a>.</p>
+<p>By default a grid's polyhedra stand beside its shaped cells in one
+<code>UnstructuredTopology</code>, as VTK holds them: one point and one cell numbering,
+and a face a hexahedron and a polyhedron share is one face with both as its
+sides. Every algorithm takes such meshes but <code>shrink</code> and <code>subdivide</code>, which
+say so by name (as do spaces that need a reference element in every cell,
+<code>H1</code> above order 1 and <code>L2</code>); <code>polyhedral="all"</code> reads the mesh the way they
+take it.</p>
 <p>Inside-out cells are found on every read and named in a warning. Wedges are
 the usual case: VTK's documentation long described the wedge's corner order
 the reverse of how its code uses it, and writers that followed the

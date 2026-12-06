@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/over-time/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/over-time/">
       
       
         <link rel="prev" href="../over-pieces/">
@@ -2475,6 +2475,8 @@
       
         
       
+        
+      
     
     
     
@@ -2563,6 +2565,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3465,6 +3495,8 @@
       
         
       
+        
+      
     
     
     
@@ -4091,6 +4123,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4504,6 +4564,8 @@
       
         
       
+        
+      
     
     
     
@@ -4833,6 +4895,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5497,10 +5754,12 @@ written to files step by step can be joined into paths afterwards this way.</p>
 <p>A <code>PartitionedDataSet</code> streams piece by piece. Each piece keeps its own
 state, so every step must bring the same pieces, and the output is pieces
 too. Over MPI ranks each rank feeds its own pieces. The statistics and
-derivatives need nothing from other ranks. <code>Advection</code> over pieces probes
-each point on the rank whose cells hold it, so particles stay on the rank
-that released them. Every rank takes part in each probe, so a rank may hold
-no seeds at all. <a href="../over-pieces/">Filters over pieces</a> explains pieces and
+derivatives need nothing from other ranks. <code>Advection</code> over pieces of one
+mesh runs each piece's advection kernel on the particles its own cells hold,
+whatever their rank, and sends them back, so particles stay on the rank that
+released them. A step that would leave its piece or reach one of its ghost
+cells is taken on the host, which probes every piece for it. Every rank
+takes part, so a rank may hold no seeds at all. <a href="../over-pieces/">Filters over pieces</a> explains pieces and
 ranks.</p>
 <h2 id="in-a-vtk-pipeline">In a VTK pipeline<a class="headerlink" href="#in-a-vtk-pipeline" title="Permanent link">&para;</a></h2>
 <p><code>tack.interop.vtk.algorithms</code> has each of these filters as a VTK algorithm:
@@ -5531,7 +5790,7 @@ either. Driving to a step gives what the same steps give in situ.</p>
 feeds a filter of each kind unit by unit: each partitioned dataset in the tree,
 and each block that is one dataset, has a Tack filter of its own, and the output
 is a tree of the same shape. <code>52_vtk_pathlines.py</code> in
-<code>packages/tack-vis/examples/</code> follows pathlines through an OpenFOAM case both
+<code>packages/tack-dataset/examples/</code> follows pathlines through an OpenFOAM case both
 ways.</p>
 <!-- tack-check: over-time-vtk -->
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">vtkmodules.vtkFiltersGeneral</span><span class="w"> </span><span class="kn">import</span> <span class="n">vtkTimeSourceExample</span>
@@ -5559,12 +5818,16 @@ ways.</p>
 <span class="k">assert</span> <span class="n">so_far</span><span class="o">.</span><span class="n">GetFieldData</span><span class="p">()</span><span class="o">.</span><span class="n">GetArray</span><span class="p">(</span><span class="s2">&quot;count&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">GetValue</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">3</span>
 </code></pre></div>
 <h2 id="details">Details<a class="headerlink" href="#details" title="Permanent link">&para;</a></h2>
-<p><strong>How many particles.</strong> The particles live on the host in double precision.
-Each substep probes both steps for every particle. Point location runs on the
-device, but each probe is its own set of launches, so <code>Advection</code> and the
-line filters suit thousands of particles more than millions. For a steady
-field, <code>advect</code> and <code>streamlines</code> run every particle on the device, one
-thread each; see <a href="../sample-and-trace/">Sample and trace</a>.</p>
+<p><strong>How many particles.</strong> When both steps are one mesh (the same topology, or
+a new one of the same arrays and positions, as a reader gives each step),
+<code>Advection</code>, <code>Pathlines</code> and <code>Streaklines</code> integrate the step in one launch
+of the kernel <code>advect</code> and <code>streamlines</code> use, one thread a particle, with
+the velocity blended in time between the steps, on the steps' device. Steps
+on different meshes, and steps with hidden or refined cells, are integrated
+on the host in double precision, probing both steps at every stage: there
+each probe is its own set of launches, so they suit thousands of particles
+more than millions. For a steady field, see
+<a href="../sample-and-trace/">Sample and trace</a>.</p>
 <p><strong>Pieces and hierarchies at one time.</strong> The pieces of a
 <code>PartitionedDataSet</code> and the boxes of an AMR dataset must share one time, in
 units that convert. An octree's time is its roots'.</p>

@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/over-pieces/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/over-pieces/">
       
       
         <link rel="prev" href="../finite-volume/">
@@ -2475,6 +2475,8 @@
       
         
       
+        
+      
     
     
     
@@ -2563,6 +2565,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3520,6 +3550,8 @@
       
         
       
+        
+      
     
     
     
@@ -4146,6 +4178,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4559,6 +4619,8 @@
       
         
       
+        
+      
     
     
     
@@ -4888,6 +4950,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5548,6 +5805,15 @@ piece holding it. <code>ghost_cells</code> takes unstructured, polyhedral or str
 pieces, all of one kind. Structured pieces stay structured, each its block
 grown by the layers. <code>as_polyhedra</code> makes shaped pieces polyhedral, for a
 reader that gives both kinds.</p>
+<p>On unstructured pieces, fields of higher order and a curved geometry come
+along too: an <code>H1</code> field above order 1, an <code>L2</code> field (an order per cell
+too). Each ghost cell brings its nodes, placed through the grown piece's own
+numbering, so a node it shares with the piece's cells is one value.
+Structured pieces carry them too, remade on the grown blocks with the
+ghosts' values from the pieces that own them. <code>update_ghosts</code> refreshes
+fields of higher order as it does point and cell fields: each value a piece
+holds but does not own comes from its owner, so a node on an edge or face
+that pieces share stays one value along it.</p>
 <div class="grid cards">
 <ul>
 <li>
@@ -5679,6 +5945,11 @@ once, ghosts dropped: to write one file, or for code that knows no pieces.</p>
 give an unstructured dataset, numbered as <code>generate_global_ids</code> numbers it.
 Across MPI ranks the result is on the root rank, <code>root=0</code> by default, and
 <code>None</code> elsewhere.</p>
+<p>Fields of higher order and curved cells merge at their order. An <code>H1</code> field
+above order 1, an <code>L2</code> field and a curved geometry travel as each owned cell's
+nodes and are placed through the merged mesh's own numbering, so a node two
+pieces share is one value, as a point is. Each field must be in the same space
+on every piece: the same family, order and basis.</p>
 <h2 id="pieces-from-vtk">Pieces from VTK<a class="headerlink" href="#pieces-from-vtk" title="Permanent link">&para;</a></h2>
 <p><code>vtk_to_dataset</code> turns a <code>vtkPartitionedDataSet</code> into a <code>PartitionedDataSet</code>,
 and <code>dataset_to_vtk</code> turns it back. VTK's filters cut an unstructured mesh
@@ -5746,13 +6017,29 @@ device arrays without staging them through the host. Make the rank's device
 <a href="../../communication/mpi/">MPI</a> covers worlds and transports, and every
 algorithm here is written on the <a href="../../communication/">communication layer</a>,
 so one of your own can be too.</p>
+<p>A rank may hold no pieces, and it takes part all the same. An algorithm
+checks its arguments against the pieces before it first communicates: a field
+every piece must have, its kind and width, the kinds of cells, and, where it
+combines the pieces' values, that they agree on the fields and their units. Every rank
+learns the outcome, so a refusal raises the same error on every rank,
+including those that hold no pieces, instead of leaving them waiting for the
+rank that raised. The rank that found the error raises its own; the others
+raise one of the same kind and message, with a note naming that rank. An
+error a rank meets later, in the middle of the work (a device running out of
+memory, say), still ends that rank alone while the others wait for it. Run MPI
+jobs with a time limit, or abort the job when a rank raises: set
+<code>sys.excepthook</code> to a function that prints the error and calls
+<code>MPI.COMM_WORLD.Abort(1)</code>.</p>
 <h2 id="details">Details<a class="headerlink" href="#details" title="Permanent link">&para;</a></h2>
 <p><strong>Hidden cells.</strong> Filters never process cells marked hidden, since their data
 are not valid there. Every filter that makes cells or points leaves them out,
 and so do <code>probe</code>, <code>advect</code> and <code>streamlines</code> in their source dataset.
 Algorithms whose output is on the same cells, such as gradients and
 projections, still compute there, and the marks stay. Faces or edges chosen
-by id and a reused <code>CellLocator</code> are refused on data with hidden cells.</p>
+by id are refused on data with hidden cells. <code>probe</code>, <code>advect</code> and
+<code>streamlines</code> leave hidden and refined cells out in their search, so the
+dataset keeps its locator from call to call, and a <code>CellLocator</code> given is
+taken.</p>
 <p><strong>Fields the marks cannot place.</strong> An <code>L2</code> field goes by its cells' marks.
 A field on faces or edges, or of order 2, is refused by reductions on a
 dataset with marks, since who owns those values is not decided yet.</p>

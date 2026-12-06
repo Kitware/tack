@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/install/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/install/">
       
       
         <link rel="prev" href="../use-cases/">
@@ -2561,6 +2561,8 @@
       
         
       
+        
+      
     
     
     
@@ -2649,6 +2651,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3392,6 +3422,8 @@
       
         
       
+        
+      
     
     
     
@@ -4018,6 +4050,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../performance/" class="md-nav__link">
         
   
@@ -4431,6 +4491,8 @@
       
         
       
+        
+      
     
     
     
@@ -4771,6 +4833,201 @@
   
   
   
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     <li class="md-nav__item">
       <a href="../contracts/" class="md-nav__link">
         
@@ -5001,18 +5258,18 @@
 anyone about to use Tack for the first time. After it you have both of Tack's
 packages installed, with the extras for your GPU, and a check that each device
 compiles and runs a kernel.</p>
-<p>Tack is two packages:
-- <strong><code>tack-core</code></strong> holds the core and communication layers, and is on PyPI.
-- <strong><code>tack-vis</code></strong> holds the data and visualization layers. It is installed from
-  Tack's repository, at the tag of the <code>tack-core</code> release you have.</p>
+<p>Tack is two packages, both on PyPI, released together at one version:
+- <strong><code>tack-core</code></strong> holds the core and communication layers.
+- <strong><code>tack-dataset</code></strong> holds the data and visualization layers (<code>tack.dataset</code>,
+  <code>tack.interop</code>) and field expressions (<code>tack.expr</code>).</p>
 <p>Tack needs Python 3.11 or newer. There is no build step: Tack is pure Python
 and compiles kernels when they are first called.</p>
 <div class="highlight"><pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;tack-core[cpu]&#39;</span>
-python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;tack-vis @ git+https://github.com/Kitware/tack@v0.7.0#subdirectory=packages/tack-vis&#39;</span>
+python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>tack-dataset
 python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;import tack; print(tack.device(&#39;cpu&#39;))&quot;</span><span class="w">          </span><span class="c1"># prints: cpu</span>
 </code></pre></div>
 <p>Install <code>tack-core</code> first, with the extras for your devices (below), then
-<code>tack-vis</code>, which depends on it. Use a virtual environment (<code>python -m venv
+<code>tack-dataset</code>, which depends on it. Use a virtual environment (<code>python -m venv
 .venv</code>, then activate it) rather than the system's Python.</p>
 <h2 id="choose-the-extras-for-your-devices">Choose the extras for your devices<a class="headerlink" href="#choose-the-extras-for-your-devices" title="Permanent link">&para;</a></h2>
 <p>Each backend is an <em>extra</em> of <code>tack-core</code>, a named set of optional

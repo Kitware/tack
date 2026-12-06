@@ -13,10 +13,10 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/visualization/sample-and-trace/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/visualization/sample-and-trace/">
       
       
-        <link rel="prev" href="../derive/">
+        <link rel="prev" href="../expressions/">
       
       
         <link rel="next" href="../reduce/">
@@ -2477,6 +2477,8 @@
       
         
       
+        
+      
     
     
     
@@ -2565,6 +2567,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3477,6 +3507,8 @@
       
         
       
+        
+      
     
     
     
@@ -4103,6 +4135,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4516,6 +4576,8 @@
       
         
       
+        
+      
     
     
     
@@ -4845,6 +4907,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5306,7 +5563,8 @@ cells, as VTK's <code>vtkStaticCellLocator</code> is. Without one, <code>probe</
 locator the dataset's topology keeps, so probing the same mesh again does not
 build it again. <code>td.CellLocator(data)</code> builds one you can pass to <code>probe</code>,
 <code>advect</code> and <code>streamlines</code> as <code>locator=</code>. It serves any dataset of the same
-cells and positions.</p>
+cells and positions. An image's or a rectilinear grid's locator builds
+nothing: it finds a point's cell from the point's position along each axis.</p>
 <p>A locator follows the positions. After Tack writes them (a kernel, <code>fill</code>,
 <code>copyto</code>), the kept one is rebuilt, and one you built is refused, since its
 bins describe the old mesh. Positions changed through memory shared with
@@ -5571,7 +5829,9 @@ against an NVIDIA RTX 6000 Ada (ms, warm):</p>
 </table>
 <p>For a few seeds on a mesh that lives on a GPU, trace on a CPU copy of it,
 <code>data.to_device("cpu")</code>. The locator is built where the mesh is.</p>
-<p><strong>Choose the locator by the mesh.</strong> The default locator bins the cells on two
+<p><strong>Choose the locator by the mesh.</strong> On an image or a rectilinear grid the
+locator finds cells by arithmetic, as VTK's and Viskores' do for them, with
+nothing to build. Elsewhere the default locator bins the cells on two
 levels, as Viskores' <code>CellLocatorTwoLevel</code> does, so a mesh graded toward a
 body in a large far field is not crowded into a few bins. On a small mesh of
 cells of about one size, one uniform grid of bins holds fewer candidates a
@@ -5580,7 +5840,9 @@ it in.</p>
 <p><strong>Walk to the neighbours.</strong> <code>neighbors=True</code> tries the face neighbours of the
 cell a particle was last in before searching the locator. On large meshes this
 takes about half the time, for a table of face neighbours (six ids a cell)
-that the locator keeps. On surfaces and polyhedra it changes nothing.</p>
+that the locator keeps. On surfaces and polyhedra it changes nothing, nor on
+images and rectilinear grids, whose locator finds cells by arithmetic as
+cheaply.</p>
 <p>Neither choice changes the result. Both locators find the same cells, and the
 walk finds the cell the search would, so the paths are the same, bit for bit:</p>
 <!-- tack-check: locators -->
@@ -5668,7 +5930,7 @@ its points, and the locator refuses one that is not.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../derive/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Derive">
+          <a href="../expressions/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Compute with expressions">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -5678,7 +5940,7 @@ its points, and the locator refuses one that is not.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                Derive
+                Compute with expressions
               </div>
             </div>
           </a>

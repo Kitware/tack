@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/design/cpu-threading/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/design/cpu-threading/">
       
       
         <link rel="prev" href="../memory-and-aliasing/">
@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2542,6 +2544,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3285,6 +3315,8 @@
       
         
       
+        
+      
     
     
     
@@ -3911,6 +3943,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../performance/" class="md-nav__link">
         
   
@@ -4296,6 +4356,8 @@
       
         
           
+        
+      
         
       
         
@@ -5060,6 +5122,204 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -6033,7 +6293,13 @@ clears <code>contended</code>: contention depends on the data -- the same histog
 over 256 types spread evenly was 2.5x slower threaded, over one type 6.6x
 -- so it is not final. On jura the histogram then runs serially from its
 second call, 4.5 against 41 ms at 1M cells, with a fan-out at dispatches
-3, 7, 15, and so on.</p>
+3, 7, 15, and so on. "Faster" means by the wall clock as well as by
+the workers' rates: their median over their number is an aggregate rate
+only if they ran at once, and on a busy host they take turns, each
+meeting less contention. Four threads on a loaded M1 Max read 5.0 ns per
+element that way against a serial 7.0, for a fan-out that took 10.7, and
+the kernel threaded again until the next arbitration
+(<code>test_timing_a_contended_kernel_settles_serial</code>, once on CI).</p>
 <p><strong>Retiring the floor.</strong> Runtime scalars and array contents can change the
 work without a new compiled variant. When a whole-range fan-out
 (<code>whole_range=True</code>) finishes with <em>every</em> worker span below <code>trusted_span</code> —
@@ -6391,7 +6657,7 @@ measurements when the guide was shortened to its rules.</p>
 <p>The CPU backend fans a loop range out to its thread pool only when the serial run would cost meaningfully more than the fan-out. Both sides are measured, not assumed:</p>
 <ul>
 <li>
-<p>The fan-out itself is one ctypes call into a pool JIT'd by <code>runtime/cpu_pool.py</code> (LLVM IR built with <code>llvmlite.ir</code>, no C compiler): <code>N - 1</code> detached pthreads each wait on their own mailbox, a launch count (spinning briefly, then blocking on a futex on Linux or <code>os_sync_wait_on_address</code> on macOS 14.4+, woken only if asleep; <code>nanosleep</code> polls backing off to 1 ms elsewhere, which on the Mac made every launch wait for its slowest sleeper and kept mid-size launches serial); a launch of <code>k</code> threads posts to workers <code>0 .. k - 2</code> only and runs as worker <code>k - 1</code> itself, so the others are not woken and the <code>k</code> of every launch are the same <code>k</code> (the hot fan-out is 3 + 0.3k µs on a 2 GHz Xeon, where waking all 16 for a launch of 2 cost 11; workers are not pinned: pinning lost on a two-socket Xeon and on jura's EPYC, since a pinned worker cannot move off a busy core); the workers and the caller claim chunks from a counter (<code>GRAIN</code> per worker, at least <code>MIN_CHUNK</code> elements) and run them through a per-kernel wrapper that unpacks the arguments from 8-byte slots (<code>chunk_wrapper</code>, <code>pack_args</code>); a worker on a busy core's sibling hyperthread, or over the dear part of an uneven range, simply takes fewer (one equal chunk per worker made a compute-bound 1M-cell kernel take 29 or 50 ms as the scheduler placed the workers). The pool is one per process, sized by the CPUs the process may run on (on Apple silicon the performance cores, <code>hw.perflevel0.physicalcpu</code>, so no idle efficiency-core workers are woken and waited for), and a dispatch uses as many of its threads as its backend has. The pool program uses inline asm (arm64 <code>yield</code>), so <code>_target_machine</code> initializes the native asm parser: without it LLVM aborts the process on Apple silicon instead of raising. Its launch state (function, pack, range, counters, the spans and counts a run leaves) is one set of JIT'd globals, so a run is a transaction under <code>CPool._txn</code>, held from the ctypes call through the read of its report: two Python threads dispatching at once each wrote the other's run and read its results (TA-45). A start whose <code>pthread_create</code> fails part way sets <code>quit</code>, wakes the workers it did make and joins them before returning failure, since they were waiting in code the constructor was about to free (TA-46, a SIGSEGV). Its workers, like the executor's (<code>_get_pool</code>, which starts them all at once), are made under the interleave policy, or keep a bound task's binding, so the pages of a new array they first-touch are spread the way a buffer filled under the policy was. Through <code>ThreadPoolExecutor</code> a fan-out cost ~60 µs per worker on a 2 GHz Xeon (490 µs for 8, 1.2 ms after an idle gap), because every worker's wake-up and GIL handoff serialized; through the pool it is 3–5 µs hot and ~100 µs after an idle gap, and the dataset filters at 1M cells went from 1.05× to 1.9× on 8 threads there. <code>TACK_CPU_POOL=python</code> keeps the executor path, which is also the fallback on Windows or if the pool cannot be made (<code>CPUBackend.pool_kind</code>). Tests that simulate workers through <code>call_range</code> or <code>_get_pool</code> must set the Python path; <code>test_cpu_threading.py</code> does so for its whole module.</p>
+<p>The fan-out itself is one ctypes call into a pool JIT'd by <code>runtime/cpu_pool.py</code> (LLVM IR built with <code>llvmlite.ir</code>, no C compiler): <code>N - 1</code> detached pthreads each wait on their own mailbox, a launch count (spinning briefly, then blocking on a futex on Linux or <code>os_sync_wait_on_address</code> on macOS 14.4+, woken only if asleep; <code>nanosleep</code> polls backing off to 1 ms elsewhere, which on the Mac made every launch wait for its slowest sleeper and kept mid-size launches serial); a launch of <code>k</code> threads posts to workers <code>0 .. k - 2</code> only and runs as worker <code>k - 1</code> itself, so the others are not woken and the <code>k</code> of every launch are the same <code>k</code> (the hot fan-out is 3 + 0.3k µs on a 2 GHz Xeon, where waking all 16 for a launch of 2 cost 11; workers are not pinned: pinning lost on a two-socket Xeon and on jura's EPYC, since a pinned worker cannot move off a busy core); the workers and the caller claim chunks from a counter (<code>GRAIN</code> per worker, at least <code>MIN_CHUNK</code> elements) and run them through a per-kernel wrapper that unpacks the arguments from 8-byte slots (compiled with the kernel by <code>add_chunk_wrapper</code>; <code>chunk_wrapper</code> for object code stored without one; <code>pack_args</code>); a worker on a busy core's sibling hyperthread, or over the dear part of an uneven range, simply takes fewer (one equal chunk per worker made a compute-bound 1M-cell kernel take 29 or 50 ms as the scheduler placed the workers). The pool is one per process, sized by the CPUs the process may run on (on Apple silicon the performance cores, <code>hw.perflevel0.physicalcpu</code>, so no idle efficiency-core workers are woken and waited for), and a dispatch uses as many of its threads as its backend has. The pool program uses inline asm (arm64 <code>yield</code>), so <code>_target_machine</code> initializes the native asm parser: without it LLVM aborts the process on Apple silicon instead of raising. Its launch state (function, pack, range, counters, the spans and counts a run leaves) is one set of JIT'd globals, so a run is a transaction under <code>CPool._txn</code>, held from the ctypes call through the read of its report: two Python threads dispatching at once each wrote the other's run and read its results (TA-45). A start whose <code>pthread_create</code> fails part way sets <code>quit</code>, wakes the workers it did make and joins them before returning failure, since they were waiting in code the constructor was about to free (TA-46, a SIGSEGV). Its workers, like the executor's (<code>_get_pool</code>, which starts them all at once), are made under the interleave policy, or keep a bound task's binding, so the pages of a new array they first-touch are spread the way a buffer filled under the policy was. Through <code>ThreadPoolExecutor</code> a fan-out cost ~60 µs per worker on a 2 GHz Xeon (490 µs for 8, 1.2 ms after an idle gap), because every worker's wake-up and GIL handoff serialized; through the pool it is 3–5 µs hot and ~100 µs after an idle gap, and the dataset filters at 1M cells went from 1.05× to 1.9× on 8 threads there. <code>TACK_CPU_POOL=python</code> keeps the executor path, which is also the fallback on Windows or if the pool cannot be made (<code>CPUBackend.pool_kind</code>). Tests that simulate workers through <code>call_range</code> or <code>_get_pool</code> must set the Python path; <code>test_cpu_threading.py</code> does so for its whole module.</p>
 </li>
 <li>
 <p>Each <code>CompiledKernel</code> carries <code>ns_per_elem</code>, a smoothed estimate of its serial cost, updated on every serial dispatch. From it the backend precomputes <code>parallel_min_elems</code>, so the dispatch hot path is one integer compare.</p>
@@ -6401,7 +6667,7 @@ measurements when the guide was shortened to its rules.</p>
 <li>Once a kernel threads, occasional rechecks (dispatches 1, 2, 4, … 1024, then every 1024) re-time a serial slice. The slice walks the range in golden-ratio steps rather than always sampling the prefix, because an image kernel's first rows are background and a prefix sample read a volume render 10–70× too cheap. A range whose serial run costs no more than a fan-out is re-timed whole; sufficiently long worker spans establish a floor under the serial estimate. Worker spans and rates are summarized by <code>_worker_median</code>, the lower middle value for an even count: the upper one of two workers is the slower worker, so one descheduled thread set the floor on two-thread machines. If every worker of a complete dispatch later finishes below that duration, the old floor is retired and the next call rechecks serial cost. Cheap partial slices or a short median alone cannot retire it.</li>
 <li>A serial sample is <em>clean</em> only when a serial run laid the range out before it (<code>CompiledKernel.scattered</code> is false). One taken on untouched pages, or straight after a fan-out while other cores own the lines, reads a bandwidth-bound kernel 3–5× dear, and believing it was a fixed point: it kept the kernel fanning out, which kept the next sample dear (P7 in the audit). A scattered sample may lower the estimate but not raise it, wherever a serial run of the range costs at most <code>_CONFIRM_BAND</code> margin-weighted fan-outs; and until a kernel has one clean sample, a fan-out inside that budget runs serially instead, at most twice per kernel. The first clean sample is believed outright when it is lower, since everything before it was an upper bound; smoothing it in left the estimate stuck near 3× in two harness runs of three. Outside the budget a rise is real evidence (an image kernel's estimate starts low) and is believed as before. A recheck slice reading 8× under the estimate is believed outright only if a second slice from later in the range agrees (<code>_second_opinion</code>); otherwise one background-row slice could send an image kernel's whole frame serial.</li>
 <li>The parallel rate has the same one-way door from the other side (P9): only fan-outs measure <code>r_p</code>, so a high one holds a kernel serial and nothing corrects it. When a range would fan out on the serial rate alone but <code>r_p</code> keeps it serial, the backend fans out anyway on the recheck back-off schedule (<code>_parallel_recheck_due</code>). The serial floor takes the lesser of the qualifying sample and the smoothed <code>r_p</code>: worker rates for identical fan-outs spread 8× run to run, and a floor from one high draw raised <code>r_s</code> to <code>r_p</code>, where the formula credits threading with no gain. <code>scattered</code> is cleared by <code>_run_whole_serial</code> around <code>_run_serial</code>, not inside it, because tests replace <code>_run_serial</code> with a four-argument lambda.</li>
-<li>A fan-out whose <code>r_p</code> comes out above <code>r_s</code> (on spans trusted as a bound) does not set the floor: the next dispatch runs the whole range serially (<code>_arbitrate</code>). Below <code>r_p</code>, the kernel is <code>contended</code>: that sample is <code>r_s</code>, no floor, threshold <code>_NEVER</code> (<code>_threshold</code>); a P9 recheck that fans out faster per element than <code>r_s</code> clears it. Otherwise the floor is <code>r_p</code> as before. Contended atomics (one counter for every worker) made the floor lift <code>r_s</code> to the contended rate, and the kernel fanned out on every call, 8-9x slower on 28 cores.</li>
+<li>A fan-out whose <code>r_p</code> comes out above <code>r_s</code> (on spans trusted as a bound) does not set the floor: the next dispatch runs the whole range serially (<code>_arbitrate</code>). Below <code>r_p</code>, the kernel is <code>contended</code>: that sample is <code>r_s</code>, no floor, threshold <code>_NEVER</code> (<code>_threshold</code>); a P9 recheck that fans out faster per element than <code>r_s</code>, by its workers' rates and by the wall clock, clears it. Otherwise the floor is <code>r_p</code> as before. Contended atomics (one counter for every worker) made the floor lift <code>r_s</code> to the contended rate, and the kernel fanned out on every call, 8-9x slower on 28 cores.</li>
 </ul>
 <p>A fixed element count cannot work here: the crossover moves ~1000× with arithmetic intensity (~4M elements for <code>out[i] = x[i]*2+1</code>, ~130K for a <code>sqrt</code>/<code>sin</code> expression, ~4K for a 20-iteration inner loop). The previous constant of 1024 sat below all of them, making mid-size dispatches of cheap kernels 3–10× slower than running them serially.</p>
 <h2 id="the-contract">The contract<a class="headerlink" href="#the-contract" title="Permanent link">&para;</a></h2>

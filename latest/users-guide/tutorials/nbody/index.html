@@ -13,7 +13,7 @@
       
       
       
-        <link rel="canonical" href="https://kitware.github.io/tack/0.7/users-guide/tutorials/nbody/">
+        <link rel="canonical" href="https://kitware.github.io/tack/0.8/users-guide/tutorials/nbody/">
       
       
         <link rel="prev" href="../mpm/">
@@ -2579,6 +2579,8 @@
       
         
       
+        
+      
     
     
     
@@ -2667,6 +2669,34 @@
     
   
     Derive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../visualization/expressions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute with expressions
   
 
     
@@ -3410,6 +3440,8 @@
       
         
       
+        
+      
     
     
     
@@ -4036,6 +4068,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../performance/" class="md-nav__link">
         
   
@@ -4449,6 +4509,8 @@
       
         
       
+        
+      
     
     
     
@@ -4778,6 +4840,201 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../../design/plans/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plans
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Plans
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/cut-filters-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cut filters' memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/inspect-template/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspecting device-class objects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/mutation-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mutation rules, stage 1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/field-quantities/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field quantities
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -5171,12 +5428,12 @@ The arithmetic remains O(n²).</p>
 <p><a href="../../../examples/nbody.py">Download nbody.py</a>. The adapted code is
 <a href="../../../examples/LICENSE-APACHE-2.0.txt">Apache-2.0 licensed</a>.</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># SPDX-FileCopyrightText: Copyright (c) Kitware Inc.</span>
-<span class="c1"># SPDX-FileCopyrightText: Copyright (c) 2022 NVIDIA CORPORATION &amp; AFFILIATES</span>
+<span class="c1"># SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION &amp; AFFILIATES. All rights reserved.</span>
 <span class="c1"># SPDX-License-Identifier: Apache-2.0</span>
 
 <span class="sd">&quot;&quot;&quot;All-pairs and tiled N-body forces, adapted from NVIDIA Warp&#39;s tile example.</span>
 
-<span class="sd">Copyright (c) 2022 NVIDIA CORPORATION &amp; AFFILIATES. Apache-2.0;</span>
+<span class="sd">Copyright (c) 2025 NVIDIA CORPORATION &amp; AFFILIATES. All rights reserved. Apache-2.0;</span>
 <span class="sd">see LICENSE-APACHE-2.0.txt.</span>
 <span class="sd">Source: https://github.com/NVIDIA/warp/blob/main/warp/examples/tile/example_tile_nbody.py</span>
 <span class="sd">Algorithm: Lars Nyland, Mark Harris, Jan Prins, GPU Gems 3, chapter 31.</span>

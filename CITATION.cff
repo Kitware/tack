@@ -3,8 +3,8 @@ message: "If you use Tack, please cite it as below."
 title: "Tack"
 abstract: "A Python-first GPU compute framework."
 type: software
-version: "0.7.0"
-date-released: "2026-11-06"
+version: "0.8.0"
+date-released: "2026-12-06"
 authors:
   - family-names: Geveci
     given-names: Berk

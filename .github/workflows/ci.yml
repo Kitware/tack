@@ -528,8 +528,11 @@ jobs:
     runs-on: ubuntu-latest
     # In four shares (conftest's --shard): whole, 17.5-45 min by 2026-10-29 (30
     # cancelled #212's run); in three shares, 17-25+ min a share by 2026-11-02
-    # (25 cancelled #265's third).
-    timeout-minutes: 25
+    # (25 cancelled #265's third); in four, 17-21 min for the third by
+    # 2026-12-06 on a good runner and over 25 on slower ones (cancelled #529's
+    # merge-queue runs twice at 92%), the shares unbalanced since
+    # test-durations.json's last refresh.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

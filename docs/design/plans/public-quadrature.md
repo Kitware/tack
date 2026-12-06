@@ -220,9 +220,13 @@ public names are exercised by every existing integration test from the start.
 
 ### D10. Where the names live
 
-A module `tack.dataset.quadrature` holding the five names, all re-exported
-from `tack.dataset` (`td.quadrature_rule`, ...), with a reference-page group
-of their own ("Quadrature") in the Visualization Guide's algorithms page.
+A module `tack.dataset.quadrature` holding the names, all re-exported from
+`tack.dataset` (`td.quadrature_rule`, ...). `quadrature_rule`,
+`QuadratureRule`, `measure_element`, `cell_integral` and
+`integration_weights` get a section of their own ("Quadrature") on the
+Visualization Guide's data model page, beside "Filters of your own";
+`quadrature_points`, which makes a dataset, is an algorithm and takes a row in
+the algorithms page's "Probing, sampling and particles" group.
 
 **Recommendation: yes.**
 

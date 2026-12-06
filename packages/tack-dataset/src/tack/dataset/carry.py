@@ -248,15 +248,18 @@ def _carry_l2(field, out, cells):
 
 
 @tack.kernel
-def _node_indices(cells, u, per_cell, node_of, start, entry, out):
+def _node_indices(cells, u, per_cell, node_of, start, missing, entry, out):
     # Each cell's nodes' places in its space, entries a cell's nodes together, in
     # lexicographic node order (node_of: to the view's numbering), so two spaces
-    # whose views number a cell's nodes differently list them alike.
+    # whose views number a cell's nodes differently list them alike. A node the
+    # space does not keep (an order-2 pyramid's triangle centre on a face shared
+    # with a tetrahedron or a wedge) is `missing`, the space's size.
     for c in cells:
         first = start + cells.index(c) * per_cell
         entry[cells.entity_id(c)] = first
         for n in range(per_cell):
-            out[first + n] = u.dof_index(c, node_of[n])
+            d = u.dof_index(c, node_of[n])
+            out[first + n] = d if d >= 0 else missing
 
 
 @tack.kernel
@@ -269,16 +272,30 @@ def _first_of_each(order, starts, writers, n):
 
 @tack.kernel
 def _copy_nodes(cells, sources, per_cell, out_entry, out_index, writers, in_entry, in_index,
-                values, out):
+                in_size, values, out):
     # An output cell's node n is its source cell's node n: the same shape, the
-    # same corners, each space placing it through its own edges and faces.
+    # same corners, each space placing it through its own edges and faces. A node
+    # the source does not keep (in_size: an order-2 pyramid's triangle centre n on
+    # a face it shared with a tetrahedron or a wedge, which the output may keep,
+    # as a boundary face) is the quadratic's value there, from its face's corners
+    # and edges' middles (views._PyramidCentres).
     for c in cells:
         o = cells.entity_id(c)
         a = out_entry[o]
         b = in_entry[sources[o]]
         for n in range(per_cell):
             if writers[a + n] == 1:
-                out[out_index[a + n]] = values[in_index[b + n]]
+                d = in_index[b + n]
+                if d < in_size:
+                    out[out_index[a + n]] = values[d]
+                else:
+                    f = n - 14
+                    g = (f + 1) % 4
+                    middles = (values[in_index[b + 5 + f]] + values[in_index[b + 9 + f]]
+                               + values[in_index[b + 9 + g]])
+                    corners = (values[in_index[b + f]] + values[in_index[b + g]]
+                               + values[in_index[b + 4]])
+                    out[out_index[a + n]] = (4.0 / 9.0) * middles - (1.0 / 9.0) * corners
 
 
 def _nodes_per_cell(space, shape):
@@ -311,7 +328,7 @@ def _node_entries(space, values):
             per_cell = _nodes_per_cell(space, group.shape)
             groups.append((group, total, per_cell))
             total += group.count * per_cell
-    index = tack.empty((max(total, 1),), ids.at_least(topology.id_dtype, space.size))
+    index = tack.empty((max(total, 1),), ids.at_least(topology.id_dtype, space.size + 1))
     entry = tack.empty((max(topology.num_cells, 1),), ids.at_least(topology.id_dtype, total))
     view_of = Field(space, values)
     for group, start, per_cell in groups:
@@ -322,7 +339,8 @@ def _node_entries(space, values):
                                        space._any_order(group.shape))[
                 space.stored_nodes(group.shape)]
         _node_indices(group.view(), view_of.view(group), per_cell,
-                      tack.array(np.asarray(node_of, np.int32)), start, entry, index)
+                      tack.array(np.asarray(node_of, np.int32)), start, space.size, entry,
+                      index)
     return index, entry, groups, total
 
 
@@ -353,12 +371,14 @@ def _carry_h1(field, out, points, cells):
         out_index, out_entry, groups, total = _node_entries(out_space, values)
         writers = tack.zeros((max(total, 1),), tack.i32)
         if total:
-            order, starts = bucket_order(out_index, out_space.size,
+            # One bucket more than the output's nodes: the ones it does not keep,
+            # which nothing writes.
+            order, starts = bucket_order(out_index, out_space.size + 1,
                                          ids.at_least(out.id_dtype, total))
             _first_of_each(order, starts, writers, out_space.size)
         for group, _, per_cell in groups:
             _copy_nodes(group.view(), sources, per_cell, out_entry, out_index, writers,
-                        in_entry, in_index, held, values)
+                        in_entry, in_index, space.size, held, values)
     return Field(out_space, values, field.unit)
 
 

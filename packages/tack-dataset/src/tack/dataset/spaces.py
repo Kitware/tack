@@ -309,6 +309,38 @@ def _face_counts(kinds, per_quad, per_triangle, counts):
 
 
 @tack.kernel
+def _count_pyramid_sides(cells, side_face, start, pyramid_sides):
+    # How many of each face's sides are a pyramid's triangle faces (local faces 1
+    # to 4): 0, 1 or 2.
+    for c in cells:
+        for f in range(1, 5):
+            tack.atomic_add(pyramid_sides, side_face[start + cells.index(c) * 5 + f], 1)
+
+
+@tack.kernel
+def _pyramid_face_values(sides, pyramid_sides, counts):
+    # A value at a pyramid's triangle face where every side of it is a pyramid's:
+    # two pyramids', or one on the boundary. A face a pyramid shares with a
+    # tetrahedron or a wedge holds none, so that both sides' traces are the
+    # quadratic of its corners and edges: the pyramid takes the quadratic's value
+    # at the centre (views._PyramidCentres).
+    for f in range(counts.shape[0]):
+        n = pyramid_sides[f]
+        if n > 0:
+            both = 1 if sides[f][2] < 0 else 2
+            counts[f] = 1 if n == both else 0
+
+
+@tack.kernel
+def _pyramid_face_markers(pyramid_sides, counts, face_dofs):
+    # A pyramid's triangle face without a value: -(2 + face), so a reader tells it
+    # from a face no pyramid has (-1) and can still name the face.
+    for f in range(counts.shape[0]):
+        if pyramid_sides[f] > 0 and counts[f] == 0:
+            face_dofs[f] = -2 - f
+
+
+@tack.kernel
 def _place(counts, slots, base, out):
     for i in range(counts.shape[0]):
         out[i] = base + slots[i] if counts[i] > 0 else -1
@@ -591,8 +623,8 @@ class H1(Space):
                 if p == 2 and not self._any_order(group.shape) and not group.shape.NUM_QUADRATIC:
                     raise NotImplementedError(
                         f"H1 order 2 on {group.shape.__name__} cells is not supported yet; "
-                        "it is on tetrahedra, hexahedra, voxels, wedges, triangles, quads "
-                        "and pixels")
+                        "it is on tetrahedra, hexahedra, voxels, wedges, pyramids, triangles, "
+                        "quads and pixels")
                 if p > 2 and not bases.has_bases(group.shape):
                     raise NotImplementedError(
                         f"H1 order {p} on {group.shape.__name__} cells is not supported "
@@ -621,8 +653,24 @@ class H1(Space):
             if nf:
                 _face_counts(faces.kinds, 0 if serendipity else (p - 1) ** 2,
                              (p - 1) * (p - 2) // 2 if p > 2 else 0, counts)
+                pyramid_sides = None
+                if p == 2 and not serendipity and any(
+                        g.count and g.shape is shapes.Pyramid for g in topology.groups()):
+                    # VTK's order-2 pyramid has a node at each triangle face's
+                    # centre, which no other shape's order 2 has: a value on the
+                    # triangle faces between pyramids or on the boundary, and on
+                    # those alone: one shared with a tetrahedron or a wedge would
+                    # make the field jump there, the other side having no node.
+                    pyramid_sides = tack.zeros((nf,), tack.i32)
+                    for group in topology.groups():
+                        if group.count and group.shape is shapes.Pyramid:
+                            _count_pyramid_sides(group.view(), faces.side_face,
+                                                 faces.group_starts[group.root], pyramid_sides)
+                    _pyramid_face_values(faces.sides, pyramid_sides, counts)
                 on_faces = exclusive_scan(counts, slots, nf)
                 _place(counts, slots, base, face_dofs)
+                if pyramid_sides is not None:
+                    _pyramid_face_markers(pyramid_sides, counts, face_dofs)
             counts = tack.zeros((n,), tack.i32)
             for group in topology.groups():
                 if group.count and not serendipity:
@@ -746,6 +794,8 @@ class H1(Space):
                                                      bernstein))
         if self.order == 2 and shape is not None and self._any_order(shape):
             return self._tabled(views.of_order(views._H1TensorField, 2, bernstein))
+        if self.order == 2 and shape is shapes.Pyramid:
+            return views._H1PyramidField
         return self.mixin
 
     def extra_mixins(self, group):
@@ -786,6 +836,20 @@ def _l2_counts(cells, orders, gauss_legendre, counts):
         counts[e] = n
 
 
+def _blocks_only(shape):
+    """Whether L2 on ``shape`` is stored in blocks only: no tensor basis to lay out
+    cell-fastest (triangles, tetrahedra, wedges, pyramids)."""
+    return bases.simplex_shape(shape) or bases.wedge_shape(shape) or shape is shapes.Pyramid
+
+
+def _pyramid_order2(space, shape):
+    """Whether ``space`` (an L2 of a basis) is VTK's order-2 pyramid on ``shape``: order 2
+    in a Lagrange basis whose nodes there are the corners and middles (Gauss-Lobatto's
+    are at order 2; Gauss-Legendre's are not, and Bernstein is refused elsewhere)."""
+    return (shape is shapes.Pyramid and space.order == 2
+            and space.basis in (None, "gauss_lobatto", "equispaced"))
+
+
 @tack.kernel
 def _tensor_counts(cells, order, counts):
     # (p + 1)^d a tensor cell's nodes, C(p + d, d) a simplex's.
@@ -793,6 +857,8 @@ def _tensor_counts(cells, order, counts):
         n = 1
         if cells.NUM_POINTS == 6:
             n = (order + 1) * (order + 2) // 2 * (order + 1)       # a wedge
+        elif cells.NUM_POINTS == 5:
+            n = 18                                                 # a pyramid, order 2
         elif cells.NUM_POINTS == cells.DIMENSION + 1 and cells.DIMENSION >= 2:
             for k in range(cells.DIMENSION):
                 n = n * (order + 1 + k) // (k + 1)
@@ -881,11 +947,10 @@ class L2(Space):
         asked = self.params.get("layout", "auto")
         if not self.tensor:
             return "blocks"
-        if asked == "cells" and any(g.count and (bases.simplex_shape(g.shape)
-                                                 or bases.wedge_shape(g.shape))
+        if asked == "cells" and any(g.count and _blocks_only(g.shape)
                                     for g in self.topology.groups()):
             raise ValueError("a cell-fastest layout is for tensor bases; L2 on triangles, "
-                             "tetrahedra and wedges is stored in blocks")
+                             "tetrahedra, wedges and pyramids is stored in blocks")
         if asked != "auto":
             return asked
         forced = os.environ.get("TACK_L2_LAYOUT", "")
@@ -901,8 +966,7 @@ class L2(Space):
         dimension, none a simplex (cell-fastest is for tensor bases)."""
         groups = [g for g in self.topology.groups() if g.count]
         return (len({g.shape.DIMENSION for g in groups}) <= 1
-                and not any(bases.simplex_shape(g.shape) or bases.wedge_shape(g.shape)
-                            for g in groups))
+                and not any(_blocks_only(g.shape) for g in groups))
 
     def _per_cell(self, what):
         """The number of values every cell holds, for ``what`` (``indices``,
@@ -990,6 +1054,8 @@ class L2(Space):
                                           bernstein)
         if self.tensor and bases.wedge_shape(shape):
             return views.of_wedge_order(views._L2WedgeField, self.order, bernstein)
+        if self.tensor and shape is shapes.Pyramid:
+            return views._L2PyramidField
         if self.tensor:
             return self.mixin
         order = key if self.varies else self.order
@@ -1046,11 +1112,12 @@ class L2(Space):
                 for group in topology.groups():
                     if group.count and not (bases.tensor_shape(group.shape) or (
                             (bases.simplex_shape(group.shape) or bases.wedge_shape(group.shape))
-                            and self.order >= 2)):
+                            and self.order >= 2) or _pyramid_order2(self, group.shape)):
                         raise NotImplementedError(
                             f"{self!r} on {group.shape.__name__} cells is not supported "
                             "yet; it is on segments, quads, pixels, hexahedra and voxels, "
-                            "and from order 2 on triangles, tetrahedra and wedges")
+                            "from order 2 on triangles, tetrahedra and wedges, and at "
+                            "order 2 on pyramids")
                     if group.count:
                         _refuse_simplex_nodes(self, group.shape)
                 counts = tack.empty((n,), tack.i32)
@@ -1117,6 +1184,8 @@ class L2(Space):
             attributes.update(_simplex_tables(space, group, dtype or tack.f32))
         elif space.tensor and group is not None and bases.wedge_shape(group.shape):
             attributes.update(_wedge_tables(space, group, dtype or tack.f32))
+        elif space.tensor and group is not None and group.shape is shapes.Pyramid:
+            pass                       # its functions are the shape's: no tables
         elif space.tensor and group is not None:
             attributes.update(_basis_tables(space, group, dtype or tack.f32))
         if self.layout == "cells":

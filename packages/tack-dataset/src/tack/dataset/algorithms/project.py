@@ -205,13 +205,16 @@ def _corner_contributions(cells, u, start, contributions):
 
 
 @tack.kernel
-def _node_contributions(cells, u, t, start, count, keys, contributions):
+def _node_contributions(cells, u, t, start, count, missing, keys, contributions):
     # Each cell's value at each of its first count nodes of the order-2 target (all
-    # NUM_QUADRATIC, or serendipity's corners and edges), keyed by the node.
+    # NUM_QUADRATIC, or serendipity's corners and edges), keyed by the node; a node
+    # the target does not keep (an order-2 pyramid's triangle centre on a face
+    # shared with a tetrahedron or a wedge) by `missing`, a bucket past its nodes.
     for c in cells:
         first = start + cells.index(c) * count
         for k in range(count):
-            keys[first + k] = t.dof_index(c, k)
+            d = t.dof_index(c, k)
+            keys[first + k] = d if d >= 0 else missing
             contributions[first + k] = u.value(c, cells.quadratic_node(k))
 
 
@@ -312,7 +315,7 @@ def _onto_nodes(data, field, space, values):
         else:
             per_cell = _quadratic_count(space, group.shape)
         total += group.count * per_cell
-    idt = ids.at_least(data.id_dtype, space.size)
+    idt = ids.at_least(data.id_dtype, space.size + 1)
     keys = tack.empty((total,), idt)
     contributions = _like(values, total)
     target = Field(space, _like(values, space.size))
@@ -322,15 +325,18 @@ def _onto_nodes(data, field, space, values):
             listed = nodes.get(group.root)
             if listed is None:
                 _node_contributions(cells, u, t, starts[group.root],
-                                    _quadratic_count(space, group.shape), keys, contributions)
+                                    _quadratic_count(space, group.shape), space.size, keys,
+                                    contributions)
             else:
                 _listed_node_contributions(cells, u, t, starts[group.root],
                                            tack.array(listed), len(listed), keys, contributions)
     out = target.values
     _start(data, field, out)              # an order-2 field's points come first
     if total:
-        order, offsets = bucket_order(keys, space.size, idt)
-        _average_links(offsets, order, contributions, out)
+        # One bucket more than the space's nodes, for the nodes it does not keep,
+        # which the mean leaves out.
+        order, offsets = bucket_order(keys, space.size + 1, idt)
+        _average_links(offsets[:space.size + 1], order, contributions, out)
     return out
 
 

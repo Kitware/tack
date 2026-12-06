@@ -273,3 +273,40 @@ def test_integer_statistics_sum_without_wrapping(backend):
     assert result.mean == float(2**63)
     assert result.population_variance == 0.0
     np.testing.assert_array_equal(values.numpy(), np.array([2**63] * 2, np.uint64))
+
+
+def test_tetrahedra_tell_the_points_polyhedra_add():
+    """``_tetrahedra(..., averages=True)`` also gives the points the polyhedra add, each
+    the mean of its members, numbered after the input's (``None`` without polyhedra);
+    the tetrahedra are the same as without it."""
+    from tack.dataset.algorithms._refine import _tetrahedra
+
+    grid = td.uniform_grid((3, 3, 3), dtype=tack.f64)
+    shaped, none = _tetrahedra(grid, None, averages=True)
+    assert none is None and shaped.num_points == grid.num_points
+    # a pentagonal prism: its cell and its two pentagons each add a point
+    ring = np.linspace(0, 2 * np.pi, 6)[:5]
+    points = np.array([[np.cos(a), np.sin(a), z] for z in (0.0, 1.0) for a in ring])
+    faces = [[4, 3, 2, 1, 0], [5, 6, 7, 8, 9]] + [[a, (a + 1) % 5, (a + 1) % 5 + 5, a + 5]
+                                                   for a in range(5)]
+    from tack.dataset import shapes
+
+    t = td.PolyhedralTopology.from_cell_faces([faces], 10)
+    offs, conn = t.cell_points()
+    mixed = td.UnstructuredTopology(                 # a polyhedron among shapes' topology
+        tack.full((1,), int(shapes.POLYHEDRON), tack.u8), offs, conn, num_points=10,
+        polyhedra=(t.face_offsets, t.face_points, t.cell_offsets, t.cell_faces,
+                   t.cell_face_sides))
+    poly = td.DataSet(mixed, points, dtype=tack.f64)
+    out, (offsets, members) = _tetrahedra(poly, None, averages=True)
+    offsets, members = offsets.numpy(), members.numpy()
+    added = len(offsets) - 1
+    assert added == 3 and out.num_points == poly.num_points + added
+    x, y = poly.positions(), out.positions()
+    for k in range(added):
+        np.testing.assert_allclose(y[poly.num_points + k],
+                                   x[members[offsets[k]:offsets[k + 1]]].mean(axis=0))
+    plain = _tetrahedra(poly, None)
+    np.testing.assert_array_equal(plain.positions(), y)
+    np.testing.assert_array_equal(plain.topology.connectivity.numpy(),
+                                  out.topology.connectivity.numpy())

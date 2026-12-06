@@ -167,6 +167,37 @@ def test_a_region_beside_a_ghost_layers_edge_keeps_its_points():
         assert max(int(_regions(p)[0].max()) for p in across) == 0, layers
 
 
+def test_matched_keeps_the_points_matched_across_pieces_for_later_calls(monkeypatch):
+    """A caller labelling pieces of one mesh again and again (a temporal filter's
+    steps) keeps the matches in ``matched``: a later call matches no points and gives
+    what a fresh call gives."""
+    from tack.dataset import _matching
+    from tack.dataset.algorithms.connected_components import _components_pieces
+
+    grid = td.uniform_grid((6, 6, 8))
+    k = td.cell_centers(grid).values.numpy()[:, 2]
+
+    def pieces(visible):
+        hidden = np.where(visible(k), 0, int(Ghosts.HIDDENCELL)).astype(np.uint8)
+        masked = td.DataSet(grid.topology, grid.geometry, ghosts=Ghosts(cells=tack.array(hidden)))
+        return td.split(masked, (1, 1, 2), ghost_layers=1)
+
+    matched = {}
+    _components_pieces(pieces(lambda z: z > 0), None, matched)
+    assert {"numbered", "partners"} <= set(matched)
+    two_slabs = pieces(lambda z: (z < 2) | (z > 5))
+    fresh = _components_pieces(two_slabs, None)
+    calls = []
+    real = _matching.match
+    monkeypatch.setattr(_matching, "match", lambda *a, **kw: calls.append(1) or real(*a, **kw))
+    again = _components_pieces(two_slabs, None, matched)
+    assert calls == []
+    for a, b in zip(fresh, again, strict=True):
+        for x, y in zip(_regions(a), _regions(b), strict=True):
+            np.testing.assert_array_equal(x, y)
+    assert max(int(_regions(p)[0].max()) for p in again) == 1          # two regions
+
+
 def test_pieces_without_global_ids_and_on_two_devices():
     """Matched by position, numbered by (piece, cell): the whole's partition."""
     data, lo, hi = lobes()

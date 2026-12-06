@@ -278,7 +278,8 @@ def _host_copy(dst: np.ndarray, src: np.ndarray):
         from concurrent.futures import ThreadPoolExecutor
         _copy_pool = ThreadPoolExecutor(max_workers=_COPY_THREADS,
                                         thread_name_prefix="tack-copy")
-        os.register_at_fork(after_in_child=_reset_copy_pool)
+        if hasattr(os, "register_at_fork"):         # POSIX alone: Windows never forks
+            os.register_at_fork(after_in_child=_reset_copy_pool)
     d, s = dst.reshape(-1), src.reshape(-1)
     k = int(min(threads, max(1, nbytes // _COPY_CHUNK_BYTES)))
     step = -(-d.size // k)

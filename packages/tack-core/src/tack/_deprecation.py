@@ -124,12 +124,15 @@ def _package_version(package):
     import json
     import tomllib
     from importlib.metadata import distribution
-    from urllib.parse import unquote, urlparse
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
 
     found = distribution(package)
     origin = json.loads(found.read_text("direct_url.json") or "{}")
     if origin.get("dir_info", {}).get("editable") and origin.get("url", "").startswith("file:"):
-        project = os.path.join(unquote(urlparse(origin["url"]).path), "pyproject.toml")
+        # url2pathname, not the URL's path alone: on Windows that is /C:/..., which
+        # opens nothing (it unquotes as unquote did).
+        project = os.path.join(url2pathname(urlparse(origin["url"]).path), "pyproject.toml")
         try:
             with open(project, "rb") as f:
                 stated = tomllib.load(f).get("project", {}).get("version")

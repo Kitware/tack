@@ -10,6 +10,17 @@
    - owner `Kitware`, repository `tack`;
    - workflow `publish.yml`;
    - environment `pypi` on PyPI, `testpypi` on TestPyPI.
+
+   **On each index, the two projects' publishers must be identical in every
+   field, the environment included.** A run logs in once, and the index
+   matches it to *one* publisher, preferring one that names an environment;
+   the token covers only that publisher's projects. With publishers that
+   differ, the upload of the other project is refused:
+   `403 Invalid API Token: OIDC scoped token is not valid for project
+   'tack-core'` (0.8.0's dry run). A new project's pending publisher must
+   name it exactly, or its first upload is refused: `400 Non-user identities
+   cannot create new projects`. Its first upload turns it into an ordinary
+   publisher.
 2. **GitHub.** In the repository's settings, under Environments, add `pypi`
    and `testpypi`. Give `pypi` required reviewers, so a tag cannot publish
    without an approval.
@@ -75,4 +86,8 @@ token.
    - Run `pip install 'tack-core[cpu]'` in a clean environment, then
      `pip install tack-dataset`.
    - The GPU extras are checked on the GPU machines (`[cuda]` on jura, `[hip]`
-     on illyad, `[level_zero]` on headroom).
+     on illyad, `[level_zero]` on headroom). A GPU extra brings no llvmlite,
+     so install it beside `cpu` (`'tack-core[cpu,cuda]'`) for anything that
+     uses the CPU device.
+   - For a minute or so after the upload, an installer may not see the new
+     version yet ("unsatisfiable" from uv): wait and try again.

@@ -46,8 +46,11 @@ token.
    /tmp/t/bin/python -c "import tack.dataset as td, tack.expr; print(td.wavelet(4))"
    ```
 
-   TestPyPI keeps a version once uploaded. To run a second dry run of one
-   version, upload a dev version (`0.8.0.dev1`) from a branch.
+   TestPyPI keeps a version once uploaded, and the dry run skips files it
+   already has, so a run that stopped part way (a project's pending publisher
+   missing, say) can simply run again. To test changed packages again, upload
+   a dev version (`0.8.0.dev1`) from a branch. A project's first upload, on
+   TestPyPI and on PyPI, needs its pending publisher to name it exactly.
 5. **Tag and push.** Push `v0.8.0` on the merge commit. The workflow checks
    that the tag is the packages' version, builds and checks again, and waits
    for the `pypi` environment's approval. Approve, and it publishes.

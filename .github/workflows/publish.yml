@@ -3,9 +3,10 @@
 # - A release tag (v0.8.0) builds both, checks them, and publishes them to PyPI
 #   once the `pypi` environment's reviewers approve.
 # - Run by hand (Actions > Publish > Run workflow) it publishes the same build to
-#   TestPyPI instead: the dry run before a release. TestPyPI refuses a version it
-#   has, so a second dry run of one version needs a dev version (`0.8.0.dev1` in
-#   both packages' pyproject.toml, and tack-dataset's tack-core>=) on a branch.
+#   TestPyPI instead: the dry run before a release. Files TestPyPI already has
+#   are skipped, so a run that stopped part way can run again; to test changed
+#   packages again, use a dev version (`0.8.0.dev1` in both packages'
+#   pyproject.toml, and tack-dataset's tack-core>=) on a branch.
 #
 # Uploads use trusted publishing (GitHub's OIDC token): no API token is stored.
 # PyPI and TestPyPI each have a trusted publisher for each project, naming this
@@ -103,6 +104,10 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
+          # A dry run that stopped part way (tack-dataset's publisher missing)
+          # can run again: files TestPyPI already has are skipped. PyPI's job
+          # keeps refusing them.
+          skip-existing: true
 
   pypi:
     name: Publish to PyPI (release tag)

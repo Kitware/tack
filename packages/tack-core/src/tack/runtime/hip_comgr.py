@@ -32,7 +32,9 @@ Textures are not in the preamble: a source that samples one goes to hipRTC
 import ctypes
 import hashlib
 import os
+import re
 import threading
+import warnings
 
 PREAMBLE = r"""// Tack's stand-in for hip/hip_runtime.h (tack.runtime.hip_comgr).
 #include <__clang_hip_runtime_wrapper.h>
@@ -151,6 +153,17 @@ class CompileError(RuntimeError):
         self.log = log
 
 
+class HeadersNotFound(CompileError):
+    """clang found no header the preamble includes: clang's HIP wrapper
+    comes from comgr's resource directory on disk, unlike hipRTC's header,
+    which is built in. Raised once; comgr is then off for the process."""
+
+
+# comgr's log line for an #include in the preamble that clang cannot find.
+_MISSING_HEADER = re.compile(
+    r"include/hip/hip_runtime\.h:\d+:\d+: fatal error: '([^']+)' file not found")
+
+
 class _Comgr:
     """The comgr library, with the signatures Tack calls."""
 
@@ -265,6 +278,23 @@ def comgr():
     return _comgr
 
 
+def _turn_off(header):
+    """Compile through hipRTC for the rest of the process, saying why once."""
+    global _comgr, _loaded
+    with _lock:
+        if _comgr is None:
+            return
+        _comgr, _loaded = None, True
+    warnings.warn(
+        f"Tack's HIP backend: comgr cannot find {header!r}, which Tack's "
+        "kernel header includes from clang's resource directory (usually "
+        "<ROCm>/llvm/lib/clang/<version>/include; it is missing where "
+        "<ROCm>/llvm is not the LLVM that comgr was built with). Kernels "
+        "compile through hipRTC from now on: the same code, but about four "
+        "times as slow to compile. TACK_HIP_COMPILER=hiprtc chooses hipRTC "
+        "without this warning.", RuntimeWarning, stacklevel=2)
+
+
 def needs_hiprtc(source):
     """Whether ``source`` uses what the preamble leaves out: textures."""
     return "tex3D" in source
@@ -273,7 +303,9 @@ def needs_hiprtc(source):
 def compile_source(source, name, isa, options=()):
     """A code object for ``isa`` (``amdgcn-amd-amdhsa--`` and a gcnArchName)
     from HIP C ``source``. Raises `CompileError` with comgr's log for a
-    source it refuses, RuntimeError for anything else."""
+    source it refuses, RuntimeError for anything else. Where clang cannot
+    find a header the preamble includes, warns, turns comgr off for the
+    process (`comgr` returns None from then on) and raises `HeadersNotFound`."""
     lib = comgr()
     if lib is None:
         raise RuntimeError("comgr is not available")
@@ -294,7 +326,14 @@ def compile_source(source, name, isa, options=()):
                 lib.check(lib.data_set_add(inputs, data), "data_set_add")
             finally:
                 lib.release_data(data)       # the set holds its own reference
-        lib.action(_COMPILE_SOURCE_TO_RELOCATABLE, isa, all_options, inputs, relocatable)
+        try:
+            lib.action(_COMPILE_SOURCE_TO_RELOCATABLE, isa, all_options, inputs, relocatable)
+        except CompileError as e:
+            missing = _MISSING_HEADER.search(e.log)
+            if missing is None:
+                raise
+            _turn_off(missing.group(1))
+            raise HeadersNotFound(e.log) from None
         lib.action(_LINK_RELOCATABLE_TO_EXECUTABLE, isa, [], relocatable, executable)
         code = lib.read(executable, _EXECUTABLE)
         if not code:

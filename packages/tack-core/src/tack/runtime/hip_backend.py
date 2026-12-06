@@ -597,11 +597,15 @@ _comgr_refused = []
 def _compile_code_object(hip_source: str, func_name: str, isa=None) -> bytes:
     """Compile HIP C source to a code object: through comgr with Tack's own
     header (`hip_comgr`) for ``isa``, through hipRTC for a source that
-    samples a texture, without an ``isa``, or where comgr is missing."""
+    samples a texture, without an ``isa``, or where comgr is missing. Where
+    comgr cannot find clang's headers, hip_comgr warns once and turns itself
+    off, and every kernel from then on compiles through hipRTC."""
     if isa is not None and not hip_comgr.needs_hiprtc(hip_source) \
             and hip_comgr.comgr() is not None:
         try:
             return hip_comgr.compile_source(hip_source, func_name, isa, _HIPRTC_OPTIONS)
+        except hip_comgr.HeadersNotFound:
+            pass                             # not this source's fault: hipRTC below
         except hip_comgr.CompileError:
             # hipRTC's diagnostics are the ones to show for a source neither
             # accepts; one it accepts is a gap in the preamble.

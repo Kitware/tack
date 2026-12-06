@@ -12,7 +12,9 @@ barriers, block reductions, every atomic the HIP backend supports, the bit
 casts, printf, and the math functions in f32 and f64.
 """
 
+import functools
 import struct
+import warnings
 
 import numpy as np
 import pytest
@@ -26,15 +28,42 @@ hip_backend = pytest.importorskip("tack.runtime.hip_backend")
 pytestmark = pytest.mark.quick
 
 
-@pytest.fixture(autouse=True)
-def hip():
+EMPTY = '#include <hip/hip_runtime.h>\nextern "C" __global__ void empty() {}\n'
+
+
+@pytest.fixture
+def hip_device():
     try:
         tack.set_default_device("hip")
     except (ImportError, RuntimeError) as e:
         pytest.skip(f"HIP not available: {e}")
+    return dispatch.get_backend()
+
+
+@functools.cache
+def _missing_headers(isa):
+    """comgr's diagnostics where it cannot find clang's headers, else None."""
+    if hip_comgr.comgr() is None:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            hip_comgr.compile_source(EMPTY, "empty", isa)
+        except hip_comgr.HeadersNotFound as e:
+            return e.log
+    return None
+
+
+@pytest.fixture
+def hip(hip_device):
+    """The HIP backend, where comgr compiles with Tack's header."""
+    log = _missing_headers(hip_device._isa)
+    if log:
+        header = hip_comgr._MISSING_HEADER.search(log).group(1)
+        pytest.skip(f"comgr cannot find {header!r}; kernels compile through hipRTC here")
     if hip_comgr.comgr() is None:
         pytest.skip("comgr is not available")
-    return dispatch.get_backend()
+    return hip_device
 
 
 def _sections(code, names=(".text", ".rodata", ".note")):
@@ -209,3 +238,43 @@ def test_the_disk_cache_target_names_the_compiler(hip):
     target = hip.cache_target()
     assert f"header {hip_comgr.FINGERPRINT}" in target
     assert "hiprtc" in target
+
+
+def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch):
+    lib = hip_comgr.comgr() or hip_comgr._load()
+    if lib is None:
+        pytest.skip("comgr is not available")
+    monkeypatch.setattr(hip_comgr, "_comgr", lib)     # restored after the test
+    monkeypatch.setattr(hip_comgr, "_loaded", True)
+    monkeypatch.setattr(hip_comgr, "PREAMBLE",
+                        "#include <__tack_no_such_header.h>\n" + hip_comgr.PREAMBLE)
+    through_hiprtc = []
+    original = hip_backend._compile_with_hiprtc
+
+    def spy(source, name):
+        through_hiprtc.append(name)
+        return original(source, name)
+
+    monkeypatch.setattr(hip_backend, "_compile_with_hiprtc", spy)
+    refused = len(hip_backend._comgr_refused)
+
+    with pytest.warns(RuntimeWarning, match="__tack_no_such_header.h.*hipRTC"):
+        code = hip_backend._compile_code_object(EMPTY, "empty", hip_device._isa)
+    assert code[:4] == b"\x7fELF"
+    assert hip_comgr.comgr() is None
+    assert through_hiprtc == ["empty"]
+
+    # From then on: hipRTC, without another warning, and kernels run.
+    @tack.kernel
+    def double(x, y):
+        for i in range(x.shape[0]):
+            y[i] = 2.0 * x[i]
+
+    x = tack.asarray(np.arange(100, dtype=np.float32))
+    y = tack.zeros(100, tack.f32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        double(x, y)
+    np.testing.assert_array_equal(y.numpy(), 2.0 * np.arange(100))
+    assert len(through_hiprtc) == 2
+    assert len(hip_backend._comgr_refused) == refused

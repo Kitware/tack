@@ -278,7 +278,10 @@ integer-heavy kernels against the CPU. Go by the ROCm release, not by
 Tack compiles HIP kernels with ROCm's compiler library, comgr, directly,
 which takes about a quarter of hipRTC's time. Kernels that use textures still
 compile through hipRTC. Set `TACK_HIP_COMPILER=hiprtc` to compile every kernel
-through hipRTC. Tack also sets `AMD_COMGR_CACHE=0`, unless you set it
+through hipRTC. If comgr cannot find clang's headers, which it reads from
+`<ROCm>/llvm/lib/clang/<version>/include`, Tack warns once and compiles
+through hipRTC from then on. This happens when `/opt/rocm/llvm` points at
+another ROCm's LLVM. Tack also sets `AMD_COMGR_CACHE=0`, unless you set it
 yourself. comgr's cache, in `~/.cache/comgr`, makes nothing faster for Tack,
 and on a home directory mounted over NFS it added more than a second to
 every compile.

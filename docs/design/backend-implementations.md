@@ -355,7 +355,20 @@ loaded, or with `TACK_HIP_COMPILER=hiprtc`. A source comgr refuses is
 compiled again by hipRTC: if hipRTC refuses it too, its diagnostics are
 the error, and if hipRTC takes it, the preamble lacks something the
 generator now emits. That is recorded in `_comgr_refused`, and the
-missing definition belongs in the preamble, copied from ROCm's. The disk
+missing definition belongs in the preamble, copied from ROCm's.
+
+The preamble's `#include <__clang_hip_runtime_wrapper.h>` is read from
+clang's resource directory on disk, which comgr finds at
+`<ROCm>/llvm/lib/clang/<version>/include`; hipRTC's header is built in and
+needs nothing there. Where that directory is not comgr's own, the include
+fails: on an MI300X host with ROCm 7.0.2 (comgr built with clang 20), a
+second ROCm's packages had pointed `/opt/rocm-7.0.2/llvm` at their clang 23,
+and every compile failed on the include. A header the preamble cannot find
+(`hip_comgr.HeadersNotFound`) is not the source's fault, so it is not
+recorded as a refusal: `hip_comgr` warns once and turns comgr off for the
+process, and every kernel from then on compiles through hipRTC, four times
+slower but the same code. `TACK_HIP_COMPILER=hiprtc` chooses that without
+the warning. The disk
 cache's target names comgr's version and `hip_comgr.FINGERPRINT`, a hash
 of the preamble and its options, beside hipRTC's version.
 

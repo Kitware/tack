@@ -6214,10 +6214,10 @@ layouts.</p>
 <tr>
 <td>Pyramid</td>
 <td>yes</td>
-<td>no</td>
+<td>order 2</td>
 <td>yes</td>
-<td>no</td>
-<td>no</td>
+<td>order 2</td>
+<td>order 2</td>
 </tr>
 <tr>
 <td>Polyline, polygon, polyhedron</td>
@@ -6229,7 +6229,17 @@ layouts.</p>
 </tr>
 </tbody>
 </table>
-<p>There is no fixed upper order; Tack's tests go to order 6. An
+<p>There is no fixed upper order; Tack's tests go to order 6, except on
+pyramids. A pyramid's order 2 is VTK's 18-node pyramid: its corners, the
+middles of its eight edges, the centre of its base and the centroids of its
+four triangle faces. Its functions are polynomials in the pyramid's collapsed
+coordinates, and the space holds every quadratic. An <code>H1</code> field of order 2 on
+a mesh with pyramids keeps a value at the centre of each triangle face between
+two pyramids or on the boundary, as the 18-node pyramid needs. A tetrahedron's
+or a wedge's order 2 has no node there, so on a face a pyramid shares with one
+the pyramid takes the quadratic's value of the face's corners and edges'
+middles, and the field is continuous across it.
+<code>L2</code> of order 2 on pyramids is equispaced and stored in blocks. An
 <code>UnstructuredTopology</code> may mix shapes, and every space applies to the mix: a
 mesh of hexahedra and wedges holds one <code>H1</code> field of order 3. Polyhedra,
 polygons and polylines have no reference element and are explained on
@@ -6288,8 +6298,10 @@ any field (see <a href="../storage-and-layouts/">Storage and layouts</a>).
 <code>tack.constant</code> declares a number for compiled kernel code and has nothing
 to do with fields.</p>
 <h3 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h3>
-<p>Not supported today: higher-order pyramids and rational Bézier cells (VTK's
-Bézier cells with weights other than 1, which are refused when read);
+<p>Not supported today: pyramids above order 2, and pyramids of other bases
+(VTK's 13- and 19-node, Lagrange and Bézier pyramids, which are rational);
+rational Bézier cells (VTK's Bézier cells with weights other than 1, which
+are refused when read);
 Gauss-point bases on triangles, tetrahedra and wedges, which are resampled
 into equispaced ones when read; an order per axis, as VTK's
 quadratic-linear cells have, which are embedded in the full order; and

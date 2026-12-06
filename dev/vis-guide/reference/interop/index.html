@@ -5333,13 +5333,17 @@ classic quadratic cells.</p>
 <td>resampled by VTK onto Tack's equispaced space of that order: <code>H1</code> shared, <code>L2</code> per cell (exact)</td>
 </tr>
 <tr>
-<td><code>HCURL</code>, <code>HDIV</code>, and pyramids' bases other than <code>C1</code></td>
+<td><code>HGRAD C2</code> on pyramids (shape or field)</td>
+<td>Tack's order 2 there (VTK's 18-node pyramid), copied node by node: <code>H1</code> shared, <code>L2</code> per cell</td>
+</tr>
+<tr>
+<td><code>HCURL</code>, <code>HDIV</code>, and pyramids' bases other than <code>C1</code> and <code>C2</code></td>
 <td>left out, with a warning</td>
 </tr>
 </tbody>
 </table>
-<p><code>dataset_to_vtk(data, cell_grid=True)</code> writes <code>C1</code> at order 1 and VTK's <code>A</code>
-basis above it.</p>
+<p><code>dataset_to_vtk(data, cell_grid=True)</code> writes <code>C1</code> at order 1, <code>C2</code> on
+pyramids at order 2, and VTK's <code>A</code> basis above it elsewhere.</p>
 <p><strong>MFEM.</strong> <code>mfem_to_dataset</code> reads H1 and L2 collections of any order (Gauss–Lobatto,
 equispaced, Gauss–Legendre and positive bases), MFEM's older collections,
 nonconforming (AMR) meshes, periodic meshes (an <code>L2</code> geometry), and curved

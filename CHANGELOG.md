@@ -3,6 +3,871 @@
 All notable changes to Tack are recorded here. Rules cited by name live in
 [`docs/reference/language-contract.md`](docs/reference/language-contract.md).
 
+## 0.8.0 — 2026-12-06
+
+The headline: Tack is two packages on PyPI, `tack-core` and `tack-dataset`
+(tack-vis renamed, imports unchanged), released together at one version:
+`pip install 'tack-core[cpu]' tack-dataset`. tack-dataset brings field
+expressions, `tack.expr`: VTK's calculator syntax compiled to one kernel over any field,
+with derivatives, units, tensors and complex values, and VTK's `Calculator` on
+top (examples 54-56). Mixed cells: polyhedra and polygons sit beside shaped
+cells in one `UnstructuredTopology`, through every algorithm, pieces and
+ghosts included. Higher orders: `L2` with an order per cell, ghost cells,
+ghost updates and merges of fields above order 1 and of curved cells, `L2`
+fields carried to the surface, glyphs at cells, and `isovolume`. Clip cuts
+exactly through mesh points and works in batches with less memory. AMR
+hierarchies keep each level in one array per device, with their marks made on
+the device and their boxes made in bulk. Search and flow gain a structured
+locator, cheaper location in polyhedra, temporal advection over pieces and
+`finite_differences`. In the core: array views (`a[i:j]`), arrays past a
+device's argument limit read from a table, CUDA compiled to the device's own
+code where NVRTC can, NaN and infinite constants, and `histogram` counted per
+block on CPU threads. GPU backends no longer clear new arrays, which nothing
+read; `TACK_FILL_NEW` fills them with a byte, to find a kernel reading memory
+it never wrote. Deprecations now warn through one registry and are listed in
+the documentation.
+
+Three changes break code written for 0.7, and they lead the Changed section.
+`vtk_to_dataset` of a grid with polyhedra, or with polygons, gives an
+`UnstructuredTopology` with them beside the shaped cells (`polyhedral="all"`
+reads them as before), and `tack-vis` is now `tack-dataset`.
+
+Validated on Linux (CPU; CUDA on an RTX 6000 Ada; HIP on two MI210s; Level
+Zero on an Intel Max 1100), macOS (CPU and Metal on an M1 Max) and Windows
+(CPU, and CUDA on a T4 in TCC mode), one machine at a time with each machine's
+fixes merged before the next started. Every round ran debug mode, every new
+array filled with `0xFF`, both id widths of the dataset tests, the disk cache
+twice and, on Linux, MPI, against VTK 9.7.1, VTK master and VTK builds holding
+CUDA, HIP and Level Zero arrays, together with tack-examples' ports of
+production datasets.
+
+### Added
+
+- Array views: `a[i:j]` is an array of rows `i` to `j` of `a`'s first
+  dimension over the same memory, as in NumPy, on every backend (CPU, CUDA,
+  HIP, Level Zero, Metal, Warp). Kernels, `fill`, `tack.copyto`, reductions,
+  copies and DLPack take it as any array; writes through it land in `a`, and
+  count as writes to all of `a`'s memory (`DeviceBuffer.version`). A view
+  keeps `a` alive and is read-only if `a` is; a step is refused. Structure-of-
+  arrays arrays slice component by component. `tack.copyto` between views that
+  overlap (`copyto(a[1:], a[:-1])`) reads the source whole first, as NumPy's,
+  copying it to new storage.
+- Polyhedra beside shaped cells in one `UnstructuredTopology` (#307, phase 1):
+  type 42 among the types, a polyhedron's connectivity its distinct points as
+  VTK's is, and its faces in `polyhedra=(face_offsets, face_points,
+  cell_face_offsets, cell_faces, cell_face_sides)`, each face stored once.
+  `faces()` gives a face a polyhedron shares with a shaped cell once, with
+  both as its sides; the polyhedral faces keep their ids, faces of more than
+  four points are a `Polygon` group. `edges()`, `groups()` (the polyhedra a
+  group of their own), `validate()`, `to_device`, `extract_cells`,
+  `threshold`, `extract_geometry` and `mask` take such meshes, and
+  `dataset_to_vtk` writes them. Every algorithm that does not take them yet
+  refuses them by name. AhmedML's 21.5M cells (20.9M hexahedra, 508K
+  polyhedra) read in 10 s with `merge_points` and `orient`, against 40-54 s
+  as polyhedra (measured with the reading work that follows, the
+  `perf/vtk-reading` branch).
+- `Shape.REFERENCE`: whether a cell group has a reference element, so an
+  algorithm can take the polyhedral path per group.
+- Per-cell work on polyhedra beside shaped cells (#307, phase 2): `gradients`
+  (at cells and points), `cell_centers`, `values_at_centers`, `integrate`,
+  `project` between point and cell data, `cell_quality`, `traces`, `jump`,
+  `upwind_flux`, `divergence`, `flow_quantities` and `interpolate` of point
+  values take a mixed mesh, each shape group through its basis and the
+  polyhedra as on a `PolyhedralTopology`; `point_links` covers the
+  polyhedra. A mixed topology's `reference_cells` is false, so `H1` above
+  order 1 and `L2` refuse it by name.
+- Polygons beside triangles and quads in one `UnstructuredTopology` (#307):
+  type 7 among the types, a polygon's connectivity its loop. Its edges are
+  derived from the loops (`has_polygons`; `mixed` is true with polyhedra or
+  polygons), and every algorithm that takes polyhedra beside shapes takes
+  them. `dataset_to_vtk` writes them.
+- Filters that build a topology take polyhedra beside shapes (#307, phase 3):
+  `contour` and `slice` give the shapes' triangles beside the polyhedra's
+  polygons, one surface whose crossings both share; `clip` keeps whole shapes
+  as they are and makes every other kept cell the polyhedron of its kept part;
+  `extract_surface` gives a polyhedron's faces of five points or more as
+  polygons beside the triangles and quads; `tetrahedralize` cones each
+  polyhedron from a point it adds, its quads split as a shape's are (so they
+  conform) and its larger faces fanned from points they add; `merge_points`
+  matches the polyhedra's faces again; `as_polyhedra`, `check_winding`,
+  `as_polygons`, `triangulate`, `surface_normals` and `feature_edges` take
+  them too.
+- Cells by id on polyhedra or polygons beside shapes (#307, phase 4):
+  `CellLocator`, `probe`, `voxelize`, `advect` and `streamlines` take a mixed
+  mesh, each cell located by its type -- a shape by its parametric
+  coordinates, a polyhedron or polygon in its fan, from a cell point moved
+  into a concave polyhedron's kernel as before -- with no cost to meshes
+  without them. On AhmedML, probes in polyhedra match the all-polyhedra
+  reading to rounding.
+- Pieces of polyhedra beside shapes (#307, phase 5): `ghost_cells`
+  (a polyhedron sent with its faces, matched again where it lands, so a piece
+  without polyhedra of its own takes them as ghosts), `update_ghosts`,
+  `merge_pieces`, `generate_global_ids` and `connected_components` over
+  pieces take mixed meshes, in one process and across MPI ranks.
+- Every algorithm takes polyhedra beside shapes (#307, phase 6) but what needs
+  a reference element in every cell (`H1` above order 1, `L2`, `shrink`,
+  `subdivide`), which refuses the mesh as all polyhedra alike; every call runs
+  on mixed meshes on every device, one without f64 too. On AhmedML, a pipeline
+  of gradients, quality, integration, surface, slice, contour, clip, probe and
+  streamlines takes 3.7 s warm on the mixed reading against 4.2 s as all
+  polyhedra, after reading in 8.7 s against 32 s, at a peak of 25 GB against
+  33 (measured with the reading and analysis work that follows, the
+  `perf/vtk-reading` and `perf/analysis` branches; without them both readings
+  are slower).
+- Deprecations (`tack._deprecation`): a deprecated feature warns with
+  `tack.TackDeprecationWarning`, a `DeprecationWarning`, at the line that uses
+  it; a test fails once a release reaches a deprecation's removal, and the
+  docs list the current ones (Reference, Deprecations). The CHANGELOG has a
+  Deprecated section. A package built on Tack declares its own under the
+  `tack.deprecations` entry point group.
+- `tack.expr`, field expressions: VTK calculator syntax over `tack.dataset`
+  fields, compiled to Tack kernels, with derivatives, units, a field
+  dictionary, tensors and complex values. `tack.expr.field(text)` is a
+  field argument for any algorithm, read on each dataset or piece; an
+  expression names `normals`, `measures` and `centroids` where the dataset
+  stores no field of the name.
+- `tack.interop.vtk.algorithms.Calculator`: an expression in `vtkArrayCalculator`'s
+  syntax as a VTK algorithm, at the points or the cells, through `tack.expr`.
+- `tack.dataset.finite_differences` (#315): the gradient (`derivative=1`) or the
+  second derivatives (`derivative=2`, the Hessian, 9 values per component) of a
+  point or cell field on an image, a rectilinear or a curvilinear grid, by
+  finite differences in index space taken to world axes through the grid's own
+  differences. `order` is 2, 4 or 6; at order 2 the gradient is VTK's
+  vtkGradientFilter's on structured data, first order at the edges as VTK's is,
+  and orders 4 and 6 keep their order at the edges with one-sided stencils.
+  Hidden points (for point data) and hidden cells (for cell data) bound the
+  stencils as the grid's edges do, as VTK's do at order 2, and get NaN;
+  refined cells of AMR boxes and ghost layers are differenced like the rest. A
+  separate filter from `gradients`, which stays the one for finite element
+  data; `flow_quantities` takes either.
+- `L2` with an order per cell from 0 to 15 (p-adaptive DG fields), in any `L2`
+  basis (Gauss-Lobatto, equispaced, Gauss-Legendre, Bernstein) on every shape
+  that has that order: `L2(data, order=orders, basis=...)`. Each cell is read
+  as the space of its order (`space.at_order(p)`), its values in blocks; the
+  cuts subdivide to the highest order present, with their crossings at the
+  field's roots, and `integrate`, gradients, `project`, `jump`, `subdivide`,
+  `probe` and the cell filters take such fields (#423). Orders were limited to 0
+  and 1.
+- `tack.inspect_template(obj, name=None)` describes a device-class object
+  (yours, an implicit array of `tack.arrays`, a dataset view) as a kernel
+  sees it, as a string: what is compiled in and what is passed at each call,
+  its arrays, the objects and device functions it holds, and every
+  `@tack.func` method with the class that defines it and its file and line.
+  A dataset view also lists the parts it is made of. Given a method's name,
+  it shows that method's defining class, source and signature, and the calls
+  in its source to other methods and device functions, each with what it
+  resolves to. It runs nothing: no property, device read, launch,
+  compilation or disk-cache lookup (#324).
+- `UniformCoordinates.index_to_world`: an image's origin and its index axes'
+  steps (its direction times its spacing), in f64 on the host, for code that
+  maps between positions and index coordinates.
+- `extract_surface` gives `L2` (DG) fields to the surface in the same space,
+  each face holding its cell's trace, on every shape with a reference element
+  and every basis (equispaced, Gauss-Lobatto, Gauss-Legendre, Bernstein), and
+  on a 2D mesh's boundary edges; an order-0 field takes its cell's value. The
+  space keeps the layout asked for, and a surface of no faces has the fields
+  with no values. They were left behind, so a DG solution's surface had none of
+  its fields (#418).
+- `isovolume(data, by, lower, upper)`: the part of the cells where a point
+  field or an implicit function lies in a range, cut at both ends (ParaView's
+  Iso Volume), and its VTK algorithm `Isovolume`. A curved geometry or a field
+  above order 1 is cut through subdivision, as `clip` cuts it, into
+  `PartitionedDataSet([whole, part])`, and the crossings at both ends are at
+  the field's roots: the second end's are found along the sub-cells' edges the
+  first clip left (#419). A mesh of polyhedra beside shapes is cut as `clip`
+  cuts one: every cut cell a polyhedron, whole cells as they are. A range of
+  no width is refused, naming `contour`.
+- `glyphs(..., at="cells")`: an arrow at each cell's centre (where the geometry
+  maps the parametric centre), along the field evaluated there through its
+  basis, the arrows carrying every field evaluated there (a field named in
+  `fields` with no value at a centre, such as values on faces, is refused); the default for a DG
+  (`L2`) or cell field, which has a value per cell. At the points (the default
+  for point fields), `glyphs` takes `H1` fields of any order and curved
+  geometries, read at their points; it refused them. A field's order never adds
+  arrows (#420).
+- `TACK_FILL_NEW=0xFF` (any byte) fills every new array with that byte on every
+  backend, so a read before a write reads NaN floats, -1 signed integers and an
+  unsigned type's largest value instead of zeros that hide it; debug mode fills
+  with 0xFF unless it gives another byte or `off` (#386).
+- `Field(..., kind=)` and `tack.dataset.Kind`: what a field's values are,
+  beside their unit (the quantity's name, rank, extent, parity and variance),
+  each part optional. A name fills the rest from `tack.dataset.kinds`' registry,
+  seeded from CGNS's data names, and a field checks its kind against its unit's
+  dimensions, its values' rank and, in `HDiv` or `HCurl`, its variance.
+  `to_device`, `convert`, `project` and every filter that carries fields
+  (`carry`: extracting, clipping, thresholding, shrinking) keep it; no filter
+  reads it yet (#467).
+- `units.same_dimensions(a, b)`: whether two units have the same dimensions.
+- `merge_pieces` merges pieces with fields of higher order and curved cells at
+  their order: `H1` fields above order 1, `L2` fields (an order per cell too) and
+  a curved `H1` geometry travel as each owned cell's nodes, placed through the
+  merged mesh's own numbering, so a node pieces share is one value. A field in
+  different spaces on different pieces is refused. They were refused (part of
+  #328; `ghost_cells` still refuses them).
+- `ghost_cells` of unstructured pieces carries fields of higher order and a
+  curved geometry: `H1` fields above order 1, `L2` fields (an order per cell
+  too) and a curved `H1` geometry, each ghost cell with its nodes, placed
+  through the grown piece's own numbering, so a node it shares with the piece's
+  cells is one value, the piece's own (as its points keep theirs). An `H1`
+  field numbered by an element-to-DOF table comes numbered by entity, as
+  `merge_pieces` gives it. They were refused. Structured pieces carry them too,
+  remade on the grown blocks with the ghosts' values from their owners (#328).
+- `update_ghosts` refreshes fields of higher order on pieces `ghost_cells` made
+  (`H1` above order 1, `L2`, an order per cell too): each value a piece holds
+  but does not own from its owner, the lowest piece with a cell of its own that
+  has it, so a node on an edge or face pieces share is owned with that edge's or
+  face's points and the field stays one value along it. It refused them (#328).
+- `CITATION.cff` and a "Citing Tack" section in the README, so GitHub offers
+  a citation for the repository.
+
+### Changed
+
+- **Breaking:** `vtk_to_dataset` of a grid with polyhedra gives an
+  `UnstructuredTopology` with the polyhedra beside the shaped cells, not a
+  `PolyhedralTopology`. `polyhedral="all"` reads every cell as a polyhedron as
+  before; the VTK algorithm wrappers do so for grids with
+  polyhedra, so their filters keep their inputs.
+- **Breaking:** `vtk_to_dataset` of a grid or `vtkPolyData` with polygons
+  (`VTK_POLYGON`, or polygons of five points or more) gives an
+  `UnstructuredTopology` with the polygons beside the triangles and quads (a
+  polygon of three or four points read as a triangle or quad, as a
+  `vtkPolyData`'s is), not a `PolygonalTopology`, so the reader changes once, in
+  this release, for both.
+  `polyhedral="all"` reads every cell as a polygon as before.
+- **Breaking:** the `tack-vis` package is `tack-dataset`, and is on PyPI beside
+  `tack-core`, released with it at one version: `pip install tack-dataset`.
+  Imports are unchanged (`tack.dataset`, `tack.interop`). `tack-vis` was never
+  on PyPI; an install from the repository names the new package and its
+  directory (`#subdirectory=packages/tack-dataset`).
+- `tack.arrays.Permutation(ids, base)` refuses ids that are not integers (or
+  are vectors), with a `TypeError` naming the argument order: given the other
+  way round, a base's floats were used as ids and read past the end (#376).
+  The other implicit arrays refuse a float where a size, start, stride,
+  offset, component or image size is meant, rather than truncating it with
+  `int()`; NumPy integers serve as Python's do.
+- `integrate` no longer extracts the cells that are not hidden or refined
+  before summing: `owned_values` already leaves hidden, refined and duplicate
+  cells out, so the sums are the same, bit for bit, without the copy and with
+  the dataset's cell geometry kept (#404).
+- `tack.communication.Routing` tests each point only against the boxes of its
+  cell on a grid over the blocks' boxes, where it tested every point against
+  every box on the host, and groups the points it sends by destination in one
+  sort. The destinations and the order of what arrives are the same. A probe
+  of 2M points over 64 pieces in one process (CPU, M1 Max) took 3.09 s, 2.6 s
+  of it in the box tests; it takes 0.71 s. An AMR hierarchy is probed through
+  it too: VTK's Enzo test hierarchy, 0.68 s to 0.43 s (#358).
+- `clip`, `extract_surface`, `extract_edges`, `triangulate`, `feature_edges` and
+  `glyphs` leave hidden and refined cells out in place, where they extracted
+  the other cells first: a copy of every box below an AMR hierarchy's finest
+  level, its positions stored, its fields copied, and its topology's faces or
+  edges derived again on every call. The output is the extracted cells', the
+  same cells and points; `extract_edges` and `triangulate` keep the input's
+  points, as their docstrings have it. `clip`'s polyhedra and subdivided
+  fields, `extract_surface` of order-2 fields, a 2D mesh or polyhedra, its
+  pieces, `extract_edges` of an `L2` geometry, and `feature_edges` and
+  `glyphs` of polygons or polyhedra still take the cells left (#405).
+- `surface_normals` keeps hidden and refined cells, marked, as its output is on
+  the input's cells: each has a zero normal, adds nothing at its points and
+  joins no region for the winding. The other cells' normals and winding, and
+  the normals at the points they use, are what extracting them gave, to the
+  bit; before, the masked cells were dropped from the output (#405).
+- `extract_surface` keeps the boundary it finds from a mesh's derived faces (a
+  structured grid's, or an unstructured mesh's once its faces are derived) with
+  the topology, as it keeps the one it finds from the cells alone, so a repeated
+  call on the same mesh gives the same surface geometry and its normals are
+  computed once.
+- `vtk_to_dataset` reads AhmedML's 21.5M cells (`orient=True`,
+  `merge_points=True`) in 2.4-2.6 s, from 9.1, at a peak of 13.4 GB, from 17.1:
+  points of equal coordinates
+  are merged by sorting their bits (no locator and no atomics; `merge_points`
+  with no tolerance too, the same sets and numbering), the merge's gathers of
+  point data and connectivity, the inside-out check of polyhedra and the
+  screen for collapsed hexahedra are Tack kernels over VTK's arrays where they
+  lie, not NumPy on one thread.
+- Polyhedra's faces are matched by Tack kernels (each face keyed, radix sorted
+  and compared point for point), 0.12 s for AhmedML's 4.5M polyhedral faces
+  against 0.75 in NumPy; reading, `from_cell_faces`, `merge_points`,
+  `ghost_cells` and `merge_pieces` of polyhedra all match faces this way.
+- A field is copied from VTK once, not twice (no NumPy copy first when its
+  type is kept), and a merged read takes over the point data the merge made
+  rather than copying it again: AhmedML's 14 fields convert in under 0.15 s,
+  from 0.36, and the read's peak is 1.9 GB lower.
+- Reading a grid makes no copies it does not need: VTK's 64-bit offsets are
+  not copied into 64 bits again, cells are not chosen through an index array
+  when all are, inside-out cells are turned in a 32-bit copy of the
+  connectivity (as the topology keeps it) rather than a 64-bit one, and points
+  with no origin to subtract are copied once into the dataset's type rather
+  than first into doubles. AhmedML's 21.5M cells convert in 5.3-5.7 s, from
+  6.7-6.9, on jura; the dataset is the same bit for bit.
+- Copying NumPy data into CPU arrays (`tack.array`, `tack.copyto`, a dataset's
+  conversion from VTK) is done by up to eight threads for arrays of 32 MiB and
+  more, and a conversion `same_kind` casting allows (64-bit ids into 32, f64
+  into f32) happens in that copy rather than in a converted copy made first.
+  On jura a GB copies at about 13 GB/s, from 3.5-5, and AhmedML's 21.5M cells
+  convert in 4.1-4.2 s, from 5.3-5.7. `TACK_CPU_THREADS` bounds the copy's
+  threads too.
+- `to_device` from the CPU to a GPU copies an array's memory straight to the
+  device, not first into a new NumPy array: AhmedML's dataset (about 3 GB)
+  moves to CUDA in 0.6-0.8 s, from 1.6-1.9 (jura).
+- `vtk_to_dataset` with CUDA, HIP or Level Zero the default device converts an
+  unstructured grid of linear shapes and polyhedra there: VTK's arrays go to the
+  device once, and the merge of equal points, the screen and repair of inside-out
+  cells and the building and matching of polyhedra's faces run on it, with the same dataset as
+  the host conversion bit for bit. AhmedML's 21.5M cells (`orient=True`,
+  `merge_points=True`) reach CUDA in 2.1 s from a fresh process, against 6.7 s
+  converting on the host and copying (12.8 before this release's other changes),
+  at a host peak of 6.1 GB, from 12.4 (jura). The CPU and Metal convert on the
+  host as before; what the device path does not do falls back to it.
+- `tack.arange` of integers (i32 or i64, 65,536 values or more) is filled by a
+  kernel where the array lives, not made by NumPy on the host and copied: 22M
+  ids on CUDA in under a millisecond, from about 0.1 s, and on the CPU in
+  parallel. Its values and type are NumPy's as before; floats keep NumPy's way.
+- Faster analysis of large meshes, measured on AhmedML's 21.5M cells (warm,
+  CPU; Metal faster again):
+  - `integrate` of point and cell data is a weighted sum of their values,
+    the weights (each point's shape function's integral, each cell's measure)
+    made once for every field: 14 fields in 0.32 s, from 13.6. Quadrature that
+    remains (higher orders) takes the fewest Gauss points exact for each shape,
+    8 on a hexahedron rather than 64.
+  - Point gradients: a straight hexahedron's corner Jacobians are its edges,
+    and a 3-vector's (a velocity's) take one Jacobian inverse a corner for all
+    three components: 0.47 s from 1.0 for a scalar, 0.9 s from 2.9 for
+    `flow_quantities`.
+  - `cell_quality` computes only the measures asked for, and a straight cell's
+    corner edges from its points: the scaled Jacobian in 0.23 s, from 1.0.
+  - `connected_components` and `surface_normals`' orientation set their
+    "changed" flag once a pass, not by an atomic from every thread: 0.17 s
+    from 0.96 for 10.7M cells (4.2 s the first time).
+  - `clip` of polyhedra beside shapes skips polyhedra with nothing to keep:
+    0.17 s from 0.30. The input's point and cell ids it carries through are
+    counting arrays, not ranges made on the host and copied to the device:
+    on CUDA 0.10 s from 0.33 (jura), on the CPU 0.83 from 1.07.
+  - Deriving faces and edges: the bucket sort's scatter moves each key beside
+    its index (`buckets.sorted_key_order`), so the sort and the runs read a
+    bucket's keys together rather than at random, and the edges of polyhedra
+    beside shapes go into arrays of their own rather than one split by copies:
+    edges 0.81 s from 1.47, faces 0.93 from 1.06, the first time they are
+    needed.
+  - Corner gradients of straight hexahedra take the Jacobian's inverse
+    transpose from its columns' cross products: a scalar's point gradient
+    0.35 s from 0.40.
+  - `integrate`'s measure is summed as its fields are, by chunks in f64 on the
+    device, rather than every owned cell's measure copied to the host: on CUDA
+    0.06 s from 0.17 for AhmedML (jura). A device without f64 sums it on the
+    host as before.
+  - A pure number's unit (`"dimensionless"`, `"1"`), which filters give
+    their results (`cell_quality`, `surface_normals`, `voxelize`), is
+    answered without unyt: a program that gives no unit no longer imports
+    unyt and sympy at its first such filter, half a second
+    (`cell_quality`'s first call on AhmedML 0.58 s to 0.25).
+  - A mixed mesh's faces are matched by `_derive_bucketed`'s counting sort
+    of the records themselves (each (cell, face) and each polyhedral face a
+    shaped cell may share placed under its lowest point), not by a sort of
+    keys whose runs were read through the permutation: the same faces, array
+    for array. AhmedML's first `faces()` 1.19 s to 1.03, its memory
+    6.7 GB to 2.0; crowded buckets keep the sorted path.
+- Point gradients at bad corners of solid cells stay bounded, which changes
+  point gradients on any mesh with such corners, not only on polyhedra. A cell
+  folded over (a corner's scaled Jacobian below -1e-3) gives every corner its
+  gradient as a polyhedron's, Green-Gauss over its faces, rather than inverting
+  its map there, unless its signed volume is under a tenth of its parts'
+  absolute volumes, where that grows without bound too: then its unfolded
+  corners keep their own gradients and the folded ones are left out. A corner
+  flat but for rounding (within 1e-3 of 0) is left out of the point's average,
+  as an exactly flat one was; a point no other cell gives a gradient (a mesh's
+  corner) takes the cell's Green-Gauss gradient instead of NaN. On AhmedML, whose 5,493
+  tangled and nearly flat hexahedra gave point gradients to 2e9, the largest is
+  1.7e3 (132 read as all polyhedra), median agreement 1e-4.
+- A contour or slice of high-order data finds its exact crossings about three
+  times faster. Along a sub-edge, an `H1` or `L2` field is a polynomial of known
+  degree, so each crossing samples the field at that many Chebyshev points once
+  and runs its root steps on their interpolant, the same polynomial, rather
+  than evaluating the field at every step. The roots are the same to rounding.
+  A field of another space, or of a degree above 8 along the sub-edge, is
+  evaluated at every step as before. On 265k order-4 DG hexahedra the root
+  finding went from 1.14 to 0.37 s for 3.4M crossings.
+- A high-order `contour` refines only the fields it carries (`fields=`) and
+  the one it cuts, not every field of the dataset.
+- `integrate` integrates a field in a tensor basis (scalar or vector) on
+  hexahedra and voxels by sum factorization: the cell's values contracted
+  with the 1D basis one axis at a time, so a quadrature point costs as many
+  multiply-adds as the basis has nodes along an axis rather than all of the
+  cell's. On a curved geometry in a tensor basis the measure element is
+  computed the same way: the cell's node positions read once and contracted
+  with the 1D basis and its derivative, rather than every node read at every
+  point. An order-4 DG field on 265k order-2 hexahedra: 1.02 s to 0.045 s a
+  step for a scalar, 1.01 s to 0.064 s for a 3-vector; on Metal 0.12 s to
+  0.037 s. Other cells and geometries are evaluated a point at a time as
+  before.
+- `Advection`, `Pathlines` and `Streaklines` integrate two steps on one mesh
+  in one launch of the advection kernel `advect` and `streamlines` use, with
+  the velocity blended in time between the steps, on the steps' device. On
+  the host they probed both steps' meshes at every stage, about ten probes a
+  substep. One mesh is the same topology, or a new one of the same arrays and
+  positions, as a reader gives each step. On a 64 x 64 x 32 grid on the CPU,
+  a step takes 1.4-1.9 ms with 100 particles (14-52 ms before) and 3.6-12 ms
+  with 10,000 (13-121 ms before), the slower cases with ten substeps. The
+  paths are the host's: a particle whose step would leave the mesh stops
+  where it was, and one reaching the step's time pauses there. Steps on
+  different meshes, and pieces, are still integrated on the host (#311).
+- `Advection`, `Pathlines` and `Streaklines` over pieces on one mesh (as a
+  reader gives each step) run each piece's advection kernel on the particles
+  its own cells hold, whatever their rank, with the velocity blended in time,
+  and send them back to their rank. A step that would leave its piece, or
+  reach one of its ghost cells (whose copy of the velocity may not match the
+  owner's), is taken on the host, which probes every piece once a stage for
+  both steps' velocities (twice when the velocity moves between the cells and
+  the points): the piece it ends in goes on, or the particle has left the
+  mesh and stops where it was, as before. The paths are the host's. On a
+  64 x 64 x 32 grid in eight pieces on the CPU, a step takes 75-99 ms with
+  100 particles (126-1121 ms on the host) and 167-222 ms with 10,000
+  (183-1769 ms), the slower cases with ten substeps. Steps
+  with hidden or refined cells (`Ghosts.MASKED_CELLS`) are integrated on the
+  host, since the kernel would search those cells (#311).
+- CUDA kernels are compiled by NVRTC to the device's own code (CUBIN) where NVRTC
+  knows its architecture, and the disk cache keeps that, not PTX: a process that
+  finds its kernels in the cache loads them without the driver compiling them.
+  The AhmedML sweep's 313 kernels from a warm Tack cache and a cold driver cache
+  (CI, a fresh node, a container) in 2.1 s, from 10.6 (jura); a cold compile
+  costs the same, NVRTC doing the work the driver did. A device NVRTC does not
+  know still gets PTX.
+- Cold compiles verify the IR twice, after lowering and before code
+  generation, rather than at every pass. The final check repeats every
+  earlier one but the GPU packing's, so a pass that breaks an invariant
+  still stops before code generation. The stages between run in debug mode
+  or with `TACK_VERIFY_ALL` set, as the test suite sets it, and then name the
+  pass; the packing's own check, on the parameters alone, runs always. On AhmedML's analysis sweep (244 kernels, cold, CPU) verification went
+  from 2.6 s to 1.1 s, and compiling from 15.5 s to 13.8 s (#322).
+- Cold compiles are faster in Tack's own passes, with the generated code
+  unchanged: lowering learns each inlined function's source once, the
+  template rewrite each method's names once, the launch bounds without
+  walking the body, and copy propagation is one walk that copies only what it
+  changes. AhmedML's analysis sweep (244 kernels, cold, CPU) compiles in
+  11.8 s, from 15.5 (#322).
+- An `if` or conditional expression whose condition integer and Boolean
+  constants decide (a device class's constants, `tack.constant`s,
+  literals; comparisons, `not`, `&`, `|`, `^`, `and`, `or`) is resolved
+  while lowering: only the arm it selects is lowered, as C++'s
+  `if constexpr`. The condition is still evaluated and typed as before
+  (its operands' bounds checks in debug mode, its literals' ranges and
+  types). The other arm's source is still validated, but its
+  device functions are not inlined, the workgroup primitives and atomics in
+  it are not required, a name bound only there is unbound (the error names
+  the condition), and a variable assigned in both arms has the arm taken's
+  type rather than the join of the two. Half of the
+  streamlines kernel's IR on AhmedML was such arms: its cold compile went
+  from 1.9 s to 1.3 s, and the analysis sweep's from 11.8 s to 10.8 s.
+- Generating GPU source is faster, the source unchanged: renaming a kernel's
+  bindings encodes each name where it meets it and copies nodes without
+  `copy.copy`'s generic protocol (CUDA, HIP, Level Zero and Metal), and the
+  MSL generator finds stores in sequential loops in one walk and checks
+  workgroup participation only for kernels with collectives. MSL for the
+  301 kernels of AhmedML's sweep: 0.54 s from 0.86.
+- A CPU kernel's wrapper for the thread pool is compiled in the kernel's own
+  module and stored with it in the disk cache, rather than JIT'd as a module
+  of its own at the kernel's first fan-out in every process (2-3 ms each,
+  about 0.7 s over AhmedML's sweep). First calls with a warm cache: slice
+  0.33 s from 0.43, clip 0.30 from 0.42; warm calls unchanged.
+- `CellLocator` of an image (`UniformCoordinates`) or a rectilinear grid
+  (`CartesianProduct`) builds nothing and finds a point's cell by arithmetic:
+  its candidates from its index coordinates, or a binary search of each axis,
+  each tested and ranked as the bins' candidates are, so `probe`, `advect`,
+  `streamlines`, `voxelize` and resampling give the same cells, coordinates
+  and values bit for bit. At 1M points on a 256^3 image (CPU, M1 Max) a warm
+  `find` takes 17 ms against 113 ms, and the bins' 0.4 to 1 s build is gone.
+  `streamlines` there starts 0.4 to 0.7 s sooner, with no bins to build, and
+  `neighbors=True` changes nothing, as the search is as cheap as the walk.
+  `levels=1` or `levels=2` still bins the cells; `levels` now defaults to
+  `None` (#371).
+- Locating a point in a polyhedron is cheaper: its sub-tetrahedra are first
+  tested only for holding the point, and the one nearest it is sought only where
+  none does and the caller can use it. A particle's check of the cell it was
+  last in never can, and the search of a locator's bins stops seeking it once a
+  cell holds the point. Results are unchanged, bit for bit. Streamlines on a
+  4M-cell mesh of polyhedra take 113 ns a path point on the CPU (171 before) and
+  about 260 on Metal (320); with every tenth cell of a hexahedral mesh a
+  polyhedron, 98 (103) and 163 (186) (#451).
+- `probe`, `advect`, `streamlines`, `voxelize` and temporal advection leave
+  hidden and refined cells out in the cell search itself, where they used to
+  extract the other cells into an unstructured copy (`ghosts.visible`) and
+  build that copy a cell locator on every call -- every AMR box below the
+  finest level did. The answers are the same, bit for bit; the dataset keeps
+  its topology, its cached locator and, for an image or a rectilinear grid,
+  the arithmetic search. `CellLocator.find` and its search take a query's
+  marks (`hidden=data.ghosts.cells`), so one locator serves datasets of any
+  marks, and a locator given to `probe`, `advect` or `streamlines` is taken on
+  data with hidden cells instead of refused. A repeated probe of a 128^3
+  image with a tenth of its cells refined (1M points, CPU, M1 Max) took about
+  190 ms and 0.30 GB; it takes 31 ms and 0.05 GB (#402).
+- `advect` and `streamlines` over a `PartitionedDataSet` take the velocity as an
+  object whose `on(piece)` gives each piece's field (a field expression), as the
+  reductions do, resolved once a piece.
+- `contour` of a field named by its points keeps each triangle corner's point
+  name alone (8 bytes), and each triangle's cell and level once, and computes
+  each point's position, ends and weight once from its name after the merge: it
+  carried them with every corner (40 bytes). The output is the same bits. On 5M
+  tetrahedra (CPU) the peak fell from 32 to 23 MiB at one value (VTK: 28) and
+  from 248 to 142 MiB at ten.
+- `contour` of a structured grid of solid cells -- an image, a rectilinear or a
+  curvilinear grid -- with a point field goes by flying edges, as VTK's
+  `vtkFlyingEdges3D`: crossings counted along the grid's rows, numbered by a
+  scan and written once, with no per-corner arrays and no sort. The triangles,
+  points and carried values are the general path's, bit for bit, up to their
+  order. On an 11M-cell image at ten values (CPU, M1 Max) the peak above the
+  input fell from 2.24 to 0.32 GB and the time from 259 to 219 ms; on an
+  80M-cell image at two values, from 1.32 to 0.30 GB and 346 to 263 ms (#316).
+  Hidden and refined cells (an AMR box's) are left out in place: before, the
+  rest were extracted into unstructured cells first. A 2D structured grid's
+  contour lines go by flying edges too, the same lines as the general path,
+  their orientation included: on a 4096^2 image at ten values the peak above
+  the input fell from 14.1 to 0.18 GB, at one value from 2.01 to 0.02 GB and
+  from 53 to 33 ms.
+- `slice` of an image or a rectilinear grid by a `Plane` (`slice_plane`) goes
+  by a plane cutter, as VTK's `vtkFlyingEdgesPlaneCutter`: flying edges over
+  each row's stretch near the plane, found from the plane's equation, the
+  distance computed where it is read. Only the cells near the plane are
+  visited and nothing is stored for the others; the output is the general
+  path's, bit for bit, up to its order. A plane through a 432^3 image (80M
+  cells, CPU, M1 Max) took 177 ms and 0.71 GB above the input; it takes 14 ms
+  and 0.03 GB. A curvilinear grid's planes visit every row, the distance still
+  computed where read (a 256^3 grid: 47 to 7 ms), and hidden and refined cells
+  are left out in place (an image of 256^3 with a tenth refined: 116 ms and
+  1.49 GB to 12 ms and 0.01 GB).
+- `clip` numbers the input points its cells keep through a map of one entry per
+  input point, and sorts only the crossings on cut edges, as VTK's
+  `vtkTableBasedClipDataSet` does: it made a record for every kept corner and
+  sorted them all. The output is the same bits. On 5M cells (CPU) its peak fell
+  from 364 to 256 MiB on tetrahedra and from 574 to 315 MiB on hexahedra, and a
+  warm clip from 43 to 30 ms and from 61 to 54 ms.
+- `clip` of polyhedra (a polyhedral topology, or polyhedra beside shapes) numbers
+  the input points its clipped faces keep through a map of one entry per input
+  point, and sorts only the crossings, as the shapes' clip now does: it named
+  every kept face point and sorted them all. The output is the same bits; where
+  it keeps most of the mesh, its peak fell from 3.8 to 4.5 times its output to
+  2.5 to 3.4.
+- `clip` counts and writes its cells in batches, as VTK's `vtkBatch` does: a mesh
+  of one shape keeps nothing per cell (a batch is a thread's 256 cells, or with
+  workgroups a workgroup's), and a mesh of several shapes, or a structured one,
+  keeps 15 bytes a cell where it kept 40 (each cell's counts and starts of five
+  kinds). The output is the same bits. On 5M cells (CPU) the counted peak fell
+  from 256 to 80 MiB on tetrahedra and from 315 to 194 MiB on hexahedra, below
+  VTK's 111 and 210, and a warm clip from 30 to 15 ms and from 54 to 42 ms.
+- CUDA, HIP and Level Zero no longer clear every new array, which nothing
+  promised (`tack.empty`'s contents are unspecified on every backend): each
+  temporary was written once more than needed and `tack.zeros` cleared twice.
+  Code that read an array before writing it, and worked on those GPUs by
+  reading zeros, now reads whatever the allocator left (#386).
+- On Metal an array dropped while launches that use it are queued gives its
+  buffer back to the pool at once, for a later array to take in queue order,
+  as CUDA's and HIP's stream-ordered pools do; it used to wait for the
+  launches' command buffer to complete, so a 5M-hexahedra clip still held its
+  19 MiB point map while it allocated its output (#483).
+- `vtk_to_dataset(amr, copy=False)` of a `vtkOverlappingAMR` whose blocks' arrays
+  lie end to end in memory -- a field read into one array, each block a view of
+  it, as `dataset_to_vtk(amr, copy=False)` and a NumPy reader lay them out --
+  shares each such field as one array, every box's values a view of it, over the
+  same memory: the single-array form the AMR algorithms take as it is, with no
+  copy. It is found from each block's address (about 1 us a block); a field
+  whose blocks do not abut is shared box by box as before.
+- An AMR hierarchy keeps its values in one array per device, levels in order
+  and each box's a view of it (`array[i:j]`): the marks `AMRDataSet` makes, the
+  fields `vtk_to_dataset` copies from a `vtkOverlappingAMR` and
+  `amr_gaussian_pulse` makes (`tack.dataset.amr.in_device_buffers`), and the
+  grown boxes `ghost_cells` makes. Writes through a box land in that array. `vtk_to_dataset(..., copy=False)`
+  still shares VTK's arrays box by box.
+- Many views of one array's consecutive rows are made in one pass
+  (`Array._row_views`, private: the view class and the root's fields worked out
+  once), as an AMR hierarchy's boxes' fields and marks are: 2.2 us a view
+  against 2.7 by slicing on the CPU.
+- The field expressions developed as the `tack-expr` package are `tack.expr`,
+  in tack-dataset.
+- `tack.algorithms.histogram` on the CPU counts each block of elements into a
+  row of its own and sums the rows, instead of one atomic per element on one
+  set of bins, which every worker contended for: about 6x faster on 8 cores of
+  an M1 Max (256³ f32 values, 256 bins: 16.5 to 2.5 ms; VTK's
+  `vtkImageHistogram` takes 6.9 ms). Counts are unchanged; GPUs still use
+  atomics.
+
+### Deprecated
+
+- `vtk_to_dataset(..., polyhedral="split")` (#307, #337), to be removed in
+  0.9: the default reading holds polyhedra beside the shaped cells in one
+  topology, without the slivers between the two pieces' surfaces where a
+  hexahedron and a polyhedron share a face that is not planar.
+- `vtk_to_dataset(..., polyhedral=True)` and `polyhedral=False`, to be removed
+  in 0.9: `polyhedral="all"` and the default (`None`) say the same, now that
+  the option takes `"split"` too. Anything else is refused.
+- `import tack_expr`: use `import tack.expr`. The old name imports `tack.expr`
+  with a `TackDeprecationWarning` until 0.9.
+
+### Fixed
+
+- Tack's VTK filters (`tack.interop.vtk.algorithms`) run on an image given a
+  device without f64 (Metal): VTK keeps an image's origin and spacing in
+  doubles, so its geometry came in as f64 and the move to the device failed.
+  There the geometry is now taken in f32, relative to the origin an f32
+  conversion takes, so an image far from zero keeps its precision.
+- Restore the Warp N-body example copyright date and full notice, include
+  its upstream license verbatim, and retain Taichi example credits with
+  pinned source provenance.
+- Over MPI, an algorithm over pieces that refuses its pieces now raises on
+  every rank. Before, only the ranks whose pieces failed the check raised, and
+  the rest (ranks holding no pieces among them) waited forever in the next
+  collective call. Affected: a missing field, or one of the wrong kind, width
+  or space, a geometry or cells an algorithm does not take, pieces already
+  ghosted. The checks of `advect`, `streamlines`, `probe`, `deposit`,
+  `ghost_cells`, `update_ghosts`, `ghost_points`, `merge_pieces`,
+  `extract_surface`, `connected_components`, `generate_global_ids`,
+  `halo_catalog`, `statistics`, `entropy`, `integrate`, `voxel_downsample`,
+  temporal advection, and the AMR hierarchy's `ghost_cells`, `update_ghosts`,
+  `average_down` and constructor now run before the first collective, and
+  every rank learns their outcome in a gather the algorithm already makes, or
+  one more. The rank that found the error raises it; the others raise one of
+  the same kind and message, with a note naming that rank (#364).
+- The CPU backend keeps a kernel serial once threading it lost to
+  contention (every thread on one atomic counter) unless a later threaded
+  run is faster by the wall clock too. On a busy host its threads took
+  turns, each meeting less contention, so their own rates said threading
+  had won when it had not, and the kernel threaded again for a while.
+- `tetrahedralize` of a structured grid with hidden or refined cells splits its
+  other hexahedra in 5, alternating by parity, as without them; it extracted
+  the other cells first, into unstructured hexahedra it split in 6, so every
+  AMR box below the finest level split unlike the finest ones. Hidden and
+  refined cells make no tetrahedra, left out in place, and the points stay
+  all of the input's, as the docstring has it (#403).
+- `probe`, `integrate`, `merge_pieces` and `ghost_cells` over a
+  `PartitionedDataSet` compare their pieces' fields before combining them: the
+  same names and element types on every piece and rank, one unit each (and one
+  geometry unit for `integrate`'s measure). They took the first piece's as
+  everyone's: a probe of pieces with different fields failed after its points
+  were sent (over MPI, the other ranks waited forever), and values in metres
+  and centimetres were summed or merged labelled metres. A mismatch is refused
+  on every rank, before any exchange, as `units.common` refuses mixed units
+  elsewhere; a field whose unit one piece leaves unknown comes out unknown
+  (#411, found by a code review).
+- Integers at the 64-bit edges keep their values (#412, found by a code
+  review): an implicit array's integer operand is typed from its least and
+  greatest values (`abs` of the i64 minimum wrapped, so it came out 0 in i32,
+  and a u64 value past 2**63 came out negative in i64); `tack.arange` of
+  integers is made in an integer type -- u64 for a range past i64 without a
+  `dtype` -- where NumPy's rounded it through float64 (2**63 and 2**63 + 1 one
+  value), and refuses ends no type holds; `CountingArray` computes in its
+  declared type on the host and in kernels (a u64 start past 2**63 overflowed
+  `numpy()` and mixed signed and unsigned in a kernel); and
+  `from_dlpack(capsule, copy=True)` copies a raw capsule instead of failing.
+- `extract_surface` of a mesh whose faces had not been derived gave a curved
+  geometry (`H1` above order 1) a straight surface when no field was above
+  order 1: tetrahedra lost their order-2 geometry, unless an earlier filter had
+  derived the faces (#421).
+- An f64 kernel could compute part of an expression in f32: the join of the
+  locals' types gave up after eight rounds, passing a widened type one copy a
+  round, so the last copies of a long chain (the temporaries of inlined
+  functions, a value of literals alone passed through several of them) kept
+  stale f32 types and their f64 values were truncated through them. A round
+  now passes a widened type on at once, the join runs until it settles, and
+  not settling is an internal error. Among Tack's own kernels, locating points
+  in curved cells (`probe`, advection) computed parametric points in f32 in f64
+  data (#427).
+- Probing (and advecting through) a field above order 1 on a mesh of several
+  cell shapes read each cell's value first through the view standing in for
+  tetrahedra, at the cell's index in its own shape's group, past the end of
+  that view's group when it was smaller (9 hexahedra read at index 32): the
+  value was discarded, but the read was out of bounds, a bus error on a large
+  enough mesh. Each cell is now read through its own shape's view only.
+- Hiding cells by their hidden points (`hidden_by_points`, which
+  `vtk_to_dataset` calls) compiles for polyhedra beside shaped cells.
+- `Set.from_sides` takes polyhedra beside shapes; it read a `cell_offsets`
+  a mixed topology does not have.
+- `connected_components` over pieces of polyhedra (a `PolyhedralTopology`)
+  finds their boundary points; it read face rows they do not have.
+- `extract_surface` of a mesh whose order-2 geometry or field is numbered by an
+  element-to-DOF table (`H1(order=2, dofs=...)`, as MFEM and VTK's cell grids store
+  them) gathered the surface's values as if numbered by entity: wrong values, or a
+  read past the end of the array (a crash on a large mesh). Such a field is renumbered
+  first.
+- `clip` of an `L2` field of order 0 or 1, or of orders 0 and 1 per cell, was
+  refused ("clip takes point data"); it clips through subdivision, as higher
+  orders do.
+- With orders 0 and 1 per cell: `integrate` raised a `TypeError`, and the cuts
+  of a curved mesh (`contour`, `clip`, `threshold`) lost the field in
+  subdivision (`KeyError`) (#423).
+- CUDA: an exportable array (`tack.empty(..., exportable=True)`, or the copy
+  `export_memory` makes of any other) dropped while a launch, fill or copy on it
+  was still queued faulted the context (`CUDA_ERROR_ILLEGAL_ADDRESS`); its
+  memory is now released once Tack's stream is idle. And the first
+  `export_memory` of an array a whole number of granules long handed out its
+  handle while the copy into exportable memory could still be running; it now
+  waits for it (#386).
+- `clip` through mesh points oblique to the cells (a plane through a node, not
+  along a layer of faces) cuts each edge from such a point at the point itself
+  (#309). Before, the case tables named that crossing by its edge, as VTK's
+  `vtkTableBasedClipDataSet` does: a point on top of the corner, pieces of no
+  volume (some inside out) around it, and cells naming a place twice once
+  `merge_points` merged them. Pieces that collapse to no volume are now dropped
+  and the others become the shape they are (a tetrahedron, pyramid, wedge or
+  triangle); a hexahedral piece that loses an edge is no shape and stays a
+  hexahedron with that corner named twice, as VTK writes a collapsed
+  hexahedron. The records for every case and set of corners at the value
+  are generated (`packages/tack-dataset/tools/make_clip_snap_tables.py`).
+- `clip` through a plane of mesh points keeps whole cells on one side and
+  drops those on the other. Before, round-off in the nodes (a symmetry plane's,
+  placed 1e-16 to either side of it by `cos(pi/2)`) had the case tables cut
+  cells through a corner a hair on the dropped side: pieces of no volume, a
+  diagonal split of the cell, and points twice, as VTK's
+  `vtkTableBasedClipDataSet` makes them. A corner within a millionth of its
+  cell's span of the value (1e-12 for f64 values) is now at the value (above it on either side, so the
+  two sides of a clip fill each cell between them), the crossings on its edges
+  are the corner itself, and a cell that only touches the value from the dropped
+  side is dropped, as the polyhedral clip already did. The higher-order clip's
+  cut cells, clipped this way, follow.
+- A kernel whose arguments would pass the device's limit on their total size
+  (2 KB on Level Zero's Intel GPUs, 4 KB on CUDA and HIP) reads its arrays'
+  addresses from one table instead of taking each as an argument, so a
+  kernel over many arrays builds on every GPU backend (#474).
+- An array held by more than one device-class object (or by one object under
+  two names) is one kernel parameter. Objects over the same space hold the
+  same arrays, so tack.expr's divergence of a tensor on a quadratic grid
+  passed 289 pointers, past Level Zero's 2 KB of kernel arguments; it now
+  passes 35 (#474).
+- A call that compiled a new variant kept its arrays until Python's next
+  cycle collection: the IR traversals' recursive closures (`transform_ir`,
+  `substitute_ir`) formed a reference cycle holding variant resolution's
+  rewrite, and through it the call's arrays. They are now given back when
+  dropped; a hexahedra contour at 5M cells peaked 14 MiB lower on the CPU
+  (#318).
+- The bucket sort under contour, slice and the point merges (`bucket_order`,
+  `sorted_key_order`) reuses its counts as the scatter's fill, one array as
+  long as the buckets fewer: 19 MiB less for a hexahedra contour or slice at
+  5M points on CUDA, HIP and Level Zero (#318).
+- On Warp a call that compiled a new kernel kept its arrays until Python's next
+  cycle collection: Warp's `wp.func` and `wp.func_native` keep their own frame
+  in a cycle, whose callers' frames reached the call. The Warp backend defines
+  a generated module in a thread of its own, whose frames reach nothing of the
+  caller's (#318).
+- tack.expr keeps a field's unit through a component written `v_X` (as through `v[0]`), and
+  gives the coordinates (`coords`, `coordsX`, `coords[0]`) the dataset's unit; both came out
+  unknown unless something else in the expression had a unit.
+- A negative `tack.constant` negated in a kernel (`-LOWEST`, with
+  `LOWEST = tack.constant(-3.0e38)`) compiles on the GPU backends: their
+  generators wrote `--3e+38f`, a decrement of a literal, which Metal's
+  compiler (and any C compiler) refuses. The CPU was not affected.
+- A NaN or infinite float constant in a kernel (`tack.constant(math.nan)`,
+  `tack.constant(-math.inf, tack.f64)`) compiles on the GPU backends and Warp:
+  the C-family generators wrote `nanf` and `inff` (and Warp's `nan`, `inf`),
+  names no dialect declares. They now spell the value's bits, reinterpreted as
+  each dialect does (`__int_as_float` on CUDA and HIP, `as_float` on OpenCL,
+  `as_type<float>` on Metal, `wp.nan` / `wp.inf` on Warp). The CPU was not
+  affected.
+- `faces()` reads a cell face that names a corner twice in a row (the collapsed
+  quadrilateral of a hexahedron, as `clip` writes it) as the polygon of its distinct
+  corners. It is one face with the triangle of the neighbouring cell, so
+  `extract_surface` and `boundary()` no longer show it as a boundary face. A face
+  collapsed to an edge or a point is degenerate and is never a boundary face
+  (#479, #481).
+- The side of such a face has 8 added to its `side_orientation`, so the values now
+  run from 0 to 15. `face_position` sends each repeated corner of the cell's face to
+  the row's one point, so `traces` and the order 1 spaces read a collapsed cell's
+  faces as its neighbour's (#479, #481).
+- `H1`, `HDiv` and `HCurl` above order 1 refuse a mesh with such a face
+  (`NotImplementedError`): the face is a triangle in the face table, whose values
+  those layouts place as a quadrilateral's (#479, #481).
+- An AMR hierarchy's boxes cost less again: `vtk_to_dataset` of a
+  `vtkOverlappingAMR` makes each image box's topology, coordinates, fields and
+  marks without their constructors' checks (as `ghost_cells` makes its grown
+  boxes and the `AMRDataSet` constructor its marks), interns a space without
+  parameters by a key worked out once, and reads VTK's information keys
+  through the key's own `Has`/`Get` (3 us a call to `vtkInformation`'s). On
+  AMR-Wind's five levels (15,598 boxes, CPU), `vtk_to_dataset(copy=False)` of
+  the hierarchy a NumPy reader makes went from 1.65 to 0.90 s, copying VTK's
+  reader's from 1.9 to 1.25 s, and `ghost_cells` from 2.2 to 2.0 s, the boxes
+  the same.
+- Making an AMR hierarchy's boxes costs less a box: `vtk_to_dataset` of a
+  `vtkOverlappingAMR` and `ghost_cells` of an `AMRDataSet` assemble each box
+  from the parts they just made, without the `DataSet` constructor's checks of
+  each (about 12 us a box), and every dataset, field and image is cheaper to
+  make (a unit's spelling kept rather than printed by unyt each time, origins
+  and image parameters of plain numbers read without NumPy, one identity
+  matrix for every unoriented image). On AMR-Wind's five levels (15,598 boxes,
+  CPU) `vtk_to_dataset` went from 2.1 to 1.9 s and `ghost_cells` from 2.8 to
+  2.2 s, the boxes the same.
+- `vtk_to_dataset` of a `vtkOverlappingAMR` copies each box's arrays straight
+  into its view of one array a field and a kind of ghost marks, instead of an
+  array a box concatenated afterwards; boxes read no direction matrix (AMR
+  boxes are axis-aligned), unoriented images share one identity matrix on
+  their device instead of storing one each, and a topology's spaces are made
+  without a `WeakValueDictionary` a call: on AMR-Wind's five levels (15,598
+  boxes, CPU) the conversion went from 4.5 to 2.9 s.
+- `statistics` of an AMR hierarchy reduces each level as one array, the
+  level's own where its boxes are views of it, instead of box by box: on a
+  hierarchy of 2,592 boxes (10.6M cells, CPU) volume-weighted statistics went
+  from 0.68 to 0.05 s, plain ones from 0.37 to 0.03 s; on AMR-Wind's 15,598 boxes
+  (183M cells), from 5.0 to 0.54 s on the CPU and from 111 to 0.31 s on Metal
+  (#314). On a GPU the sums of an f32 array are partial sums of 256 values, each
+  compensated, added in f64 on the host, since `Array.sum()` there adds with f32
+  partials: a level's volume reduced as one array was 3e-4 off on Metal.
+- `ghost_cells`, `update_ghosts` and `average_down` of an AMR hierarchy fill a
+  device's boxes in place where they are one stretch of memory, instead of
+  concatenating them and copying back, and `average_down` weighs and divides
+  a device's cells in one launch each, not three a box: on 2,592 boxes (CPU)
+  `average_down` went from 0.58 to 0.37 s.
+- `AMRDataSet` makes its marks (`REFINEDCELL`, `REFINEDPOINT`, siblings'
+  `DUPLICATEPOINT`) on the device, finding the boxes that meet by binning them
+  on the device instead of on the host by a sweep along x, and checks overlaps
+  and nesting the same way: on AMR-Wind's five levels (15,598 boxes, CPU) the
+  constructor went from 4.0 to 0.8 s, the marks bit for bit the same.
+- `ghost_cells` of an `AMRDataSet` makes the grown boxes' marks on the device
+  too, one array a device as the constructor's, instead of on the host box by
+  box: on AMR-Wind's five levels the marks went from 2.2 to 0.5 s and
+  `ghost_cells` from 11.5 to 9.0 s, the marks bit for bit the same.
+- `ghost_cells` and `average_down` of an `AMRDataSet` keep their fills' rows
+  (targets, sources, weights) on the device, compacted there, instead of
+  reading them back and assembling them in NumPy; only sources another device
+  or rank holds come to the host, to make the exchange. On AMR-Wind's five
+  levels `ghost_cells` went from 9.0 to 5.8 s, the values bit for bit the
+  same.
+- `ghost_cells` of an `AMRDataSet` places a device's boxes' own values in their
+  grown arrays by one launch where they are views of one array (as
+  `vtk_to_dataset` makes them), not one launch a box: on AMR-Wind's five
+  levels 1.3 to 0.09 s, `ghost_cells` 5.8 to 4.4 s.
+- `ghost_cells` of an `AMRDataSet` finds its ghosts' sources a row of a box's
+  shell at a time, the siblings meeting the row found once, instead of
+  decoding and searching for every entry: on AMR-Wind's five levels the
+  kernels went from 2.3 to 0.8 s and `ghost_cells` from 4.4 to 3.0 s, the
+  sources the same, entry for entry.
+- `dataset_to_vtk(amr, copy=False)` shares an `AMRDataSet`'s memory as it does
+  any dataset's: each block's arrays point at the box's own values (views of one
+  array a field, at their offsets in it). It copied them, as it did a dict of
+  datasets and the collection of levels a hierarchy VTK's AMR cannot hold
+  becomes.
+- `point_cloud` is built on the device of its `positions` or fields' values when
+  they are Tack arrays and `device=` is not given, instead of on the default
+  device, where it raised "arrays on two devices". `DataSet(...)` names itself in
+  that error, not `__init__()` (#500).
+- The errors for a write to a read-only array say it may come from a DLPack tensor
+  its producer marks read-only as well as from `array_from_ptr`, and name a copy
+  (`tack.from_dlpack(x, copy=True)`) as the remedy. The sharing guide names the
+  exception host writes raise (#499).
+- `DataSet.to_device` moves an `L2` field of implicit values (concatenated cell
+  blocks, a view) to a device that lays it out cell-fastest, where it raised a
+  `TypeError`. Every algorithm of the device sweep is held to the same answer on
+  fields of implicit values (#443).
+- `td.merge_pieces` merges a point field and a cell field of one name (keyed
+  `(name, space)`, as a VTK dataset's point and cell arrays of one name
+  arrive): it raised a `KeyError`, since the fields' messages were keyed by
+  the text of the pair.
+- `td.extract_surface` over pieces of shapes and polyhedra together matches a
+  polyhedron's face of more than four points between pieces: such a face has no
+  row in `faces()`, and its points were left out (a shape mismatch in NumPy).
+- `contour` of a structured grid by flying edges compiled one of its kernels
+  (`_points`) anew for every grid size, since it read its rows' count inside the
+  loop, which bakes the length into the code. It takes the count as an argument
+  now, so a grid of a new size compiles nothing new.
+- On Windows a host copy of 32 MiB or more (on two or more threads) raised
+  `AttributeError`: the copy pool registered a fork handler, which Windows
+  does not have.
+- On Windows an editable install's version was read from its metadata, not its
+  `pyproject.toml`: the `file:///C:/...` URL's path does not open there.
+
 ## 0.7.0 — 2026-11-06
 
 The headline: Tack's filters run inside VTK. Nearly every `tack.dataset`

@@ -1,6 +1,6 @@
 [project]
 name = "tack-dataset"
-version = "0.7.0"
+version = "0.8.0"
 description = "Tack — datasets, the algorithms of scientific visualization, and field expressions"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,7 +19,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Visualization",
 ]
 dependencies = [
-    "tack-core>=0.7.0",
+    "tack-core>=0.8.0",
     "unyt>=3.0",
 ]
 

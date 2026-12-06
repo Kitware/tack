@@ -5,7 +5,7 @@
 
 import tack
 from tack.arrays import materialize
-from tack.dataset import units
+from tack.dataset import shapes, units
 from tack.dataset.algorithms._common import _field
 from tack.dataset.algorithms._faces import _on_cells
 from tack.dataset.algorithms.traces import traces
@@ -32,7 +32,7 @@ def _side_centers(cells, u, out):
             for i in range(1, n):
                 pc += cells.parametric_point(cells.face_corner(k, i))
             pc = pc / n
-            if cells.NUM_POINTS == 5 and n == 3:
+            if cells.ID == shapes.PYRAMID and n == 3:
                 base = pc - pc
                 for i in range(n):
                     j = cells.face_corner(k, i)

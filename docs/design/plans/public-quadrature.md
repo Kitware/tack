@@ -1,6 +1,6 @@
 # Public quadrature
 
-**Status: proposed.** Issue [#ISSUE](https://github.com/Kitware/tack/issues/ISSUE),
+**Status: proposed.** Issue [#544](https://github.com/Kitware/tack/issues/544),
 2026-12-06.
 
 ## Summary

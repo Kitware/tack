@@ -34,3 +34,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Device memory: copies, accounting and spilling](device-memory.md) | [#469](https://github.com/Kitware/tack/issues/469), [#387](https://github.com/Kitware/tack/issues/387) | Proposed |
 | [Finite-difference data](finite-difference-data.md) | [#321](https://github.com/Kitware/tack/issues/321) | Proposed |
 | [Public quadrature](public-quadrature.md) | [#ISSUE](https://github.com/Kitware/tack/issues/ISSUE) | Proposed |
+| [Public quadrature](public-quadrature.md) | [#544](https://github.com/Kitware/tack/issues/544) | Proposed |

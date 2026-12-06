@@ -407,7 +407,7 @@ describes each pass in detail.
 | CPU | `annotate_types` → `verify_ir('typed')` | `generate_llvm_ir` (`codegen/llvm_gen.py`) | `llvm.parse_assembly` and `verify()`, O3 pipeline, MCJIT, `get_function_address` |
 | Metal | `clone_ir` → `pack_scalars` → `verify_packed` → `annotate_types` → `verify_ir('typed')` | `generate_msl_source` | `newLibraryWithSource_options_error_` (fast math off), then a compute pipeline |
 | CUDA | same as Metal | `generate_cuda_source` | NVRTC → CUBIN (PTX where NVRTC does not know the device, or the driver refuses the CUBIN) → `cuModuleLoadData` |
-| HIP | same as Metal | `generate_hip_source` | hipRTC → code object |
+| HIP | same as Metal | `generate_hip_source` | comgr (hipRTC for textures) → code object |
 | Level Zero | same as Metal | `generate_opencl_source` | `oclocInvoke` → SPIR-V → `zeModuleCreate` |
 
 GPU backends pack scalars on *another* clone. Packing rewrites the

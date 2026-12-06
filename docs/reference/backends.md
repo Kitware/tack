@@ -14,7 +14,7 @@
 | **CPU** | `llvm_gen.py` → LLVM IR | llvmlite JIT | ctypes call, thread pool | `NumpyBuffer` |
 | **Metal** | `msl_gen.py` → MSL | Metal API (pyobjc) | compute pipeline | `MetalBuffer` |
 | **CUDA** | `cuda_gen.py` → CUDA C | NVRTC → CUBIN (or PTX) | `cuLaunchKernel` | `CUDABuffer` |
-| **HIP** | `hip_gen.py` → HIP C | hipRTC | `hipModuleLaunchKernel` | `HIPBuffer` |
+| **HIP** | `hip_gen.py` → HIP C | comgr with Tack's header (hipRTC for textures) | `hipModuleLaunchKernel` | `HIPBuffer` |
 | **Level Zero** | `opencl_gen.py` → OpenCL C | `libocloc` → SPIR-V | `zeCommandListAppendLaunchKernel` | `L0Buffer` |
 | **Warp** (prototype) | `warp_gen.py` → `@wp.kernel` Python | Warp | `wp.launch` on Warp's current stream | `WarpBuffer` (`wp.array`) |
 

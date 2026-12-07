@@ -14,9 +14,18 @@ whose cells are every box's cells, so that the existing filters run over a
 whole hierarchy unchanged, with a fast path where the structured one matters
 (flying edges, and projection to points).
 
+AMR then has two layers. The box set gives breadth: every filter that works a
+cell or a point at a time runs over a whole hierarchy. Algorithms that need the
+hierarchy itself, its levels, nesting and coarse-fine neighbours, are AMR's
+own, written on the same tables: `probe` by the levels' lattices
+([#548](https://github.com/Kitware/tack/pull/548)), `statistics` and `entropy` a
+level at a time, the ghost fills and `average_down` already; crack-free
+isosurfaces across levels next.
+
 The decisions are what a filter sees (D1), over how much of the hierarchy (D2),
 what it gives back (D3), how the values are stored (D4), which filters take a
-hierarchy (D5), which fast paths come with it (D6), and seams (D7).
+hierarchy (D5), which fast paths come with it (D6), seams (D7), and what the box
+set offers AMR's own algorithms (D8).
 
 ## Where things stand
 
@@ -220,7 +229,28 @@ seams within a level are closed. Between levels, they stay.**
 Projection to points box by box averages only a box's own cells, so neighbouring
 boxes disagree on their shared points and a contour has hairline cracks along
 box faces. With a layer of ghost cells from the siblings, they agree. Between
-levels the cracks are a matter of stitching, which is not in this plan.
+levels a box set cannot close them, since a filter over it sees cells, not the
+coarse cells beside a fine box: that is an AMR algorithm's job (D8).
+
+### D8. What the box set offers AMR's own algorithms
+
+**Recommendation: the box set's tables are public to `tack.dataset`'s AMR
+algorithms, and a new AMR algorithm is written on them rather than on its own.**
+
+What a box set holds is what those algorithms need: each box's level,
+cell-index box, origin and spacing, and the starts of its cells and points in
+the joined arrays; each level's lattice and the bins of its boxes
+(`amr._box_bins`), which find the box holding an index; and the joined fields
+and marks. `probe`'s search ([#548](https://github.com/Kitware/tack/pull/548))
+builds its own copy of these today, and the ghost fills theirs
+(`amr_ghosts._LevelBoxes`); once the box set exists they read its tables.
+
+**Crack-free isosurfaces across levels** is the first algorithm to write on
+it, in a plan of its own: a contour that meets where levels do, from the coarse
+and fine cells on both sides of a level's boundary (VTK's
+`vtkAMRDualContour` is one way, over the dual grid of cell centres). It is not a
+filter over a box set: it needs the nesting, which the box set's tables give
+it.
 
 ## Not in this plan
 
@@ -233,7 +263,8 @@ levels the cracks are a matter of stitching, which is not in this plan.
   15,598 VTK blocks (about 3.5 s). That needs bulk calls in VTK, to be
   designed with VTK's AMR maintainers.
 - **Pointer tables** for per-box storage (D4).
-- **Crack-free contours across levels**, regridding, periodic domains.
+- **Crack-free contours across levels** (D8), in a plan of their own;
+  regridding; periodic domains.
 
 ## Validation
 
@@ -266,3 +297,6 @@ Each step a pull request:
 6. **Tack's VTK filters** take the box set for a `vtkOverlappingAMR`: one
    output where VTK gives one.
 7. **Ghost layers** (D7), and the remaining refactors (finite differences).
+8. **AMR's own algorithms on the box set's tables** (D8): `probe`'s search and
+   the ghost fills read them instead of their own copies. Then the plan for
+   crack-free isosurfaces.

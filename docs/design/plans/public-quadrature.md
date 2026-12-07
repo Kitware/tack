@@ -16,9 +16,9 @@ loop. A filter that needs an integral per cell, an inner product, a
 projection or a finite element assembly cannot reach them, and copying them
 means copying the part that is easy to get wrong.
 
-This plan makes those pieces public, as five names in `tack.dataset`, and
-rewrites `integrate`, `project` and `cell_geometry` on them, so there is one
-implementation:
+This plan makes those pieces public, as five names in `tack.dataset`, gives
+field views the basis functions an assembly needs, and rewrites `integrate`,
+`project` and `cell_geometry` on them, so there is one implementation:
 
 1. `quadrature_rule`: a Gauss rule on a reference element, by degree, or the
    rule exact for a field of an order on a dataset's geometry;
@@ -26,27 +26,32 @@ implementation:
 3. `quadrature_points`: every cell's quadrature points as a dataset, with
    weights and fields evaluated there (VTK's `vtkQuadraturePointsGenerator`);
 4. `integration_weights`: each point's or cell's integration weight, what
-   `integrate` sums point and cell data by.
+   `integrate` sums point and cell data by;
+5. `basis_values` and `basis_gradients` on field views, and
+   `gradient_to_world`: each basis function's value and gradient at a point.
 
-Nothing existing changes behaviour.
+Nothing existing changes behaviour. Rules on a cell's faces are left to a
+plan of their own (D12).
 
 ## Why
 
 - **Integrals per cell.** `integrate` gives totals over a dataset (or a set).
-  An error norm per cell, a cell average of a nonlinear expression, or a flux
-  through each face of a curved mesh needs the quadrature inside a kernel of
-  one's own. Today that means `tack.dataset.algorithms.integrate._tables`,
-  `_element` and `_points_per_axis`.
+  An error norm per cell or a cell average of a nonlinear expression needs the
+  quadrature inside a kernel of one's own. Today that means
+  `tack.dataset.algorithms.integrate._tables`, `_element` and
+  `_points_per_axis`.
 - **Finite element assembly.** A Galerkin method on Tack's meshes (a Poisson
   solve, a projection other than `project`'s, an eigenproblem) assembles
   integrals of basis products cell by cell. It needs the rule, the measure
-  element and the field's basis at the points, and the point count that makes
-  the integrals exact through a curved cell's map.
-- **Inner products of point and cell data.** The L2 inner product of two
-  point fields weighs each point by its shape function's integral; of two cell
-  fields, each cell by its measure. `integrate` already computes both weights
-  (`_Weights`, ghost-aware), and a reduction over time steps (a decomposition,
-  a correlation) needs them without integrating anything else.
+  element, each basis function's value and gradient at the points (D11), and
+  the point count that makes the integrals exact through a curved cell's map
+  where they can be (D2).
+- **Weights for point and cell data.** `integrate` already weighs each cell by
+  its measure and each point by its shape function's integral (`_Weights`,
+  ghost-aware). A reduction over time steps (a decomposition, a correlation)
+  needs those weights without integrating anything else. For cell data they
+  give the L2 inner product; for point data, its lumped-mass approximation
+  (D5).
 - **Quadrature points as data.** VTK has `vtkQuadraturePointsGenerator` and
   `vtkQuadraturePointInterpolator`: the points, their weights and fields
   evaluated there, as a point dataset. Tack has none; with one, a sum over the
@@ -61,12 +66,14 @@ All in `algorithms/integrate.py`, none in `__all__` but `integrate` and
 - `quadrature(shape, n)`: Gauss-Legendre points and weights on a reference
   element, NumPy, `(m, 3)` points, `n` points along each axis; collapsed onto
   triangles, tetrahedra and wedges (Duffy: the triangle `(u, v (1 - u))`
-  weighted by `1 - u`); a pyramid takes the cube's, since its map collapses
-  the top itself. A vertex gives one point of weight 1.
+  weighted by `1 - u`). A pyramid takes the cube's, unweighted: its
+  parametric coordinates are the cube's, and its map's Jacobian carries the
+  collapse. A vertex gives one point of weight 1.
 - `_points_per_axis(data, field_order, shape)`: enough points an axis for a
   field of `field_order` on `data`'s geometry. It counts the measure
   element's degree (the dimension times the geometry's order, one less along an
-  axis of a tensor shape) and the point a collapsed rule loses.
+  axis of a tensor shape) and the point a collapsed rule loses. A pyramid
+  counts as a collapsed shape.
 - `_per_axis(shape, n)`: at least `_QUAD_POINTS` (4) on a quad, whose area
   element out of plane is a square root no rule integrates exactly.
 - `_tables(data, shape, n)`: the rule as device arrays in the geometry's float
@@ -84,32 +91,63 @@ All in `algorithms/integrate.py`, none in `__all__` but `integrate` and
 `integrate` also has sum-factorized paths for tensor bases on hexahedra
 (`_tensor_integrals`); they stay private.
 
+Field views give a field's value and parametric gradient at a point
+(`value(c, pc)`, `parametric_gradient(c, pc)`), its world gradient
+(`td.world_gradient`) and its nodes (`NODES`, `dof(c, k)`, `dof_index(c, k)`),
+but not one node's basis function. Each view computes those inside (the
+tensor views' `node_weight` and `node_gradient`, the simplices', wedges' and
+pyramids' own) and sums them with the values.
+
 ## Decisions
 
 ### D1. A rule on a reference element
 
 `td.quadrature_rule(shape, degree=None, *, points_per_axis=None)` gives a
 `QuadratureRule(points, weights, points_per_axis)` named tuple: NumPy arrays,
-`points` `(m, 3)` parametric coordinates (unused ones zero), `weights` `(m,)`
-summing to the reference element's measure. Exactly one of `degree` and
+`points` `(m, 3)` in the shape's parametric coordinates (unused ones zero),
+`weights` `(m,)` summing to the measure of the shape's parametric domain: 1 on
+segments, quads and hexahedra, 1/2 on triangles and wedges, 1/6 on
+tetrahedra, and 1 on pyramids (below). Exactly one of `degree` and
 `points_per_axis` is given:
 
 - `degree`: the fewest points an axis that integrate every polynomial of that
   total degree exactly on the reference element: `ceil((degree + 1) / 2)` on
   a tensor shape (segments, quads, pixels, hexahedra, voxels), and
   `ceil((degree + k) / 2)` on a shape collapsed `k - 1` times (a triangle 1, a
-  tetrahedron 2, a wedge 1 along its triangle), since the Duffy map
-  multiplies the integrand by `(1 - u)^(k - 1)`. A pyramid counts as a
-  hexahedron.
+  tetrahedron 2, a wedge 1 along its triangle, a pyramid 2), since the
+  collapse multiplies the integrand by `(1 - u)^(k - 1)`.
 - `points_per_axis`: that many along each axis, as `quadrature(shape, n)` does
   today.
+
+**Pyramids.** Tack's pyramid has the cube's parametric coordinates: at order 1
+its map takes `(r, s, t)` in the unit cube to `(1 - t)` times the base's
+bilinear map plus `t` times the apex, and at every order the cube's whole top
+face collapses onto the apex. Every pyramid space Tack has is polynomial in
+these coordinates (order 1; the 18-node order 2, #431; Bergot's space above
+order 2, #436, in review), and every view, `geometry_jacobian` included, takes
+them. So a pyramid's rule is on the cube: its points are the cube's Gauss
+points, and its weights are the cube's and sum to 1, not the pyramid's 1/3.
+The collapse enters through the map: the Jacobian's columns along `r` and `s`
+carry a factor `1 - t`, so the measure element `|det J|` carries `(1 - t)^2`
+(at any order, since the map is constant on the top face), and the rule is
+exact on a pyramid only together with `measure_element` (D3), which is how
+`cell_integral` uses every rule. Weighing the points by `(1 - t)^2` as a Duffy
+rule would count the collapse twice.
+
+The `(1 - t)^2` adds 2 to the integrand's degree along `t`: a polynomial of
+degree `d` on a straight pyramid needs `ceil((d + 3) / 2)` points along `t`
+(and `ceil((d + 1) / 2)` along `r` and `s`). `degree` gives the pyramid the
+`t` count on every axis, as a tetrahedron's, so `points_per_axis` stays one
+number for every shape; a count per axis would cut a rule of degree 4 from
+64 points to 36, and can come with the other rule families (Not in this plan).
 
 `shape` is one of `td.shapes`' classes (`td.shapes.Hexahedron`) or its VTK
 type number. A shape without a reference element (`POLYHEDRON`, `POLYGON`,
 `POLY_LINE`) is refused, naming D6.
 
-**Recommendation: yes.** `degree` is how a rule is usually asked for; the
-points per axis stay available because Tack's own code thinks in them.
+**Recommendation: yes,** pyramids on the cube with the tetrahedron's count.
+`degree` is how a rule is usually asked for; the points per axis stay
+available because Tack's own code thinks in them.
 
 ### D2. The rule for a field on a dataset
 
@@ -117,15 +155,40 @@ points per axis stay available because Tack's own code thinks in them.
 field of polynomial `order` along an axis exactly through `data`'s geometry
 (`_points_per_axis` and `_per_axis`): the field's order plus the measure
 element's, curved and high-order geometry included, and four points an axis
-on quads. `order` may be a space (`H1(data, 2)`, `Constant(data)`) instead of
-a number, read as `integrate` reads it (an evaluated field's
-`integration_order`). With `data`, the rule's arrays are also available on
-`data`'s device, in its float type, as `rule.arrays(data)` -> `(points,
-weights)` (a `vec3` array and a scalar array), which is what a kernel takes.
+on quads. A pyramid counts as a collapsed shape, as it does today, which
+covers its `(1 - t)^2` and its order-2 functions' degree 3 along `t`. `order`
+may be a space (`H1(data, 2)`, `Constant(data)`) instead of a number, read as
+`integrate` reads it (an evaluated field's `integration_order`). With `data`,
+the rule's arrays are also available on `data`'s device, in its float type, as
+`rule.arrays(data)` -> `(points, weights)` (a `vec3` array and a scalar
+array), which is what a kernel takes.
 
-**Recommendation: one function, two ways to ask.** A separate name
-(`field_rule`) was considered; keeping one keeps the two from drifting, since
-the second calls the first with a computed `points_per_axis`.
+**Products and gradients.** `order` is the order of the integrand without the
+measure element, which D2 adds. The docstring and the guide say what that is
+for an assembly:
+
+- A product of two fields of order `p` (a mass matrix entry, `φ_i φ_j`) has
+  order `2p`: `order=2 * p`, or `p + q` for two orders. On any cell with a
+  polynomial map the measure element is a polynomial, so this is exact through
+  curved cells too.
+- A product of gradients (a stiffness entry, `∇φ_i · ∇φ_j`) goes through the
+  inverse Jacobian: `J^-T ∇̂φ_i · J^-T ∇̂φ_j |det J|`, whose `J^-T` is the
+  cofactor matrix over `det J`. Where the map is affine and the Jacobian
+  constant (straight simplices, parallelograms, parallelepipeds, and wedges
+  whose ends are translates) that is a polynomial, and `order=2 * p` is exact
+  (a derivative lowers the degree along one axis only, so on a tensor shape
+  the order along an axis stays `2p`). A straight pyramid on a parallelogram
+  gives a polynomial too: its `(1 - t)^2` cancels. Anywhere else, curved or
+  not (any curved cell, a quad that is not a parallelogram, a hexahedron that
+  is not a parallelepiped), the integrand is rational and no rule is exact.
+  `order=2 * p` then integrates it as if it were the mass entry's degree,
+  which is the usual choice; a caller wanting more passes a higher `order` or
+  `points_per_axis`.
+
+**Recommendation: one function, two ways to ask,** and no count of its own
+for products of gradients, since on most cells none is exact. A separate name (`field_rule`) was
+considered; keeping one keeps the two from drifting, since the second calls
+the first with a computed `points_per_axis`.
 
 ### D3. Device functions for kernels
 
@@ -160,6 +223,10 @@ over owned points is the integral over a partitioned dataset; over pieces it
 runs per piece. VTK wrapper `QuadraturePoints`. Its row in the reference page
 names `vtkQuadraturePointsGenerator` and `vtkQuadraturePointInterpolator`.
 
+With `order=2 * p` it also gives the inner product of two fields of order
+`p`, the sum of `weight * a * b` over the points, exact wherever D2's rule is
+(D5).
+
 **Recommendation: yes.**
 
 ### D5. Integration weights
@@ -168,11 +235,30 @@ names `vtkQuadraturePointsGenerator` and `vtkQuadraturePointInterpolator`.
 public, a field on the points or cells: each point's shape-function integral
 (the sum over its cells of their corner weights), or each cell's measure. Cells
 not owned and cells below the mesh's dimension weigh 0, so the sum of
-`weights * values` over a partitioned dataset's pieces is the integral, and
-`sum(w * a * b)` is the L2 inner product of two point (or cell) fields.
+`weights * values` over a partitioned dataset's pieces is the integral of
+point or cell data, exactly.
 
-**Recommendation: yes.** It needs no quadrature points of its own and is the
-one way to weigh an inner product of point data consistently with
+A product of two fields is another matter:
+
+- **Cell data** is constant on each cell, so `sum(w * a * b)` over the cells
+  is the L2 inner product of two cell fields, exactly.
+- **Point data** is linear on each cell, and its inner product is `aᵀ M b`,
+  `M` the mass matrix of the order-1 basis. The shape functions add to 1, so a
+  point's weight is the sum of its row of `M`, and `sum(w * a * b)` is the
+  lumped-mass (row-sum) approximation `aᵀ M_L b`, not the inner product. On
+  one segment with `a = b = x` it gives 1/2 against `∫x² = 1/3`. It is what a
+  decomposition or a correlation of point data often takes (cheap, positive,
+  and the same weights `integrate` sums one field by), and the docstring says
+  so. The exact inner product is D4's sum at `order=2`.
+
+The weights are for point data, one value a point, and cell data. There are
+none for a higher order's nodes: some of their shape functions integrate to
+negative numbers (each corner of an order-2 tetrahedron to `-V/20`), so
+lumping breaks down there altogether. For those, D4's sum at `order=2 * p` is
+the inner product, and D11 assembles `M`.
+
+**Recommendation: yes,** named for what it is. It needs no quadrature points
+of its own and is the one way to weigh point data consistently with
 `integrate`.
 
 ### D6. Cells without a reference element
@@ -222,28 +308,96 @@ public names are exercised by every existing integration test from the start.
 
 A module `tack.dataset.quadrature` holding the names, all re-exported from
 `tack.dataset` (`td.quadrature_rule`, ...). `quadrature_rule`,
-`QuadratureRule`, `measure_element`, `cell_integral` and
-`integration_weights` get a section of their own ("Quadrature") on the
+`QuadratureRule`, `measure_element`, `cell_integral`, `integration_weights`
+and `gradient_to_world` get a section of their own ("Quadrature") on the
 Visualization Guide's data model page, beside "Filters of your own";
 `quadrature_points`, which makes a dataset, is an algorithm and takes a row in
-the algorithms page's "Probing, sampling and particles" group.
+the algorithms page's "Probing, sampling and particles" group. D11's view
+methods join the views' row in the dataset API reference.
 
 **Recommendation: yes.**
+
+### D11. Basis functions at a point
+
+An assembly needs each basis function's value and gradient at a quadrature
+point, `φ_k(p)` and `∇φ_k(p)`. They are not public (What exists today). Every
+field view of a space with a reference element (`H1`, `L2`, `Constant`) gets
+them:
+
+- `u.basis_values(c, pc, out)`: each `φ_k` at parametric `pc` of cell `c`,
+  into a local array of `u.NODES` entries, `k` as in `dof(c, k)`, so
+  `value(c, pc)` is the sum of `dof(c, k) * out[k]`;
+- `u.basis_gradients(c, pc, out)`: their parametric gradients, `vec3`s,
+  likewise, so `parametric_gradient(c, pc)` is the sum of
+  `dof(c, k) * out[k]`;
+- `td.gradient_to_world(jacobian, g, dimension)`, a device function: a
+  parametric gradient in the world, `J^-T g` on a solid and in the tangent
+  plane on a surface, what `world_gradient` does to a field's (the same code,
+  which `world_gradient` then calls). A line gives zero, as `world_gradient`
+  does today.
+
+A view fills all of a cell's functions in one call, as it computes them in one
+pass; one function a call would rebuild the per-axis tables for each. The cell
+is an argument because a cell's functions can depend on it: an order-2
+pyramid's triangle face beside a tetrahedron or a wedge keeps no centre of its
+own (`dof_index(c, k)` negative), and its view already folds that function
+into the face's corners and edges for `value`; `basis_values` folds it the
+same way and gives 0 at `k`, so every entry pairs with a value the space
+stores. A field with an order per cell is refused, with the reason. The basis
+is the space's, but views come from fields, so an assembly takes the view of
+a field in the space whose values it never reads.
+
+**Recommendation: yes, in a second pull request,** since it touches every
+field view. Without it the assembly in Why is not covered; with it, a mass
+matrix is `basis_values`, D2's rule at `order=2 * p` and `measure_element`.
+
+### D12. Rules on a cell's faces: a plan of their own
+
+A flux through each face of a curved mesh, or the face terms of a
+discontinuous Galerkin method, need a rule on a face: points on face `f` in
+the cell's parametric coordinates, weights in the face's own reference
+measure, and at each point the face's measure element and outward normal
+through the cell's map (`|J t1 x J t2|` and its direction, `t1` and `t2` the
+face's tangents in parametric coordinates; on a 2D cell's edge, `|J t|` and
+the in-plane normal). Nothing in Tack integrates over curved faces today
+(`face_geometry`'s areas and normals are a straight face's, by Newell), so
+there is nothing private to make public, and the decisions are new: the order
+of a face's points, so both its cells agree (the face's canonical frame, as
+`L2` traces take it, #418); a pyramid's triangle faces, which are whole faces
+of its cube collapsed along `t`, as D1's rule is; and normals where a curved
+face folds.
+
+**Recommendation: a plan of its own,** after this one, built on D1 (a face's
+rule is a segment's, a triangle's or a quad's, placed in the cell's
+coordinates) and D3 (a `face_element(cells, c, f, pc)` giving the measure
+element and normal, beside `measure_element`). Why no longer lists face
+fluxes.
 
 ## Tests
 
 - **Exactness:** every monomial up to a rule's degree integrates exactly on
   every reference element (segment, triangle, quad, tetrahedron, wedge,
-  hexahedron, pyramid as hexahedron), and weights sum to the element's
-  measure; one degree more is not exact (the count is the fewest).
+  hexahedron), and weights sum to the parametric domain's measure; one point
+  fewer an axis is not exact (the count is the fewest). On the pyramid the
+  weights sum to 1, and the weights times the straight pyramid's `(1 - t)^2`
+  sum to 1/3 and integrate every monomial in `(r (1 - t), s (1 - t), t)` up to
+  the degree.
 - **Fields on curved geometry:** D2's rule integrates a field of each order up
-  to 4 exactly on order-2 and order-3 curved cells, against `integrate`.
+  to 4 exactly on order-2 and order-3 curved cells, against `integrate`; and a
+  product of two fields at `order=2 * p`, against D4's sum at a higher order.
 - **Agreement:** the sum of `weight * f` over `quadrature_points` equals
   `integrate`'s integral of `f`, to rounding, on shaped, curved, mixed,
   polyhedral and polygonal meshes, and over pieces with ghost cells.
 - **Weights:** `integration_weights(..., "cells")` equals `cell_geometry`'s
   measures; `"points"` sums to the measure, and `sum(w * f)` equals
-  `integrate` for point fields.
+  `integrate` for point fields. On a segment with `a = b = x`, `sum(w * a * b)`
+  is 1/2 (lumped) and D4's sum at order 2 is 1/3; on cell data the two agree.
+- **Basis functions:** on every view kind (tensor, simplex, wedge, pyramid of
+  orders 1 and 2, serendipity, Bernstein, `Constant`), `basis_values` and
+  `basis_gradients` summed with `dof(c, k)` give `value` and
+  `parametric_gradient` at random points, a pyramid face without a centre
+  included; a mass matrix assembled from them has `1ᵀ M 1` the measure and
+  `aᵀ M b` D4's inner product.
 - **Kernels:** the Write a filter example, checked by the guide's checker.
 - **Unchanged:** `integrate` and `project` give identical bits before and
   after D9 over the existing tests' datasets.
@@ -252,14 +406,27 @@ the algorithms page's "Probing, sampling and particles" group.
 
 ## Not in this plan
 
+- Rules on faces (D12).
 - Other rule families (Gauss-Lobatto, simplex-native rules such as
   Dunavant's or Grundmann-Moeller), which would cut point counts on
-  triangles and tetrahedra. `quadrature_rule` could take a `family` later.
+  triangles and tetrahedra, and a count per axis (D1's pyramid).
+  `quadrature_rule` could take a `family` later.
 - Adaptive quadrature, and integration over a cut cell (a clip's part of a
   cell) without the clip's mesh.
 - A rule a caller passes to `integrate`.
 
+## Open questions
+
+- **D11's place.** Basis functions are new API on every field view, not a
+  private piece made public. This plan takes them, in a second pull request,
+  so that assembly is covered; the alternative is to drop assembly from Why
+  and give it a plan of its own, with D11 in it.
+- **D12's place.** Face rules are left to a plan of their own here. If face
+  fluxes are wanted with the rest, D12 joins this plan as a third pull
+  request.
+
 ## Work
 
-One pull request after this plan is accepted: the module, D1-D10, the tests,
-the Write a filter example, the reference group and a `changelog.d` entry.
+Two pull requests after this plan is accepted: the first the module, D1-D10,
+their tests, the Write a filter example, the reference group and a
+`changelog.d` entry; the second D11, with its tests and its own entry.

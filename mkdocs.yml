@@ -25,6 +25,10 @@ theme:
   name: material
   # The banner on every version but the latest release (overrides/main.html).
   custom_dir: overrides
+  # The sail mark of tackcompute.org, from Kitware/tackcompute's
+  # logo/close-hauled/symbol.svg: the logo beside the site's name, and the tab's icon.
+  logo: assets/logo/symbol.svg
+  favicon: assets/logo/symbol.svg
   # The system's fonts, as NumPy's documentation (the PyData theme) uses.
   font: false
   features:

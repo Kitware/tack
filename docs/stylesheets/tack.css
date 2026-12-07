@@ -71,3 +71,8 @@
 .md-footer__link:focus .md-footer__title {
   color: var(--md-accent-fg-color);
 }
+
+/* The sail mark a little larger than Material's 1.2rem, which shrinks it to a speck. */
+.md-header__button.md-logo img {
+  height: 1.6rem;
+}

@@ -245,6 +245,30 @@ def test_a_box_splits_into_its_sides_below_ninety_degrees():
     assert set(_regions(td.connected_components(surface))[0].tolist()) == {0}
 
 
+def test_min_size_of_a_split_counts_the_points_each_region_uses():
+    # The sides of a 5x4x3 box use 20, 20, 15, 15, 12 and 12 points. A point on a
+    # split edge is labelled with one side, but min_size counts it in each.
+    box = td.uniform_grid((5, 4, 3))
+    surface = td.extract_surface(box, td.boundary_faces(box))
+    quads = surface.topology.connectivity.numpy().reshape(-1, 4)
+    sides = _split(surface, 30)[0]
+    used = [len(np.unique(quads[sides == r])) for r in range(6)]
+    assert sorted(used) == [12, 12, 15, 15, 20, 20]
+    for least in (12, 13, 16, 21):
+        cells, points = _regions(td.connected_components(surface, feature_angle=30,
+                                                         min_size=least))
+        # The sides using at least ``least`` points, numbered again in order.
+        kept = [r for r in range(6) if used[r] >= least]
+        number = np.full(6, -1)
+        number[kept] = np.arange(len(kept))
+        assert cells.tolist() == number[sides].tolist()
+        # Each point takes its lowest kept cell's region, -1 if no kept cell uses it.
+        expected = np.full(surface.num_points, -1)
+        for c in np.flatnonzero(cells >= 0)[::-1]:
+            expected[quads[c]] = cells[c]
+        assert points.tolist() == expected.tolist()
+
+
 @pytest.mark.parametrize("flipped", [(), (0, 3, 7, 16)])
 def test_a_cylinder_splits_into_its_side_and_caps_however_wound(flipped):
     data = _cylinder(16, flipped)

@@ -206,6 +206,39 @@ def _points_take_cells(lowest, ncells, labels):
             labels[ncells + p] = labels[c]
 
 
+@tack.kernel
+def _point_region_pairs(cell_of, members, cell_region, keys):
+    # Each cell-point entry as (point, the cell's region).
+    for e in range(members.shape[0]):
+        keys[e] = [members[e], cell_region[cell_of[e]]]
+
+
+@tack.kernel
+def _pair_sizes(order, runs, keys, count, sizes):
+    # Each distinct (point, region) pair counted once: a region's size is the
+    # points its cells use, a point on a split edge in every region there.
+    for r in range(count):
+        key = keys[order[runs[r]]]
+        if key[1] >= 0:
+            tack.atomic_add(sizes, key[1], 1)
+
+
+@tack.kernel
+def _lowest_kept_cells(cell_of, members, cell_region, lowest):
+    # Each point's lowest cell still in a region.
+    for e in range(members.shape[0]):
+        c = cell_of[e]
+        if cell_region[c] >= 0:
+            tack.atomic_min(lowest, members[e], c)
+
+
+@tack.kernel
+def _points_of_cells(lowest, cell_region, ncells, point_region):
+    for p in range(point_region.shape[0]):
+        c = lowest[p]
+        point_region[p] = cell_region[c] if c < ncells else -1
+
+
 def _cell_points(data):
     """Each cell's points on the device, as ``(cell of each entry, point ids)``."""
     topology = data.topology
@@ -350,8 +383,8 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     connected too: on a point cloud, whose cells are its points, that is
     Euclidean clustering (VTK's vtkEuclideanClusterExtraction, PCL's) and,
     with the linking length, friends-of-friends halo finding (yt's FoF).
-    ``min_size`` gives regions of fewer points -1, the rest numbered again in
-    the same order. ``periodic`` (a box, as ``PointLocator`` takes it) joins
+    ``min_size`` gives regions whose cells use fewer points -1, the rest
+    numbered again in the same order. ``periodic`` (a box, as ``PointLocator`` takes it) joins
     points across its faces, as a cosmology box needs. ``locator`` reuses a
     ``PointLocator`` of ``data``.
 
@@ -365,8 +398,11 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     not 2D (lines, vertices) are each a region of their own, as is a cell of no
     area, whose normal is zero, below 90 degrees. A point takes the region of its
     lowest cell, so a point on a split edge is in one of the regions that meet
-    there. A volume mesh's surface comes from ``extract_surface`` first; pieces
-    and ``radius`` are refused with it."""
+    there. ``min_size`` still counts the points a region's cells use, so a point
+    on a split edge counts in every region there (a 5x4x3 box's six sides use
+    20, 20, 15, 15, 12 and 12 points); a point whose lowest cell's region is
+    dropped takes its lowest kept cell's. A volume mesh's surface comes from
+    ``extract_surface`` first; pieces and ``radius`` are refused with it."""
     if feature_angle is not None:
         if not 0.0 <= feature_angle <= 180.0:
             raise ValueError(f"the feature angle is in degrees, 0 to 180, not "
@@ -395,20 +431,57 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     cell_region, point_region, count = _labels(data, radius, locator, periodic,
                                                feature_angle)
     if min_size is not None and count:
-        _smallest_dropped(cell_region, point_region, count, int(min_size))
+        if feature_angle is None:
+            _smallest_dropped(cell_region, point_region, count, int(min_size))
+        else:
+            _smallest_split_dropped(data, cell_region, point_region, count, int(min_size))
     return _with_regions(data, cell_region, point_region)
 
 
 def _smallest_dropped(cell_region, point_region, count, least):
-    """Regions of fewer than ``least`` points made -1, the rest renumbered in order."""
+    """Regions of fewer than ``least`` points made -1, the rest renumbered in order.
+    Each point used by a cell is in its cells' one region, so a region's points
+    are the points its cells use."""
     sizes = tack.zeros((count,), point_region.dtype)
     if point_region.shape[0]:
         _region_sizes(point_region, sizes)
-    flags = tack.empty((count,), point_region.dtype)
-    index = tack.empty((count,), point_region.dtype)
+    _renumber(sizes, count, least, (cell_region, point_region))
+
+
+def _smallest_split_dropped(data, cell_region, point_region, count, least):
+    """``_smallest_dropped`` after a split at sharp edges, where a point on a split
+    edge is used by several regions' cells but labelled with one: each region
+    counts the points its cells use (distinct (point, region) pairs), and a
+    point whose region is dropped takes its lowest kept cell's."""
+    from tack.dataset.buckets import key_order, run_offsets
+
+    dtype = cell_region.dtype
+    sizes = tack.zeros((count,), dtype)
+    cell_of, members = _cell_points(data)
+    total = int(members.shape[0])
+    if total:
+        keys = tack.empty((total,), tack.vec(2, dtype))
+        _point_region_pairs(cell_of, members, cell_region, keys)
+        order = key_order(keys, data.num_points)
+        runs, pairs = run_offsets(keys, order)
+        if pairs:
+            _pair_sizes(order, runs, keys, pairs, sizes)
+    _renumber(sizes, count, least, (cell_region,))
+    if point_region.shape[0]:
+        lowest = tack.full((data.num_points,), data.num_cells, dtype)
+        if total:
+            _lowest_kept_cells(cell_of, members, cell_region, lowest)
+        _points_of_cells(lowest, cell_region, data.num_cells, point_region)
+
+
+def _renumber(sizes, count, least, regions):
+    """``regions`` (cell or point labels) with regions of ``sizes`` under ``least``
+    made -1, the rest numbered again in order."""
+    flags = tack.empty((count,), sizes.dtype)
+    index = tack.empty((count,), sizes.dtype)
     _big_enough(sizes, least, flags)
     exclusive_scan(flags, index, count)
-    for region in (cell_region, point_region):
+    for region in regions:
         if region.shape[0]:
             _renumbered(region, flags, index)
 

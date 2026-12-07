@@ -225,7 +225,10 @@ joins the faces on either side of it, so a part whose faces are connected
 somewhere by a rounded edge stays one region, even if a sharp edge separates
 them elsewhere. Cells that only touch at a corner point, and the cells around
 an edge three or more cells share, are not joined. The angle is the surface's
-however its cells are wound. A point takes its lowest cell's region.
+however its cells are wound. A point takes its lowest cell's region, but
+`min_size` counts the points each region's cells use, so a point on a split
+edge counts toward every side there. The box below has sides of 20, 20, 15,
+15, 12 and 12 points: `min_size=12` keeps all six, `min_size=13` four.
 
 <!-- tack-check: split-faces -->
 ```python
@@ -244,6 +247,9 @@ print(np.bincount(sides.fields["region"].values.numpy()))      # [12  8  6  6  8
 whole = td.connected_components(surface)                       # through points: one
 assert sides.fields["region"].values.numpy().max() == 5
 assert whole.fields["region"].values.numpy().max() == 0
+for least, kept in ((12, 6), (13, 4)):
+    big = td.connected_components(surface, feature_angle=30, min_size=least)
+    assert big.fields["region"].values.numpy().max() + 1 == kept
 ```
 
 To find the walls of a flow, take the boundary of the volume mesh, split it by

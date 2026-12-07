@@ -50,18 +50,20 @@ theme:
     - content.tabs.link
     - search.suggest
     - toc.follow
+  # The accent is the sail mark's orange, set in docs/stylesheets/tack.css with the
+  # links' teal.
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
       primary: white
-      accent: indigo
+      accent: custom
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       primary: black
-      accent: indigo
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode

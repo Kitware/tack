@@ -76,3 +76,26 @@
 .md-header__button.md-logo img {
   height: 1.6rem;
 }
+
+/* The sail mark's colours: its orange for the accent (hover, the current tab's
+   underline) and its teal for links, each deepened on the light scheme and the teal
+   lightened on the dark one, so that text in them keeps its contrast. */
+[data-md-color-accent="custom"] {
+  --md-accent-fg-color: #d55a22;
+  --md-accent-fg-color--transparent: rgba(213, 90, 34, 0.1);
+  --md-accent-bg-color: #fff;
+  --md-accent-bg-color--light: rgba(255, 255, 255, 0.7);
+}
+
+[data-md-color-scheme="slate"][data-md-color-accent="custom"] {
+  --md-accent-fg-color: #f5783c;
+  --md-accent-fg-color--transparent: rgba(245, 120, 60, 0.1);
+}
+
+[data-md-color-scheme="default"][data-md-color-primary="white"] {
+  --md-typeset-a-color: #1c727b;
+}
+
+[data-md-color-scheme="slate"][data-md-color-primary="black"] {
+  --md-typeset-a-color: #4fb3bc;
+}

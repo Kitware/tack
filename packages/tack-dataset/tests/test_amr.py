@@ -496,6 +496,35 @@ def test_average_down_puts_fine_data_into_coarse_cells_and_points(kind):
                                    box.world_positions()[:, 1], atol=1e-6)
 
 
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("grown", [False, True])
+def test_average_down_searches_only_the_refined_cells(monkeypatch, d, grown):
+    """``average_down`` searches the fine boxes only for the coarse cells the
+    hierarchy marks refined (``REFINEDCELL``), a row of a box a thread: the same
+    sources, so the same bits, as searching every cell (the marks withheld), with
+    ghost layers too."""
+    from tack.dataset.algorithms import amr_ghosts
+
+    def averaged():
+        amr = hierarchy(d=d)
+        if grown:
+            amr = td.ghost_cells(amr, 1)
+        for _, box in amr:
+            values = box.fields["c"].values.numpy().copy()
+            values[(box.ghosts.cells.numpy() & Ghosts.REFINEDCELL) != 0] = -1.0
+            box.fields["c"] = td.Field(td.Constant(box), tack.array(values))
+        td.average_down(amr, "c")
+        return [box.fields["c"].values.numpy() for _, box in amr]
+
+    marked = averaged()
+    monkeypatch.setattr(amr_ghosts, "_group_cell_marks", lambda groups, g: None)
+    for a, b in zip(marked, averaged()):
+        np.testing.assert_array_equal(a.view(np.uint32), b.view(np.uint32))
+        # Every refined own cell is averaged; a grown box's refined ghost cells are
+        # update_ghosts', not average_down's.
+        assert grown or (a != -1.0).all()
+
+
 @pytest.mark.parametrize("kind", ["rectilinear", "curvilinear"])
 def test_ghost_geometry_is_interpolated_in_the_coarse_cells(kind):
     """A root stretched along x (rectilinear) or sheared (curvilinear), and a fine

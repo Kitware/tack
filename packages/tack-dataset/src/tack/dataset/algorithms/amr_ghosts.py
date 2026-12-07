@@ -730,46 +730,74 @@ def _coarse_corners(coarse, q0, q1, q2, r0, r1, r2, scale, big, write, at, group
 _MOST_FINE = tack.constant(64)
 
 
+#: ``Ghosts.REFINEDCELL``, as the kernels test it.
+_REFINED = tack.constant(8, tack.i32)
+
+
 @tack.kernel
-def _down_cells_of(coarse, fine, r0, r1, r2, ids, offsets, n, write, starts, counts, targets,
-                   groups, places):
+def _down_cells_of(coarse, fine, r0, r1, r2, ids, offsets, rows, n, nrows, write, starts,
+                   counts, targets, groups, places, marked, marks):
     # Each own cell of the coarse boxes: the fine cells over it, by fine box (the
     # lowest holding each), then x fastest within; -1 for a cell no fine box covers.
-    for e in range(counts.shape[0]):
-        b = _entry(offsets, n, e)
+    # A thread a row of a box (``rows``: each box's first row, CSR), its cells along
+    # x: the box found and the index decoded once a row, not once a cell. With
+    # ``marked``, ``marks`` (the group's cell marks, placed as its arrays) says
+    # which cells a fine box covers (REFINEDCELL, the hierarchy's own): the others
+    # are not searched, most of a coarse level's.
+    for t in range(nrows):
+        b = _entry(rows, n, t)
         j = ids[b]
-        q0, q1, q2 = _index(coarse, j, e - offsets[b], 0, 1)
+        lo0 = coarse.lo[3 * j]
+        nx = coarse.hi[3 * j] - lo0
+        ny = coarse.hi[3 * j + 1] - coarse.lo[3 * j + 1] if coarse.d > 1 else 1 + 0 * nx
+        row = t - rows[b]
+        q1 = coarse.lo[3 * j + 1] + row % ny if coarse.d > 1 else coarse.lo[3 * j + 1]
+        q2 = coarse.lo[3 * j + 2] + row // ny if coarse.d > 2 else coarse.lo[3 * j + 2]
+        first = offsets[b] + row * nx
         big = fine.ids.shape[0] + fine.lo.shape[0]
         boxes = tack.local_array(tack.i64, _MOST_FINE)
         found = tack.local_array(tack.i64, _MOST_FINE)
-        count = 0
-        n1 = r1 if fine.d > 1 else 1
-        n2 = r2 if fine.d > 2 else 1
-        for k2 in range(n2):
-            for k1 in range(n1):
-                for k0 in range(r0):
-                    f0 = q0 * r0 + k0
-                    f1 = q1 * r1 + k1 if fine.d > 1 else q1
-                    f2 = q2 * r2 + k2 if fine.d > 2 else q2
-                    s = fine.find(f0, f1, f2, 0, -1, big)
-                    if s >= 0:
-                        # Insert after every entry of a box at most s: by box, stable.
-                        at = count
-                        while at > 0 and boxes[at - 1] > s:
-                            boxes[at] = boxes[at - 1]
-                            found[at] = found[at - 1]
-                            at -= 1
-                        boxes[at] = s
-                        found[at] = fine.place(s, f0, f1, f2, 0)
-                        count += 1
-        if write == 1:
-            if count > 0:
-                targets[e] = coarse.place(j, q0, q1, q2, 0)
-            for m in range(count):
-                groups[starts[e] + m] = fine.group[boxes[m]]
-                places[starts[e] + m] = found[m]
-        else:
-            counts[e] = count if count > 0 else -1
+        # The fine box the last fine cell was in: a level's boxes do not overlap, so
+        # the one holding a cell is the lowest, and the next cell is mostly in it too.
+        last = 0 * big - 1
+        for i in range(nx):
+            e = first + i
+            q0 = lo0 + i
+            count = 0
+            n1 = r1 if fine.d > 1 else 1
+            n2 = r2 if fine.d > 2 else 1
+            if (marked == 1
+                    and (tack.i32(marks[coarse.place(j, q0, q1, q2, 0)]) & _REFINED) == 0):
+                n1 = 0
+                n2 = 0
+            for k2 in range(n2):
+                for k1 in range(n1):
+                    for k0 in range(r0):
+                        f0 = q0 * r0 + k0
+                        f1 = q1 * r1 + k1 if fine.d > 1 else q1
+                        f2 = q2 * r2 + k2 if fine.d > 2 else q2
+                        s = last
+                        if s < 0 or fine.holds(s, f0, f1, f2, 0) == 0:
+                            s = fine.find(f0, f1, f2, 0, -1, big)
+                        if s >= 0:
+                            last = s
+                            # Insert after every entry of a box at most s: by box, stable.
+                            at = count
+                            while at > 0 and boxes[at - 1] > s:
+                                boxes[at] = boxes[at - 1]
+                                found[at] = found[at - 1]
+                                at -= 1
+                            boxes[at] = s
+                            found[at] = fine.place(s, f0, f1, f2, 0)
+                            count += 1
+            if write == 1:
+                if count > 0:
+                    targets[e] = coarse.place(j, q0, q1, q2, 0)
+                for m in range(count):
+                    groups[starts[e] + m] = fine.group[boxes[m]]
+                    places[starts[e] + m] = found[m]
+            else:
+                counts[e] = count if count > 0 else -1
 
 
 @tack.kernel
@@ -1027,6 +1055,20 @@ def _hidden_by_box(groups, hidden, kind):
     return out
 
 
+def _group_cell_marks(groups, g):
+    """Group ``g``'s boxes' cell marks end to end, placed as its arrays are (each box's
+    extent's cells at its ``cell_base``): one stretch of the hierarchy's marks without
+    a copy where they are views of it, as the constructor makes them; ``None`` where
+    a box has none or lost them, whose cells are then searched."""
+    members = groups.members[g]
+    given = [groups.pieces[i].ghosts.cells if groups.pieces[i].ghosts is not None
+             and not groups.pieces[i]._ghosts_lost else None for i in members]
+    if not given or any(m is None for m in given):
+        return None
+    return _joined_marks(given, np.concatenate([groups.starts(g, "cells"),
+                                                [groups.size(g, "cells")]]))
+
+
 def _down_parts(amr, groups, level, kind):
     """Every group's ``average_down`` part for ``level``'s boxes (``_Part``s): each
     covered coarse cell (point) and the fine cells (point) over it."""
@@ -1051,6 +1093,10 @@ def _down_parts(amr, groups, level, kind):
         offsets, offsets_d = _entries(np.prod(box[:, 1, :d] - box[:, 0, :d] + extra, axis=1),
                                       device)
         total = int(offsets[-1])
+        # Each box's rows of cells along x (one in 1D), for _down_cells_of.
+        row_offsets, rows_d = _entries(np.prod(box[:, 1, 1:d] - box[:, 0, 1:d], axis=1)
+                                       if d > 1 else np.ones(nb, np.int64), device)
+        nrows = int(row_offsets[-1])
         with device:
             ids_d = tack.array(ids, tack.i64)
             targets = tack.full((total,), -1, tack.i64)
@@ -1064,9 +1110,11 @@ def _down_parts(amr, groups, level, kind):
                 continue
             counts = tack.empty((total,), tack.i64)
             one = tack.zeros((1,), tack.i64)
+            marks = _group_cell_marks(groups, g)
+            marked = (1, marks) if marks is not None else (0, tack.zeros((1,), tack.u8))
             if total:
-                _down_cells_of(coarse, fine, *map(int, r), ids_d, offsets_d, nb, 0, one, counts,
-                               one, one, one)
+                _down_cells_of(coarse, fine, *map(int, r), ids_d, offsets_d, rows_d, nb, nrows, 0,
+                               one, counts, one, one, one, *marked)
             starts = tack.empty((max(total, 1),), tack.i64)
             if total:
                 _clamped(counts, starts)
@@ -1074,8 +1122,8 @@ def _down_parts(amr, groups, level, kind):
             grp = tack.empty((max(m, 1),), tack.i64)
             where = tack.empty((max(m, 1),), tack.i64)
             if total:
-                _down_cells_of(coarse, fine, *map(int, r), ids_d, offsets_d, nb, 1, starts,
-                               counts, targets, grp, where)
+                _down_cells_of(coarse, fine, *map(int, r), ids_d, offsets_d, rows_d, nb, nrows, 1,
+                               starts, counts, targets, grp, where, *marked)
             parts[g], _ = _counted(counts, targets, starts, m,
                                    (grp, where, tack.full((max(m, 1),), 1, tack.i64), 1))
     return parts

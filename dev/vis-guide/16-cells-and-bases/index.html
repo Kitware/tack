@@ -5639,10 +5639,10 @@ pieces (<a href="../../data/polyhedra/">Polyhedra and Polygons</a>).</p>
 <td>Pyramid</td>
 <td>yes</td>
 <td>yes</td>
-<td>—</td>
+<td>yes (equispaced)</td>
 <td>yes</td>
 <td>yes</td>
-<td>order 2</td>
+<td>yes (equispaced from 3)</td>
 <td>order 2</td>
 </tr>
 <tr>
@@ -5746,9 +5746,10 @@ lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
 </li>
 <li>
 <p><strong>More higher-order pyramids:</strong> order 2 is VTK's 18-node pyramid (cell
-  grids' <code>C2</code>). VTK's quadratic (13 nodes), triquadratic (19), Lagrange and
-  Bezier pyramids, cell grids' <code>pyramid19</code>, and orders above 2 remain. Their
-  bases are rational, so they come with:</p>
+  grids' <code>C2</code>) and from order 3 Bergot's space (cell grids' <code>G</code>). Curved
+  pyramids above order 2, and VTK's quadratic (13 nodes), triquadratic (19),
+  Lagrange and Bezier pyramids and cell grids' <code>pyramid19</code> remain. Their bases
+  are rational, so they come with:</p>
 </li>
 <li><strong>Rational Bezier cells:</strong> VTK's Bezier cells with weights other than 1.</li>
 <li><strong><code>H(curl)</code> and <code>H(div)</code></strong> on every shape but the pyramid: <code>HCurl</code> and

@@ -6796,14 +6796,19 @@ by <code>vtkCellGridReader</code>. <code>vtk_to_dataset</code> takes one, and
 <td>Tack's order 2 there (VTK's 18-node pyramid), copied node by node: <code>H1</code> if shared, <code>L2</code> per cell</td>
 </tr>
 <tr>
-<td><code>HCURL</code>, <code>HDIV</code>, and pyramids' bases other than <code>C1</code> and <code>C2</code></td>
+<td><code>HGRAD G</code> on pyramids, per cell, any order</td>
+<td>resampled by VTK onto Tack's pyramid of that order (the same space, inside the 18-node one at order 2), exactly: <code>L2</code></td>
+</tr>
+<tr>
+<td><code>HCURL</code>, <code>HDIV</code>, and pyramids' bases other than <code>C1</code>, <code>C2</code> and per-cell <code>G</code></td>
 <td>left out, with a warning</td>
 </tr>
 </tbody>
 </table>
 <p>Writing uses <code>C1</code> at order 1, <code>C2</code> on pyramids at order 2, and VTK's
 arbitrary-order <code>A</code> basis above it elsewhere, whose nodes are Tack's
-equispaced nodes in Tack's order. VTK's own <code>C2</code> pyramid basis is 8/9 at its
+equispaced nodes in Tack's order. A field above order 2 on pyramids, which
+would be VTK's modal <code>G</code>, is left out with a warning. VTK's own <code>C2</code> pyramid basis is 8/9 at its
 triangle faces' nodes rather than 1 (a VTK bug), so VTK draws a pyramid's
 order-2 field a little differently inside the cell than Tack evaluates it.</p>
 <h2 id="details">Details<a class="headerlink" href="#details" title="Permanent link">&para;</a></h2>

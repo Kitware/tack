@@ -6092,7 +6092,7 @@ tetrahedra and triangles each cell is fanned into.</p>
 </tr>
 <tr>
 <td><code>contour</code>, <code>slice</code></td>
-<td>yes, and above order 1 on segments, quads, hexahedra, triangles, tetrahedra and wedges, and at order 2 on pyramids</td>
+<td>yes, and above order 1 on segments, quads, hexahedra, triangles, tetrahedra, wedges and pyramids</td>
 <td>yes</td>
 <td>contour gives vertices</td>
 </tr>
@@ -6110,13 +6110,15 @@ tetrahedra and triangles each cell is fanned into.</p>
 </tr>
 </tbody>
 </table>
-<p><strong>Pyramids of order 2.</strong> The cuts take a pyramid at <code>subdivision=1</code> (its
-corners) or 2, where its 14 lattice points are its order-2 nodes but the
-triangle faces' centroids and it becomes 6 pyramids and 4 tetrahedra. A
-<code>subdivision</code> or <code>tolerance</code> asking for more is refused on a mesh with
-pyramids. Crossings on pyramids are placed as with <code>exact=False</code>, on the
-straight line between the sub-cells' values, and so are those of any mesh
-that mixes pyramids, wedges, simplices and hexahedra.</p>
+<p><strong>Pyramids.</strong> The cuts take a pyramid at any level. Its lattice of level <code>n</code>
+is layered: layer <code>k</code> is a grid of <code>(n - k + 1)^2</code> points at height <code>k/n</code>. The
+sub-cells are, between each layer and the next, upright pyramids on the lower
+layer's squares, upside-down ones under the upper layer's, and tetrahedra in
+the gaps (at level 2, 6 pyramids and 4 tetrahedra). So the base's squares and
+the triangle faces' triangles are the ones the neighbours' sub-cells have.
+Crossings on pyramids are placed as with <code>exact=False</code>, on the straight line
+between the sub-cells' values, and so are those of any mesh that mixes
+pyramids, wedges, simplices and hexahedra.</p>
 <h2 id="where-to-go-next">Where to go next<a class="headerlink" href="#where-to-go-next" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../derive/">Derive quantities</a>: gradients, cell measures and quality,

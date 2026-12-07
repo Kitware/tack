@@ -6214,9 +6214,9 @@ layouts.</p>
 <tr>
 <td>Pyramid</td>
 <td>yes</td>
-<td>order 2</td>
+<td>any (equispaced from 3)</td>
 <td>yes</td>
-<td>order 2</td>
+<td>any (equispaced from 3)</td>
 <td>order 2</td>
 </tr>
 <tr>
@@ -6239,7 +6239,15 @@ two pyramids or on the boundary, as the 18-node pyramid needs. A tetrahedron's
 or a wedge's order 2 has no node there, so on a face a pyramid shares with one
 the pyramid takes the quadratic's value of the face's corners and edges'
 middles, and the field is continuous across it.
-<code>L2</code> of order 2 on pyramids is equispaced and stored in blocks. An
+<code>L2</code> of order 2 on pyramids is equispaced and stored in blocks.</p>
+<p>From order 3, <code>H1</code> and <code>L2</code> on pyramids are Bergot, Cohen and Duruflé's space, the one
+VTK's modal <code>G</code> pyramid has, which holds every polynomial of degree p and
+contains the 18-node space. Its values are at the pyramid's lattice: layer
+<code>k</code> at height <code>k/p</code>, a grid of <code>(p - k + 1)^2</code> nodes, <code>(p + 1)(p + 2)(2p + 3)/6</code>
+nodes in all. It is polynomial in the collapsed coordinates, so its bounds
+come from Bernstein coefficients as other shapes' do. Its nodes are
+equispaced, and on a mesh with pyramids <code>L2</code> above order 2 defaults to
+equispaced. An
 <code>UnstructuredTopology</code> may mix shapes, and every space applies to the mix: a
 mesh of hexahedra and wedges holds one <code>H1</code> field of order 3. Polyhedra,
 polygons and polylines have no reference element and are explained on
@@ -6298,7 +6306,7 @@ any field (see <a href="../storage-and-layouts/">Storage and layouts</a>).
 <code>tack.constant</code> declares a number for compiled kernel code and has nothing
 to do with fields.</p>
 <h3 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h3>
-<p>Not supported today: pyramids above order 2, and pyramids of other bases
+<p>Not supported today: curved pyramids above order 2; pyramids of other bases
 (VTK's 13- and 19-node, Lagrange and Bézier pyramids, which are rational);
 rational Bézier cells (VTK's Bézier cells with weights other than 1, which
 are refused when read);

@@ -291,7 +291,9 @@ def _components_pieces(data, least=None, matched=None):
 
     ``matched``, a dict a caller keeps across calls on pieces of one mesh (a
     temporal filter's steps), keeps the points matched across pieces, which
-    depend on the mesh alone, from the first call for the rest.
+    depend on the mesh alone, from the first call for the rest. It keeps each
+    piece's point and cell counts with them, and matches again (every rank,
+    agreed) when any differ: pieces of another mesh or split.
 
     Each piece labels its own cells and points (``_labels``). Points several
     pieces hold -- the copies matched by global ids where every piece has them,
@@ -317,7 +319,12 @@ def _components_pieces(data, least=None, matched=None):
     counts = {g: local[g][2] for g in blocks.local}
     starts = _starts(blocks, counts)
 
-    if matched is not None and "partners" in matched:
+    sizes = {g: (int(p.num_points), int(p.num_cells)) for g, p in zip(blocks.local, pieces)}
+    kept = matched is not None and "partners" in matched
+    if kept and blocks.count:
+        kept = not blocks.all_reduce({g: int(matched.get("sizes", {}).get(g) != sizes[g])
+                                      for g in blocks.local}, "max")
+    if kept:
         numbered, partners = matched["numbered"], matched["partners"]
     else:
         # Copies of points across pieces.
@@ -357,7 +364,7 @@ def _components_pieces(data, least=None, matched=None):
             entries[g] = (chosen, columns, flags)
         partners = _matching.match(blocks, entries)
         if matched is not None:
-            matched.update(numbered=numbered, partners=partners)
+            matched.update(numbered=numbered, partners=partners, sizes=sizes)
 
     # Each piece tells its partners its region at each shared point.
     outgoing = {}

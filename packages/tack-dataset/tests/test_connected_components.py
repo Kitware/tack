@@ -196,6 +196,15 @@ def test_matched_keeps_the_points_matched_across_pieces_for_later_calls(monkeypa
         for x, y in zip(_regions(a), _regions(b), strict=True):
             np.testing.assert_array_equal(x, y)
     assert max(int(_regions(p)[0].max()) for p in again) == 1          # two regions
+    # Pieces of another split match again: the kept partners would label wrongly.
+    other = td.split(td.uniform_grid((6, 6, 8)), (1, 2, 1), ghost_layers=1)
+    fresh = _components_pieces(other, None)
+    calls.clear()
+    again = _components_pieces(other, None, matched)
+    assert calls == [1]
+    for a, b in zip(fresh, again, strict=True):
+        for x, y in zip(_regions(a), _regions(b), strict=True):
+            np.testing.assert_array_equal(x, y)
 
 
 def test_pieces_without_global_ids_and_on_two_devices():

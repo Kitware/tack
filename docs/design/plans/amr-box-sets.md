@@ -91,6 +91,59 @@ they are:
 | Mean something else over a box set (probe, statistics, entropy, connected_components, advect, streamlines, generate_global_ids, voxel_downsample, mask, extract_extent, merge_pieces) | about 10 |
 | Not applicable, or already across boxes (ghost cells, split, merge_points, tubes, ...) | about 15 |
 
+## A prototype (2026-12-07)
+
+A prototype of D1 to D6, on study branches not yet published, checked against the
+same filters run box by box and concatenated. On Tack's 3D test hierarchy (3
+levels, 5 boxes, 3 shapes), every filter below ran unchanged:
+
+- **The same bits, in the same order:** `cell_centers`, `cell_quality`,
+  `gradients` (at cells and at points), `point_elevation`, `magnitude`, and
+  `project` of cell values to points.
+- **The same cells:** `threshold` (of a cell field and of a point field), `clip`,
+  `contour`, `slice_plane` and `extract_surface`.
+- **The same total:** `integrate`.
+
+What it is:
+
+- **`BoxSetTopology`.** The boxes' cells end to end, in the hierarchy's order, with one
+  launch group per box shape. A group's view walks `(cx, cy, cz * boxes)`, and two
+  tables give each cell's and point's box. Positions are implicit.
+- **Corner positions in place.** The kind gives each cell's box and each corner's
+  `(i, j, k)` in it, so geometry views compute positions as an image does, with no
+  search for the box.
+- **Arithmetic in place of point links.** A point's cells on a grid are its at most
+  2^3 neighbours, for `project` of cell values to points and for gradients at
+  points. This holds for any structured grid. They are summed in increasing cell id,
+  as the links list them, so the result is the same bits.
+- **Flying edges through stacked groups.** A group of same-shaped boxes stacked along
+  z is a `StructuredTopology`, once the layers of cells between one box and the next
+  are hidden (`HIDDENCELL`). `contour` and `slice` then run their flying-edges
+  paths unchanged on each group, and the groups' results are appended.
+
+AMR-Wind (`plt255900`, 15,598 boxes, 183M cells, `mag_vorticity`), CPU of an M1 Max,
+warm:
+
+| | Box by box | Box set |
+|---|---:|---:|
+| Building the box set | | 0.29 s |
+| `threshold [0.5, inf)` | 14.9 s | **0.44 s** |
+| `integrate` | 16.6 s | **0.07 s** |
+| `project` cell values to points | | **0.14 s** (6.6 s through point links) |
+| `contour` at 0.5 | 22.6 s, with each box's projection | **1.04 s** |
+| `slice_plane` through the middle | 13.6 s | **1.6 s** |
+| `clip` at 0.5 | 33.9 s, with each box's projection | **1.75 s** |
+| `gradients` at points | | **3.4 s** (27.6 s through point links) |
+| `cell_quality` | 20.4 s | **7.5 s** |
+| `extract_surface` | 31 s | 65 s |
+
+- **The same output as box by box:** 11,043,842 cells from `threshold`;
+  21,828,355 triangles from `contour`; 106,496 from the slice.
+- **`extract_surface` is the one that loses:** it derives faces by sorting where
+  each box's are arithmetic. A box set's faces by arithmetic is the next step.
+- **Memory:** point links cost 19 GiB at peak on this data. The arithmetic paths
+  need none.
+
 ## Decisions
 
 ### D1. A box set, not a batched copy of each filter
@@ -118,6 +171,10 @@ cells, and the filters unchanged.**
   fast path a box set needs is ported to it on purpose (D6).
 - **Kernels that index by global id** (magnitude, dot, composite, `carry`'s
   takes) read the joined arrays directly, so they work unchanged.
+
+The prototype (above) confirms it: 14 filters ran unchanged. Two things
+the views need beyond the plan's sketch are a cell's box and corner indices for
+geometry (positions computed in place), and point grids for the cells around a point.
 
 Other ways considered:
 
@@ -219,6 +276,15 @@ structured paths they replace. Two matter for AMR:
 Whether a general path over a box set beats a fast path box by box is measured
 per filter as it joins the list (D5); a filter whose general path loses keeps
 the per-box loop until its fast path is ported.
+
+**The prototype found that neither needs porting.**
+- **Flying edges** runs unchanged on each group of same-shaped boxes stacked
+  into one structured grid, with the layers between boxes hidden: contour and
+  slice of AMR-Wind in 1.0 and 1.6 s.
+- **Projection to points** needs no links at all: on a grid, the cells around a
+  point are its neighbours by index, for any structured grid. That is 0.14 s
+  against 6.6 s on AMR-Wind, and on a single 256^3 image 14 ms against 49 ms.
+  Gradients at points go the same way.
 
 ### D7. Seams
 

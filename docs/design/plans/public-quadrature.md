@@ -415,15 +415,11 @@ fluxes.
   cell) without the clip's mesh.
 - A rule a caller passes to `integrate`.
 
-## Open questions
+## Decided after review
 
-- **D11's place.** Basis functions are new API on every field view, not a
-  private piece made public. This plan takes them, in a second pull request,
-  so that assembly is covered; the alternative is to drop assembly from Why
-  and give it a plan of its own, with D11 in it.
-- **D12's place.** Face rules are left to a plan of their own here. If face
-  fluxes are wanted with the rest, D12 joins this plan as a third pull
-  request.
+- **D11's place** (2026-12-07): basis functions stay in this plan, as its second
+  pull request, so that assembly is covered.
+- **D12's place** (2026-12-07): face rules are a plan of their own, not this one.
 
 ## Work
 

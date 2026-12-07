@@ -30,6 +30,15 @@ The study built the rest, and measured it:
 This plan fixes the API before the study is split into pull requests. The
 renderers go into a new package, `tack-rendering` (`tack.rendering`).
 
+**Scope: forests other codes made.** Tack reads a forest as the simulation wrote
+it and never changes its structure or its partition. So 2:1 balance is checked,
+not enforced; owners are found in whatever partition the code wrote (D9); no
+leaf moves between ranks; and the only new structures are the filters' outputs
+(leaves hidden, levels dropped, subtrees extracted), never a refinement. Making
+and changing forests (refine and coarsen, balance, partition along a
+space-filling curve) is not in this plan; whether Tack should own it is an open
+question below.
+
 ## What exists today
 
 **On main** (the octree proposal's first two phases, #141, #142, #144):
@@ -142,7 +151,9 @@ operation.
 
 `threshold` (leaves outside the range hidden, `HIDDENCELL`), `limit_depth` (the
 coarse values by `average_up`, the deeper nodes dropped), `average_up` (each
-refined node the measure-weighted mean of its leaves, a scan over the runs),
+refined node the measure-weighted mean of its leaves: each refined node sums its
+children's sums in child order, a level at a time from the finest; prefix sums
+over the runs were tried first and lost 2e-9 of a deep node's sum in f64),
 `extract_box`, `axis_slice`. Nothing is interpolated: the output is cell data on
 an octree.
 
@@ -160,12 +171,27 @@ range, through face neighbours), deposit.
 #### D6. Reconstruction is explicit
 
 Cell-centred values have no function between them until one is chosen, as
-#513 says for lattice samples. Three, each named where it is used:
+#513 says for lattice samples. Four, each named where it is used:
 
 - **piecewise constant**: `leaves()`, and every D4 and D5 filter;
 - **the dual grid**: leaf centres as points, a cell for each corner where leaves
-  meet (VTK's hyper tree grid dual), linear on it. Contour and derivatives use it;
+  meet (VTK's hyper tree grid dual), linear on it. `dual_grid` and `contour` use
+  it;
+- **a local linear fit**: least squares over the leaves across a leaf's faces.
+  The derivatives use it (D7);
 - **tents**: for sampling at any point (D11), the AMR scheme's.
+
+The derivatives could instead be taken on the dual (each dual cell's gradient,
+averaged over the cells around a leaf). The fit is recommended: it is exact for
+a linear field, as the dual's is, but needs only face neighbours, not the dual
+cells around every corner of the leaf, and it gives a value on every leaf,
+including one with no whole dual cell (at a hidden neighbour or the domain's
+edge).
+
+**A refined node's value is never read** by a reconstruction. Where a filter
+meets a refined node (a face neighbour, an entry of a neighbourhood), it
+descends to the leaves under it. A refined node's value is the file's, or none
+(from `from_cells`), until `average_up` writes it.
 
 *Recommended.*
 
@@ -174,10 +200,11 @@ Cell-centred values have no function between them until one is chosen, as
 `contour` builds no dual grid: it walks the neighbourhoods and makes each dual
 cell's triangles where it is crossed, carrying other fields to the points. Its
 triangles are VTK's hyper tree grid contour's (a test compares them).
-`gradients` of a cell field uses face neighbours: a least-squares fit over the
-face neighbours' centres, weighted by inverse squared distance, exact for a
-linear field. A vector's gives `3k` values a leaf, the layout `flow_quantities`
-takes.
+`gradients` of a cell field is the local linear fit of D6, over the visible
+leaves across the leaf's faces: an equal or larger face neighbour itself, a
+refined one's leaves that touch the face (2^(d-1) of them with 2:1 balance, more
+without). Each is weighted by inverse squared distance between centres. A
+vector's gives `3k` values a leaf, the layout `flow_quantities` takes.
 
 *Recommended.*
 
@@ -217,9 +244,19 @@ with their ancestors and placeholders as in D8.
 - **One layer suffices with 2:1 balance**, which xRAGE and RAMSES enforce: every
   dual cell of an owned leaf lies in its neighbourhood. Balance is checked, and
   a reply that is itself refined is probed again one level deeper.
-- **Owners are found by boxes**, not by a key-to-rank function, which xRAGE's
-  list partition does not have. A known partition (runs of root cells) is an
-  optional fast path.
+- **Owners are found by boxes** by default: `Routing` asks the ranks whose
+  boxes hold a probe, and the one whose leaf holds it answers. This works for
+  any partition, xRAGE's list partition included, which has no key-to-rank
+  function.
+- **An owner function where the partition has one.** `ghost_cells` takes an
+  optional function from `(tree, level, key)` to rank. A probe then goes
+  straight to its owner by `Blocks.exchange`: one exchange instead of
+  `Routing`'s two, and no box search. Two kinds are planned: runs of root cells
+  (each root cell's rank, the study's ring; a split root cell falls back to
+  boxes), and a space-filling curve (the key's place on the curve, searched in
+  the gathered first keys of each rank), for a forest partitioned along one,
+  whoever made it. The ring is built the same way after the lookup: the same
+  probes, answers, `DUPLICATECELL` leaves and placeholders.
 - **The plan is kept:** between repartitions only values change, so the routing
   `Plan` is built once and run each step.
 - **On the device:** the probes, answers, ancestors and placeholders are kernels
@@ -233,21 +270,53 @@ with their ancestors and placeholders as in D8.
 A rank emits a dual cell, a triangle, a face or a gradient only when its **owner
 leaf** is its own: for a dual cell the finest leaf around its corner, the lowest
 slot on a tie; for a face the smaller side, the lower on a tie; for a gradient
-the leaf. Every rank decides from the same neighbourhood, so nothing is made
-twice or lost, and since ownership is by level and slot, never by rank, the
-output does not depend on how the ranks are cut. The pieces' outputs together
-equal the whole forest's, cell for cell and bit for bit.
+the leaf.
+
+- **A slot is a place, not an index.** The 2^d cells meeting at a corner are
+  numbered by where they lie around it, in a hexahedron's corner order (VTK's).
+  A leaf's slot at a corner is that number. "The lower" side of a face is the
+  one at the lower coordinate along the face's axis. Both are facts of geometry
+  that every rank computes alike. A leaf itself is named by `(tree, level, key)`,
+  never by its index in a local forest, which differs from rank to rank.
+
+Every rank decides from the same neighbourhood, so nothing is made twice or
+lost, and since ownership is by level and place, never by rank or local index,
+the output does not depend on how the ranks are cut. The pieces' outputs
+together equal the whole forest's, cell for cell and bit for bit (in another
+order: each piece emits its own in its local order).
 
 The filters do not change: they see ghosts as leaves and skip `DUPLICATECELL` at
 emission, as they skip masked cells today. A caller wanting a ghost layer of
 output (a contour without cracks on each rank) gets it by one switch: emit
 owned or duplicate, and mark the duplicates.
 
-Reductions across ranks (`average_up` over split trees, `project_along`'s
-columns, histograms) go through `all_reduce` and `exclusive_scan` in global-id
-order, so their bits too are the same however the ranks are cut.
+**Reductions across ranks** are of two kinds, and only the first is bit for bit
+across cuts:
 
-*Recommended.*
+- **Within a tree** (`average_up` and `limit_depth` over a split tree, the
+  value ranges the contour and the marcher keep): each rank sums the subtrees it
+  holds whole, in child order (D4). For a split node it sends the sums of its
+  children it holds, as `(tree, level, key, sum, measure)`, to the ranks holding
+  the tree's other parts (the owners of its placeholders there, found as D9
+  finds owners), by `Blocks.exchange`, and each adds the children in child
+  order, finest split level first. That is the same sequence of additions one
+  rank makes, so the same bits. It moves a few records a split tree. Minima and
+  maxima are exact anyway.
+- **Across trees** (`project_along`'s columns, weighted histograms, as
+  `statistics` over pieces today): each rank's partial sums go to where they
+  are combined (`all_reduce` for small host values, `Blocks.exchange` for a
+  column's partials) and are added in global-id order. `Blocks.all_reduce`
+  gathers every block's value and combines them in order of global id, so the
+  bits do not depend on which rank holds which block. But a different cut gives
+  different partial sums, so across cuts these agree to rounding, not bit for
+  bit. Counts (integers) are exact.
+
+Bit for bit across trees would need every contribution moved to its column's or
+bin's owner and summed in `(tree, level, key)` order (`sort_by_key`, then
+`segment_reduce(..., ordered=True)`), or exact summation: a cost no measured use
+needs yet.
+
+*Recommended, with sums across trees documented as agreeing to rounding.*
 
 ### Rendering
 
@@ -258,9 +327,23 @@ order, so their bits too are the same however the ranks are cut.
   continuous across sizes. A device class, so a marcher or a kernel of one's own
   calls it.
 - **`corner_values(octree, field)`**: the tents' values at each leaf's corners,
-  computed once (7 s at 82M cells), after which a sample is trilinear in its leaf.
-  Exact at the corners; 29 ms a frame against 247 with the tents themselves. The
+  computed once, after which a sample is trilinear in its leaf. Exact at the
+  corners; 29 ms a frame against 247 with the tents themselves. The
   interactive default; exact tents on request.
+- **What the corner values cost, and where.** One kernel on the octree's
+  device, never the host: each leaf's 27 neighbours found once and both fields'
+  corners made from them. On the M1 Max's GPU, two fields at 78M nodes take
+  2.3 s in one pass (4.6 s with eight descents a corner, the form before); on
+  the CPU (8 threads) an earlier form took 27 s at 82M leaves. A time series pays it once a step, since the
+  leaves change with the step, and again when the field changes; keeping every
+  node's 27 neighbours between fields cost more (2.9 s, 8.4 GB) than the
+  descents it spares. So: computed on first use per field and kept on the octree
+  with its topology (D2), two fields in one pass when the caller names two; in
+  launches of a bounded number of nodes (`chunk=`), so a viewer loading the next
+  step keeps drawing (145 ms its longest frame while loading the largest step);
+  drawn with leaf values (18 ms a frame) until they are ready. Across ranks each
+  rank makes its own leaves' corners from its forest and ring, so the cost
+  divides by the ranks.
 - **`OctreeRenderer.render(camera, size, table, ..., region=None)`**: rays
   marched through the leaves with empty-space skipping by macro cells, an RGBA
   image, depth-aware over opaque geometry. `region=` marches one box, for D12.
@@ -320,11 +403,35 @@ since only one package may ship `tack/rendering/`. The new package needs its own
 - **Readers and adaptors**: a RAMSES reader keeping its files' boundary octs, an
   xRAGE in-situ adaptor. They hand cells to `from_cells` and pieces to
   `ghost_cells`; they are not Tack.
-- **Repartitioning** data or migrating rays between ranks: not needed for the
-  partitions measured.
+- **Making and changing forests**: refine and coarsen, 2:1 balance enforced,
+  partition along a space-filling curve, leaves migrated between ranks (a
+  p4est-like layer). This plan reads forests other codes made. Where that layer
+  goes is the first open question.
+- **Migrating rays between ranks**: not needed for the partitions measured.
 
 ## Open questions
 
+- **Who makes forests?** A p4est-like layer (refine and coarsen, balance
+  enforced, partition along a space-filling curve, ghosts) has two possible
+  homes. In Tack, under both this plan and the octree simulations (#493), so
+  that D8 to D10 and the solver share one forest; or with the solver, in its
+  own repository, writing forests that this plan reads like any other code's.
+  - *For Tack:* one forest type and one ghost ring, not two; balance and curve
+    partitioning are about data layout, not physics, and analysis wants them too
+    (repartitioning imported data whose placeholders cost 1.6 times a rank's
+    nodes at 64 ranks; resampling onto a refined octree); a forest partitioned
+    along a curve gets D9's cheaper owner lookup; it fits what `split`,
+    `ghost_cells` and `merge_pieces` already do for meshes.
+  - *Against:* Tack grows a meshing layer no filter here needs, whose pace (adapt
+    every few steps, balance rippling across ranks, migration) a solver sets; it
+    is a large piece of work (p4est is its own library) that this plan's
+    filters do not wait on.
+  - *Either way* D1 to D13 stand: the forest is D1's linear octree, and D9's
+    owner function takes a curve partition whoever made it.
+  - *Recommended:* the layout operations in Tack (balance, partition along a
+    curve with migration through `tack.communication`, refine and coarsen as
+    structure edits from flags the caller gives), in a plan of their own after
+    step 6 here; refinement criteria and time stepping stay with the solver.
 - **2:1 balance.** xRAGE and RAMSES give it; VTK's random hyper tree grids do
   not. The fallback (probing a level deeper) is planned; how often it fires on
   unbalanced data is not measured.
@@ -343,8 +450,9 @@ since only one package may ship `tack/rendering/`. The new package needs its own
 - **Distributed**, on `tack.communication`'s thread world and under `mpiexec -n
   3`, as the communication tests run: every owned leaf's neighbourhood equal to
   the whole forest's; each piece's output the whole's restricted to what it owns;
-  the pieces' outputs together the whole, bit for bit; a partition with split
-  trees and one with whole trees.
+  the pieces' outputs together the whole, bit for bit, and reductions within a
+  tree too; sums across trees to rounding; a partition with split trees and one
+  with whole trees; owners by boxes and by root cells, the same ring.
 - **Rendering**: a composite within 0.01 of one rank's picture of the whole, at
   2 and 4 ranks; corner values exact at the corners; the opacity unit across
   ranks of different finest levels.
@@ -359,7 +467,8 @@ since only one package may ship `tack/rendering/`. The new package needs its own
 3. **Exact cell data** (D5).
 4. **Dual grid, contour, gradients** (D6, D7).
 5. **Local forests and `REMOTECELL`** (D8).
-6. **The ring through `ghost_cells`** (D9).
+6. **The ring through `ghost_cells`** (D9), owners by boxes and by an owner
+   function.
 7. **Ownership at emission and reductions across ranks** (D10).
 8. **`tack-rendering`, the sampler and marcher** (D11, D13): the package, its CI
    and docs, and the VTK mapper beside it.

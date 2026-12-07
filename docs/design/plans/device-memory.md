@@ -376,7 +376,7 @@ Considered:
 - **Refuse a budget where spilling is off.** A script that sets one would then
   fail on a laptop, over a setting that could only report there.
 
-*Recommended: spill where it can, then allocate and report.*
+*Decided (2026-12-07): spill where it can, then allocate and report.*
 
 ### D9. Accounting: one design, public
 

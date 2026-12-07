@@ -36,8 +36,9 @@ not enforced; owners are found in whatever partition the code wrote (D9); no
 leaf moves between ranks; and the only new structures are the filters' outputs
 (leaves hidden, levels dropped, subtrees extracted), never a refinement. Making
 and changing forests (refine and coarsen, balance, partition along a
-space-filling curve) is not in this plan; whether Tack should own it is an open
-question below.
+space-filling curve) is not Tack's: it belongs with the solver that adapts the
+forest, which writes forests Tack reads like any other code's (decided
+2026-12-07).
 
 ## What exists today
 
@@ -405,33 +406,13 @@ since only one package may ship `tack/rendering/`. The new package needs its own
   `ghost_cells`; they are not Tack.
 - **Making and changing forests**: refine and coarsen, 2:1 balance enforced,
   partition along a space-filling curve, leaves migrated between ranks (a
-  p4est-like layer). This plan reads forests other codes made. Where that layer
-  goes is the first open question.
+  p4est-like layer). This plan reads forests other codes made; the layer goes
+  with the solver that adapts the forest, not in Tack (decided 2026-12-07). A
+  forest partitioned along a curve, whoever made it, gets D9's owner function.
 - **Migrating rays between ranks**: not needed for the partitions measured.
 
 ## Open questions
 
-- **Who makes forests?** A p4est-like layer (refine and coarsen, balance
-  enforced, partition along a space-filling curve, ghosts) has two possible
-  homes. In Tack, under both this plan and the octree simulations (#493), so
-  that D8 to D10 and the solver share one forest; or with the solver, in its
-  own repository, writing forests that this plan reads like any other code's.
-  - *For Tack:* one forest type and one ghost ring, not two; balance and curve
-    partitioning are about data layout, not physics, and analysis wants them too
-    (repartitioning imported data whose placeholders cost 1.6 times a rank's
-    nodes at 64 ranks; resampling onto a refined octree); a forest partitioned
-    along a curve gets D9's cheaper owner lookup; it fits what `split`,
-    `ghost_cells` and `merge_pieces` already do for meshes.
-  - *Against:* Tack grows a meshing layer no filter here needs, whose pace (adapt
-    every few steps, balance rippling across ranks, migration) a solver sets; it
-    is a large piece of work (p4est is its own library) that this plan's
-    filters do not wait on.
-  - *Either way* D1 to D13 stand: the forest is D1's linear octree, and D9's
-    owner function takes a curve partition whoever made it.
-  - *Recommended:* the layout operations in Tack (balance, partition along a
-    curve with migration through `tack.communication`, refine and coarsen as
-    structure edits from flags the caller gives), in a plan of their own after
-    step 6 here; refinement criteria and time stepping stay with the solver.
 - **2:1 balance.** xRAGE and RAMSES give it; VTK's random hyper tree grids do
   not. The fallback (probing a level deeper) is planned; how often it fires on
   unbalanced data is not measured.

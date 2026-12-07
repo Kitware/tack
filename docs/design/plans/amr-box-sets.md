@@ -1,0 +1,268 @@
+# Filters over an AMR hierarchy at once
+
+**Status: proposed.** Issue [#372](https://github.com/Kitware/tack/issues/372),
+2026-12-07.
+
+## Summary
+
+Tack's geometry filters cost an AMR hierarchy a millisecond or more per box,
+whatever the box holds. AMR-Wind's 15,598 boxes make a contour take 24 to 57 s
+on the CPU, against well under a second for the same work in one launch per
+pass. Prototypes in November did that work in one pass over every box, with
+the same output. This plan makes it the library's: a **box set**, a topology
+whose cells are every box's cells, so that the existing filters run over a
+whole hierarchy unchanged, with a fast path where the structured one matters
+(flying edges, and projection to points).
+
+The decisions are what a filter sees (D1), over how much of the hierarchy (D2),
+what it gives back (D3), how the values are stored (D4), which filters take a
+hierarchy (D5), which fast paths come with it (D6), and seams (D7).
+
+## Where things stand
+
+AMR-Wind's `plt255900`: 5 levels, 15,598 boxes, 183M cells, about 12K cells a
+box, `mag_vorticity` in f64. CPU of an M1 Max (8 performance cores), warm,
+`main` with [#548](https://github.com/Kitware/tack/pull/548), VTK master with
+the device arrays. Second of two runs.
+
+**What already works on the whole hierarchy.** [#458](https://github.com/Kitware/tack/pull/458)
+put each field in one array per device, every box a view of it. Since then the
+algorithms that are AMR's own work level by level or in one launch:
+
+| | November (#372) | Now |
+|---|---:|---:|
+| Marks (`AMRDataSet`) | 4.29 s | 0.69 s |
+| `statistics`, volume weights | 11.7 s | 0.80 s |
+| `ghost_cells(amr, 1)` | 28 s | 4.5 s |
+| `average_down` | 11 s | 5.9 s |
+| `probe`, 2M points | | 0.18 s |
+| `voxelize` onto 128³, 2 samples a side | | 0.84 s |
+| `entropy` (still box by box) | | 5.8 s |
+| Plotfile to `vtkOverlappingAMR` (the AMReX reader) | | 1.0 s |
+| `vtk_to_dataset(copy=False)` | 1.2 s | 1.8 s |
+
+**What does not.** The geometry filters (contour, slice, clip, threshold,
+gradients, and the rest) do not take an `AMRDataSet`: a caller loops over the
+boxes, or Tack's VTK filters do it for a `vtkOverlappingAMR`
+([#341](https://github.com/Kitware/tack/pull/341)). Each box pays the whole
+host side of a filter, about a dozen launches and two dozen allocations for at
+most 32³ cells:
+
+| Box by box | Level 0 (3,328 boxes, 2K cells each) | Level 3 (4,104 boxes, 30K cells each) | All 15,598 boxes, at those rates |
+|---|---:|---:|---:|
+| `project` to points, then `contour` | 5.1 s, 1.5 ms a box | 15.1 s, 3.7 ms a box | 24 to 57 s |
+| `threshold` | 2.0 s, 0.6 ms a box | 4.5 s, 1.1 ms a box | 9 to 17 s |
+
+**What one launch per pass does.** Prototypes on the branch
+[`scratch/fe-plus-level-buffers`](https://github.com/berkgeveci/tack-fork/tree/scratch/fe-plus-level-buffers/packages/tack-vis/examples/amr_batched)
+(2026-11-17 to 20) ran projection to points and flying edges over every box at
+once, reading each box's place from a table:
+
+| All of AMR-Wind, value 0.5 | CPU f64 | Metal f32 |
+|---|---:|---:|
+| Projection to points (Metal: the kernel alone) | 0.15 to 0.30 s | 0.025 s |
+| Flying edges, one surface out | 0.59 s | 0.24 s |
+| Plotfile to surface | about 3 s | |
+
+The surface is the box-by-box surface: 21,829,723 triangles and 11,764,508
+points, compared as sets of triangles. Peak memory went from 7.3 to 13.4 GiB
+box by box, through Tack's VTK filters, down to 6.3 GiB.
+
+Writing a batched copy of each filter would work, but there are about 77
+filters. An audit of `tack.dataset.algorithms` (452 kernels) found that most
+kernels see a grid only through views (`domain_view`, `field.view`,
+`launch_groups`), so a topology whose views walk every box could run them as
+they are:
+
+| Verdict | Filters |
+|---|---:|
+| Batch unchanged (threshold, extract_cells, clip, magnitude, cell_centers, cell_quality, warp, transform, gradients at cells, ...) | about 35 |
+| Batch through derived faces, edges or point links, which the general paths already build (face_centers, divergence, gradients at points, integrate, project, extract_surface, ...) | about 17 |
+| Need a small refactor: kernels given grid sizes as numbers (flying edges, finite_differences, connected_components, voxelize, deposit, tetrahedralize's parity) | about 9 |
+| Mean something else over a box set (probe, statistics, entropy, connected_components, advect, streamlines, generate_global_ids, voxel_downsample, mask, extract_extent, merge_pieces) | about 10 |
+| Not applicable, or already across boxes (ghost cells, split, merge_points, tubes, ...) | about 15 |
+
+## Decisions
+
+### D1. A box set, not a batched copy of each filter
+
+**Recommendation: a topology, `BoxSetTopology`, whose cells are every box's
+cells, and the filters unchanged.**
+
+- **Cells and points:** box `b`'s cell `c` is cell `cell_start[b] + c` of the
+  set, and its points likewise, so ids are the boxes' ids end to end, in the
+  layout [#458](https://github.com/Kitware/tack/pull/458) gives fields and marks.
+  Points on faces that boxes share are each box's own, as they are box by box.
+- **One launch group per box shape.** `launch_groups` already splits launches by
+  cell shape; a box set splits them by box shape too. A group's view walks
+  `(cx, cy, cz * nboxes)`: the box is `k // cz` within the group, its own `k` is
+  `k % cz`. AMR-Wind has 22 box shapes; 10 hold 95% of the boxes. Nothing is
+  padded and nothing is searched.
+- **Boxes sorted by shape** inside the set, the hierarchy's order kept as a
+  permutation, so a global id finds its group among a few starts and its box by
+  division.
+- **Positions are implicit**, each box's from its origin and spacing, as an
+  image's are. Image boxes only, at first; rectilinear and curvilinear boxes
+  later (their positions are stored arrays, which join as fields do).
+- **Not a `StructuredTopology` subclass.** The `isinstance` fast paths are then
+  skipped, and filters take their general paths, which are built on views. A
+  fast path a box set needs is ported to it on purpose (D6).
+- **Kernels that index by global id** (magnitude, dot, composite, `carry`'s
+  takes) read the joined arrays directly, so they work unchanged.
+
+Other ways considered:
+
+- **A batched copy of each filter**, as the prototypes are. Fastest per filter,
+  but two of every filter to keep in step.
+- **One launch per group of same-shaped boxes, filter by filter** (#372's
+  option b). The same per-filter work, with the host side still repeated per
+  group.
+- **A level as one unstructured dataset** (#372's option a): the connectivity
+  computed from the box table. Every filter runs, but every structured fast path
+  is lost, and the general paths would build what a box set never needs.
+
+### D2. One box set for the whole hierarchy
+
+**Recommendation: one box set over every level; refined cells masked, as they
+are in each box today.**
+
+The levels differ in spacing, which each box carries anyway. One set gives one
+output (one surface, not one a level) and one launch per pass for the
+hierarchy. The `REFINEDCELL` marks are already in the joined marks, and the
+filters that make cells already leave hidden and refined cells out, so a
+surface is not drawn twice where levels overlap. Most do it by extracting the
+other cells (`ghosts.visible`), which turns the set into an unstructured mesh;
+flying edges does it in place. Nearly every box below the finest level has
+refined cells, which is one more reason for D6. A caller wanting one level
+passes `level=`, as `statistics` and `entropy` take it.
+
+### D3. What a filter of a hierarchy gives back
+
+**Recommendation: a filter that adds a field on the same cells or points
+(`project`, `gradients`, `magnitude`, ...) gives back the hierarchy with the
+field added, one array a device with every box a view of it. A filter that makes
+new geometry (contour, slice, clip, threshold, ...) gives one `DataSet`.**
+
+The new geometry keeps no box structure. VTK's contour of a
+`vtkOverlappingAMR` gives a block of polygons per box; appended, that is the one
+dataset a box set gives directly. **Open:** whether new
+geometry carries the level of each cell it came from, as a cell field, by
+default. The prototype carried each triangle's box; nothing needed it yet.
+Leaving it out by default, and offering it through the filters' usual way to
+carry fields, is the recommendation.
+
+### D4. Values in one array a device
+
+**Recommendation: the box set reads fields and marks as [#458](https://github.com/Kitware/tack/pull/458)
+lays them out (`tack.arrays._joined`), and nothing else for now.**
+
+`vtk_to_dataset` and the sources already give that layout, and a hierarchy
+made from separate arrays is joined with one copy (`in_device_buffers`).
+In situ data has one allocation per box (AMReX FABs, Conduit Blueprint domains).
+On the CPU, the prototype read those in place through a table of addresses (a
+new IR node, `tack.indirect_load`) at no measurable cost. That is a language
+change, with bounds checks, stores and GPU tables still to design, so it is
+**not in this plan**: in situ data is joined, one copy, until a plan of its own
+takes it up.
+
+### D5. Which filters take a hierarchy: a list, each checked
+
+**Recommendation: a filter takes an `AMRDataSet` only once it is on a list, and
+it goes on the list with a test that its output over the box set equals its
+outputs box by box, concatenated.**
+
+Some filters give valid output over a box set that does not equal the per-box
+outputs, without any error:
+
+- **tetrahedralize** splits a structured grid's hexahedra into five
+  tetrahedra, alternating by each cell's parity in its grid; a box set, not
+  structured, takes the general path's six.
+- **mask and mask_points** take every n-th point by global id, not by each box's.
+- **clip's centroid points and subdivide's nodes** come out in another order
+  (equal up to a permutation of points).
+- **Id types** are sized from the totals, so a large set may take i64 ids where
+  each box took i32.
+- **Filters that turn a masked dataset into an unstructured one**
+  (`ghosts.visible`) still work over a box set, but no longer over boxes.
+
+A filter not on the list refuses an `AMRDataSet` with a message saying so,
+instead of today's `AttributeError`. The filters that mean something else over
+a box set (probe, statistics, entropy, connected components, advection) keep
+the hierarchy-aware versions they have or get, outside this plan.
+
+### D6. Fast paths: flying edges and projection to points
+
+**Recommendation: in this plan, flying edges (contour and slice of image
+boxes) and projection of cell values to points; finite differences next.**
+
+Over a box set, filters take general paths: correct, but slower than the
+structured paths they replace. Two matter for AMR:
+
+- **Flying edges** ([#401](https://github.com/Kitware/tack/pull/401), merged)
+  takes the grid's sizes as numbers. Its kernels read them from the view
+  instead, row by row: the prototype did this in about 150 of its 1,070 lines,
+  with the shared rules (`_end_hit`, `_crossing`, the numbering) unchanged.
+- **Projection to points** by quadrature, project's general path, is far more
+  work than the mean of a point's cells. The prototype's kernel is
+  bit-identical to `project(box, field, H1(box))` and takes 0.15 to 0.30 s for
+  all of AMR-Wind.
+
+Whether a general path over a box set beats a fast path box by box is measured
+per filter as it joins the list (D5); a filter whose general path loses keeps
+the per-box loop until its fast path is ported.
+
+### D7. Seams
+
+**Recommendation: a box set over a hierarchy with ghost layers
+(`ghost_cells(amr, n)`) treats the ghost cells as ghosts, and that is how
+seams within a level are closed. Between levels, they stay.**
+
+Projection to points box by box averages only a box's own cells, so neighbouring
+boxes disagree on their shared points and a contour has hairline cracks along
+box faces. With a layer of ghost cells from the siblings, they agree. Between
+levels the cracks are a matter of stitching, which is not in this plan.
+
+## Not in this plan
+
+- **Building the per-box datasets lazily.** After this plan, the conversion
+  from VTK (1.8 s) is most of a plotfile-to-surface run, and most of that is
+  Tack making a `DataSet` per box. A hierarchy built from a box table, its boxes
+  made on first access, is the next step; the box set is built from the same
+  table, so it does not need them.
+- **The VTK round trip.** Writing a field back to a `vtkOverlappingAMR` makes
+  15,598 VTK blocks (about 3.5 s). That needs bulk calls in VTK, to be
+  designed with VTK's AMR maintainers.
+- **Pointer tables** for per-box storage (D4).
+- **Crack-free contours across levels**, regridding, periodic domains.
+
+## Validation
+
+- **Equal to box by box:** for every filter on the list, its output over a box
+  set equals the per-box outputs concatenated in box order, bit for bit, on the
+  test hierarchies (2D and 3D, hidden cells, several box shapes), over VTK's
+  Gaussian pulse and on every device. The order traps (D5) are compared up to
+  the permutation they make, and documented.
+- **AMR-Wind:** each step reports the table above for the filters it adds, on
+  the CPU and Metal, and on CUDA, HIP and Level Zero when they are measured.
+- **Nothing else changes:** a dataset that is not a box set takes the same
+  paths and gives the same bits as before.
+
+## Order
+
+Each step a pull request:
+
+1. **The box set:** `BoxSetTopology` with groups by box shape, views, implicit
+   positions, the joined fields and marks; `AMRDataSet` giving one. Three
+   filters that batch unchanged on the list (threshold, magnitude,
+   cell_centers), each checked against box by box. Others refuse a hierarchy by
+   name.
+2. **Outputs (D3):** fields back onto the hierarchy; new geometry as one
+   dataset. `level=` for one level.
+3. **Projection to points** over a box set (D6).
+4. **Flying edges** over a box set: contour and slice (D6). Then plotfile to
+   surface is measured against the prototype's 3 s.
+5. **The rest of the unchanged and derived-structure filters**, a few at a
+   time, each measured against box by box (D5).
+6. **Tack's VTK filters** take the box set for a `vtkOverlappingAMR`: one
+   output where VTK gives one.
+7. **Ghost layers** (D7), and the remaining refactors (finite differences).

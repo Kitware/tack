@@ -253,6 +253,7 @@ nav:
           - Inspecting device-class objects: design/plans/inspect-template.md
           - Mutation rules, stage 1: design/plans/mutation-rules.md
           - Field quantities: design/plans/field-quantities.md
+          - Filters over an AMR hierarchy at once: design/plans/amr-box-sets.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

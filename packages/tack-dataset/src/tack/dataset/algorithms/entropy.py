@@ -78,7 +78,7 @@ def entropy(data, field, bins=10, weights=None, level=None):
     if level is not None:
         raise TypeError("level= picks an octree's level; this is not an OctreeDataSet")
     if isinstance(data, AMRDataSet):
-        data = data._as_pieces()
+        return _bits(_amr_counts(data, field, bins, weights))
     if isinstance(data, PartitionedDataSet):
         from tack.dataset.algorithms.statistics import _per_piece
 
@@ -104,6 +104,63 @@ def entropy(data, field, bins=10, weights=None, level=None):
         # The histogram's own range, as before: it refuses one that is not finite.
         p = _counts(data, field, bins, None, weights)
     return _bits(p)
+
+
+def _amr_counts(amr, field, bins, weights):
+    """The bins' counts (or weights) of an ``AMRDataSet``: each level's boxes on a
+    device as one array (`statistics._level_values`: the owned values, refined
+    ones left out), one extrema and one histogram a level and device, rather than
+    a box at a time; every rank's gathered in the blocks' order, as
+    ``statistics`` gathers its moments. Boxes `_level_values` does not serve go
+    box by box."""
+    from tack import communication as tc
+    from tack.dataset.algorithms.statistics import _level_groups, _level_values, _per_piece
+
+    given = _per_piece(amr._as_pieces(), field, weights, "entropy")
+    groups = _level_groups(amr)
+    blocks = tc.Blocks([device for device, _ in groups], amr.world)
+    taken = {}
+
+    def extrema(g, boxes):
+        with boxes[0].device:
+            taken[g] = _level_values(boxes, given, amr.dimension)
+            if taken[g] is None:
+                found = [e for e in (_extrema(b, given[id(b)][0]) for b in boxes)
+                         if e is not None]
+                return (min(e[0] for e in found), max(e[1] for e in found)) if found else None
+            values = taken[g][0]
+            if width_of(values):
+                raise TypeError("entropy takes a scalar field")
+            return (values.min(), values.max()) if size_of(values) else None
+
+    found = [e for e in blocks.all_gather({g: extrema(g, boxes) for g, (_, boxes)
+                                           in zip(blocks.local, groups)}) if e is not None]
+    if not found:
+        raise ValueError("entropy of no values")
+    value_range = (float(np.min([e[0] for e in found])), float(np.max([e[1] for e in found])))
+
+    def counts(g, boxes):
+        from tack.algorithms import histogram
+
+        with boxes[0].device:
+            if taken[g] is None:
+                total = np.zeros(bins)
+                for b in boxes:
+                    f, w = given[id(b)]
+                    if _extrema(b, f) is not None:
+                        total += _counts(b, f, bins, value_range, w)
+                return total
+            values, w = taken[g]
+            if not size_of(values):
+                return np.zeros(bins)
+            if w is not None:
+                return _weighted_counts(values.numpy(), np.asarray(w.numpy(), float), bins,
+                                        value_range)
+            out, _ = histogram(values, bins=bins, range=value_range)
+            return np.asarray(out.numpy() if hasattr(out, "numpy") else out, float)
+
+    return sum(blocks.all_gather({g: counts(g, boxes) for g, (_, boxes)
+                                  in zip(blocks.local, groups)}))
 
 
 def _bits(p):

@@ -148,6 +148,25 @@ def test_pieces_drop_small_regions_as_the_whole(layers):
     assert _across(pieces, least) == whole
 
 
+def test_a_region_beside_a_ghost_layers_edge_keeps_its_points():
+    """A slab of cells just beyond the lower piece's ghost layer, the cells between
+    hidden: its near face is at that layer's edge, where the lower piece's copies
+    touch no cell of it. Each point counts where it is held unmarked, not at that
+    copy (which lost the face: 36 of the slab's 72 points)."""
+    from tack.dataset import Ghosts
+
+    grid = td.uniform_grid((6, 6, 8))              # cut at z = 3, ghosts to z = 4
+    k = td.cell_centers(grid).values.numpy()[:, 2]
+    hidden = np.where(np.abs(k - 4.5) < 0.1, 0, int(Ghosts.HIDDENCELL)).astype(np.uint8)
+    masked = td.DataSet(grid.topology, grid.geometry, ghosts=Ghosts(cells=tack.array(hidden)))
+    whole = td.connected_components(masked, min_size=72)
+    assert int(_regions(whole)[0].max()) == 0                   # one region of 72 points
+    for layers in (0, 1):
+        pieces = td.split(masked, (1, 1, 2), ghost_layers=layers)
+        across = td.connected_components(pieces, min_size=72)
+        assert max(int(_regions(p)[0].max()) for p in across) == 0, layers
+
+
 def test_pieces_without_global_ids_and_on_two_devices():
     """Matched by position, numbered by (piece, cell): the whole's partition."""
     data, lo, hi = lobes()

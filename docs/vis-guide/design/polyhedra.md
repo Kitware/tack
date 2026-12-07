@@ -837,14 +837,17 @@ the points from which every triangle of its face fans is seen from inside.
     may overlap its neighbours.
   - **Not done.** Gradients there: nothing reads a polyhedral location's
     gradient yet.
-  - **On the AhmedML volume** there are 12: wall cells 2–3 mm across at the
-    nose's four corners, 10 of them read as polyhedra. Until #334 they held no
-    points. Now each of those 10 holds its centre and the points a third of
-    the way from it to each of its points (80 in all), none found in a
-    neighbour, and every interpolated `UMean` is within the range of the
-    cell's own point values (2026-12-05). VTK's `vtkStreamTracer` traces
-    through such cells without a word: in 9 of the 12 its `FindCell` returns a
-    neighbour for the cell's centroid.
+  - **On the AhmedML volume** 12 cells have no kernel when read as polyhedra
+    (`polyhedral="all", orient=True`): wall cells 2–3 mm across at the nose's
+    four corners. The default reading reads 10 of them as polyhedra and the
+    other two, which VTK has as shaped cells, as shapes (counted 2026-12-07:
+    `starts` -2 in 12 and 10 cells, -3 in none). Until #334 the polyhedra held no
+    points. Now each of the default reading's 10 holds its centre and the
+    points a third of the way from it to each of its points (80 in all), none
+    found in a neighbour, and every interpolated `UMean` is within the range
+    of the cell's own point values (2026-12-05). VTK's `vtkStreamTracer`
+    traces through such cells without a word: in 9 of the 12 its `FindCell`
+    returns a neighbour for the cell's centroid.
 
 **Tests, and why not VTK.** The proposal planned exact agreement with
 `vtkProbeFilter` and `vtkGradientFilter` on linear fields. On VTK 9.7.1

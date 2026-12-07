@@ -350,13 +350,10 @@ and edges today, and its docs name `collocate`.
   value; `"hidden"` is more honest at a domain's edge; `"linear"` is exact for a
   linear field there but can leave the samples' range. The recommendation is
   VTK's, so that a reconstruction looks like what users know.
-- **Periodicity on the grid, or per call?** (For Berk.) This plan makes
-  `"periodic"` a boundary rule an operator is given, like the others. A
-  periodic box is a property of the data, though, and declaring it on the grid
-  would let `probe`, streamlines and contours wrap too. That is a larger change
-  to the data model than this plan's; the recommendation is the rule per call
-  now, and the grid's own periodicity as a plan of its own if users ask for
-  wrapping beyond the operators.
+- **Periodicity is per call** (decided 2026-12-07): `"periodic"` is a boundary
+  rule the operators take, as above. Periodicity declared on the grid, so that
+  `probe`, streamlines and contours wrap too, would be a plan of its own, if
+  users ask for wrapping beyond these operators.
 - **Does `extract_extent` keep `ghosts`?** A sub-box of a halo-padded array could
   keep the halo samples around it as its own halo, or drop them.
 

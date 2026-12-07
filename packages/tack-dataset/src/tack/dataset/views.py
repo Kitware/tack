@@ -326,11 +326,11 @@ class _PolyhedralCells(_CellsById):
     def tet_face(self, c, t):
         """The facet ``k`` and its edge ``j`` (from point ``j`` to the next) of the
         cell's sub-tetrahedron ``t``: sub-tetrahedra are numbered facet by facet,
-        edge by edge, as ``side_point_id`` walks them."""
+        edge by edge, as ``side_point_id`` walks them. ``t`` must be one of them:
+        a reader of a location branches on ``NO_KERNEL_TET`` before this."""
         k = 0
         j = t
-        last = self.num_faces(c) - 1
-        while j >= self.side_num_points(c, k) and k < last:
+        while j >= self.side_num_points(c, k):
             j -= self.side_num_points(c, k)
             k += 1
         return k, j
@@ -400,7 +400,8 @@ def _closest_on_triangle(p, a, b, c):
 #: number (``locate_by_winding``), the location's ``pc`` is the point less the
 #: cell point, and point data there is its mean value coordinates' sum
 #: (``mvc_value``). Positive and past any cell's sub-tetrahedra, so callers that
-#: test ``t >= 0`` for "found" need no change.
+#: test ``t >= 0`` for "found" need no change; one that reads the sub-tetrahedron
+#: (``tet_face``) tests for it first.
 NO_KERNEL_TET = tack.constant(1 << 30, tack.i32)
 
 #: Mean value coordinates' tolerances: a point this close to a triangle's vertex

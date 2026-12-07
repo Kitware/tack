@@ -81,14 +81,31 @@ on a lattice offset from the grid's points by `0` or `½` a cell along each axis
 | `(0, ½, ½)` | x-faces (MAC's `u`) | `nx × (ny-1) × (nz-1)` |
 | `(½, 0, 0)` | x-edges (Yee's `Ex`) | `(nx-1) × ny × nz` |
 
-These are PETSc `DMStag`'s locations. An axis offset by `½` has one sample
-fewer than points. The values are one array, x fastest, as VTK and Fortran
-lay them out, so a native array is taken as it is (zero-copy for a contiguous
-NumPy or device array).
+These are PETSc `DMStag`'s locations, and AMReX's `IndexType`: an axis that
+AMReX calls `CELL` is offset `½` here, and one it calls `NODE` is offset `0`,
+so a face-centred `MultiFab` (nodal along one axis) is a face lattice. Much
+finite-difference data comes from those. An axis offset by `½` has one sample
+fewer than points, as an AMReX box of cells has one index fewer than the same
+box of nodes. The values are one array, x fastest, as VTK, Fortran and AMReX's
+`Array4` lay them out, so a native array is taken as it is (zero-copy for a
+contiguous NumPy or device array). A Catalyst adaptor for AMReX maps a
+`MultiFab`'s `IndexType` to `offset` and its `nGrowVect` to `ghosts` (D6),
+with one `Samples` per box and component; AMR itself is later (see "Not in
+this plan").
 
-**On a mapped grid** the offset is in index space: a sample's position is the
-geometry at that index coordinate, not the grid point plus a world-space
-shift. On an image or a rectilinear grid that is the same thing.
+**On a curvilinear grid** the offset is in index space, and a sample's
+position is the grid's geometry at that index coordinate: the multilinear map
+of the corner points around it, as an order-1 hexahedron's geometry is. So an
+edge's sample is at the midpoint of its two points, a face's at the mean of
+its four corners, and a cell's at the mean of its eight. That is the point
+`cell_centers` gives, and the one `finite_differences` (#415) already
+differences cell data over. It is not the volume centroid (`cell_geometry`)
+or a face's area centroid; on a distorted cell they differ, by an amount that
+falls as the spacing squared. On an image or a rectilinear grid all of these
+are the grid point plus half a spacing. A solver that writes its own sample
+positions (cell centres computed some other way) attaches them as a grid of
+their own, as the guide does today: `Samples` does not take a second set of
+positions.
 
 Offsets other than `0` and `½` are not taken: they are what staggered schemes
 use, and a general offset would invite a lattice that is not one.
@@ -149,10 +166,25 @@ returns a stored field with a basis on `data`: order-1 `H1` at the points, or
   average as a point value; `"constant"` and `"mean"` take it. An
   average-preserving reconstruction of higher order (a conservative one) is a
   later method, not this plan's.
-- **`boundary`:** what a location gets where its stencil reaches past the valid
-  samples (D6). `"nearest"` (the default) uses the samples there are, as VTK's
-  cell-to-point does; `"hidden"` gives it no value and marks it hidden
-  (`Ghosts.HIDDENPOINT`), so filters leave it out.
+- **Weights.** `"multilinear"` is linear along each axis in that axis's
+  coordinate on an image or a rectilinear grid, so it is exact for a linear
+  field on stretched axes, and linear in index space on a curvilinear grid,
+  whose geometry is parametrized that way (D1). A point is midway between the
+  samples around it in index space, so on an image and a curvilinear grid
+  `"multilinear"` gives each the same weight, as `"mean"` does. The two differ
+  on a stretched rectilinear axis, and in what they take.
+- **`boundary`:** what a location gets where its stencil reaches past the
+  samples there are. A point on the domain's boundary does that for samples at
+  the cell centres: it lies half a cell outside the centres' hull. The rules
+  are D6's. For `reconstruct` the edge rule is `"nearest"` (the default),
+  which clamps: a sample past the edge is read as the nearest one along that
+  axis, so a boundary point takes the mean of the samples on its side. That is
+  VTK's cell-to-point, and it never leaves the samples' range. `"linear"`
+  extrapolates along each axis from the two nearest samples: exact at the
+  edge for a linear field, but it can leave the samples' range (a negative
+  density beside a steep wall). Once reconstructed, the field has a value at
+  every point, so `probe` and `contour` reach the boundary strip that the
+  guide's shifted grid leaves out.
 
 A lazy reconstruction (an evaluated space, computing values where a filter
 reads them) would save the stored copy. It is left for later, when memory says
@@ -180,20 +212,52 @@ makes no divergence- or curl-preserving claim.
 
 *Recommended.*
 
-### D6. Ghost layers in the native array, and the valid region
+### D6. Ghost layers in the native array, the valid region, and boundary rules
 
-A solver's array often includes its halo. `ghosts=g` (a number, or one per axis)
-says the array holds `g` extra samples on each side of each axis; the valid
-region is the interior. So a halo-padded array is attached without copying out
-its interior.
+A solver's array often includes its halo. `ghosts` says how many extra samples
+the array holds on each side of each axis: a number for every side, one per
+axis for both its sides, or a `(lo, hi)` pair per axis, as in
+`ghosts=((2, 2), (0, 1), (2, 2))`. Some solvers pad one side only, and a
+field's faces may be padded differently from its cells; each `Samples` field
+has its own. (AMReX's `nGrowVect` is one per axis, the same on both sides.)
+The valid region is the array less `lo` and `hi` samples along each axis, and
+it must be the offset's lattice (D1), or the field is refused. So a
+halo-padded array is attached without copying out its interior.
 
 - **Reductions and writers** read the valid region only.
 - **Operators read the halo** where their stencil reaches into it
-  (`finite_differences`, D7; `reconstruct`'s and `collocate`'s stencils). A
-  stencil reaching past the halo too follows the `boundary` rule.
+  (`finite_differences`, D7; `reconstruct`'s and `collocate`'s stencils).
 - **Refreshing the halo is the caller's**, as it is the solver's. Tack's own
   ghost layers (`ghost_cells` on pieces) remain marks on `Values`/`H1` fields as
   today; making a `Samples` halo from them is a later step.
+
+**Boundary rules.** Where a stencil reaches past the array (the valid region
+and its halo), the operator's `boundary` argument says what it reads. It is one
+rule, or one per axis, since a channel is periodic along its length and
+bounded by walls across it. Every operator (`reconstruct`, `collocate`,
+`finite_differences`) takes:
+
+- `"periodic"`: the index wraps within the valid region, and the halo is not
+  read (a periodic halo holds copies of the same samples). The valid region
+  spans one period, the grid's extent along that axis. Samples offset by `½`
+  along it, one per cell, wrap after their count: the sample after the last is
+  the first. Samples at the points (offset `0`) include both ends of the
+  period, as AMReX's nodal data does, so the last is the first again and they
+  wrap one sooner. Positions across
+  the wrap are shifted by the period, so `finite_differences` takes the
+  spacing there right. A grid whose index wraps onto itself (an O-grid's seam,
+  where the positions meet rather than jump) is a later case.
+- `"hidden"`: no value where the stencil does not fit. A reconstruction's
+  point there is marked hidden (`Ghosts.HIDDENPOINT`), so filters leave it
+  out; a `Samples` result holds NaN there, as `finite_differences` gives
+  hidden points today.
+- `"ghosts"`: the halo must cover every stencil; the call is refused if it is
+  narrower than the stencil's half-width.
+
+and an edge rule of its own: `"nearest"` (clamp, the default) or `"linear"`
+(extrapolate) for `reconstruct` and `collocate` (D4), and `"one-sided"`
+(narrower stencils, today's behaviour and the default) for
+`finite_differences` (D7).
 
 *Recommended.*
 
@@ -202,26 +266,45 @@ its interior.
 `finite_differences` takes `Samples` fields at any offset. The output is on the
 same lattice (a derivative of x-face samples is at the x-faces), and it is
 `Samples` too, `kind="point"`. Its stencils stay those of #415. It gains a
-`boundary` argument for samples:
+`boundary` argument for samples, with D6's rules: `"one-sided"` (today's
+behaviour, and the default: the stencils narrow at the edge of the array),
+`"periodic"`, `"hidden"` and `"ghosts"`, one rule or one per axis.
 
-- `"one-sided"` (today's behaviour, and the default): the stencils narrow at the
-  valid region's edge;
-- `"ghosts"`: read the declared halo (D6); refused if the halo is narrower than
-  the stencil's half-width;
-- `"hidden"`: no value where the full stencil does not fit, marked hidden.
-
-The convergence of each stencil order on a smooth manufactured field is a test.
+The convergence of each stencil order on a smooth manufactured field is a test,
+on a periodic axis as well as a bounded one.
 
 **Staggered face components feed the finite-volume algorithms.**
-`td.face_values(data, ["u", "v", "w"])` gives one oriented `Values(faces)` field
-over the three face lattices: an index map from Tack's face numbering to the
-lattices (computed once per topology and kept), and a sign where the face's
-stored normal points down its axis. It is an implicit array over the native
-buffers, not a copy. `divergence`, `perot` and `upwind_flux` then take MAC
-velocities directly, and the divergence of a MAC field at the cell centres is
-the solver's own compact stencil. (`kind="average"` face samples times the face
-areas are the fluxes `divergence` wants; point samples are not, and the docs say
-which is which.)
+`td.face_values(data, ["u", "v", "w"], fluxes=False)` gives one oriented
+`Values(faces)` field over the three face lattices: an index map from Tack's
+face numbering to the lattices (computed once per topology and kept), and a
+sign where the face's stored normal points down its axis. It is an implicit
+array over the native buffers, not a copy. What it holds depends on `fluxes`:
+
+- `fluxes=False` (the default): each face's normal component, as stored. That
+  is what `perot` takes.
+- `fluxes=True`: each normal component times its face's area, which is what
+  `divergence` and `net_flux` take. The areas are one number per axis on an
+  image, products of two axes' spacings on a rectilinear grid (no array of
+  them), and `face_geometry`'s on a curvilinear grid, kept with the index map.
+  The product is computed where it is read, so this is not a copy either. The
+  unit is the field's times the grid's unit squared.
+
+A MAC solver stores point samples of the normal velocity at the face centres,
+and its compact divergence is `sum(s u A) / V` over a cell's faces with those
+samples: the midpoint rule for each face's flux, exact for a normal velocity
+that is linear over the face. So
+`divergence(data, td.face_values(data, ["u", "v", "w"], fluxes=True))` is the
+solver's own divergence, the quantity its projection drives to zero, to
+round-off on an image or a rectilinear grid. (On a curvilinear grid the
+solver's metric terms are its own, and the result differs from its divergence
+by the difference between its areas and `face_geometry`'s.) For
+`kind="average"` face samples the same product is each face's exact flux.
+Either way the area is multiplied once, by `fluxes=True`: `divergence` never
+multiplies, as today.
+
+`upwind_flux` takes a constant velocity, so it does not take a MAC field. An
+upwind flux by a velocity on the faces is an extension of its own (see "Not in
+this plan").
 
 A curl of Yee edge components onto faces is the analogous operator. It waits for
 a user who needs it.
@@ -257,13 +340,23 @@ and edges today, and its docs name `collocate`.
   follows once this lands, with the AMR work.
 - Making `Samples` halos from Tack's ghost layers.
 - A Yee curl operator.
+- `upwind_flux` by a velocity given on the faces (a MAC field's upwind flux).
+- Grids whose index wraps onto itself (an O-grid's seam) for `"periodic"`.
 
 ## Open questions
 
 - **Names.** `Samples`, `reconstruct`, `collocate`, `face_values`.
 - **Default `boundary`.** `"nearest"` matches VTK and gives every location a
-  value; `"hidden"` is more honest at a domain's edge. The recommendation is
+  value; `"hidden"` is more honest at a domain's edge; `"linear"` is exact for a
+  linear field there but can leave the samples' range. The recommendation is
   VTK's, so that a reconstruction looks like what users know.
+- **Periodicity on the grid, or per call?** (For Berk.) This plan makes
+  `"periodic"` a boundary rule an operator is given, like the others. A
+  periodic box is a property of the data, though, and declaring it on the grid
+  would let `probe`, streamlines and contours wrap too. That is a larger change
+  to the data model than this plan's; the recommendation is the rule per call
+  now, and the grid's own periodicity as a plan of its own if users ask for
+  wrapping beyond the operators.
 - **Does `extract_extent` keep `ghosts`?** A sub-box of a halo-padded array could
   keep the halo samples around it as its own halo, or drop them.
 
@@ -273,16 +366,26 @@ and edges today, and its docs name `collocate`.
   with no connectivity or point coordinates materialized.
 - Cell-centred point samples: their positions kept, `"constant"` and `"mean"`
   reconstructions documented at the domain's edge, and averages refused by
-  `"multilinear"`.
+  `"multilinear"`. At the edge `"nearest"` gives VTK's cell-to-point,
+  `"linear"` recovers a linear field exactly, and `"multilinear"` recovers it
+  on a stretched rectilinear axis where `"mean"` does not.
+- On a curvilinear grid, the samples' positions at offset `½` are
+  `cell_centers`' points and the mean of each face's and edge's corners.
 - The quadratic counterexample: `finite_differences(derivative=2)` gives 2 where
   the reconstruction's second derivative is 0. A smooth manufactured field shows
   each stencil order's convergence rate.
 - Staggered affine fields collocated exactly, with unequal component extents
   and a test that a half-cell shift cannot pass unnoticed; `face_values`' signs
-  tested separately, and the divergence of a MAC field matching the compact
-  stencil.
+  tested separately.
 - A halo-padded array: the same interior result as the whole lattice with
-  `boundary="ghosts"`, and a refusal when the halo is too narrow.
+  `boundary="ghosts"`, and a refusal when the halo is too narrow; a halo on one
+  side only, and face and cell lattices padded differently.
+- A periodic axis: the same result as a halo filled with the periodic images,
+  for samples at the points and at the cell centres, and on a stretched
+  rectilinear axis.
+- The divergence of a MAC field with `fluxes=True` matching the compact
+  stencil `sum(s u A) / V` to round-off on an image and a stretched
+  rectilinear grid; `perot` of `fluxes=False` recovering a uniform velocity.
 - Zero-copy: attaching a native array, and the identity reconstructions, keep
   its buffer.
 - Every existing visualization result unchanged (the quick tier, the FV
@@ -299,10 +402,11 @@ On every backend through `test_dataset_devices.py`'s calls, as #415's
    quadratic counterexample. Docs only, and it can merge before the rest.
 2. **`Samples`** (D1, D2, D3, D6): the space, its refusals, reductions,
    `extract_extent`, `carry`, the VTK writer (D9).
-3. **`reconstruct`** (D4).
+3. **`reconstruct`** (D4), with D6's boundary rules.
 4. **`finite_differences` on `Samples`** (D7's first half): offsets, the
-   `boundary` argument, convergence tests.
+   `boundary` argument (periodic axes included), convergence tests.
 5. **Staggered:** `collocate` (D5, D8) and `face_values` into the finite-volume
-   algorithms (D7's second half), with a MAC example and a Yee layout.
+   algorithms (D7's second half, normal components and fluxes), with a MAC
+   example and a Yee layout.
 
 Step 1 is independent. Steps 3 and 4 need step 2, and step 5 needs 3.

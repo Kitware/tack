@@ -486,8 +486,13 @@ def _pieces_topology(data, connectivity, sources, count, shape, width, fields):
     return carry(data, out, points=Same(), cells=Pieces(sources), fields=fields)
 
 
-def _tetrahedra(data, fields):
-    """Every 3D shape cell as conforming tetrahedra (the module's docstring)."""
+def _tetrahedra(data, fields, averages=False):
+    """Every 3D shape cell as conforming tetrahedra (the module's docstring). With
+    ``averages``, ``(tetrahedra, (offsets, members) or None)``: the points the
+    polyhedra add, each the mean of ``members[offsets[k]:offsets[k + 1]]``, point
+    ``data.num_points + k`` (``None`` without polyhedra): for a caller that folds
+    them back onto the input's points, as a finite element assembly on the
+    tetrahedra does."""
     from tack.dataset.topology import StructuredTopology
 
     n = data.num_cells
@@ -535,7 +540,8 @@ def _tetrahedra(data, fields):
         else:
             _cone_tets(view, rank, starts, connectivity, sources, marks, hidden)
     if polyhedra is None:
-        return _pieces_topology(data, connectivity, sources, count, shapes.TETRA, 4, fields)
+        out = _pieces_topology(data, connectivity, sources, count, shapes.TETRA, 4, fields)
+        return (out, None) if averages else out
     slots, flags, offsets, members, average_cells, added = _polyhedral_points(data, polyhedra,
                                                                               odt)
     x = materialize(data.geometry.values)
@@ -554,7 +560,8 @@ def _tetrahedra(data, fields):
     if data.num_points:
         _twice(kept, ends)
     points = Interpolate(ends, weights, averages=(offsets, members), average_cells=average_cells)
-    return carry(data, out, points=points, cells=Pieces(sources), fields=fields)
+    result = carry(data, out, points=points, cells=Pieces(sources), fields=fields)
+    return (result, (offsets, members)) if averages else result
 
 
 @tack.kernel

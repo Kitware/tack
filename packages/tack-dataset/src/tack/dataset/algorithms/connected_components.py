@@ -286,8 +286,14 @@ def _with_regions(data, cell_region, point_region):
     return keep_marks(data, out)
 
 
-def _components_pieces(data, least=None):
+def _components_pieces(data, least=None, matched=None):
     """``connected_components`` over the pieces of every rank.
+
+    ``matched``, a dict a caller keeps across calls on pieces of one mesh (a
+    temporal filter's steps), keeps the points matched across pieces, which
+    depend on the mesh alone, from the first call for the rest. It keeps each
+    piece's point and cell counts with them, and matches again (every rank,
+    agreed) when any differ: pieces of another mesh or split.
 
     Each piece labels its own cells and points (``_labels``). Points several
     pieces hold -- the copies matched by global ids where every piece has them,
@@ -313,42 +319,52 @@ def _components_pieces(data, least=None):
     counts = {g: local[g][2] for g in blocks.local}
     starts = _starts(blocks, counts)
 
-    # Copies of points across pieces.
-    numbered = bool(blocks.all_reduce({g: int(p.global_ids is not None and
-                                              p.global_ids.points is not None)
-                                       for g, p in zip(blocks.local, pieces)}, "min")) \
-        if blocks.count else False
-    # Whether pieces have copies marked, and whether one is a mesh of lines,
-    # whose faces are not derived: every rank refuses it if the faces are needed.
-    duplicates, lines = blocks.all_reduce(
-        {g: np.array([int(p.ghosts is not None and p.ghosts.points is not None
-                          and bool((p.ghosts.points.numpy() & Ghosts.DUPLICATEPOINT).any())),
-                      int(lines_only(p.topology))])
-         for g, p in zip(blocks.local, pieces)}, "max") if blocks.count else (0, 0)
-    if lines and not (numbered or duplicates):
-        raise NotImplementedError("connected_components of pieces without global ids or "
-                                  "ghost points matches their boundaries' points, and the "
-                                  "faces of a mesh of lines are not derived")
-    entries = {}
-    for g, piece in zip(blocks.local, pieces):
-        if numbered or duplicates:
-            chosen = np.arange(piece.num_points, dtype=np.int64)
-        else:
-            from tack.dataset.algorithms.generate_global_ids import _boundary_points
+    sizes = {g: (int(p.num_points), int(p.num_cells)) for g, p in zip(blocks.local, pieces)}
+    kept = matched is not None and "partners" in matched
+    if kept and blocks.count:
+        kept = not blocks.all_reduce({g: int(matched.get("sizes", {}).get(g) != sizes[g])
+                                      for g in blocks.local}, "max")
+    if kept:
+        numbered, partners = matched["numbered"], matched["partners"]
+    else:
+        # Copies of points across pieces.
+        numbered = bool(blocks.all_reduce({g: int(p.global_ids is not None and
+                                                  p.global_ids.points is not None)
+                                           for g, p in zip(blocks.local, pieces)}, "min")) \
+            if blocks.count else False
+        # Whether pieces have copies marked, and whether one is a mesh of lines,
+        # whose faces are not derived: every rank refuses it if the faces are needed.
+        duplicates, lines = blocks.all_reduce(
+            {g: np.array([int(p.ghosts is not None and p.ghosts.points is not None
+                              and bool((p.ghosts.points.numpy() & Ghosts.DUPLICATEPOINT).any())),
+                          int(lines_only(p.topology))])
+             for g, p in zip(blocks.local, pieces)}, "max") if blocks.count else (0, 0)
+        if lines and not (numbered or duplicates):
+            raise NotImplementedError("connected_components of pieces without global ids or "
+                                      "ghost points matches their boundaries' points, and the "
+                                      "faces of a mesh of lines are not derived")
+        entries = {}
+        for g, piece in zip(blocks.local, pieces):
+            if numbered or duplicates:
+                chosen = np.arange(piece.num_points, dtype=np.int64)
+            else:
+                from tack.dataset.algorithms.generate_global_ids import _boundary_points
 
-            chosen = _boundary_points(piece.topology)
-        if numbered:
-            columns = [piece.global_ids.points.numpy()[chosen].astype(np.int64).view(np.uint64)]
-        else:
-            columns = _matching.position_bits(piece.positions()[chosen])
-        # Each copy's duplicate mark goes to its partners: a point's owner (for
-        # min_size) is the lowest piece holding it unmarked, not a ghost layer's copy,
-        # which may touch none of the region's cells there.
-        marks = piece.ghosts.points.numpy() if piece.ghosts is not None and \
-            piece.ghosts.points is not None else np.zeros(piece.num_points, np.uint8)
-        flags = ((marks[chosen] & Ghosts.DUPLICATEPOINT) != 0).astype(np.uint8)
-        entries[g] = (chosen, columns, flags)
-    partners = _matching.match(blocks, entries)
+                chosen = _boundary_points(piece.topology)
+            if numbered:
+                columns = [piece.global_ids.points.numpy()[chosen].astype(np.int64).view(np.uint64)]
+            else:
+                columns = _matching.position_bits(piece.positions()[chosen])
+            # Each copy's duplicate mark goes to its partners: a point's owner (for
+            # min_size) is the lowest piece holding it unmarked, not a ghost layer's copy,
+            # which may touch none of the region's cells there.
+            marks = piece.ghosts.points.numpy() if piece.ghosts is not None and \
+                piece.ghosts.points is not None else np.zeros(piece.num_points, np.uint8)
+            flags = ((marks[chosen] & Ghosts.DUPLICATEPOINT) != 0).astype(np.uint8)
+            entries[g] = (chosen, columns, flags)
+        partners = _matching.match(blocks, entries)
+        if matched is not None:
+            matched.update(numbered=numbered, partners=partners, sizes=sizes)
 
     # Each piece tells its partners its region at each shared point.
     outgoing = {}

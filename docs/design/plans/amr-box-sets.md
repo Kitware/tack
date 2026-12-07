@@ -131,16 +131,21 @@ warm:
 | `integrate` | 16.6 s | **0.07 s** |
 | `project` cell values to points | | **0.14 s** (6.6 s through point links) |
 | `contour` at 0.5 | 22.6 s, with each box's projection | **1.04 s** |
-| `slice_plane` through the middle | 13.6 s | **1.6 s** |
+| `slice_plane` through the middle | 13.6 s | **22 ms** (the 416 boxes it cuts) |
 | `clip` at 0.5 | 33.9 s, with each box's projection | **1.75 s** |
 | `gradients` at points | | **3.4 s** (27.6 s through point links) |
 | `cell_quality` | 20.4 s | **7.5 s** |
-| `extract_surface` | 31 s | 65 s |
+| `extract_surface` | 31 s | **1.72 s** |
 
 - **The same output as box by box:** 11,043,842 cells from `threshold`;
-  21,828,355 triangles from `contour`; 106,496 from the slice.
-- **`extract_surface` is the one that loses:** it derives faces by sorting where
-  each box's are arithmetic. A box set's faces by arithmetic is the next step.
+  21,828,355 triangles from `contour`; 106,496 from the slice; 36,749,248 faces from
+  `extract_surface`.
+- **`extract_surface`:** it was the one that lost, at 65 s, deriving faces by sorting.
+  Through the stacked groups, whose hidden layers bound each box, it takes 1.72 s:
+  a structured grid with hidden cells finds each cell's open faces by index, with
+  the same faces and points as through derived faces, array for array.
+- **A slice stacks only the boxes its plane can cut,** judged from each box's
+  bounds: 416 of 15,598 for a plane along z.
 - **Memory:** point links cost 19 GiB at peak on this data. The arithmetic paths
   need none.
 
@@ -280,7 +285,7 @@ the per-box loop until its fast path is ported.
 **The prototype found that neither needs porting.**
 - **Flying edges** runs unchanged on each group of same-shaped boxes stacked
   into one structured grid, with the layers between boxes hidden: contour and
-  slice of AMR-Wind in 1.0 and 1.6 s.
+  slice of AMR-Wind in 1.0 s and 22 ms.
 - **Projection to points** needs no links at all: on a grid, the cells around a
   point are its neighbours by index, for any structured grid. That is 0.14 s
   against 6.6 s on AMR-Wind, and on a single 256^3 image 14 ms against 49 ms.

@@ -103,6 +103,96 @@ def test_ghosts_and_probes_on_two_devices():
                                   td.probe(amr, points).fields["c"].values.numpy())
 
 
+# -- by the levels' lattices (#358) ---------------------------------------------------
+
+def _box_by_box(amr, where, fields=None):
+    """``probe`` of ``amr`` box by box, as pieces: what every hierarchy took before
+    the levels' lattices, and what one they do not serve still takes."""
+    from tack.dataset.algorithms.probe import _probe_pieces
+
+    return _probe_pieces(amr._as_pieces(), where, fields, levels=[level for level, _ in amr])
+
+
+def _hard_points(amr, rng, n=1500):
+    """Random points over ``amr`` and a little beyond it, its boxes' corners (on the
+    faces of boxes and levels) and the corners moved by a hair either way."""
+    corners = np.concatenate([box.positions()[::5] for _, box in amr])
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    span = np.maximum(high - low, 1e-3)
+    nudged = corners + rng.choice([-1e-4, -1e-7, 0.0, 1e-7, 1e-4], corners.shape) * span
+    out = np.concatenate([rng.uniform(low - 0.02 * span, high + 0.02 * span, (n, 3)),
+                          corners, nudged])
+    if amr.dimension == 2:
+        out[:, 2] = low[2] + rng.choice([0.0, 1e-7], len(out))
+    return out
+
+
+def _assert_same_bits(ours, theirs):
+    assert list(ours.fields) == list(theirs.fields)
+    for name, field in theirs.fields.items():
+        a, b = ours.fields[name].values.numpy(), field.values.numpy()
+        assert a.dtype == b.dtype and ours.fields[name].unit == field.unit
+        np.testing.assert_array_equal(a.view(np.uint8), b.view(np.uint8), err_msg=name)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_the_levels_lattices_find_what_the_boxes_find(d):
+    """A hierarchy of image boxes is probed by arithmetic on its levels' lattices,
+    in one launch, and each point takes what probing it box by box gives, bit for
+    bit: on faces and corners of boxes and levels, a hair inside and outside
+    them and beyond the domain, beside hidden cells; point and cell fields,
+    integer and vector ones."""
+    from tack.dataset.algorithms._amr_probe import probe_hierarchy
+    from tack.dataset.ghosts import Ghosts
+
+    rng = np.random.default_rng(d)
+    levels = [list(level) for level in hierarchy(d=d).levels]
+    for level in levels:
+        for box in level:
+            hidden = np.where(rng.random(box.num_cells) < 0.25, Ghosts.HIDDENCELL, 0)
+            box.ghosts = Ghosts(cells=tack.array(hidden.astype(np.uint8)))
+            box.fields["i"] = td.Field(td.H1(box), tack.array(
+                np.round(box.positions()[:, 0] * 10).astype(np.int32)))
+            box.fields["v"] = td.Field(td.Constant(box), tack.array(
+                td.cell_centers(box).values.numpy().reshape(-1, 3).astype(np.float32),
+                tack.vec3(tack.f32)))
+    amr = amr_of(levels, ratios=[2, 2])
+    points = _hard_points(amr, rng)
+    assert probe_hierarchy(amr, points[:1], None) is not None
+    ours, theirs = td.probe(amr, points), _box_by_box(amr, points)
+    _assert_same_bits(ours, theirs)
+    valid = theirs.fields["valid"].values.numpy()
+    assert 0.3 < valid.mean() < 0.95          # hidden cells and points beyond hold none
+    _assert_same_bits(td.probe(amr, points, fields=["i"]), _box_by_box(amr, points, ["i"]))
+
+
+@needs_vtk
+@pytest.mark.parametrize("dtype", [tack.f32, tack.f64])
+def test_the_levels_lattices_find_what_the_boxes_find_in_vtks_pulse(dtype):
+    """The same over VTK's Gaussian pulse, its levels' values one array each, as
+    ``vtk_to_dataset`` gives them."""
+    source = vtkAMRGaussianPulseSource(dimension=3)
+    source.Update()
+    amr = vtk_to_dataset(source.GetOutput(), dtype=dtype)
+    points = _hard_points(amr, np.random.default_rng(7))
+    _assert_same_bits(td.probe(amr, points), _box_by_box(amr, points))
+
+
+def test_what_the_levels_lattices_do_not_serve_goes_box_by_box():
+    """Ghost layers, other geometry than images and boxes on two devices go box by
+    box (``probe_hierarchy`` gives None); their probes are tested above."""
+    from tack.dataset.algorithms._amr_probe import probe_hierarchy
+
+    point = np.zeros((1, 3))
+    assert probe_hierarchy(td.ghost_cells(hierarchy(), 1), point, None) is None
+    assert probe_hierarchy(hierarchy("curvilinear"), point, None) is None
+    second = dispatch.as_device(_SecondCPU())
+    amr = hierarchy()
+    moved = amr_of([[box.to_device(second) if k % 2 else box for k, box in enumerate(level)]
+                    for level in (list(lv) for lv in amr.levels)], amr.ratios)
+    assert probe_hierarchy(moved, point, None) is None
+
+
 def test_amr_across_mpi_ranks(mpiexec):
     script = os.path.join(os.path.dirname(__file__), "_amr_mpi.py")
     for ranks in (2, 3):

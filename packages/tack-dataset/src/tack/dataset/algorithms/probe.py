@@ -135,6 +135,11 @@ def probe(data, where, fields=None, locator=None):
     if isinstance(data, AMRDataSet):
         if locator is not None:
             raise ValueError("probe of an AMRDataSet uses each box's own locator")
+        from tack.dataset.algorithms._amr_probe import probe_hierarchy
+
+        found = probe_hierarchy(data, where, fields)
+        if found is not None:
+            return found
         return _probe_pieces(data._as_pieces(), where, fields,
                              levels=[level for level, _ in data])
     if isinstance(data, PartitionedDataSet):

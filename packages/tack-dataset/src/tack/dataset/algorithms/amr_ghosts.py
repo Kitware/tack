@@ -27,7 +27,7 @@ from tack import communication as tc
 from tack.algorithms import exclusive_scan
 from tack.arrays import CartesianProduct, UniformCoordinates
 from tack.dataset import _box_pairs, _matching, ids
-from tack.dataset.amr import AMRDataSet, _box_device, _mark
+from tack.dataset.amr import AMRDataSet, _box_bins, _box_device, _mark
 from tack.dataset.carry import _point_values
 from tack.dataset.dataset import DataSet, Field, _split_key
 from tack.dataset.ghosts import Ghosts
@@ -327,29 +327,8 @@ class _LevelBoxes:
         d = amr.dimension
         boxes, ext = amr._boxes[level], extents[level]
         lo, hi = amr.level_domain(level)
-        n = len(boxes)
-        size = np.ones(3, np.int64)
-        if n:
-            size[:d] = np.maximum((boxes[:, 1, :d] - boxes[:, 0, :d]).max(axis=0), 1)
-        dims = np.ones(3, np.int64)
-        dims[:d] = (hi[:d] - lo[:d]) // size[:d] + 2
-        first = (boxes[:, 0, :] - lo) // size
-        last = (boxes[:, 1, :] - lo) // size
-        first[:, d:], last[:, d:] = 0, 0
-        last = np.minimum(last, dims - 1)
-        span = (last - first + 1).max(axis=0) if n else np.ones(3, np.int64)
-        bins, ids = [], []
-        for dz in range(int(span[2])):
-            for dy in range(int(span[1])):
-                for dx in range(int(span[0])):
-                    at = first + np.array([dx, dy, dz])
-                    ok = (at <= last).all(axis=1)
-                    bins.append(at[ok, 0] + dims[0] * (at[ok, 1] + dims[1] * at[ok, 2]))
-                    ids.append(np.flatnonzero(ok))
-        bins = np.concatenate(bins) if bins else np.zeros(0, np.int64)
-        ids = np.concatenate(ids) if ids else np.zeros(0, np.int64)
-        order = np.lexsort((ids, bins))
-        offsets = np.concatenate([[0], np.cumsum(np.bincount(bins, minlength=int(np.prod(dims))))])
+        size, dims, offsets, ids = _box_bins(boxes, lo, hi, d)
+
         def put(a):
             return tack.array(np.ascontiguousarray(a, np.int64).reshape(-1), tack.i64)
 
@@ -359,7 +338,7 @@ class _LevelBoxes:
             self.group = put(groups.group[level])
             self.cbase, self.pbase = put(groups.cell_base[level]), put(groups.point_base[level])
             self.origin, self.size, self.dims = put(lo), put(size), put(dims)
-            self.offsets, self.ids = put(offsets), put(ids[order])
+            self.offsets, self.ids = put(offsets), put(ids)
         self.d = int(d)
 
     @tack.func

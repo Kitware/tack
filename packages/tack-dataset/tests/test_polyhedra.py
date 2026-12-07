@@ -1436,6 +1436,48 @@ def test_an_inside_out_cell_holds_its_points(backend):
                                atol=1e-5)
 
 
+@pytest.mark.parametrize("tilt", [False, True], ids=["flat", "tilted"])
+@pytest.mark.parametrize("many", [False, True], ids=["from the cells", "from the points"])
+def test_a_cell_with_no_volume_holds_no_points(backend, tilt, many):
+    """A cube squashed flat (its top on its bottom; tilted, its plane rounded in f32)
+    beside a cube: its faces wind round nothing, and mean value coordinates are
+    undefined beside it, their weights cancelling, so it holds no point, not even
+    one within the slack of its faces (which once took 2.0 on the CPU and -12 on
+    CUDA for 3.5). The cube still holds its points."""
+    corners = np.array([[i & 1, (i >> 1) & 1, (i >> 2) & 1] for i in range(8)], float)
+    flat = corners.copy()
+    flat[:, 2] = 0.0
+    cube = corners.copy()
+    cube[:, 0] += 1.0
+    pts = np.r_[flat, cube]
+
+    def plane(x):                                # tilted, the flat cell's plane
+        return 0.3 * x[:, 0] + 0.7 * x[:, 1] if tilt else 0.0 * x[:, 0]
+
+    pts[:, 2] += plane(pts)
+    faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2],
+             [1, 3, 7, 5]]
+    top = td.PolyhedralTopology.from_cell_faces([faces, [[p + 8 for p in f] for f in faces]],
+                                                16)
+    data = td.DataSet(top, pts.astype(np.float32))
+    x = data.positions().astype(np.float64)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(
+        (2 * x[:, 0] + 3 * x[:, 1] + 1).astype(np.float32)))
+    locator = td.CellLocator(data)
+    np.testing.assert_array_equal(locator.moved_cell_points[0].numpy(), [-3, -1])
+    where = np.array([[0.5, 0.5, 1e-4], [0.5, 0.5, -1e-4], [0.2, 0.7, 0.0],
+                      [1.5, 0.5, 0.5]])
+    where[:, 2] += plane(where)
+    stride = 100 if many else 1                    # many: the points' search
+    out = td.probe(data, np.repeat(where, stride, axis=0), locator=locator)
+    np.testing.assert_array_equal(out.fields["valid"].values.numpy()[::stride], [0, 0, 0, 1])
+    got = out.fields["u"].values.numpy()[::stride]
+    assert np.isfinite(got).all()
+    np.testing.assert_allclose(got[3], 2 * where[3, 0] + 3 * where[3, 1] + 1, rtol=1e-5)
+    found = locator.find(np.repeat(where, stride, axis=0)).cells.numpy()[::stride]
+    np.testing.assert_array_equal(found, [-1, -1, -1, 1])
+
+
 def test_global_ids_over_polyhedral_and_shape_pieces():
     """A grid split by cell type, shape cells in one piece and polyhedra in the
     other (how a VTU mixing them is read): ``generate_global_ids`` matches the

@@ -804,8 +804,20 @@ the points from which every triangle of its face fans is seen from inside.
     face triangles (each face fanned from its face point, as its neighbour fans
     it, so the cells' surfaces meet) over 4π, by Van Oosterom and Strackee's
     formula. A point is held where that is 1 or -1, so an inside-out cell holds
-    its points too; a cell with no volume winds round nothing. A point outside
-    but within the slack of a face triangle is near, as in other cells.
+    its points too. A point outside but within the slack of a face triangle is
+    near, as in other cells.
+  - **Cells with no volume hold nothing.** A cell whose faces lie on each other
+    (flat, or folded back on itself) winds round no point, but its faces' slack
+    would still take near points, and mean value coordinates are undefined
+    there: its faces' weights cancel in pairs (a flat cube beside a cube gave
+    2.0 on the CPU and -12 on CUDA for 3.5, 1e-4 above it). `_not_star_shaped`
+    flags a cell with no kernel 2 where six times its signed volume (the sum of
+    its fan's triple products) is at most 1e-5 (`_FLAT`) of the sum of its fan
+    triangles' `|f| |a| |b|`, which those products round against (f32 rounds a
+    flat cell's to a few 1e-7 of it). `starts` is -3 for it (`_NO_VOLUME`), and
+    both searches leave it out, as all cells with no kernel were before. A
+    tangled cell whose parts wound either way have equal volumes is left out
+    too.
   - **The location.** Its sub-tetrahedron is `views.NO_KERNEL_TET` (positive
     and past any fan's, so callers testing `t >= 0` need no change), and its
     `pc` is the point less the cell point (the mean).

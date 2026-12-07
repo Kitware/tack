@@ -186,7 +186,7 @@ class _PolyhedralMesh(_FannedCells, views._PolyhedralLocation, views._Polyhedral
     def locate(self, c, x, slack):
         """``_PolyhedralLocation.locate`` from its cell point; in a cell the locator
         found no kernel for (``moved_cell_points``' -2), by its winding number
-        (``locate_by_winding``)."""
+        (``locate_by_winding``); a cell with no volume (-3) holds nothing."""
         t, pc, inside = self.locate_held(c, x, slack, 1)
         return t, pc, inside
 
@@ -194,7 +194,7 @@ class _PolyhedralMesh(_FannedCells, views._PolyhedralLocation, views._Polyhedral
     def locate_held(self, c, x, slack, near):
         """``locate``, seeking the nearest sub-tetrahedron only where ``near`` is 1
         (``_PolyhedralLocation.locate_held_from``); in a cell with no kernel, one
-        within the slack only where ``near`` is 1."""
+        within the slack only where ``near`` is 1; in one with no volume, none."""
         p = self.cell_point(c)
         skipped = self.moved_starts[c] if self.MOVED == 1 else -1
         t = -1
@@ -204,7 +204,7 @@ class _PolyhedralMesh(_FannedCells, views._PolyhedralLocation, views._Polyhedral
             t, pc, inside = self.locate_by_winding(c, p, x, slack)
             if inside == 0 and near == 0:
                 t = -1
-        else:
+        elif skipped != -3:                      # -3: no volume, so t stays -1
             t, pc, inside = self.locate_held_from(c, p, x, slack, near)
         return t, pc, inside
 

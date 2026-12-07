@@ -406,10 +406,11 @@ NO_KERNEL_TET = tack.constant(1 << 30, tack.i32)
 #: Mean value coordinates' tolerances: a point this close to a triangle's vertex
 #: (a share of the triangle's farthest vertex) takes the vertex's value; one whose
 #: triangle's arcs sum this close to 2 pi is on it, and takes its barycentric
-#: weights; a triangle whose sines are this small is edge-on and skipped. The
-#: angle's is VTK's (``vtkMeanValueCoordinatesInterpolator``): the arcs' shortfall
-#: shrinks as the square of the distance to the triangle, so 1e-5 snapped points
-#: 0.3% of a triangle away onto it.
+#: weights; a triangle whose sines (of its arcs, or of its spherical angles) are
+#: this small is edge-on and skipped. The angle's is VTK's
+#: (``vtkMeanValueCoordinatesInterpolator``): the arcs' shortfall shrinks as the
+#: square of the distance to the triangle, so 1e-5 snapped points 0.3% of a
+#: triangle away onto it.
 _MVC_VERTEX = tack.constant(1e-6)
 _MVC_ANGLE = tack.constant(1e-8)
 
@@ -652,29 +653,40 @@ class _PolyhedralLocation:
                         t1 = 2.0 * asin(min((u2 - u0).norm() * 0.5, 1.0))
                         t2 = 2.0 * asin(min((u0 - u1).norm() * 0.5, 1.0))
                         h = 0.5 * (t0 + t1 + t2)
+                        st0 = sin(t0)
+                        st1 = sin(t1)
+                        st2 = sin(t2)
                         if math.pi - h < _MVC_ANGLE:
                             # On the triangle: its barycentric weights.
-                            w0 = sin(t0) * d1 * d2
-                            w1 = sin(t1) * d2 * d0
-                            w2 = sin(t2) * d0 * d1
+                            w0 = st0 * d1 * d2
+                            w1 = st1 * d2 * d0
+                            w2 = st2 * d0 * d1
                             result = (w0 * fv + w1 * av + w2 * bv) / (w0 + w1 + w2)
                             exact = 1
-                        else:
+                        elif min(st0, st1, st2) > _MVC_ANGLE:
+                            # Else two of its points are seen in one direction (it is
+                            # edge-on): it spans no solid angle, so adds nothing, and
+                            # the sines below would divide by zero.
                             sh = sin(h)
-                            c0 = 2.0 * sh * sin(h - t0) / (sin(t1) * sin(t2)) - 1.0
-                            c1 = 2.0 * sh * sin(h - t1) / (sin(t2) * sin(t0)) - 1.0
-                            c2 = 2.0 * sh * sin(h - t2) / (sin(t0) * sin(t1)) - 1.0
+                            c0 = 2.0 * sh * sin(h - t0) / (st1 * st2) - 1.0
+                            c1 = 2.0 * sh * sin(h - t1) / (st2 * st0) - 1.0
+                            c2 = 2.0 * sh * sin(h - t2) / (st0 * st1) - 1.0
                             sign = 1.0 if u0.dot(u1.cross(u2)) >= 0.0 else -1.0
                             s0 = sign * sqrt(max(1.0 - c0 * c0, 0.0))
                             s1 = sign * sqrt(max(1.0 - c1 * c1, 0.0))
                             s2 = sign * sqrt(max(1.0 - c2 * c2, 0.0))
                             if (abs(s0) > _MVC_ANGLE and abs(s1) > _MVC_ANGLE
                                     and abs(s2) > _MVC_ANGLE):
-                                w0 = (t0 - c1 * t2 - c2 * t1) / (d0 * sin(t1) * s2)
-                                w1 = (t1 - c2 * t0 - c0 * t2) / (d1 * sin(t2) * s0)
-                                w2 = (t2 - c0 * t1 - c1 * t0) / (d2 * sin(t0) * s1)
+                                w0 = (t0 - c1 * t2 - c2 * t1) / (d0 * st1 * s2)
+                                w1 = (t1 - c2 * t0 - c0 * t2) / (d1 * st2 * s0)
+                                w2 = (t2 - c0 * t1 - c1 * t0) / (d2 * st0 * s1)
                                 acc += w0 * fv + w1 * av + w2 * bv
                                 weight += w0 + w1 + w2
+        # The weights' sum is that over directions from x of 1/r at each face a ray
+        # crosses, signed by the side it crosses from: for faces that do not cross
+        # each other, alternating signs at increasing r, so it keeps the nearest's
+        # sign and is not zero. A cell with no volume, whose faces cancel in pairs,
+        # holds no points (``locator._NO_VOLUME``), so is never evaluated here.
         if exact == 0:
             result = acc / weight
         return result

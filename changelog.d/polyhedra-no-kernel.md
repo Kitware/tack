@@ -7,4 +7,5 @@
   solid angles of its face triangles), and point data there is interpolated by
   mean value coordinates, which are exact for a linear field, as VTK's
   `vtkPolyhedron` interpolates. Probes, `CellLocator.find`, `advect` and
-  streamlines take it. On AhmedML's volume 12 of 21.5M cells are such (#334).
+  streamlines take it. A polyhedron with no volume still holds no points. On
+  AhmedML's volume 12 of 21.5M cells are such (#334).

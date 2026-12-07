@@ -449,3 +449,32 @@ def test_an_empty_polygon_projects_to_nan():
         v = td.project(data, "v", td.Constant(data), average=average).values.numpy()
         assert np.isnan(s[0]) and s[1] == pytest.approx(2.5)
         assert np.isnan(v[0]).all() and v[1].tolist() == [1.0, 2.0, 3.0]
+
+
+def _float_types():
+    from tack.runtime.dispatch import get_backend
+
+    return [tack.f32] + ([tack.f64] if get_backend().supports_f64 else [])
+
+
+@pytest.mark.parametrize("dims", [(9, 7, 5), (9, 7, 2), (9, 7), (9,)])
+def test_cell_values_onto_a_grids_points_go_by_index(backend, dims, monkeypatch):
+    """On a structured grid a point's cells are its neighbours by index, read in the
+    order the point links list them: the same bits as through the links, in one to
+    three dimensions and with one cell layer, scalars and vectors, and no links
+    built."""
+    rng = np.random.default_rng(0)
+    for dtype in _float_types():
+        grid = td.uniform_grid(dims, dtype=dtype)
+        grid.fields["c"] = td.Field(td.Constant(grid), tack.array(
+            rng.random(grid.num_cells).astype(dtype.numpy_dtype)))
+        grid.fields["v"] = td.Field(td.Constant(grid), tack.array(
+            rng.random((grid.num_cells, 3)).astype(dtype.numpy_dtype), tack.vec(3, dtype)))
+        ours = {n: td.project(grid, n, td.H1(grid)).values.numpy() for n in ("c", "v")}
+        assert grid.topology._point_links is None
+        with monkeypatch.context() as m:
+            m.delattr(td.StructuredTopology, "point_grids")
+            theirs = {n: td.project(grid, n, td.H1(grid)).values.numpy() for n in ("c", "v")}
+        for n in ours:
+            assert ours[n].dtype == theirs[n].dtype
+            assert np.array_equal(ours[n].view(np.uint8), theirs[n].view(np.uint8)), (dims, n)

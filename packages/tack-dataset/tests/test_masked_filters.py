@@ -14,6 +14,8 @@ in its own order, and its cell value. ``clip``, ``extract_surface`` and
 ``extract_edges`` and ``triangulate`` keep the input's points.
 """
 
+import importlib
+
 import numpy as np
 import pytest
 
@@ -113,15 +115,44 @@ def test_glyphs_go_only_where_cells_are_left(backend):
     assert np.array_equal(a.fields["s"].values.numpy(), b.fields["s"].values.numpy())
 
 
-def test_a_masked_grid_keeps_its_faces_across_surface_calls(backend):
+def test_a_masked_mesh_keeps_its_faces_across_surface_calls(backend):
     # Extracting made another mesh, and derived its faces, every call; the
-    # topology's own faces are derived once and kept.
-    data = _masked(td.uniform_grid((8, 7, 6)))
+    # topology's own faces are derived once and kept. A structured grid derives
+    # none: its open faces are found by index.
+    data = _masked(td.tetrahedralize(td.uniform_grid((8, 7, 6))))
     first = td.extract_surface(data)
     faces = data.topology._faces
     assert faces is not None
     second = td.extract_surface(data)
     assert data.topology._faces is faces and _cells(first) == _cells(second)
+    grid = _masked(td.uniform_grid((8, 7, 6)))
+    first = td.extract_surface(grid)
+    assert grid.topology._faces is None
+    assert _cells(first) == _cells(td.extract_surface(grid))
+
+
+@pytest.mark.parametrize("dims", [(8, 7, 6), (8, 7, 2), (2, 2, 2)])
+def test_masked_grid_surface_is_the_derived_faces_one(backend, dims, monkeypatch):
+    """A structured grid's open faces found by index are those found through its
+    derived faces: the same faces, order, points and carried values, array for
+    array."""
+    # The module, not the function the package exports under its name.
+    module = importlib.import_module("tack.dataset.algorithms.extract_surface")
+    for dtype in _dtypes():
+        data = _masked(td.uniform_grid(dims, dtype=dtype), seed=len(dims) + dims[2])
+        ours = td.extract_surface(data)
+        with monkeypatch.context() as m:
+            m.setattr(module, "_masked_grid_surface", module._masked_surface)
+            theirs = td.extract_surface(data)
+        t, u = ours.topology, theirs.topology
+        for a, b in ((t.connectivity, u.connectivity), (t.offsets, u.offsets),
+                     (t.types, u.types), (ours.geometry.values, theirs.geometry.values)):
+            a = np.asarray(arrays.to_host(a)) if not hasattr(a, "numpy") else a.numpy()
+            b = np.asarray(arrays.to_host(b)) if not hasattr(b, "numpy") else b.numpy()
+            assert np.array_equal(a, b)
+        for name in theirs.fields:
+            assert np.array_equal(ours.fields[name].values.numpy(),
+                                  theirs.fields[name].values.numpy()), name
 
 
 def test_surface_normals_keep_masked_cells_and_leave_them_out_of_the_normals(backend):

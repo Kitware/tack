@@ -3,6 +3,8 @@
 
 """``gradients``: the gradient of ``field`` -- ``H1``, ``L2`` or ``Constant``, scalar or vector -- at each cell's parametric center (``at="cells"``) or at the points (``at="points"``: each cell's gradient at the point, averaged over the cells around it, as VTK's vtkGradientFilter and Viskores' point gradients do). On polyhedra, which have no reference element, each cell's gradient is Green–Gauss over its faces fanned from their points' means."""
 
+import numpy as np
+
 import tack
 from tack import arrays
 from tack.arrays import materialize, size_of, width_of
@@ -714,6 +716,68 @@ def _place_rows(rows, k, out):
         out[i][3 * k + 2] = g[2]
 
 
+@tack.kernel
+def _corner_gradient_means(grid, cells, u, out):
+    # Each point the mean of its cells' gradients at it, on a grid of straight
+    # hexahedra (_grid_corners): the cells around the point in increasing id, as
+    # the point links list them, each one's gradient at the corner the point is
+    # (corner 4 d + 2 b + (a ^ b) of offset (a, b, d)) from its edges, as
+    # _corner_gradients computes it, summed and divided by their number, as the
+    # links' mean is: the same bits, with no corner array and no links.
+    for p in grid:
+        q = p[2] // grid.nz
+        g = grid.grids[q]
+        k = p[2] % grid.nz
+        total = tack.vec3(0.0, 0.0, 0.0)
+        n = 0
+        for dk in range(2):
+            ck = k - 1 + dk
+            if ck >= 0 and ck < grid.cz:
+                for dj in range(2):
+                    cj = p[1] - 1 + dj
+                    if cj >= 0 and cj < grid.cy:
+                        for di in range(2):
+                            ci = p[0] - 1 + di
+                            if ci >= 0 and ci < grid.cx:
+                                a = p[0] - ci
+                                b = p[1] - cj
+                                corner = 4 * (k - ck) + 2 * b + (a ^ b)
+                                c = [ci, cj, q * grid.cz + ck]
+                                ea, eb, ed, pg = _hexahedron_corner(cells, u, c, corner)
+                                bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
+                                gradient = (pg[0] * bc + pg[1] * ca + pg[2] * ab) / det
+                                if n == 0:
+                                    total = gradient
+                                else:
+                                    total += gradient
+                                n += 1
+        out[grid.point_start[g] + p[0] + grid.nx * (p[1] + grid.ny * k)] = total / n
+
+
+def _grid_corners(data, field):
+    """Whether a scalar field's gradients at the points go by index
+    (`_corner_gradient_means`): a structured grid (``point_grids``) of hexahedra on
+    `_by_edges`' path (straight, an order-1 field), at the positions of an image
+    without a direction matrix or of a rectilinear grid, every step positive -- so no
+    corner is flat or folded, and every corner counts in its point's mean, as
+    `_corner_gradients` would find."""
+    from tack.arrays import CartesianProduct, UniformCoordinates
+
+    if getattr(data.topology, "point_grids", None) is None or not data.num_points:
+        return False
+    groups = data.topology.groups()
+    if not groups or any(g.shape is not shapes.Hexahedron or not _by_edges(data, field, g)
+                         for g in groups):
+        return False
+    positions = data.geometry.values
+    if type(positions) is UniformCoordinates:
+        return not positions.ORIENTED and min(positions._spacing) > 0
+    if type(positions) is CartesianProduct:
+        return all(bool((np.diff(arrays.to_host(axis).reshape(-1)) > 0).all())
+                   for axis in (positions.xs, positions.ys, positions.zs))
+    return False
+
+
 def _scalar_gradients(data, field, at):
     if isinstance(at, L2):
         # At an L2 space's nodes: each cell's own, from the cell alone.
@@ -745,7 +809,16 @@ def _scalar_gradients(data, field, at):
     # At the points: each cell's gradient at each of its corners, averaged over
     # the cells around each point, in layout order (VTK's and Viskores' point
     # gradients). Lines and vertices contribute zero; a polyhedron gives its
-    # cell's gradient at each of its points, as on a polyhedral topology.
+    # cell's gradient at each of its points, as on a polyhedral topology. A
+    # structured grid of straight hexahedra goes by index (_grid_corners).
+    if _grid_corners(data, field):
+        from tack.dataset.algorithms.project import _GridPoints
+
+        out = _vectors(data.num_points, data.dtype)
+        for grid, group in zip(data.topology.point_grids(), data.topology.groups()):
+            _corner_gradient_means(_GridPoints(*grid), data.domain_view("cells", group),
+                                   field.view(group), out)
+        return out
     start_of, total = corner_layout(data.topology)
     corners = _vectors(total, data.dtype)
     # Each shape's corners say; a polyhedron's (its cell's gradient) never are.

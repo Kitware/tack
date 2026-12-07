@@ -245,19 +245,22 @@ def wedge_bernstein(order):
 
 def _pyramid_level(level):
     level = int(level)
-    if level not in (1, 2):
-        raise NotImplementedError(f"a pyramid's lattice is of level 1 or 2 (its corners, "
-                                  f"or VTK's order-2 nodes), not {level}")
+    if level < 1:
+        raise ValueError(f"a pyramid's lattice is of level 1 and up, not {level}")
     return level
 
 
 def pyramid_lattice(level):
-    """A pyramid's lattice nodes as integer collapsed coordinates times ``level``: its
-    corners at level 1; at level 2 the first 14 of VTK's order-2 nodes
-    (``Pyramid.quadratic_node``: the corners, the edges' middles, the base's centre;
-    the triangle faces' centres are no lattice points). An apex edge's middle is at
-    its base corner's ``(r, s)``: the coordinates collapse toward the apex."""
+    """A pyramid's lattice nodes as integers: at level 1 and 2 its collapsed coordinates
+    times ``level``, its corners at level 1 and at level 2 the first 14 of VTK's
+    order-2 nodes (``Pyramid.quadratic_node``: the corners, the edges' middles, the
+    base's centre; the triangle faces' centres are no lattice points), an apex
+    edge's middle at its base corner's ``(r, s)``; from level 3 ``pyramid_nodes``'
+    ``(i, j, k)``, layer ``k`` an ``(level - k + 1)^2`` grid. ``pyramid_points`` gives
+    either as collapsed coordinates."""
     level = _pyramid_level(level)
+    if level >= 3:
+        return pyramid_nodes(level)[0]
     rows = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1)]
     if level == 2:
         rows = [(2 * r, 2 * s, 2 * t) for r, s, t in rows] + [
@@ -269,10 +272,39 @@ def pyramid_lattice(level):
     return out
 
 
+def pyramid_points(level):
+    """A pyramid's lattice nodes of ``level`` (``pyramid_lattice``) as collapsed
+    coordinates, ``(n, 3)`` f64."""
+    level = _pyramid_level(level)
+    if level >= 3:
+        return pyramid_nodes(level)[1]
+    return np.asarray(pyramid_lattice(level), np.float64) / level
+
+
+def _pyramid_doubled(level):
+    """The lattice of ``level`` and the corners in doubled integer coordinates of the
+    straight pyramid (base ``[0, 2]^2``, apex ``(1, 1, 2)``) times ``level``: node
+    ``(i, j, k)`` at ``(2i + k, 2j + k, 2k)``, as ``_classify`` places nodes."""
+    ijk = np.asarray(pyramid_nodes(level)[0], np.int64)
+    lattice = np.stack([2 * ijk[:, 0] + ijk[:, 2], 2 * ijk[:, 1] + ijk[:, 2], 2 * ijk[:, 2]],
+                       axis=1)
+    corners = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (1, 1, 2)]
+    return lattice, corners
+
+
+#: The pyramid's faces as shapes.Pyramid numbers them: its base, then its triangles.
+_PYRAMID_FACE_ROWS = ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4))
+
+
 def _pyramid_dof_tables(order):
-    """``dof_tables`` of a pyramid at level 1 or 2: its corners; then each edge's middle
-    (edge ``e``, place 1) and the base's centre (face 0, place (1, 1))."""
+    """``dof_tables`` of a pyramid: at level 1 or 2 its corners, then each edge's middle
+    (edge ``e``, place 1) and the base's centre (face 0, place (1, 1)); from order 3
+    its lattice's nodes by geometry (``_classify``), the base's from its corner 0
+    toward 1 and 3, a triangle's toward its corners 1 and 2."""
     level = _pyramid_level(order)
+    if level >= 3:
+        lattice, corners = _pyramid_doubled(level)
+        return _classify(corners, shapes._PYRAMID_EDGES, _PYRAMID_FACE_ROWS, lattice, level)
     n = len(pyramid_lattice(level))
     kind = np.full(n, CORNER, np.int32)
     entity = np.arange(n, dtype=np.int32)
@@ -288,6 +320,87 @@ def _pyramid_dof_tables(order):
 
 
 @functools.cache
+def pyramid_nodes(order):
+    """An order-``order`` (3 and up) pyramid's nodes, in node order: ``(ijk, points)``, the
+    lattice's integer coordinates ``(i, j, k)`` -- layer ``k`` from the base, a grid of
+    ``(order - k + 1)^2`` nodes, ``i`` fastest -- and their collapsed coordinates
+    ``(i / (order - k), j / (order - k), k / order)`` (the apex ``(0, 0, 1)``), as f64.
+    ``(order + 1)(order + 2)(2 order + 3) / 6`` nodes: the corners are nodes ``0``,
+    ``order``, ``(order + 1)^2 - 1``, ``order (order + 1)`` and the last."""
+    order = int(order)
+    if order < 3:
+        raise ValueError(f"pyramid_nodes is for orders 3 and up, not {order}")
+    ijk, points = [], []
+    for k in range(order + 1):
+        n = order - k
+        for j in range(n + 1):
+            for i in range(n + 1):
+                ijk.append((i, j, k))
+                points.append((i / n if n else 0.0, j / n if n else 0.0, k / order))
+    out = (np.array(ijk, np.int32), np.array(points, np.float64))
+    for t in out:
+        t.setflags(write=False)
+    return out
+
+
+def _pyramid_modes(order, x, y, t):
+    """The order-``order`` pyramid space at collapsed coordinates: ``P_i(2x - 1)
+    P_j(2y - 1) (1 - t)^m Q_k(2t - 1)``, ``m = max(i, j)``, ``k <= order - m``, with
+    Legendre ``P`` and ``Q`` (Bergot, Cohen and Duruflé's space, VTK's ``G`` pyramid's:
+    other Jacobi weights span the same), a column a function."""
+    from numpy.polynomial import legendre
+
+    def leg(n, u):
+        c = np.zeros(n + 1)
+        c[n] = 1.0
+        return legendre.legval(u, c)
+
+    cols = []
+    for i in range(order + 1):
+        for j in range(order + 1):
+            m = max(i, j)
+            for k in range(order - m + 1):
+                cols.append(leg(i, 2 * x - 1) * leg(j, 2 * y - 1) * (1 - t) ** m
+                            * leg(k, 2 * t - 1))
+    return np.stack(cols, axis=1)
+
+
+@functools.cache
+def pyramid_bernstein(order):
+    """The order-``order`` pyramid's nodal functions (3 and up; at its ``pyramid_nodes``)
+    as tensor Bernstein polynomials in the collapsed coordinates: an ``(N, (order +
+    1)^3)`` f64 matrix, row ``k`` node ``k``'s coefficients of ``B_i(r) B_j(s) B_l(t)``
+    (degree ``order`` each) at ``i + q j + q^2 l``, ``q = order + 1``. The space's
+    functions are of degree at most ``order`` in each collapsed coordinate, so this is
+    exact; its values are at the nodes, its bounds the coefficients'."""
+    from math import comb
+
+    order = int(order)
+    _, nodes = pyramid_nodes(order)
+    q = order + 1
+    vandermonde = _pyramid_modes(order, *nodes.T)
+    nodal = np.linalg.inv(vandermonde)            # modes' weights in each nodal function
+    # A tensor grid of interior points the Bernstein polynomials are exact at.
+    g = (np.cos(np.pi * (np.arange(q) + 0.5) / q)[::-1] + 1) / 2
+    x, y, t = (a.reshape(-1) for a in np.meshgrid(g, g, g, indexing="ij"))
+    # Grid point (a, b, c) at a + q b + q^2 c, as the coefficients are numbered.
+    x, y, t = (np.ascontiguousarray(a.reshape(q, q, q).transpose(2, 1, 0).reshape(-1))
+               for a in (x, y, t))
+
+    def bern(u):
+        return np.stack([comb(order, i) * u ** i * (1 - u) ** (order - i) for i in range(q)],
+                        axis=1)
+
+    bx, by, bt = bern(x), bern(y), bern(t)
+    tensor = (bx[:, None, None, :] * by[:, None, :, None] * bt[:, :, None, None]).reshape(
+        len(x), -1)
+    values = _pyramid_modes(order, x, y, t) @ nodal
+    out = np.linalg.solve(tensor, values).T
+    out.setflags(write=False)
+    return out
+
+
+@functools.cache
 def pyramid_subdivision(level):
     """A pyramid's lattice (``pyramid_lattice``) cut into linear cells: ``(types, rows)``,
     the cells' VTK types and their lattice nodes, flat. Level 1 is the pyramid
@@ -300,6 +413,8 @@ def pyramid_subdivision(level):
     level = _pyramid_level(level)
     if level == 1:
         out = (np.array([int(shapes.PYRAMID)], np.int32), np.arange(5, dtype=np.int32))
+    elif level >= 3:
+        out = _pyramid_layers(level)
     else:
         pyramids = [[0, 5, 13, 8, 9], [5, 1, 6, 13, 10], [13, 6, 2, 7, 11], [8, 13, 7, 3, 12],
                     [9, 10, 11, 12, 4], [9, 12, 11, 10, 13]]
@@ -326,6 +441,61 @@ def pyramid_subdivision(level):
     for t in out:
         t.setflags(write=False)
     return out
+
+
+def _pyramid_layers(level):
+    """``pyramid_subdivision`` from level 3: layer by layer of the lattice
+    (``pyramid_nodes``), between layer ``k`` (an ``(m + 1)^2`` grid, ``m = level - k``)
+    and the one above: an upright pyramid on each of layer ``k``'s ``m^2`` squares, its
+    apex the node above the square's first corner; an upside-down one under each of
+    the layer above's ``(m - 1)^2`` squares, its apex the node below the square's
+    last corner; and a tetrahedron in each gap between two upright pyramids side by
+    side, ``2 m (m - 1)``. Each is oriented as VTK's cells are, by its volume."""
+    ijk = np.asarray(pyramid_nodes(level)[0])
+    index = {tuple(row): n for n, row in enumerate(ijk)}
+    x = np.stack([(2 * ijk[:, 0] + ijk[:, 2]) / 2, (2 * ijk[:, 1] + ijk[:, 2]) / 2,
+                  ijk[:, 2]], axis=1).astype(np.float64)
+
+    def node(i, j, k):
+        return index[(i, j, k)]
+
+    pyramids, tetrahedra = [], []
+    for k in range(level):
+        m = level - k
+        for j in range(m):
+            for i in range(m):
+                pyramids.append([node(i, j, k), node(i + 1, j, k), node(i + 1, j + 1, k),
+                                 node(i, j + 1, k), node(i, j, k + 1)])
+        for j in range(m - 1):
+            for i in range(m - 1):
+                pyramids.append([node(i, j, k + 1), node(i + 1, j, k + 1),
+                                 node(i + 1, j + 1, k + 1), node(i, j + 1, k + 1),
+                                 node(i + 1, j + 1, k)])
+        for j in range(m):
+            for i in range(m - 1):
+                # Between the squares (i, j) and (i + 1, j): their shared edge below,
+                # their apexes above.
+                tetrahedra.append([node(i + 1, j, k), node(i + 1, j + 1, k),
+                                   node(i, j, k + 1), node(i + 1, j, k + 1)])
+        for j in range(m - 1):
+            for i in range(m):
+                tetrahedra.append([node(i, j + 1, k), node(i + 1, j + 1, k),
+                                   node(i, j, k + 1), node(i, j + 1, k + 1)])
+    rows = []
+    for p in pyramids:
+        base = x[p[:4]]
+        normal = np.cross(base[1] - base[0], base[3] - base[0])
+        if np.dot(normal, x[p[4]] - base.mean(axis=0)) < 0:
+            p = [p[0], p[3], p[2], p[1], p[4]]
+        rows.append(p)
+    for t in tetrahedra:
+        a, b, c, d = x[t]
+        if np.dot(np.cross(b - a, c - a), d - a) < 0:
+            t = [t[0], t[2], t[1], t[3]]
+        rows.append(t)
+    return (np.array([int(shapes.PYRAMID)] * len(pyramids) + [int(shapes.TETRA)] * len(tetrahedra),
+                     np.int32),
+            np.array([n for r in rows for n in r], np.int32))
 
 
 @functools.cache

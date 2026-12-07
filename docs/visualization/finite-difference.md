@@ -121,27 +121,32 @@ shifted = td.uniform_grid((4, 4), origin=(h / 2, h / 2, 0.0), spacing=(h, h, 1.0
                           dtype=tack.f64)
 shifted.fields["t"] = td.Field(td.H1(shifted), tack.array(samples))
 
-where = np.array([[0.5, 0.5, 0.0], [0.05, 0.5, 0.0]])
+# Two points inside one solver cell each, away from the cells' shared edges.
+where = np.array([[0.4, 0.6, 0.0], [0.05, 0.6, 0.0]])
 constant = td.probe(cells, where)
 linear = td.probe(shifted, where)
 print(constant.fields["t"].values.numpy(), linear.fields["t"].values.numpy(),
       linear.fields["valid"].values.numpy())
 
-assert np.allclose(linear.fields["t"].values.numpy()[0], 1.5)
+assert np.allclose(constant.fields["t"].values.numpy(), [1.625, 1.375])
+assert np.allclose(linear.fields["t"].values.numpy()[0], 0.4 + 2 * 0.6)
 assert linear.fields["valid"].values.numpy().tolist() == [1, 0]
 ```
 
 ```text
-[1.125 0.875] [1.5 0. ] [1 0]
+[1.625 1.375] [1.6 0. ] [1 0]
 ```
 
-The trilinear reading gives the linear field exactly at `(0.5, 0.5)`, where the
-constant reading gives one cell's sample. But the shifted grid covers only the
-centres' hull: the strip within half a cell of the boundary, where
-`(0.05, 0.5)` lies, is outside it, so `probe` marks that point not valid. To
+At `(0.4, 0.6)` the trilinear reading gives the linear field exactly, 1.6,
+where the constant reading gives the sample of the cell around it, 1.625, the
+field at that cell's centre `(0.375, 0.625)`. But the shifted grid covers only
+the centres' hull: the strip within half a cell of the boundary, where
+`(0.05, 0.6)` lies, is outside it, so `probe` marks that point not valid. To
 cover the whole domain the solver's ghost samples are needed, or a rule for
-extending past the last centre. Neither reading recovers the function the
-solver had between its samples: each is a choice.
+extending past the last centre: holding the nearest sample's value, or
+extrapolating linearly, which is exact for this field but can leave the
+samples' range. Neither reading recovers the function the solver had between
+its samples: each is a choice.
 
 ## Derivatives: the operator or the reconstruction
 
@@ -247,16 +252,19 @@ velocity = tack.empty((nx * ny,), tack.vec3(tack.f64))
 face_means(tack.array(u), tack.array(v), nx, ny, velocity)
 data.fields["velocity"] = td.Field(td.Constant(data), velocity)
 
-print(data.fields["velocity"].values.numpy()[:2])
-assert np.allclose(velocity.numpy()[:, 0], np.tile(np.arange(nx) + 0.5, ny))
+print(data.fields["velocity"].values.numpy()[[0, 1, nx]])
+assert np.allclose(velocity.numpy()[:, 0], np.tile(np.arange(nx) + 0.5, ny))   # x
+assert np.allclose(velocity.numpy()[:, 1], -np.repeat(np.arange(ny) + 0.5, nx))  # -y
 ```
 
 ```text
 [[ 0.5 -0.5  0. ]
- [ 1.5 -0.5  0. ]]
+ [ 1.5 -0.5  0. ]
+ [ 0.5 -1.5  0. ]]
 ```
 
-The averaged field is exact for a linear velocity. It is a reconstruction, as
+The averaged field is exact for a linear velocity: `u` is the cell centres' `x`
+and `v` their `-y`, as the first cell of the second row shows. It is a reconstruction, as
 the cell-centre readings above are: say which one you used when you report
 derived quantities. If the components are stored at different times, as a Yee
 scheme's electric and magnetic fields are, combining them needs a common time
@@ -273,8 +281,10 @@ too.
   ([#321](https://github.com/Kitware/tack/issues/321)) adds a space for lattice
   samples that says where its values are and whether they are averages, with no
   implicit reconstruction; explicit reconstructions; the difference operators on
-  those lattices with declared boundary rules; and staggered components brought
-  together explicitly.
+  those lattices with declared boundary rules (ghost layers, periodic axes);
+  staggered components brought together explicitly; and staggered face
+  components given to the finite-volume algorithms as normal components, or,
+  times the face areas, as fluxes.
 
 ## Where to go next
 

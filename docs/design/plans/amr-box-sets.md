@@ -310,14 +310,23 @@ box faces. With a layer of ghost cells from the siblings, they agree. Between
 levels a box set cannot close them, since a filter over it sees cells, not the
 coarse cells beside a fine box: that is an AMR algorithm's job (D8).
 
-**To measure first: reading across box faces instead of a ghost layer.** The
-ghost fill takes 4.5 s on AMR-Wind, more than contour and projection together.
-Within a level, projection to points needs only the cells on the other side of
-a box face, and the level's bins (D8) find the box holding any cell index. So
-projection could read a neighbouring box's cells directly, with no ghost layer
-and no copy, and close the seams within a level for less. This is measured
-against `ghost_cells(amr, 1)` in step 7; if it wins, projection uses it, and
-ghost layers stay for what needs more than one layer of cells (finite
+**Within a level, projection reads across box faces instead of a ghost layer.**
+Projection to points needs only the cells on the other side of a box face, and
+the level's bins (D8) find the box holding any cell index. So projection reads a
+neighbouring box's cells in place, with no ghost layer and no copy. Measured on
+AMR-Wind (prototype, `examples/amr_box_set/faces_vs_ghosts.py`):
+- **Time:** 0.77 s, against 4.19 s for `ghost_cells(amr, 1)` (3.56 s) followed by
+  the projection.
+- **Equal where it should be:** the 202,066,552 points whose cells all lie in
+  their level match the ghost layer's projection bit for bit, since the cells are
+  summed in the same order.
+- **Different where intended:** the 3,527,702 points at coarse-fine faces differ,
+  because the ghost layer holds coarse values there and this reads none. Between
+  levels is D8's job either way.
+- **What it fixes:** box by box, 40,124,740 points (20%) take other values, the
+  seams.
+
+Ghost layers stay for what needs more than one layer of cells (finite
 differences of higher order).
 
 ### D8. What the box set offers AMR's own algorithms
@@ -420,9 +429,9 @@ Each step a pull request:
    time, each measured against box by box (D5).
 6. **Tack's VTK filters** take the box set for a `vtkOverlappingAMR`: one
    output where VTK gives one.
-7. **Ghost layers** (D7), exchanged across ranks (D9), with projection reading
-   across box faces measured against them; and the remaining refactors (finite
-   differences).
+7. **Seams within a level** (D7): projection reading across box faces; ghost
+   layers, exchanged across ranks (D9), for what needs more than one layer; and
+   the remaining refactors (finite differences).
 8. **AMR's own algorithms on the box set's tables** (D8): `probe`'s search and
    the ghost fills read them instead of their own copies. Then the plan for
    crack-free isosurfaces.

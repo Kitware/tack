@@ -4441,6 +4441,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="StructuredTopology">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.StructuredTopology.point_grids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        point_grids
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -9661,6 +9678,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="StructuredTopology">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.StructuredTopology.point_grids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        point_grids
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -16137,6 +16171,53 @@ neighbouring pieces agree.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.StructuredTopology.point_grids" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">point_grids</span>
+
+
+<a href="#tack.dataset.StructuredTopology.point_grids" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">point_grids</span><span class="p">()</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Its points as grids in which the cells around a point are its neighbours by
+index, for <code>project</code> and <code>gradients</code> at points, which then need no point
+links: one grid, <code>(cx, cy, cz, nx, ny, nz, grids, cell_start, point_start)</code>,
+cells and points along each axis (one cell and one point along an axis it
+lacks), and its one grid's place, 0.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/topology.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">918</span>
+<span class="normal">919</span>
+<span class="normal">920</span>
+<span class="normal">921</span>
+<span class="normal">922</span>
+<span class="normal">923</span>
+<span class="normal">924</span>
+<span class="normal">925</span>
+<span class="normal">926</span>
+<span class="normal">927</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">point_grids</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Its points as grids in which the cells around a point are its neighbours by</span>
+<span class="sd">    index, for ``project`` and ``gradients`` at points, which then need no point</span>
+<span class="sd">    links: one grid, ``(cx, cy, cz, nx, ny, nz, grids, cell_start, point_start)``,</span>
+<span class="sd">    cells and points along each axis (one cell and one point along an axis it</span>
+<span class="sd">    lacks), and its one grid&#39;s place, 0.&quot;&quot;&quot;</span>
+    <span class="n">dims</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">point_dims</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span><span class="p">,)</span> <span class="o">*</span> <span class="p">(</span><span class="mi">3</span> <span class="o">-</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">point_dims</span><span class="p">))</span>
+    <span class="n">zero</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,),</span> <span class="bp">self</span><span class="o">.</span><span class="n">id_dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">[(</span><span class="n">dims</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="nb">max</span><span class="p">(</span><span class="n">dims</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="nb">max</span><span class="p">(</span><span class="n">dims</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="o">*</span><span class="n">dims</span><span class="p">,</span> <span class="n">zero</span><span class="p">,</span> <span class="n">zero</span><span class="p">,</span>
+             <span class="n">zero</span><span class="p">)]</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
 
 
 
@@ -22806,13 +22887,13 @@ gradient where <code>gradients</code> does not put it.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/gradients.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">21</span>
-<span class="normal">22</span>
-<span class="normal">23</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">23</span>
 <span class="normal">24</span>
 <span class="normal">25</span>
 <span class="normal">26</span>
-<span class="normal">27</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+<span class="normal">27</span>
+<span class="normal">28</span>
+<span class="normal">29</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">world_gradient</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">u</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">pc</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;`u`&#39;s gradient in the world at parametric `pc` of cell `c`, as its view gives it:</span>
 <span class="sd">    from its basis by default (`_BasisGradient`), the gradient it was given</span>
@@ -22849,9 +22930,7 @@ a field given only its gradient.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/gradients.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">30</span>
-<span class="normal">31</span>
-<span class="normal">32</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">32</span>
 <span class="normal">33</span>
 <span class="normal">34</span>
 <span class="normal">35</span>
@@ -22859,7 +22938,9 @@ a field given only its gradient.</p>
 <span class="normal">37</span>
 <span class="normal">38</span>
 <span class="normal">39</span>
-<span class="normal">40</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+<span class="normal">40</span>
+<span class="normal">41</span>
+<span class="normal">42</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">world_hessian</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">u</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">pc</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;`u`&#39;s second derivatives in the world at parametric `pc` of solid cell `c`, a</span>
 <span class="sd">    symmetric 3x3 matrix, as its view gives them (`world_jet`). From the basis: by the</span>
@@ -22897,13 +22978,13 @@ what a kernel needing several of them reads once. The gradient is
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/gradients.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">43</span>
-<span class="normal">44</span>
-<span class="normal">45</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">45</span>
 <span class="normal">46</span>
 <span class="normal">47</span>
 <span class="normal">48</span>
-<span class="normal">49</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+<span class="normal">49</span>
+<span class="normal">50</span>
+<span class="normal">51</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">world_jet</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">u</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">pc</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Scalar `u`&#39;s value, world gradient and world Hessian at parametric `pc` of cell</span>
 <span class="sd">    `c`, as its view gives them, from one pass over the cell&#39;s values where it can:</span>

@@ -20,6 +20,7 @@
   stretch of the set's; offsets and connectivity the set's less where the piece's
   corners and points start, read in place; types and offsets implicit where the cells
   are of one shape), so the device holds the mesh once and `advect` and `streamlines`
-  use the set as it is. Other pieces move one by one, as before. The blunt fin on
+  use the set as it is; a piece's cells read the set's rows with an offset, so a
+  filter on a piece gathers no rows of its own. Other pieces move one by one, as before. The blunt fin on
   Metal: 76 MiB on the device in all, where moving the pieces and building the set
   took 160.

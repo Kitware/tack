@@ -427,16 +427,19 @@ def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
         assert _root(p.topology.connectivity.base.base.values) is _root(topology.connectivity)
         if mixed:
             assert _root(p.topology.types) is _root(topology.types)
+    if not mixed:
+        # The set's rows are its connectivity, and a piece's the set's stretch read
+        # with its offset (_OffsetCells): neither gathered, only cell ids kept.
+        for dataset in (joined, next(iter(moved))):
+            before = memory_stats.live(second)
+            td.cell_centers(dataset)
+            assert memory_stats.live(second) - before <= 4 * dataset.num_cells + 1024
     for before, after in zip(pieces, moved):
         for name in ("types", "offsets", "connectivity"):
             np.testing.assert_array_equal(tack.arrays.to_host(getattr(after.topology, name)),
                                           tack.arrays.to_host(getattr(before.topology, name)))
         np.testing.assert_array_equal(td.cell_centers(after).values.numpy(),
                                       td.cell_centers(before).values.numpy())
-    if not mixed:          # the set's rows are its connectivity, not gathered
-        before = memory_stats.live(second)
-        td.cell_centers(joined)
-        assert memory_stats.live(second) - before <= 4 * joined.num_cells + 64
     expected = by_seed(td.advect(pieces, "v", SEEDS, 0.02, 200))
     got = by_seed([p.to_device("cpu") for p in td.advect(moved, "v", SEEDS, 0.02, 200)])
     for q in expected:

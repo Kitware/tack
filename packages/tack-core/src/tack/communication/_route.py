@@ -35,6 +35,11 @@ class Routing:
         blocks._every_local(positions, "Routing's positions")
         blocks._every_local(boxes, "Routing's boxes")
         self._positions = {g: _points(positions[g]) for g in blocks.local}
+        # The points' width, for a block that receives none (``send``): found once,
+        # not by a pass over every block's points for each block that received none,
+        # which made a round of 15,598 blocks' particles 17 s.
+        widths = [x.shape[1] for x in self._positions.values() if x.ndim == 2]
+        self._dimension = widths[0] if widths else 3
         every = blocks.all_gather({g: None if boxes[g] is None else
                                    tuple(np.asarray(c, np.float64) for c in boxes[g])
                                    for g in blocks.local})
@@ -164,8 +169,7 @@ class Routing:
         return out
 
     def _width(self):
-        widths = [x.shape[1] for x in self._positions.values() if x.ndim == 2]
-        return widths[0] if widths else 3
+        return self._dimension
 
 
 def _by_destination(destination):

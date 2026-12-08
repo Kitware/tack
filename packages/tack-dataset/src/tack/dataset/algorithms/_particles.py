@@ -364,6 +364,13 @@ def _route(blocks, pieces, locators, boxes, pending):
     outside, state = {}, {}
     for g in blocks.local:
         particles = pending[g]
+        if not len(particles):
+            # Most blocks of many hold none in a round: nothing to send, and their
+            # empty particles stand for what left (12 arrays a block a round made
+            # and 9 sent were 59 s of a trace over 15,598 boxes).
+            outside[g] = particles
+            state[g] = {}
+            continue
         left = particles.take(np.flatnonzero(routing.destination[g] < 0))
         left.status = left.status | int(SPATIAL_BOUNDS)
         never = left.steps == 0
@@ -386,7 +393,7 @@ def _advance(piece, field, particles, step_size, steps, integrator, record, trac
     """Advect a piece's particles: ``(in flight, finished)``. With ``record``, each
     particle's stretch here goes into ``traced``."""
     if not len(particles):
-        return _Particles(), _Particles()
+        return particles, particles             # nothing in flight, nothing finished
     dtype = piece.dtype.numpy_dtype
     # A particle's step goes with it from piece to piece (RK45 adapts it); 0 is
     # one that has not stepped yet.

@@ -1,10 +1,15 @@
 ### Fixed
 
-- `tack.communication.Routing` (under `probe`, `advect` and `streamlines` over
-  pieces, and ghost exchange by positions) bins the blocks' boxes once a call and
-  tests every block's points against them at once. It looped in Python over
-  every box of every rank for each block that asked: about 0.8 s a block over
-  AMR-Wind's 15,598 boxes and 60 ms over 1,000, every round of a particle trace,
-  however many ranks shared the blocks. A query of a few points now takes 0.1 ms
-  after binning once (60 ms for 15,598 boxes), and a million points 150 ms
-  rather than 900.
+- Routing points over many blocks (`tack.communication.Routing`, under `probe`,
+  `advect` and `streamlines` over pieces, and ghost exchange by positions) no
+  longer costs time per box or per block for every block that asks:
+  - the blocks' boxes are binned once a call and every block's points tested
+    against them at once; it looped in Python over every rank's boxes for each
+    block that asked (about 0.8 s a block over AMR-Wind's 15,598 boxes, 60 ms
+    over 1,000), every round of a particle trace, however many ranks shared the
+    blocks;
+  - a block that receives nothing no longer scans every block's points to shape
+    its empty result.
+- `advect` and `streamlines` over pieces skip the pieces holding no particles in
+  a round: no messages, no empty particle states. AMR-Wind's 1000 streamlines of
+  200 steps over its boxes as pieces: 63.6 s, where they ran past 40 minutes.

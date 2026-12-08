@@ -283,10 +283,83 @@ def _sizes(amr):
             np.prod(np.where(live, hi - lo + 1, 1), axis=1))
 
 
-def _halo_pairs(amr, owner, width):
+@tack.kernel
+def _near_leaves(search, first, second, level_of, scale, width, nlevels, dimension, needed):
+    # Pair p is needed where a leaf of box ``first[p]`` (a cell of it no box of the next
+    # level covers, by the levels' bins) lies within ``width`` cells of its level of
+    # box ``second[p]``: the cells of ``first``'s level that ``second`` covers, grown by
+    # ``width`` and clipped to ``first``, searched until one is a leaf.
+    for p in range(first.shape[0]):
+        a = first[p]
+        b = second[p]
+        la = level_of[a]
+        lb = level_of[b]
+        lo0 = tack.i64(0)
+        hi0 = tack.i64(0)
+        lo1 = tack.i64(0)
+        hi1 = tack.i64(0)
+        lo2 = tack.i64(0)
+        hi2 = tack.i64(0)
+        for d in range(3):
+            sa = scale[3 * la + d]
+            sb = scale[3 * lb + d]
+            alo = search.box_lo[3 * a + d]
+            ahi = search.box_hi[3 * a + d]
+            flo = alo
+            fhi = max(ahi, alo + 1)
+            if d < dimension:
+                flo = max((search.box_lo[3 * b + d] * sb) // sa - width, alo)
+                fhi = min(-((-(search.box_hi[3 * b + d] * sb)) // sa) + width, ahi)
+            if d == 0:
+                lo0 = flo
+                hi0 = fhi
+            elif d == 1:
+                lo1 = flo
+                hi1 = fhi
+            else:
+                lo2 = flo
+                hi2 = fhi
+        found = 0
+        finer = la + 1 < nlevels
+        r0 = tack.i64(1)
+        r1 = tack.i64(1)
+        r2 = tack.i64(1)
+        if finer:
+            r0 = scale[3 * la] // scale[3 * la + 3]
+            r1 = scale[3 * la + 1] // scale[3 * la + 4]
+            r2 = scale[3 * la + 2] // scale[3 * la + 5]
+        if dimension == 2:
+            r2 = tack.i64(1)
+        k = lo2
+        while k < hi2 and found == 0:
+            j = lo1
+            while j < hi1 and found == 0:
+                i = lo0
+                while i < hi0 and found == 0:
+                    leaf = 1
+                    if finer:
+                        # Covered where a box of the next level holds its first or
+                        # its last child.
+                        if search._box_of(la + 1, i * r0, j * r1, k * r2) >= 0:
+                            leaf = 0
+                        elif search._box_of(la + 1, i * r0 + r0 - 1, j * r1 + r1 - 1,
+                                            k * r2 + r2 - 1) >= 0:
+                            leaf = 0
+                    if leaf == 1:
+                        found = 1
+                    i += 1
+                j += 1
+            k += 1
+        needed[p] = found
+
+
+def _halo_pairs(amr, owner, width, search=None):
     """``(first, second)``: box ``first`` grown by ``width`` cells of its level meets
     box ``second`` of another rank, compared on the finest level's lattice; found by
-    bins on the current device (``_box_pairs``)."""
+    bins on the current device (``_box_pairs``). With ``search`` (the levels' bins over
+    every box), only where ``second`` comes within ``width`` cells of a leaf of
+    ``first`` (``_near_leaves``): a finer box deep inside a coarse box's refined cells
+    is no neighbour of its leaves."""
     from tack.dataset._box_pairs import pairs
 
     nlevels = amr.num_levels
@@ -303,7 +376,16 @@ def _halo_pairs(amr, owner, width):
     first = found.first.numpy().astype(np.int64) if found.count else np.zeros(0, np.int64)
     second = found.second.numpy().astype(np.int64) if found.count else np.zeros(0, np.int64)
     across = owner[first] != owner[second]
-    return first[across], second[across]
+    first, second = first[across], second[across]
+    if search is None or not len(first):
+        return first, second
+    needed = tack.empty((len(first),), tack.i32)
+    _near_leaves(search, tack.array(first, tack.i64), tack.array(second, tack.i64),
+                 tack.array(level_of.astype(np.int64), tack.i64),
+                 tack.array(scale.reshape(-1), tack.i64), int(width), nlevels,
+                 amr.dimension, needed)
+    keep = needed.numpy() == 1
+    return first[keep], second[keep]
 
 
 #: The most arrays a rank's values are read through in place (``tack.arrays.Concatenate``
@@ -358,7 +440,7 @@ class _Layout:
     sends."""
 
     def __init__(self, amr, field, boxes, placed, kind, dtype, device):
-        from tack.dataset.algorithms._amr_probe import _image_rows, _tables
+        from tack.dataset.algorithms._amr_probe import _HierarchySearch, _image_rows, _tables
 
         world = amr.world
         me = world.rank
@@ -369,8 +451,10 @@ class _Layout:
                                       for part in gathered]).reshape(-1, 9)
         self.owner, self.mine = _owners(amr)
         cells, points = _sizes(amr)
+        tables = _tables(amr, boxes, rows=self.images, dtype=dtype)
         with device:
-            first, second = _halo_pairs(amr, self.owner, _HALO)
+            search = _HierarchySearch(tables, amr.dimension, dtype, device)
+            first, second = _halo_pairs(amr, self.owner, _HALO, search)
         owner = self.owner
         #: Per other rank, the boxes of this one it needs.
         self.sends = {}
@@ -391,7 +475,6 @@ class _Layout:
         point_start = np.full(len(owner), -1, np.int64)
         cell_start[order] = np.concatenate([[0], np.cumsum(cells[order])[:-1]])
         point_start[order] = np.concatenate([[0], np.cumsum(points[order])[:-1]])
-        tables = _tables(amr, boxes, rows=self.images, dtype=dtype)
         tables["cell_start"], tables["point_start"] = cell_start, point_start
         #: Per box this rank sends, where its cells and points start among this rank's
         #: own (which come first in the order above), and how many there are.

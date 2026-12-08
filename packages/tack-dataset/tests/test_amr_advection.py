@@ -237,3 +237,32 @@ def test_amr_advection_across_mpi_ranks(mpiexec):
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
         assert run.returncode == 0 and run.stdout.count("ok:") == 6, run.stdout + run.stderr
+
+
+def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():
+    """The halo by leaves (``_halo_pairs`` with the levels' bins): a coarse box held by
+    one rank, refined in its middle by boxes of four cells a side held by another,
+    needs the fine boxes within a coarse cell of its leaves (the refined region's
+    shell) and none deep inside, while the fine boxes' rank needs the coarse box."""
+    from tack.dataset.algorithms._amr_advection import _halo_pairs
+    from tack.dataset.algorithms._amr_probe import _HierarchySearch, _tables
+
+    fine = [((i, j, k), (4, 4, 4)) for k in range(8, 24, 4) for j in range(8, 24, 4)
+            for i in range(8, 24, 4)]
+    levels = [[_with_velocity(image((0, 0, 0), (16, 16, 16), 1.0), "cells")],
+              [_with_velocity(image(lo, cells, 0.5), "cells") for lo, cells in fine]]
+    amr = amr_of(levels, [2])
+    boxes = [box for _, box in amr]
+    search = _HierarchySearch(_tables(amr, boxes), 3, boxes[0].dtype, boxes[0].device)
+    owner = np.array([0] + [1] * len(fine))
+    every, _ = _halo_pairs(amr, owner, 1)
+    first, second = _halo_pairs(amr, owner, 1, search)
+    coarse_needs = sorted(int(b) for a, b in zip(first, second) if a == 0)
+    # A fine box is near a coarse leaf where it touches the shell of fine indices
+    # [8, 10) or [22, 24) along some axis: one coarse cell inside the refined region.
+    shell = [n + 1 for n, (lo, _) in enumerate(fine)
+             if any(c in (8, 20) for c in lo)]
+    assert coarse_needs == sorted(shell)
+    assert len(coarse_needs) < sum(1 for a in every if a == 0) == len(fine)
+    # Each fine box's rank needs the coarse box, whose leaves are around it.
+    assert {int(a) for a, b in zip(first, second) if b == 0} == set(range(1, len(fine) + 1))

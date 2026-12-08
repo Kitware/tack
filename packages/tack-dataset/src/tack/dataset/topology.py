@@ -915,6 +915,17 @@ class StructuredTopology(_Topology):
     def groups(self):
         return self._groups
 
+    def point_grids(self):
+        """Its points as grids in which the cells around a point are its neighbours by
+        index, for ``project`` and ``gradients`` at points, which then need no point
+        links: one grid, ``(cx, cy, cz, nx, ny, nz, grids, cell_start, point_start)``,
+        cells and points along each axis (one cell and one point along an axis it
+        lacks), and its one grid's place, 0."""
+        dims = tuple(self.point_dims) + (1,) * (3 - len(self.point_dims))
+        zero = tack.zeros((1,), self.id_dtype, device=self.device)
+        return [(dims[0] - 1, max(dims[1] - 1, 1), max(dims[2] - 1, 1), *dims, zero, zero,
+                 zero)]
+
 
 # ── Derived faces ───────────────────────────────────────────────────
 

@@ -5,6 +5,8 @@
 quantities derived from them, against VTK's vtkGradientFilter and
 vtkCellDerivatives."""
 
+import importlib
+
 import numpy as np
 import pytest
 from test_dataset_api import _two_hexes_and_a_pyramid
@@ -278,3 +280,57 @@ def test_a_vectors_point_gradients_are_its_components(make):
         data.fields[f"v{k}"] = td.Field(td.H1(data), tack.array(np.ascontiguousarray(v[:, k])))
         row = td.gradients(data, f"v{k}", at="points").values.numpy().reshape(-1, 3)
         np.testing.assert_allclose(got[:, 3 * k:3 * k + 3], row, rtol=1e-12, atol=1e-12)
+
+
+def _float_types():
+    from tack.runtime.dispatch import get_backend
+
+    return [tack.f32] + ([tack.f64] if get_backend().supports_f64 else [])
+
+
+def _both_ways(data, name, monkeypatch):
+    """Gradients of ``name`` at the points by index, and through the corners and links."""
+    # The module, not the function the package exports under its name.
+    module = importlib.import_module("tack.dataset.algorithms.gradients")
+    ours = td.gradients(data, name, at="points").values.numpy()
+    by_index = module._grid_corners(data, data.fields[name])
+    with monkeypatch.context() as m:
+        m.setattr(module, "_grid_corners", lambda data, field: False)
+        theirs = td.gradients(data, name, at="points").values.numpy()
+    return ours, theirs, by_index
+
+
+@pytest.mark.parametrize("make", ["image", "uneven image", "one layer", "rectilinear"])
+def test_gradients_at_a_grids_points_go_by_index(backend, make, monkeypatch):
+    """On a grid of straight hexahedra at an image's or a rectilinear grid's positions
+    no corner is flat or folded, so each point's gradient is the mean of its cells'
+    at it, read by index in the links' order: the same bits as through the corners
+    and the links, with neither."""
+    rng = np.random.default_rng(1)
+    for dtype in _float_types():
+        if make == "image":
+            grid = td.uniform_grid((9, 7, 5), dtype=dtype)
+        elif make == "uneven image":
+            grid = td.uniform_grid((9, 7, 5), spacing=(0.3, 1.7, 0.05), dtype=dtype)
+        elif make == "one layer":
+            grid = td.uniform_grid((9, 7, 2), dtype=dtype)
+        else:
+            axes = [np.cumsum(rng.random(n) + 0.1).astype(dtype.numpy_dtype) for n in (9, 7, 5)]
+            grid = td.rectilinear_grid(*axes, dtype=dtype)
+        grid.fields["p"] = td.Field(td.H1(grid), tack.array(
+            rng.random(grid.num_points).astype(dtype.numpy_dtype)))
+        ours, theirs, by_index = _both_ways(grid, "p", monkeypatch)
+        assert by_index, make
+        assert ours.dtype == theirs.dtype
+        assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8)), (make, dtype)
+
+
+def test_gradients_at_a_turned_grids_points_go_through_the_corners(backend, monkeypatch):
+    """An image turned by a direction matrix is not taken by index; the same either
+    way, then."""
+    grid = td.uniform_grid((6, 5, 4), direction=[[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    grid.fields["p"] = td.Field(td.H1(grid), tack.array(
+        np.random.default_rng(2).random(grid.num_points).astype(grid.dtype.numpy_dtype)))
+    ours, theirs, by_index = _both_ways(grid, "p", monkeypatch)
+    assert not by_index
+    assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8))

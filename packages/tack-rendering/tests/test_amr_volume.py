@@ -1068,7 +1068,7 @@ def test_ranks_composite_to_one_processs_picture(mpiexec):
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 8, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 13, run.stdout + run.stderr
 
 
 def test_kd_regions_cut_the_domain_by_weight():
@@ -1089,3 +1089,19 @@ def test_kd_regions_cut_the_domain_by_weight():
                 assert not np.all((alo < bhi) & (blo < ahi))
         order = front_to_back(tree, VIEW, np.zeros(3), np.full(3, 1 / 16))
         assert sorted(order) == list(range(parts))
+
+
+def test_measured_weights_follow_what_each_region_took():
+    """``measured_weights`` scales each box's weight in each region it meets by that
+    region's time over its weight: a box split evenly between a region that took twice
+    its weight and one that took its weight comes to one and a half of its weight."""
+    from tack.rendering._ranks import measured_weights
+
+    extents = np.array([[(0, 0, 0), (4, 4, 4)], [(4, 0, 0), (8, 4, 4)],
+                        [(2, 0, 0), (6, 4, 4)]], np.float64)
+    weights = np.array([1.0, 1.0, 2.0])
+    regions = [(np.array([0, 0, 0]), np.array([4, 4, 4])),
+               (np.array([4, 0, 0]), np.array([8, 4, 4]))]
+    # Each region holds weight 2 (a whole box and half of the third): times 4 and 2.
+    out = measured_weights(extents, weights, regions, [4.0, 2.0])
+    np.testing.assert_allclose(out, [2.0, 1.0, 2.0 * (0.5 * 2.0 + 0.5 * 1.0)])

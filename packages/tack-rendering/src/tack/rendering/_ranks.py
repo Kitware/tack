@@ -4,8 +4,10 @@
 """Volume rendering over MPI ranks: regions, the data each needs, and compositing.
 
 **Regions.** The domain is cut into one box a rank by a kd-tree (``kd_regions``): each
-cut across the region's longest axis, on level 0's cells, where the boxes' cells on
-either side are in proportion to the ranks each side takes. The regions do not
+cut across the region's longest axis, on level 0's cells, where the boxes' weight on
+either side is in proportion to the ranks each side takes. A box weighs its cells, or,
+balanced for a transfer function (``visible_weights``), what a march spends on it: its
+active cells the table can show, each by its size squared (the rays that cross it). The regions do not
 overlap and the tree orders them for any view (``front_to_back``), so each rank renders
 its region alone and the pictures composite in that order: no data moves between
 frames.
@@ -27,8 +29,11 @@ import numpy as np
 
 import tack
 from tack import communication as tc
+from tack.dataset.by_id import _MASKED
+from tack.rendering._march import _transfer
 
-__all__ = ["composite", "front_to_back", "kd_regions", "region_boxes", "screen_rect"]
+__all__ = ["box_extents", "composite", "front_to_back", "kd_regions", "measured_weights",
+           "region_boxes", "screen_rect", "visible_weights"]
 
 #: How far a region reaches for the cells whose tents meet it, in cells of each level.
 _REACH = 2
@@ -205,6 +210,87 @@ def composite(world, picture, rect, order, size):
     return out
 
 
+@tack.kernel
+def _box_weights(values, marks, starts, sizes, tf, lo, scale, out):
+    # A thread a box: its active cells (no finer box over them, not hidden) whose value
+    # the table gives some opacity, each weighing ``sizes[b]``.
+    for b in range(out.shape[0]):
+        w = 0.0
+        for c in range(starts[b], starts[b + 1]):
+            if (tack.i32(marks[c]) & _MASKED) == 0:
+                if _transfer(tf, (values[c] - lo) * scale)[3] > 0.0:
+                    w += 1.0
+        out[b] = w * sizes[b]
+
+
+def visible_weights(amr, field, table, lo, hi):
+    """Every box's weight for a march of ``table`` over ``[lo, hi]`` (collective, in
+    ``amr.boxes(level)``'s order level by level): its active cells the table can show,
+    each by its cell size squared in level 0's cells, plus a thousandth of its cells so
+    that a region the table hides still divides. Counted on each box's rank in one
+    launch."""
+    from tack import arrays
+
+    scale = _scales(amr)
+    placed = list(amr)
+    mine = [[] for _ in range(amr.num_levels)]
+    if placed:
+        boxes = [box for _, box in placed]
+        levels = [level for level, _ in placed]
+        cells = np.array([box.num_cells for box in boxes], np.int64)
+        sizes = np.array([float(np.mean(scale[level])) ** 2 for level in levels])
+        with boxes[0].device:
+            values = arrays._joined([arrays.materialize(box.fields[field].values)
+                                     for box in boxes])
+            marks = arrays._joined([box.ghosts.cells for box in boxes])
+            out = tack.empty((len(boxes),), tack.f64)
+            span = float(hi) - float(lo)
+            _box_weights(values, marks,
+                         tack.array(np.concatenate([[0], np.cumsum(cells)]), tack.i64),
+                         tack.array(sizes, tack.f64),
+                         tack.array(np.asarray(table, np.float32), tack.vec4()),
+                         float(lo), 1.0 / span if span > 0 else 0.0, out)
+            weights = out.numpy() + 1e-3 * cells * sizes
+        for level, w in zip(levels, weights):
+            mine[level].append(float(w))
+    gathered = amr.world._allgather(mine)
+    return np.concatenate([np.asarray([w for part in gathered for w in part[level]],
+                                      np.float64) for level in range(amr.num_levels)])
+
+
+def box_extents(amr):
+    """Every box's ``(lo, hi)`` in level 0's cells, as floats (``(n, 2, 3)``, in
+    ``amr.boxes(level)``'s order level by level): what ``kd_regions`` weighs."""
+    scale = _scales(amr)
+    every = [amr.boxes(level) for level in range(amr.num_levels)]
+    lo = np.concatenate([every[level][:, 0] * scale[level] for level in range(amr.num_levels)])
+    hi = np.concatenate([every[level][:, 1] * scale[level] for level in range(amr.num_levels)])
+    return np.stack([lo, hi], axis=1)
+
+
+def measured_weights(extents, weights, regions, times):
+    """``weights`` (a box's each, over ``extents``) corrected by what each region took:
+    a box's weight in each region it meets (its share of its volume there) scaled by
+    that region's time over its weight, so a region that took longer than its weight
+    said weighs more when the domain is cut again."""
+    extents = np.asarray(extents, np.float64)
+    weights = np.asarray(weights, np.float64)
+    size = np.prod(np.maximum(extents[:, 1] - extents[:, 0], 1e-300), axis=1)
+    shares = []
+    for rlo, rhi in regions:
+        a = np.maximum(extents[:, 0], rlo)
+        b = np.minimum(extents[:, 1], rhi)
+        shares.append(np.prod(np.maximum(b - a, 0), axis=1) / size)
+    shares = np.stack(shares, axis=1)                   # (boxes, regions)
+    held = (weights[:, None] * shares).sum(axis=0)
+    times = np.asarray(times, np.float64)
+    rate = np.where(held > 0, times / np.where(held > 0, held, 1.0), 0.0)
+    if not (rate > 0).any():
+        return weights
+    rate = np.where(rate > 0, rate, rate[rate > 0].mean())
+    return (weights[:, None] * shares * rate[None, :]).sum(axis=1)
+
+
 def _owners(amr):
     """Each box's rank, level by level in ``amr.boxes(level)``'s order (each level's
     boxes rank by rank), and this rank's boxes' places in that order."""
@@ -230,10 +316,11 @@ def _scales(amr):
     return scale
 
 
-def region_boxes(amr, field, read):
+def region_boxes(amr, field, read, weights=None):
     """This rank's region and what it renders it from (collective): ``(region,
     regions, tree, levels)``, the region ``(lo, hi)`` in level 0's cells (``kd_regions``
-    over every level's boxes, each weighing its cells), every rank's, the tree, and per
+    over every level's boxes, each weighing its cells or ``weights``, a weight a box in
+    ``amr.boxes(level)``'s order level by level), every rank's, the tree, and per
     level the boxes it holds as ``(lo, hi, values)`` in ``amr.boxes(level)``'s order:
     each box meeting the region grown by ``_REACH`` cells of its level, its values
     (``read(box, field)``, f32 cells x fastest) received from the rank holding it."""
@@ -242,12 +329,13 @@ def region_boxes(amr, field, read):
     nlevels = amr.num_levels
     scale = _scales(amr)
     every = [amr.boxes(level) for level in range(nlevels)]
-    lo0 = np.concatenate([every[level][:, 0] * scale[level] for level in range(nlevels)])
-    hi0 = np.concatenate([every[level][:, 1] * scale[level] for level in range(nlevels)])
+    extents = box_extents(amr)
+    lo0, hi0 = extents[:, 0], extents[:, 1]
     cells = np.concatenate([np.prod(every[level][:, 1] - every[level][:, 0], axis=1)
                             for level in range(nlevels)])
     dlo, dhi = (np.asarray(c, np.int64) for c in amr.domain)
-    regions, tree = kd_regions(dlo, dhi, np.stack([lo0, hi0], axis=1), cells, world.size)
+    regions, tree = kd_regions(dlo, dhi, np.stack([lo0, hi0], axis=1),
+                               cells if weights is None else weights, world.size)
     owner, mine = _owners(amr)
     local = [list(level) for level in amr.levels]
 

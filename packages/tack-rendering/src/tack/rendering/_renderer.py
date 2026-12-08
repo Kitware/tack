@@ -351,13 +351,22 @@ class AMRRenderer(VolumeRenderer):
     domain from the boxes that reach it, received once here, and the pictures are
     composited by direct send (``tack.rendering._ranks``); ``render`` gives the picture
     on rank 0 and ``None`` on the others. The value range and the unit of opacity (the
-    finest cell) are the whole hierarchy's. ``keep`` is for one process."""
+    finest cell) are the whole hierarchy's. ``keep`` is for one process.
 
-    def __init__(self, amr, field, macrocells=64, bits=32, keep=None):
+    The regions balance the boxes' cells, unless ``balance`` is a transfer function
+    ``(table, lo, hi)``: then what a march of it spends, the active cells the table
+    shows, each by its size squared (``_ranks.visible_weights``), so a rank whose
+    region the table mostly hides takes more of the domain. ``rebalance`` cuts the
+    regions again for another table, moving boxes between ranks once."""
+
+    def __init__(self, amr, field, macrocells=64, bits=32, keep=None, balance=None):
         self.world = amr.world
         if amr.world.size > 1:
-            self._over_ranks(amr, field, macrocells, bits, keep)
+            self._made = (amr, field, macrocells, bits)
+            self._over_ranks(amr, field, macrocells, bits, keep, balance)
             return
+        if balance is not None:
+            raise ValueError("balance is for a hierarchy over MPI ranks")
         first = next(iter(amr))[1]
         with first.device:
             tents, hierarchy, host = amr_tents(amr, field, keep, bits)
@@ -398,9 +407,48 @@ class AMRRenderer(VolumeRenderer):
         self.levels = host["levels"]
         self._divided = {}
 
-    def _over_ranks(self, amr, field, macrocells, bits, keep):
+    def rebalance(self, table=None, lo=None, hi=None, measured=False):
+        """Over MPI ranks, the regions cut again and each rank's boxes received anew
+        (collective): for the transfer function ``table`` over ``[lo, hi]`` (the field's
+        range by default), as ``balance`` cuts them; with ``measured``, the weights
+        the regions were last cut by corrected by each rank's last march
+        (``timings["march_ms"]``, so render a frame first), so that a view whose cost
+        the table alone does not tell is balanced too; ``table`` then may be None."""
+        if getattr(self, "region", None) is None:
+            raise ValueError("rebalance is for a hierarchy over MPI ranks")
+        from tack.rendering._ranks import box_extents, measured_weights
+
+        amr, field, macrocells, bits = self._made
+        weights = None
+        if measured:
+            if "march_ms" not in self.timings:
+                raise ValueError("rebalance(measured=True) needs a frame rendered first")
+            times = amr.world._allgather(float(self.timings["march_ms"]))
+            base = self._weights
+            if table is not None:
+                from tack.rendering._ranks import visible_weights
+
+                base = visible_weights(amr, field, table,
+                                       self.range[0] if lo is None else lo,
+                                       self.range[1] if hi is None else hi)
+            if base is None:
+                base = np.array([float(np.prod(np.maximum(b[1] - b[0], 1)))
+                                 for level in range(amr.num_levels)
+                                 for b in amr.boxes(level)])
+            weights = measured_weights(box_extents(amr), base, self.regions, times)
+        elif table is None:
+            raise ValueError("rebalance takes a table, or measured=True")
+        else:
+            from tack.rendering._ranks import visible_weights
+
+            weights = visible_weights(amr, field, table, self.range[0] if lo is None else lo,
+                                      self.range[1] if hi is None else hi)
+        self._words = (None, None)
+        self._over_ranks(amr, field, macrocells, bits, None, weights=weights)
+
+    def _over_ranks(self, amr, field, macrocells, bits, keep, balance=None, weights=None):
         from tack.rendering._amr import CodedTents, Tents, _cell_values, _hierarchy_of
-        from tack.rendering._ranks import lattices, region_boxes
+        from tack.rendering._ranks import lattices, region_boxes, visible_weights
 
         if keep is not None:
             raise NotImplementedError("keep is for a hierarchy in one process")
@@ -411,7 +459,12 @@ class AMRRenderer(VolumeRenderer):
         if bits not in (16, 32):
             raise ValueError(f"bits is 16 or 32, not {bits}")
         spacings, origin = lattices(amr)
-        region, regions, tree, levels = region_boxes(amr, field, _cell_values)
+        if balance is not None:
+            table, lo, hi = balance
+            weights = visible_weights(amr, field, table, lo, hi)
+        #: The weights the regions were cut by (None: the boxes' cells).
+        self._weights = weights
+        region, regions, tree, levels = region_boxes(amr, field, _cell_values, weights)
         mine = next(iter(amr), None)
         device = mine[1].device if mine is not None else tack.device("cpu")
         ranges = amr.world._allgather(

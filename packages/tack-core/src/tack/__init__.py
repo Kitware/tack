@@ -193,10 +193,12 @@ def texture3d(source_array, shape=None, interp='linear'):
 
 
 #: Public submodules, loaded on first use, so ``import tack`` alone reaches
-#: ``tack.arrays.CountingArray``. ``dataset``, ``interop`` and ``expr`` are tack-dataset's.
-_TACK_DATASET = frozenset({"dataset", "interop", "expr"})
+#: ``tack.arrays.CountingArray``. Those of other packages, by package: ``dataset``,
+#: ``interop`` and ``expr`` are tack-dataset's, ``rendering`` tack-rendering's.
+_ELSEWHERE = {"dataset": "tack-dataset", "interop": "tack-dataset", "expr": "tack-dataset",
+              "rendering": "tack-rendering"}
 _SUBMODULES = frozenset({"algorithms", "arrays", "cache", "communication", "math", "random",
-                         *_TACK_DATASET})
+                         *_ELSEWHERE})
 
 
 def __getattr__(name):
@@ -205,11 +207,12 @@ def __getattr__(name):
         try:
             return importlib.import_module(f"{__name__}.{name}")
         except ModuleNotFoundError as error:
-            if error.name != f"{__name__}.{name}" or name not in _TACK_DATASET:
+            if error.name != f"{__name__}.{name}" or name not in _ELSEWHERE:
                 raise
+            package = _ELSEWHERE[name]
             raise AttributeError(f"module 'tack' has no attribute {name!r}: tack.{name} is "
-                                 f"in the tack-dataset package, which is not installed:\n"
-                                 f"    pip install tack-dataset") from error
+                                 f"in the {package} package, which is not installed:\n"
+                                 f"    pip install {package}") from error
     raise AttributeError(f"module 'tack' has no attribute {name!r}")
 
 

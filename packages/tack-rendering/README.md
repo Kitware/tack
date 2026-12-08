@@ -1,0 +1,39 @@
+# tack-rendering
+
+Volume rendering for [Tack](https://github.com/Kitware/tack): `tack.rendering`.
+
+Rays are marched by a Tack kernel on Tack's device, so the renderer runs on
+every backend `tack-core` supports -- CPU, Metal, CUDA, HIP and Level Zero --
+from one source. Any sampler (a device class whose `sample(p, first, stop)`
+gives the field's value at `p` and the size of the data there) is drawn by one
+march, which skips what the transfer function cannot show by macrocells and,
+finer, by divided macrocells.
+
+```python
+import numpy as np
+import tack.rendering as tr
+
+renderer = tr.AMRRenderer(amr, "density")        # a tack.dataset.AMRDataSet
+view = tr.perspective((3, 2, 4), (0.5, 0.5, 0.5), (0, 1, 0), 30, 4 / 3, 0.1, 20)
+x = np.linspace(0, 1, 256)
+table = np.stack([x, 0.5 + 0 * x, 1 - x, 0.05 * x], axis=1).astype(np.float32)
+picture = renderer.render(view, (640, 480), table)  # (480, 640, 4) premultiplied RGBA
+```
+
+## What's here
+
+- **AMR hierarchies** -- `AMRRenderer`: tent basis functions of every active
+  cell across levels, continuous where levels meet, stored as bricks with a
+  border so a sample is one table load and eight neighbouring reads
+  (`Tents`; `CodedTents` keeps 16-bit codes)
+- **Any sampler** -- `VolumeRenderer` and `march`
+- **Frames** -- a view is a world-to-clip matrix (`perspective`, or `vtk_view`
+  of a VTK camera); given a frame's depth buffer the rays end at its surfaces;
+  `blend` and `render_over` put the picture over the frame; `region` renders
+  one box of the volume, a fragment to composite
+
+tack-rendering depends on tack-dataset; nothing in it imports VTK.
+
+## License
+
+BSD-3-Clause; see `LICENSE`.

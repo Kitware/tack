@@ -101,6 +101,7 @@ plugins:
           paths:
             - packages/tack-core/src
             - packages/tack-dataset/src
+            - packages/tack-rendering/src
           options:
             # tack-dataset's tack.dataset, tack.interop and tack.expr, under tack-core's tack.
             extensions:
@@ -228,6 +229,7 @@ nav:
       - Visualization:
           - Algorithms: vis-guide/reference/algorithms.md
           - Interoperability: vis-guide/reference/interop.md
+          - Volume rendering: reference/rendering.md
       - Glossary: reference/glossary.md
       - Deprecations: reference/deprecations.md
       - Performance: performance.md

@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Volume rendering in Tack: rays marched by a Tack kernel on Tack's device.
+
+Any sampler -- a device class whose ``sample(p, first, stop)`` gives the field's
+value at ``p`` and the size of the data there -- is drawn by one march (``march``),
+which skips what the transfer function cannot show by macrocells and, finer, by
+divided macrocells. ``VolumeRenderer`` holds a sampler and its macrocells;
+``AMRRenderer`` makes them from an ``AMRDataSet``'s cell field, sampled by tent
+basis functions across levels (``Tents``), continuous where levels meet.
+
+A picture is premultiplied RGBA for a view (a world-to-clip matrix: ``perspective``,
+or ``vtk_view`` of a ``vtkCamera``), to blend over a frame drawn with that view
+(``blend``, or ``VolumeRenderer.render_over`` on the device); given the frame's
+depth buffer, each ray ends at the surface drawn there.
+
+::
+
+    import tack.rendering as tr
+
+    renderer = tr.AMRRenderer(amr, "density")
+    view = tr.perspective((3, 2, 4), (0.5, 0.5, 0.5), (0, 1, 0), 30, 4 / 3, 0.1, 20)
+    picture = renderer.render(view, (640, 480), table)     # table: (n, 4) RGBA
+
+The package is tack-rendering, which depends on tack-dataset; nothing in it imports
+VTK.
+"""
+
+from tack.rendering._amr import CodedTents, Tents, amr_tents
+from tack.rendering._march import macro_words, march, sub_away, visible
+from tack.rendering._renderer import (
+    AMRRenderer,
+    VolumeRenderer,
+    blend,
+    perspective,
+    vtk_table,
+    vtk_view,
+)
+
+__all__ = [
+    "AMRRenderer",
+    "CodedTents",
+    "Tents",
+    "VolumeRenderer",
+    "amr_tents",
+    "blend",
+    "macro_words",
+    "march",
+    "perspective",
+    "sub_away",
+    "visible",
+    "vtk_table",
+    "vtk_view",
+]

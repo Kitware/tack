@@ -5,8 +5,8 @@
 ``python tools/check_core_install.py`` from outside the source tree.
 
 tack is the installed package (not a source tree on the path), a kernel runs on
-the CPU, and ``tack.dataset`` says that tack-dataset is not installed and how to
-install it from PyPI."""
+the CPU, and ``tack.dataset`` and ``tack.rendering`` say that tack-dataset and
+tack-rendering are not installed and how to install them from PyPI."""
 
 import sys
 
@@ -37,5 +37,13 @@ except AttributeError as error:
 else:
     sys.exit("tack.dataset imported: tack-dataset is installed, so this checks nothing")
 
+try:
+    tack.rendering  # noqa: B018  (the attribute is the check)
+except AttributeError as error:
+    message = str(error)
+    assert "pip install tack-rendering" in message, message
+else:
+    sys.exit("tack.rendering imported: tack-rendering is installed, so this checks nothing")
+
 print(f"OK: tack-core {tack.__version__} alone runs a kernel on the CPU, and "
-      "tack.dataset names tack-dataset's install")
+      "tack.dataset and tack.rendering name their packages' installs")

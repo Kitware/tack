@@ -84,7 +84,7 @@ def test_expr_loads_on_first_use():
     import tack
 
     assert callable(tack.expr.evaluate)
-    assert "expr" in tack._TACK_DATASET
+    assert tack._ELSEWHERE["expr"] == "tack-dataset"
 
 
 def test_tack_expr_is_tack_expr_under_its_old_name():

@@ -1,0 +1,254 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""``tack.rendering``'s AMR volume: the march's sampler against the tents evaluated
+from the boxes, pictures against what a constant field must give, and the parts of a
+render (skipping, depth, regions, blending) against each other."""
+
+import numpy as np
+import pytest
+
+import tack
+import tack.dataset as td
+import tack.rendering as tr
+from tack.rendering._amr import _hierarchy_at, _tents_at
+
+pytestmark = pytest.mark.quick
+
+#: Three levels over [0, 1]^3: level 0 in two boxes, level 1 and level 2 boxes inside,
+#: their boundaries crossing the field's features.
+BOXES = [
+    [((0, 0, 0), (8, 16, 16)), ((8, 0, 0), (16, 16, 16))],
+    [((8, 8, 8), (24, 24, 24)), ((2, 20, 2), (8, 28, 8))],
+    [((24, 24, 24), (40, 40, 40))],
+]
+
+
+def _blobs(p):
+    return (np.exp(-np.sum((p - (0.55, 0.5, 0.5)) ** 2, axis=-1) / 0.02)
+            + 0.6 * np.exp(-np.sum((p - (0.25, 0.7, 0.3)) ** 2, axis=-1) / 0.01))
+
+
+def _box(lo, hi, h, field):
+    cells = tuple(int(b - a) for a, b in zip(lo, hi))
+    corner = tuple(a * h for a in lo)
+    grid = td.uniform_grid(tuple(n + 1 for n in cells), origin=corner, spacing=(h,) * 3)
+    box = td.DataSet(td.StructuredTopology(tuple(n + 1 for n in cells), offset=tuple(lo)),
+                     grid.geometry.values)
+    k, j, i = np.meshgrid(*(np.arange(n) for n in cells[::-1]), indexing="ij")
+    centres = np.stack([i, j, k], axis=-1).reshape(-1, 3) + 0.5
+    values = field(np.asarray(corner) + centres * h).astype(np.float32)
+    box.fields["f"] = td.Field(td.Constant(box), tack.array(values))
+    return box
+
+
+def hierarchy(field=_blobs, levels=3):
+    made = [[_box(lo, hi, 1.0 / (16 * 2 ** level), field) for lo, hi in boxes]
+            for level, boxes in enumerate(BOXES[:levels])]
+    return td.AMRDataSet(made, ratios=[2] * (len(made) - 1))
+
+
+def _constant(p):
+    return np.full(p.shape[:-1], 0.5)
+
+
+VIEW = tr.perspective((1.7, 1.3, 2.4), (0.5, 0.5, 0.5), (0, 1, 0), 35, 4 / 3, 0.2, 10.0)
+SIZE = (64, 48)
+
+
+def _rays(view, size, bounds):
+    """Each pixel's ray start, direction and entry and exit distances, in NumPy."""
+    w, h = size
+    inverse = np.linalg.inv(view)
+    j, i = np.mgrid[0:h, 0:w]
+    x = ((i + 0.5) / w * 2 - 1).reshape(-1)
+    y = (1 - (j + 0.5) / h * 2).reshape(-1)
+
+    def unproject(z):
+        p = np.stack([x, y, np.full_like(x, z), np.ones_like(x)], axis=1) @ inverse.T
+        return p[:, :3] / p[:, 3:]
+
+    near = unproject(0.0)
+    d = unproject(1.0) - near
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    lo, hi = np.array(bounds[::2]), np.array(bounds[1::2])
+    with np.errstate(divide="ignore"):
+        a, b = (lo - near) / d, (hi - near) / d
+    return near, d, np.maximum(np.minimum(a, b).max(axis=1), 0), np.maximum(a, b).min(axis=1)
+
+
+def _flat_table(alpha, colour=(1.0, 0.5, 0.25)):
+    return np.tile(np.array([*colour, alpha], np.float32), (8, 1))
+
+
+def _ramp_table():
+    """Clear below the middle of [0, 1], then rising opacity."""
+    x = np.linspace(0, 1, 64)
+    alpha = np.clip((x - 0.5) * 0.6, 0, None)
+    return np.stack([x, 1 - x, 0.5 + 0 * x, alpha], axis=1).astype(np.float32)
+
+
+def test_the_marchs_sampler_gives_the_tents_of_the_boxes(backend):
+    """``Tents`` (bricks with a border) gives what the tents evaluated from the boxes
+    give, values and cell sizes, at random points: across boxes and levels."""
+    amr = hierarchy()
+    renderer = tr.AMRRenderer(amr, "f")
+    points = np.random.default_rng(1).random((20000, 3)).astype(np.float32)
+    ps = tack.array(points, tack.vec3())
+    got, got_size = tack.empty((len(points),)), tack.empty((len(points),))
+    want, want_size = tack.empty((len(points),)), tack.empty((len(points),))
+    _tents_at(renderer.sampler, ps, 0, renderer.levels, got, got_size)
+    _hierarchy_at(renderer.hierarchy, ps, want, want_size)
+    np.testing.assert_allclose(got.numpy(), want.numpy(), atol=2e-6)
+    np.testing.assert_array_equal(got_size.numpy(), want_size.numpy())
+    # Every level's cells are somewhere the finest active cell.
+    assert set(np.unique(got_size.numpy())) == {1 / 16, 1 / 32, 1 / 64}
+
+
+def test_tents_are_continuous_across_a_level_boundary():
+    """Samples 1e-4 apart along a line crossing level 1's face at x = 0.25 differ by
+    no more than the field changes, where the finest level's values alone would jump."""
+    amr = hierarchy(lambda p: p[..., 0] * 2 + p[..., 1])
+    renderer = tr.AMRRenderer(amr, "f")
+    x = np.arange(0.2, 0.3, 1e-4)
+    points = np.stack([x, np.full_like(x, 0.5), np.full_like(x, 0.5)], axis=1)
+    values, sizes = tack.empty((len(x),)), tack.empty((len(x),))
+    _tents_at(renderer.sampler, tack.array(points.astype(np.float32), tack.vec3()), 0,
+              renderer.levels, values, sizes)
+    assert np.abs(np.diff(values.numpy())).max() < 5e-3
+
+
+def test_a_constant_field_gives_the_opacity_of_its_length(backend):
+    """A constant value through a table of one colour and opacity ``a`` per unit: each
+    pixel's opacity is ``1 - (1 - a)^(L / unit)`` for the length ``L`` its ray runs in
+    the volume, its colour that times the table's, however the steps fall."""
+    renderer = tr.AMRRenderer(hierarchy(_constant), "f")
+    unit = 4.0
+    picture = renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0, unit_distance=unit,
+                              jitter=0.5)
+    _, _, t0, t1 = _rays(VIEW, SIZE, renderer.bounds)
+    length = np.maximum(t1 - t0, 0).reshape(SIZE[1], SIZE[0])
+    expected = 1 - (1 - 0.05) ** (length / (unit * renderer.cell))
+    assert expected.max() > 0.5 and (length == 0).any()
+    np.testing.assert_allclose(picture[..., 3], expected, atol=2e-4)
+    np.testing.assert_allclose(picture[..., :3], expected[..., None] * [1.0, 0.5, 0.25],
+                               atol=2e-4)
+
+
+def test_a_depth_buffer_ends_the_rays():
+    """Given a frame's depth, a ray ends at the surface there: half its length."""
+    renderer = tr.AMRRenderer(hierarchy(_constant), "f")
+    near, d, t0, t1 = _rays(VIEW, SIZE, renderer.bounds)
+    stop = np.where(t1 > t0, (t0 + t1) / 2, t1)
+    surface = near + d * stop[:, None]
+    clip = np.concatenate([surface, np.ones((len(surface), 1))], axis=1) @ VIEW.T
+    depth = (clip[:, 2] / clip[:, 3]).reshape(SIZE[1], SIZE[0])
+    unit = 8.0
+    picture = renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0, depth=depth,
+                              unit_distance=unit)
+    length = np.maximum(stop - t0, 0).reshape(SIZE[1], SIZE[0])
+    np.testing.assert_allclose(picture[..., 3], 1 - 0.95 ** (length / (unit * renderer.cell)),
+                               atol=2e-4)
+
+
+def test_two_regions_composite_to_the_whole():
+    """The volume rendered as its near and far halves (``region``), the near one over
+    the far, is the whole: a fragment a box, as ranks composite them."""
+    renderer = tr.AMRRenderer(hierarchy(_constant), "f")
+    table = _flat_table(0.05)
+    whole = renderer.render(VIEW, SIZE, table, 0.0, 1.0, unit_distance=8.0)
+    # The camera is on the side of z = 1: z > 0.5 is nearer.
+    near = renderer.render(VIEW, SIZE, table, 0.0, 1.0, unit_distance=8.0,
+                           region=(0, 1, 0, 1, 0.5, 1))
+    far = renderer.render(VIEW, SIZE, table, 0.0, 1.0, unit_distance=8.0,
+                          region=(0, 1, 0, 1, 0, 0.5))
+    np.testing.assert_allclose(near + (1 - near[..., 3:]) * far, whole, atol=3e-4)
+
+
+def test_skipping_empty_space_keeps_the_picture():
+    """Skipping by macrocells alone and by divided macrocells too (and coarser and
+    finer divisions) draw what the transfer function shows alike; a table showing
+    nothing draws nothing."""
+    renderer = tr.AMRRenderer(hierarchy(), "f")
+    table = _ramp_table()
+    lo, hi = renderer.range
+    pictures = [renderer.render(VIEW, SIZE, table, lo, hi, divide=divide)
+                for divide in (-1, 1, 3)]
+    assert pictures[0][..., 3].max() > 0.2
+    for other in pictures[1:]:
+        assert np.abs(other - pictures[0]).max() < 0.02
+        assert np.abs(other - pictures[0]).mean() < 1e-3
+    empty = renderer.render(VIEW, SIZE, _flat_table(0.0), lo, hi)
+    assert not empty.any()
+
+
+def test_coded_values_are_within_half_a_code():
+    """``bits=16`` keeps the values as 16-bit codes over the field's range: samples
+    within half a code of the 32-bit ones."""
+    amr = hierarchy()
+    full = tr.AMRRenderer(amr, "f")
+    coded = tr.AMRRenderer(amr, "f", bits=16)
+    assert isinstance(coded.sampler, tr.CodedTents)
+    points = tack.array(np.random.default_rng(2).random((5000, 3)).astype(np.float32),
+                        tack.vec3())
+    out = []
+    for renderer in (full, coded):
+        values, sizes = tack.empty((5000,)), tack.empty((5000,))
+        _tents_at(renderer.sampler, points, 0, renderer.levels, values, sizes)
+        out.append(values.numpy())
+    assert np.abs(out[0] - out[1]).max() <= coded.sampler.qstep * 0.5 + 1e-6
+
+
+def test_keeping_boxes_lets_a_coarse_cell_stand_in():
+    """With level 2 left out, level 1's cells it covered are active: the tents are
+    level 1's there, and the hierarchy holds two levels."""
+    amr = hierarchy()
+    kept = tr.AMRRenderer(amr, "f", keep=[[0, 1], [0, 1], []])
+    two = tr.AMRRenderer(hierarchy(levels=2), "f")
+    assert kept.levels == 2
+    points = tack.array(np.random.default_rng(3).random((5000, 3)).astype(np.float32),
+                        tack.vec3())
+    out = []
+    for renderer in (kept, two):
+        values, sizes = tack.empty((5000,)), tack.empty((5000,))
+        _tents_at(renderer.sampler, points, 0, renderer.levels, values, sizes)
+        out.append(values.numpy())
+    np.testing.assert_array_equal(out[0], out[1])
+
+
+def test_render_over_blends_as_blend_does():
+    renderer = tr.AMRRenderer(hierarchy(), "f")
+    frame = np.random.default_rng(4).integers(0, 256, (SIZE[1], SIZE[0], 4), np.uint8)
+    table = _ramp_table()
+    picture = renderer.render(VIEW, SIZE, table)
+    over = renderer.render_over(frame, VIEW, SIZE, table)
+    host = tr.blend(frame, picture)
+    assert np.abs(over[..., :3].astype(int) - host[..., :3]).max() <= 1
+    assert set(renderer.timings) == {"rays_ms", "march_ms", "blend_ms"}
+
+
+def test_perspective_is_vtks_camera():
+    rendering = pytest.importorskip("vtkmodules.vtkRenderingCore")
+    camera = rendering.vtkCamera()
+    camera.SetPosition(1.7, 1.3, 2.4)
+    camera.SetFocalPoint(0.5, 0.5, 0.5)
+    camera.SetViewUp(0, 1, 0)
+    camera.SetViewAngle(35)
+    camera.SetClippingRange(0.2, 10.0)
+    np.testing.assert_allclose(tr.vtk_view(camera, 4 / 3), VIEW, atol=1e-12)
+
+
+def test_what_the_amr_renderer_refuses():
+    amr = hierarchy(levels=1)
+    with pytest.raises(KeyError):
+        tr.AMRRenderer(amr, "missing")
+    for _, box in amr:
+        box.fields["p"] = td.Field(td.H1(box), tack.zeros((box.num_points,)))
+        box.fields["v"] = td.Field(td.Constant(box), tack.zeros((box.num_cells,), tack.vec3()))
+    with pytest.raises(TypeError, match="cell data"):
+        tr.AMRRenderer(amr, "p")
+    with pytest.raises(TypeError, match="scalar"):
+        tr.AMRRenderer(amr, "v")
+    with pytest.raises(ValueError, match="bits"):
+        tr.AMRRenderer(amr, "f", bits=8)
+

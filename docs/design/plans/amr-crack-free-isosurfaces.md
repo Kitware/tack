@@ -202,10 +202,10 @@ makes anywhere a value is close to the level. So the dual contour names each
 crossing by the global ids of the two cells whose centres its edge joins, as
 `octree_contour` does (a cell's global id is its box's and its place there, the same
 on every rank), and snaps only where a value equals the level. Points then match
-across cells and ranks by name, not by position, and the surface is a manifold.
-Removing coincident pairs after snapping was tried and is not enough: on AMR-Wind
-it left 13 non-manifold edges where the two sides of a fold triangulate
-differently.
+across cells and ranks by name, not by position; within one process, naming by
+edge with exact snapping is what the table's right column measured. Removing the
+coincident pairs after snapping was tried and is not enough: on AMR-Wind it left
+13 non-manifold edges and 26 edges walked the same way twice.
 
 Two refinements wait until they are measured against this:
 - **Interiors by flying edges:** the dual cells inside a box are its cell-centred

@@ -445,6 +445,54 @@ def test_binned_box_tests_find_what_testing_every_box_finds():
             assert np.array_equal(np.sort(binned[d]), brute[d]), (trial, d)
 
 
+def test_binned_box_tests_in_small_chunks(monkeypatch):
+    """The point-box pairs tested a few at a time (``_route._PAIRS``) find what one
+    pass finds, the rows ascending in each box."""
+    from tack.communication import _route
+
+    rng = np.random.default_rng(2)
+    lower = rng.uniform(0.0, 8.0, (60, 3))
+    boxes = [(lo, lo + rng.uniform(0.0, 3.0, 3)) for lo in lower]
+    x = rng.uniform(-1.0, 12.0, (3000, 3))
+    whole = _route._in_boxes(x, boxes)
+    monkeypatch.setattr(_route, "_PAIRS", 7)
+    chunked = _route._in_boxes(x, boxes)
+    brute = _brute_in_boxes(x, boxes)
+    assert list(chunked) == sorted(brute) == list(whole)
+    for d in brute:
+        assert np.array_equal(chunked[d], brute[d])
+        assert np.array_equal(whole[d], brute[d])
+
+
+def test_stable_order_past_16_bits():
+    """Box numbers past 2**16 sort stably in two 16-bit passes."""
+    from tack.communication._route import _stable_order
+
+    keys = np.random.default_rng(3).integers(0, 2 ** 20, 50_000)
+    assert np.array_equal(_stable_order(keys), np.argsort(keys, kind="stable"))
+    small = keys % 300
+    assert np.array_equal(_stable_order(small), np.argsort(small, kind="stable"))
+
+
+def test_every_block_asking_bins_the_boxes_once(cpu, monkeypatch):
+    """Routing bins the boxes once however many blocks ask: binning them again for
+    each block that asked, with a Python loop over the boxes, cost AMR-Wind's
+    streamlines over 15,598 boxes about 0.5 s a block a round."""
+    from tack.communication import _route
+
+    widened = []
+    original = _route._widened
+    monkeypatch.setattr(_route, "_widened", lambda box: widened.append(1) or original(box))
+    n = 50
+    blocks = tc.Blocks([cpu] * n)
+    x = {g: np.array([[g + 0.5, 0.5, 0.5], [(g * 7) % n + 0.5, 0.5, 0.5]]) for g in range(n)}
+    boxes = {g: ((float(g), 0.0, 0.0), (g + 1.0, 1.0, 1.0)) for g in range(n)}
+    routing = tc.Routing(blocks, x, boxes, lambda g, p: np.ones(len(p), np.int32))
+    for g in range(n):
+        assert routing.destination[g].tolist() == [g, (g * 7) % n]
+    assert len(widened) == n
+
+
 def test_blocks_asking_nothing_do_not_test_boxes(cpu, monkeypatch):
     """A block with no points looks at no box: routing over B blocks of which one
     asks widens B boxes, not B * B (the 0.8 round's AMR probe over 15,598 boxes

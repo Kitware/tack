@@ -338,7 +338,8 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
 
     ``through`` advects the rank through one mesh of its own instead of its pieces
     (an AMR hierarchy's over ranks, ``_amr_advection.across_ranks``): called with the
-    pieces' origin and the piece of nothing, it gives the block's piece, field, box,
+    pieces' origin, the piece of nothing, the longest step and its unit, it gives the
+    block's piece, field, box,
     ``Routing``'s ``holds`` and ``_run``'s mesh options."""
     resolved = []
 
@@ -363,7 +364,9 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     members = None
     route = None
     if through is not None:
-        route = through(origin, nothing)
+        # The longest step a particle may take, for the reach of a halo.
+        longest = max_step if integrator == "rk45" and max_step else step_size
+        route = through(origin, nothing, longest, unit)
         pieces, fields = route.pieces, route.fields
     elif nothing is not None:
         pieces, fields = [nothing], [None]   # no particle ever stays on it

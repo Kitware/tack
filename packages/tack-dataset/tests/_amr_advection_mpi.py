@@ -27,7 +27,7 @@ def main():
     comm = MPI.COMM_WORLD
     set_default_float(tack.f64)
     for on in ("points", "cells"):
-        for deal in ("blocks", "cards", "idle"):
+        for deal in ("blocks", "cards", "idle", "wide"):
             stretches, ends = case.amr_across(tc.World(comm), on, deal)
             gathered = comm.gather((stretches, ends), root=0)
             if comm.rank == 0:

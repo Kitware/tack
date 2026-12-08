@@ -49,7 +49,8 @@ def _slot_of_cell(cell_slot, slot_start, e):
 @tack.device_class
 class _HierarchyCells(_NoPolyhedra):
     """The hierarchy's cells by id, for point data (``by_id._PointValues``): each cell's
-    corners as its box's points, in VTK's order."""
+    corners as the points of the part of its box here (its window: ``box_lo`` and
+    ``box_hi`` are the windows' corners), in VTK's order."""
 
     def __init__(self, box_lo, box_hi, slot_start, slot_box, point_start, cell_slot,
                  dimension):
@@ -101,7 +102,7 @@ class _HierarchyMesh(_HierarchySearch):
             self.slot_box = tack.array(slot_box.astype(np.int64), tack.i64)
             self.cell_slot = tack.array(first.astype(np.int64), tack.i64)
         self.ncells = int(ncells)
-        self.cells = _HierarchyCells(self.box_lo, self.box_hi, self.slot_start,
+        self.cells = _HierarchyCells(self.win_lo, self.win_hi, self.slot_start,
                                      self.slot_box, self.point_start, self.cell_slot,
                                      int(dimension))
 
@@ -111,9 +112,13 @@ class _HierarchyMesh(_HierarchySearch):
         b, local, pc, held = self.locate(p)
         e = self.ncells + 0 * b
         kind = 0
-        if b >= 0 and self.cell_start[b] >= 0:      # a box whose values are here
-            e = self.cell_start[b] + local
-            kind = self.kind
+        if b >= 0:
+            ci, cj, ck = self._corner(b, local, 0)
+            at = self.held_at(b, ci + self.box_lo[3 * b], cj + self.box_lo[3 * b + 1],
+                              ck + self.box_lo[3 * b + 2])
+            if at >= 0:                         # a cell whose values are here
+                e = at
+                kind = self.kind
         return e, kind, pc, -1
 
     @tack.func
@@ -129,7 +134,17 @@ class _HierarchyMesh(_HierarchySearch):
             pts = tack.local_array_like(self.lo, 24)
             q = _slot_of_cell(self.cell_slot, self.slot_start, hint)
             b = self.slot_box[q]
-            local = hint - self.slot_start[q]
+            # The cell's place in its box's window, then in the box.
+            w = hint - self.slot_start[q]
+            wx = self.win_hi[3 * b] - self.win_lo[3 * b]
+            wy = self.win_hi[3 * b + 1] - self.win_lo[3 * b + 1]
+            wr = w // wx
+            wk = wr // wy
+            cx = self.box_hi[3 * b] - self.box_lo[3 * b]
+            cy = self.box_hi[3 * b + 1] - self.box_lo[3 * b + 1]
+            local = (w - wr * wx + self.win_lo[3 * b] - self.box_lo[3 * b]) + cx * (
+                (wr - wk * wy + self.win_lo[3 * b + 1] - self.box_lo[3 * b + 1])
+                + cy * (wk + self.win_lo[3 * b + 2] - self.box_lo[3 * b + 2]))
             ox = self.box_origin[3 * b]
             oy = self.box_origin[3 * b + 1]
             oz = self.box_origin[3 * b + 2]
@@ -207,8 +222,38 @@ def hierarchy_mesh(amr, field, locator=None):
 
 # -- across ranks ---------------------------------------------------------------------
 
-#: How far each rank's halo reaches beyond its boxes, in cells of each box's level.
+#: The least a rank's halo reaches beyond its leaves, in cells of each leaf's level.
 _HALO = 1
+
+
+def _widths(spacings, reach):
+    """Per level the cells (at least ``_HALO``) that ``reach``, a distance, spans: the
+    halo a step of that reach needs at that level."""
+    return np.maximum(np.ceil(reach / np.asarray(spacings, np.float64).min(axis=1) - 1e-9),
+                      _HALO).astype(np.int64)
+
+
+@tack.kernel
+def _chunk_speeds(values, n, chunk, out):
+    # The greatest |v|^2 of each chunk of ``chunk`` of the ``n`` 3-vectors.
+    for c in range(out.shape[0]):
+        top = values[c * chunk].dot(values[c * chunk]) * 0
+        stop = min(c * chunk + chunk, n)
+        for i in range(c * chunk, stop):
+            v = values[i]
+            top = max(top, v.dot(v))
+        out[c] = top
+
+
+def _fastest(values):
+    """The greatest speed among ``values`` (3-vectors), on the host; 0 for none."""
+    n = arrays.size_of(values)
+    if not n:
+        return 0.0
+    chunk = 4096
+    out = tack.empty((-(-n // chunk),), arrays.dtype_of(values))
+    _chunk_speeds(values, n, chunk, out)
+    return float(np.sqrt(np.max(out.numpy().astype(np.float64))))
 
 
 @tack.kernel
@@ -284,16 +329,17 @@ def _sizes(amr):
 
 
 @tack.kernel
-def _near_leaves(search, first, second, level_of, scale, width, nlevels, dimension, needed):
+def _near_leaves(search, first, second, level_of, scale, widths, nlevels, dimension, needed):
     # Pair p is needed where a leaf of box ``first[p]`` (a cell of it no box of the next
-    # level covers, by the levels' bins) lies within ``width`` cells of its level of
-    # box ``second[p]``: the cells of ``first``'s level that ``second`` covers, grown by
-    # ``width`` and clipped to ``first``, searched until one is a leaf.
+    # level covers, by the levels' bins) lies within ``widths[level]`` cells of its
+    # level of box ``second[p]``: the cells of ``first``'s level that ``second``
+    # covers, grown by that and clipped to ``first``, searched until one is a leaf.
     for p in range(first.shape[0]):
         a = first[p]
         b = second[p]
         la = level_of[a]
         lb = level_of[b]
+        width = widths[la]
         lo0 = tack.i64(0)
         hi0 = tack.i64(0)
         lo1 = tack.i64(0)
@@ -353,13 +399,13 @@ def _near_leaves(search, first, second, level_of, scale, width, nlevels, dimensi
         needed[p] = found
 
 
-def _halo_pairs(amr, owner, width, search=None):
-    """``(first, second)``: box ``first`` grown by ``width`` cells of its level meets
-    box ``second`` of another rank, compared on the finest level's lattice; found by
-    bins on the current device (``_box_pairs``). With ``search`` (the levels' bins over
-    every box), only where ``second`` comes within ``width`` cells of a leaf of
-    ``first`` (``_near_leaves``): a finer box deep inside a coarse box's refined cells
-    is no neighbour of its leaves."""
+def _halo_pairs(amr, owner, widths, search=None):
+    """``(first, second)``: box ``first`` grown by ``widths[level]`` cells of its level
+    meets box ``second`` of another rank, compared on the finest level's lattice; found
+    by bins on the current device (``_box_pairs``). With ``search`` (the levels' bins
+    over every box), only where ``second`` comes within that of a leaf of ``first``
+    (``_near_leaves``): a finer box deep inside a coarse box's refined cells is no
+    neighbour of its leaves."""
     from tack.dataset._box_pairs import pairs
 
     nlevels = amr.num_levels
@@ -371,7 +417,9 @@ def _halo_pairs(amr, owner, width, search=None):
     s = scale[level_of]
     lo = np.concatenate([amr._boxes[level] for level in range(nlevels)])[:, 0] * s
     hi = np.concatenate([amr._boxes[level] for level in range(nlevels)])[:, 1] * s
-    found = pairs(np.stack([lo - width * s, hi + width * s], axis=1),
+    widths = np.asarray(widths, np.int64)
+    grow = widths[level_of][:, None] * s
+    found = pairs(np.stack([lo - grow, hi + grow], axis=1),
                   np.stack([lo, hi], axis=1), amr.dimension, closed=False, distinct=True)
     first = found.first.numpy().astype(np.int64) if found.count else np.zeros(0, np.int64)
     second = found.second.numpy().astype(np.int64) if found.count else np.zeros(0, np.int64)
@@ -382,10 +430,67 @@ def _halo_pairs(amr, owner, width, search=None):
     needed = tack.empty((len(first),), tack.i32)
     _near_leaves(search, tack.array(first, tack.i64), tack.array(second, tack.i64),
                  tack.array(level_of.astype(np.int64), tack.i64),
-                 tack.array(scale.reshape(-1), tack.i64), int(width), nlevels,
+                 tack.array(scale.reshape(-1), tack.i64), tack.array(widths, tack.i64), nlevels,
                  amr.dimension, needed)
     keep = needed.numpy() == 1
     return first[keep], second[keep]
+
+
+def _finest(amr):
+    """Per level its cells' size in the finest level's (``(levels, 3)``), each box's level,
+    and each box's corners on the finest level's lattice (global order)."""
+    nlevels = amr.num_levels
+    scale = np.ones((nlevels, 3), np.int64)
+    for level in range(nlevels - 2, -1, -1):
+        scale[level] = scale[level + 1] * np.asarray(amr.ratios[level], np.int64)
+    level_of = np.concatenate([np.full(len(amr._boxes[level]), level)
+                               for level in range(nlevels)]).astype(np.int64)
+    s = scale[level_of]
+    every = np.concatenate([amr._boxes[level] for level in range(nlevels)])
+    return scale, level_of, every[:, 0] * s, every[:, 1] * s
+
+
+def _windows(amr, owner, first, second, widths):
+    """The parts of boxes each rank holds of other ranks' (``(rank, box, lo, hi)`` rows,
+    by rank, then box): for each pair, where ``second`` meets ``first`` grown by
+    ``widths[level]`` cells of ``first``'s level, in ``second``'s level's cells (a cell
+    overlapping it counts), and of the pairs of one rank and box the box around their
+    parts. Along an axis past the hierarchy's dimension, the box's extent."""
+    scale, level_of, lo, hi = _finest(amr)
+    every = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])
+    if not len(first):
+        return (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros((0, 3), np.int64),
+                np.zeros((0, 3), np.int64))
+    s1 = scale[level_of[first]]
+    s2 = scale[level_of[second]]
+    grow = np.asarray(widths, np.int64)[level_of[first]][:, None] * s1
+    meet_lo = np.maximum(lo[first] - grow, lo[second])
+    meet_hi = np.minimum(hi[first] + grow, hi[second])
+    part_lo = meet_lo // s2
+    part_hi = -(-meet_hi // s2)
+    live = np.arange(3) < amr.dimension
+    part_lo = np.where(live, part_lo, every[second, 0])
+    part_hi = np.where(live, part_hi, every[second, 1])
+    rank = owner[first]
+    keys, at = np.unique(rank * len(owner) + second, return_inverse=True)
+    out_lo = np.full((len(keys), 3), np.iinfo(np.int64).max, np.int64)
+    out_hi = np.full((len(keys), 3), np.iinfo(np.int64).min, np.int64)
+    np.minimum.at(out_lo, at, part_lo)
+    np.maximum.at(out_hi, at, part_hi)
+    return keys // len(owner), keys % len(owner), out_lo, out_hi
+
+
+def _rows(lo, hi, box_lo, box_hi, start, points, dimension):
+    """The rows (x runs) of the window ``[lo, hi)`` of a box ``[box_lo, box_hi)`` among
+    its values from ``start``, as ``(starts, counts)``, x fastest, then y, then z:
+    of its cells, or with ``points`` of its points (the window's corners included)."""
+    plus = 1 if points else 0
+    nx = box_hi[0] - box_lo[0] + plus
+    ny = box_hi[1] - box_lo[1] + plus
+    top2 = hi[2] + plus if dimension == 3 else max(hi[2], lo[2] + 1)
+    k, j = np.meshgrid(np.arange(lo[2], top2), np.arange(lo[1], hi[1] + plus), indexing="ij")
+    starts = start + (lo[0] - box_lo[0]) + nx * ((j - box_lo[1]) + ny * (k - box_lo[2]))
+    return starts.reshape(-1), np.full(starts.size, hi[0] - lo[0] + plus, np.int64)
 
 
 #: The most arrays a rank's values are read through in place (``tack.arrays.Concatenate``
@@ -432,57 +537,99 @@ def _end_to_end(parts):
     return arrays._joined(parts)
 
 
-class _Layout:
-    """What advecting through an AMR hierarchy over ranks needs that only its boxes
-    decide, made once (collective) and kept on it: every rank's box images and ranks,
-    the boxes this rank holds the values of (its own, then its halo's, each source
-    rank's in id order) and where they start, the mesh over them, and what each rank
-    sends."""
+class _Boxes:
+    """Every rank's boxes, made once (collective) and kept on the hierarchy: their
+    images (gathered) and ranks, this rank's boxes' global ids, each level's cell size,
+    and the levels' bins over every box (a ``_HierarchySearch`` holding no values)."""
 
-    def __init__(self, amr, field, boxes, placed, kind, dtype, device):
+    def __init__(self, amr, boxes, placed, dtype, device):
         from tack.dataset.algorithms._amr_probe import _HierarchySearch, _image_rows, _tables
 
         world = amr.world
-        me = world.rank
         rows = _image_rows(boxes) if boxes else np.zeros((0, 9))
         levels = np.asarray([level for level, _ in placed], np.int64)
         gathered = world._allgather([rows[levels == level] for level in range(amr.num_levels)])
         self.images = np.concatenate([part[level] for level in range(amr.num_levels)
                                       for part in gathered]).reshape(-1, 9)
         self.owner, self.mine = _owners(amr)
-        cells, points = _sizes(amr)
-        tables = _tables(amr, boxes, rows=self.images, dtype=dtype)
+        _, level_of, _, _ = _finest(amr)
+        self.spacings = np.stack([np.abs(self.images[level_of == level, 3:6]).min(axis=0)
+                                  for level in range(amr.num_levels)])
+        self.tables = _tables(amr, boxes, rows=self.images, dtype=dtype)
         with device:
-            search = _HierarchySearch(tables, amr.dimension, dtype, device)
-            first, second = _halo_pairs(amr, self.owner, _HALO, search)
+            self.search = _HierarchySearch(self.tables, amr.dimension, dtype, device)
+
+
+class _Layout:
+    """What advecting through an AMR hierarchy over ranks with a halo of ``widths``
+    (cells a level) needs that only its boxes decide, made once for those widths
+    (collective) and kept on it: the boxes this rank holds the values of (its own,
+    then its halo's parts, by source rank and box) and where they start, the mesh over
+    them, and what each rank sends."""
+
+    def __init__(self, amr, every_box, boxes, dtype, device, widths):
+        world = amr.world
+        me = world.rank
+        self.images, self.owner, self.mine = every_box.images, every_box.owner, every_box.mine
+        cells, points = _sizes(amr)
+        tables = dict(every_box.tables)
+        with device:
+            first, second = _halo_pairs(amr, self.owner, widths, every_box.search)
         owner = self.owner
-        #: Per other rank, the boxes of this one it needs.
-        self.sends = {}
-        self.receives = {}
-        for rank in range(world.size):
-            if rank == me:
-                continue
-            ids = np.unique(second[(owner[second] == me) & (owner[first] == rank)])
-            if len(ids):
-                self.sends[rank] = ids
-            ids = np.unique(second[(owner[first] == me) & (owner[second] == rank)])
-            if len(ids):
-                self.receives[rank] = ids
-        self.local = {int(g): k for k, g in enumerate(self.mine)}
-        order = np.concatenate([self.mine] + [self.receives[r] for r in sorted(self.receives)])
-        order = order.astype(np.int64)
+        d = amr.dimension
+        every = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])
+        # The parts of other ranks' boxes each rank holds: where they meet its boxes
+        # grown by a cell (the pairs near a leaf, _halo_pairs).
+        rank, box, part_lo, part_hi = _windows(amr, owner, first, second, widths)
+        live = np.arange(3) < d
+        part_cells = np.prod(np.maximum(part_hi - part_lo, 1), axis=1)
+        part_points = np.prod(np.where(live, part_hi - part_lo + 1, 1), axis=1)
         cell_start = np.full(len(owner), -1, np.int64)
         point_start = np.full(len(owner), -1, np.int64)
-        cell_start[order] = np.concatenate([[0], np.cumsum(cells[order])[:-1]])
-        point_start[order] = np.concatenate([[0], np.cumsum(points[order])[:-1]])
+        # This rank's own boxes first, whole, in its order; then its halo by source
+        # rank, then box (the order _windows gives).
+        cell_start[self.mine] = np.concatenate([[0], np.cumsum(cells[self.mine])[:-1]])
+        point_start[self.mine] = np.concatenate([[0], np.cumsum(points[self.mine])[:-1]])
+        own_cells = int(cells[self.mine].sum())
+        own_points = int(points[self.mine].sum())
+        win_lo, win_hi = every[:, 0].copy(), every[:, 1].copy()
+        mine = np.flatnonzero(rank == me)
+        mine = mine[np.lexsort((box[mine], owner[box[mine]]))]
+        cell_start[box[mine]] = own_cells + np.concatenate(
+            [[0], np.cumsum(part_cells[mine])[:-1]]).astype(np.int64)
+        point_start[box[mine]] = own_points + np.concatenate(
+            [[0], np.cumsum(part_points[mine])[:-1]]).astype(np.int64)
+        win_lo[box[mine]], win_hi[box[mine]] = part_lo[mine], part_hi[mine]
+        #: Per source rank, the boxes whose parts this rank receives, in order.
+        self.receives = {}
+        for r in range(world.size):
+            got = box[mine][owner[box[mine]] == r]
+            if len(got):
+                self.receives[r] = got
+        #: Per destination rank, the rows of this rank's own values it sends: its
+        #: boxes' parts there, x fastest, as (starts, counts) of cells and of points.
+        self.sends = {}
+        for r in range(world.size):
+            rows = np.flatnonzero((rank == r) & (owner[box] == me) & (r != me))
+            if not len(rows):
+                continue
+            rows = rows[np.argsort(box[rows], kind="stable")]
+            parts_c, parts_p = [], []
+            for n in rows:
+                g = box[n]
+                parts_c.append(_rows(part_lo[n], part_hi[n], every[g, 0], every[g, 1],
+                                     cell_start[g], False, d))
+                parts_p.append(_rows(part_lo[n], part_hi[n], every[g, 0], every[g, 1],
+                                     point_start[g], True, d))
+            self.sends[r] = tuple(np.concatenate([q[i] for q in part]) for part in
+                                  (parts_c, parts_p) for i in (0, 1))
+        self.local = {int(g): k for k, g in enumerate(self.mine)}
         tables["cell_start"], tables["point_start"] = cell_start, point_start
-        #: Per box this rank sends, where its cells and points start among this rank's
-        #: own (which come first in the order above), and how many there are.
-        self.cells, self.points = cells, points
-        self.cell_start, self.point_start = cell_start, point_start
+        tables["win_lo"], tables["win_hi"] = win_lo, win_hi
+        self.halo_cells = int(part_cells[mine].sum())
+        ncells = own_cells + self.halo_cells
         with device:
-            self.mesh = _HierarchyMesh(tables, amr.dimension, dtype, device,
-                                       int(cells[order].sum()))
+            self.mesh = _HierarchyMesh(tables, amr.dimension, dtype, device, ncells)
             self.owner_on = tack.array(owner.astype(np.int32), tack.i32)
         self.box = None
         if boxes:
@@ -519,7 +666,7 @@ class _AcrossRanks:
         self.amr = amr
         self.field = field
 
-    def __call__(self, origin, nothing):
+    def __call__(self, origin, nothing, longest, unit="time"):
         from tack.dataset.algorithms._amr_probe import _image_rows
         from tack.dataset.amr import _box_device
         from tack.dataset.spaces import H1, Constant, Values
@@ -537,12 +684,12 @@ class _AcrossRanks:
                                                 and space.on == "cells"):
                 kind = "cells"
         devices = {_box_device(box) for box in boxes}
-        layout = amr.__dict__.get("_advection_layout")
+        every_box = amr.__dict__.get("_advection_boxes")
         images = None
-        if layout is None and boxes:
+        if every_box is None and boxes:
             images = _image_rows(boxes)
         mine_info = None if not boxes else (
-            (layout is not None or images is not None) and len(devices) == 1, kind,
+            (every_box is not None or images is not None) and len(devices) == 1, kind,
             str(boxes[0].dtype), tuple(boxes[0].origin), str(boxes[0].unit),
             str(boxes[0].fields[field].unit),
             all(str(b.fields[field].unit) == str(boxes[0].fields[field].unit)
@@ -560,23 +707,40 @@ class _AcrossRanks:
         dtype = frame.dtype
         device = devices.pop() if boxes else frame.device
         device = device if isinstance(device, tack.Device) else tack.device(device)
-        if layout is None:
-            # The boxes never change once a hierarchy is made: its layout and mesh are
-            # made on the first call, as one process keeps its mesh (_advection_mesh).
-            layout = amr._advection_layout = _Layout(amr, field, boxes, placed, kind,
-                                                     dtype, device)
+        if every_box is None:
+            # The boxes never change once a hierarchy is made: their tables are made on
+            # the first call, as one process keeps its mesh (_advection_mesh).
+            every_box = amr._advection_boxes = _Boxes(amr, boxes, placed, dtype, device)
         me = world.rank
-        # The values and marks are the boxes' as Tack last wrote them: kept with the
-        # halo received for them until any rank's change (one gather to agree).
+        # The values and marks are the boxes' as Tack last wrote them: kept, with the
+        # fastest speed among them and the halo received for them, until any rank's
+        # change (one gather to agree).
         token = arrays._revision([[box.ghosts.cells, box.fields[field].values]
                                   for box in boxes])
-        kept = amr.__dict__.setdefault("_advection_values", {}).get(field)
+        speeds = amr.__dict__.setdefault("_advection_speeds", {})
+        if speeds.get(field, (None,))[0] != token:
+            with device:
+                speeds[field] = (token, max((_fastest(arrays.materialize(b.fields[field].values))
+                                             for b in boxes), default=0.0))
+        # A step's stages lie within its length of where it starts: the halo spans the
+        # longest step's reach (at the fastest speed, in time), in cells of each level,
+        # so every whole step from this rank's leaves is one process's.
+        fastest = max(world._allgather(speeds[field][1]))
+        reach = float(longest) * (fastest if unit == "time" else 1.0)
+        widths = _widths(every_box.spacings, reach)
+        layouts = amr.__dict__.setdefault("_advection_layouts", {})
+        layout = layouts.get(tuple(widths))
+        if layout is None:
+            layout = layouts[tuple(widths)] = _Layout(amr, every_box, boxes, dtype, device,
+                                                      widths)
+        key = (field, tuple(widths))
+        kept = amr.__dict__.setdefault("_advection_values", {}).get(key)
         if all(world._allgather(kept is not None and kept[0] == token)):
             mesh, velocity, joined_marks = kept[1]
         else:
             mesh, velocity, joined_marks = self._values(layout, boxes, field, kind, dtype,
                                                         device)
-            amr._advection_values[field] = (token, (mesh, velocity, joined_marks))
+            amr._advection_values[key] = (token, (mesh, velocity, joined_marks))
         owner_on = layout.owner_on
 
         def holds(g, x):
@@ -614,14 +778,12 @@ class _AcrossRanks:
             width = arrays.width_of(values[0]) if values else None
             element = (tack.vec(width, arrays.dtype_of(values[0])) if width
                        else arrays.dtype_of(values[0])) if values else None
-            sizes = layout.cells if kind == "cells" else layout.points
-            starts = layout.cell_start if kind == "cells" else layout.point_start
-            for rank, ids in layout.sends.items():
+            for rank, (c_starts, c_counts, p_starts, p_counts) in layout.sends.items():
+                starts, counts = ((c_starts, c_counts) if kind == "cells"
+                                  else (p_starts, p_counts))
                 outgoing[me][rank] = {
-                    "marks": _ranges(own_marks, layout.cell_start[ids], layout.cells[ids],
-                                     tack.u8),
-                    "values": _ranges(own_values, starts[ids], sizes[ids],
-                                      element)}
+                    "marks": _ranges(own_marks, c_starts, c_counts, tack.u8),
+                    "values": _ranges(own_values, starts, counts, element)}
         received = tc.Blocks([device], world).exchange(outgoing)[me]
         with device:
             for source in sorted(layout.receives):

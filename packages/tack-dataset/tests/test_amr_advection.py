@@ -180,14 +180,15 @@ def amr_across(world, on, deal="blocks"):
     """Streamlines and advect through SPEC's hierarchy cut into boxes of two cells a
     side, each level's boxes dealt to the ranks (``"blocks"``: in runs, so the global
     order is one process's; ``"cards"``: in turn; ``"idle"``: in runs to every rank but
-    the last, which holds none), from this rank's share of SEEDS:
+    the last, which holds none; ``"wide"``: boxes of four cells a side, in runs, so a
+    halo holds parts of boxes), from this rank's share of SEEDS:
     each seed's path (its stretches joined) and where advect leaves it, by seed."""
     from tack.dataset.partitioned import PartitionedDataSet
 
     levels = []
     for level, h in zip(SPEC, SPACING):
-        boxes = [b for lo, cells in level for b in _cut(lo, cells)]
-        if deal == "blocks" or world.size == 1:
+        boxes = [b for lo, cells in level for b in _cut(lo, cells, 4 if deal == "wide" else 2)]
+        if deal in ("blocks", "wide") or world.size == 1:
             chosen = np.array_split(np.arange(len(boxes)), world.size)[world.rank]
         elif deal == "idle":                # the last rank holds no box
             chosen = (np.array_split(np.arange(len(boxes)), world.size - 1)[world.rank]
@@ -209,6 +210,13 @@ def amr_across(world, on, deal="blocks"):
             stretches.setdefault(s, []).append(
                 (int(segment[c]), x[points[offsets[c]:offsets[c + 1]]].tolist()))
     moved = td.advect(amr, "v", seeds, STEP, STEPS)
+    layout = next(iter(amr.__dict__.get("_advection_layouts", {}).values()), None)
+    if deal == "wide" and layout is not None and layout.receives:
+        # The halo is parts of boxes: fewer cells than the boxes they are parts of.
+        _, level_of, lo, hi = _finest_boxes(amr)
+        whole = sum(int(np.prod(np.maximum(hi[g] - lo[g], 1)))
+                    for ids in layout.receives.values() for g in ids)
+        assert layout.halo_cells < whole, (layout.halo_cells, whole)
     ends = {}
     for part in (moved if isinstance(moved, PartitionedDataSet) else [moved]):
         x = part.geometry.values.numpy().reshape(-1, 3)
@@ -218,6 +226,14 @@ def amr_across(world, on, deal="blocks"):
             ends[s] = (x[k].tolist(), int(part.fields["steps"].values.numpy()[k]),
                        int(part.fields["status"].values.numpy()[k]))
     return stretches, ends
+
+
+def _finest_boxes(amr):
+    """Each box's level and its corners in its own level's cells (global order)."""
+    from tack.dataset.algorithms._amr_advection import _finest
+
+    scale, level_of, lo, hi = _finest(amr)
+    return scale, level_of, lo // scale[level_of], hi // scale[level_of]
 
 
 def joined(stretches):
@@ -236,7 +252,7 @@ def test_amr_advection_across_mpi_ranks(mpiexec):
     script = os.path.join(os.path.dirname(__file__), "_amr_advection_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 6, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 8, run.stdout + run.stderr
 
 
 def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():
@@ -255,8 +271,8 @@ def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():
     boxes = [box for _, box in amr]
     search = _HierarchySearch(_tables(amr, boxes), 3, boxes[0].dtype, boxes[0].device)
     owner = np.array([0] + [1] * len(fine))
-    every, _ = _halo_pairs(amr, owner, 1)
-    first, second = _halo_pairs(amr, owner, 1, search)
+    every, _ = _halo_pairs(amr, owner, [1, 1])
+    first, second = _halo_pairs(amr, owner, [1, 1], search)
     coarse_needs = sorted(int(b) for a, b in zip(first, second) if a == 0)
     # A fine box is near a coarse leaf where it touches the shell of fine indices
     # [8, 10) or [22, 24) along some axis: one coarse cell inside the refined region.

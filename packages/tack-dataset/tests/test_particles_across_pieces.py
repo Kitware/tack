@@ -387,6 +387,36 @@ def test_the_piece_set_is_kept_until_a_piece_changes():
     assert pieces.__dict__["_piece_set"] is not kept
 
 
+def _root(array):
+    buffer = array._buffer
+    return getattr(buffer, "_root", buffer)
+
+
+def test_pieces_moved_to_a_device_share_one_allocation(monkeypatch):
+    """``PartitionedDataSet.to_device`` puts the positions and each field the pieces
+    share in one allocation there, each piece's values a view; the piece set's copy
+    (a GPU's) then views them rather than copying, and the particles are the same."""
+    from tack.dataset.algorithms import _piece_set
+
+    grid = helix()
+    pieces = unstructured_pieces(grid, ghosts=False)
+    second = dispatch.as_device(_SecondCPU())
+    moved = pieces.to_device(second)
+    assert [p.device for p in moved] == [second] * len(pieces)
+    for name in ("geometry", "v"):
+        roots = {id(_root(p.geometry.values if name == "geometry" else p.fields[name].values))
+                 for p in moved}
+        assert len(roots) == 1, name
+    expected = by_seed(td.advect(pieces, "v", SEEDS, 0.02, 200))
+    monkeypatch.setattr(_piece_set, "_MOST_IMPLICIT", 0)      # a GPU's copy path
+    got = by_seed([p.to_device("cpu") for p in td.advect(moved, "v", SEEDS, 0.02, 200)])
+    made = moved.__dict__["_piece_set"][1]
+    assert _root(made[0].geometry.values) is _root(next(iter(moved)).geometry.values)
+    assert _root(made[1].values) is _root(next(iter(moved)).fields["v"].values)
+    for q in expected:
+        np.testing.assert_array_equal(got[q][0], expected[q][0])
+
+
 class _Velocity:
     """A field argument read on each piece (``on``), as a field expression is."""
 

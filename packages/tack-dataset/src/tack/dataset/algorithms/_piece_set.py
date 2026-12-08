@@ -14,9 +14,16 @@ position with the same values, so interpolation is unchanged). Particles then cr
 rank's pieces inside one launch; rounds are left for crossings between ranks.
 
 - Nothing is matched or merged (``merge_pieces`` is the merged mesh, 0.94 s for the blunt
-  fin's six pieces of 220k cells; the set, a few copies).
-- Arrays the pieces already hold end to end in one allocation are views of it
-  (``tack.arrays._joined``); others are copied once.
+  fin's six pieces of 220k cells).
+- **On the CPU nothing is copied** but the cell marks (a byte a cell): the set's arrays
+  are implicit over the pieces' own, as VTK's composite arrays are
+  (``tack.arrays.Concatenate``; a piece's ids in the set's numbering through
+  ``_Shifted``), so the set costs no memory beyond its marks and its locator. Each piece
+  is then an argument of the kernels, so past ``_MOST_IMPLICIT`` pieces the set is
+  copied as on a GPU.
+- **On a GPU the set is copied once**, into one allocation an array (an array the pieces
+  already hold end to end is a view of it, ``tack.arrays._joined``): implicit reads cost
+  a GPU more, and copying to the device copies anyway.
 - The set is kept on the ``PartitionedDataSet`` and made again only when a piece's
   arrays change (``tack.arrays._revision``), so its locator is kept too.
 - A ghost cell of one piece that another of the rank's pieces owns is in the set twice;
@@ -30,6 +37,7 @@ import numpy as np
 
 import tack
 from tack import arrays
+from tack.arrays import Cast, Concatenate, ConstantArray, View, _Implicit, _metadata
 from tack.dataset import ids
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
@@ -38,6 +46,9 @@ from tack.dataset.topology import UnstructuredTopology
 
 __all__ = ["piece_set"]
 
+
+#: The most pieces a set reads in place on the CPU (each an argument of its kernels).
+_MOST_IMPLICIT = 32
 
 #: ``Ghosts.DUPLICATECELL`` and ``Ghosts.HIDDENCELL``.
 _DUPLICATE = tack.constant(int(Ghosts.DUPLICATECELL), tack.i32)
@@ -80,6 +91,36 @@ def _hide_local_ghosts(joined):
     local = ghosts[arrays.to_host(cells) >= 0]
     if len(local):
         _hide(marks, tack.array(local.astype(np.int64), tack.i64))
+
+
+@tack.device_class
+class _Shifted(_Implicit):
+    """``base[k] + shift``: a piece's point or corner ids in the set's numbering, read in
+    place."""
+
+    def __init__(self, base, shift):
+        self.base = arrays._operand(base)
+        self.shift = int(shift)
+        _metadata(self, arrays.size_of(self.base), None, arrays.dtype_of(self.base))
+
+    @tack.func
+    def get(self, k):
+        return self.base.get(k) + self.shift
+
+
+def _implicit_topology(pieces, cells, corner_start, point_start, idt):
+    """The set's types, offsets and connectivity as implicit arrays over the pieces'."""
+    def ids_of(values):
+        values = arrays._operand(values)
+        return values if arrays.dtype_of(values) == idt else Cast(values, idt)
+
+    types = Concatenate(*[p.topology.types for p in pieces])
+    offsets = Concatenate(*[_Shifted(View(ids_of(p.topology.offsets), 0, int(cells[k])),
+                                     int(corner_start[k])) for k, p in enumerate(pieces)],
+                          ConstantArray(int(corner_start[-1]), 1, dtype=idt))
+    connectivity = Concatenate(*[_Shifted(ids_of(p.topology.connectivity), int(point_start[k]))
+                                 for k, p in enumerate(pieces)])
+    return types, offsets, connectivity
 
 
 @tack.kernel
@@ -144,20 +185,28 @@ def _made(pieces, fields):
     corner_start = np.concatenate([[0], np.cumsum(corners)])
     idt = ids.choose(None, int(max(point_start[-1], corner_start[-1])),
                      given=[p.topology.offsets for p in pieces])
+    in_place = first.device.type == "cpu" and len(pieces) <= _MOST_IMPLICIT
     with first.device:
-        offsets = tack.empty((int(cell_start[-1]) + 1,), idt)
-        connectivity = tack.empty((max(int(corner_start[-1]), 1),), idt)
-        for k, p in enumerate(pieces):
-            _shifted(arrays.materialize(p.topology.offsets), int(cells[k]), int(corner_start[k]),
-                     offsets, int(cell_start[k]))
-            _shifted(arrays.materialize(p.topology.connectivity), int(corners[k]),
-                     int(point_start[k]), connectivity, int(corner_start[k]))
-        last = tack.full((1,), int(corner_start[-1]), idt)
-        _shifted(last, 1, 0, offsets, int(cell_start[-1]))
-        types = arrays._joined([arrays.materialize(p.topology.types) for p in pieces])
+        if in_place:
+            types, offsets, connectivity = _implicit_topology(pieces, cells, corner_start,
+                                                              point_start, idt)
+            positions = Concatenate(*[p.geometry.values for p in pieces])
+            values = Concatenate(*[f.values for f in fields])
+        else:
+            offsets = tack.empty((int(cell_start[-1]) + 1,), idt)
+            connectivity = tack.empty((max(int(corner_start[-1]), 1),), idt)
+            for k, p in enumerate(pieces):
+                _shifted(arrays.materialize(p.topology.offsets), int(cells[k]),
+                         int(corner_start[k]), offsets, int(cell_start[k]))
+                _shifted(arrays.materialize(p.topology.connectivity), int(corners[k]),
+                         int(point_start[k]), connectivity, int(corner_start[k]))
+            last = tack.full((1,), int(corner_start[-1]), idt)
+            _shifted(last, 1, 0, offsets, int(cell_start[-1]))
+            types = arrays._joined([arrays.materialize(p.topology.types) for p in pieces])
+            positions = arrays._joined([arrays.materialize(p.geometry.values) for p in pieces])
+            values = arrays._joined([arrays.materialize(f.values) for f in fields])
         topology = UnstructuredTopology(types, offsets, connectivity,
                                         num_points=int(point_start[-1]), id_dtype=idt)
-        positions = arrays._joined([arrays.materialize(p.geometry.values) for p in pieces])
         ghosts = None
         cell_marks, point_marks = _marks(pieces, "cells"), _marks(pieces, "points")
         if cell_marks is not None:
@@ -167,7 +216,6 @@ def _made(pieces, fields):
         joined = DataSet(topology, positions, dtype=first.dtype, ghosts=ghosts, **first._frame())
         if cell_marks is not None:
             _hide_local_ghosts(joined)
-        values = arrays._joined([arrays.materialize(f.values) for f in fields])
         on = _on(fields[0])
         space = (H1(joined) if on == "points" and isinstance(fields[0].space, H1)
                  else Constant(joined) if on == "cells" and isinstance(fields[0].space, Constant)

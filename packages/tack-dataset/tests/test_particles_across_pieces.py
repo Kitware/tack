@@ -417,7 +417,9 @@ def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
     assert [p.device for p in moved] == [second] * len(pieces)
     stored = [topology.connectivity, joined.geometry.values, joined.fields["v"].values]
     if mixed:
+        # The set's rows and ids by shape, gathered once; the pieces' groups stretches.
         stored += [topology.types, topology.offsets]
+        stored += [a for g in topology.groups() for a in g.args[:2]]
     else:
         assert isinstance(topology.types, ConstantArray)
     assert memory_stats.live(second) <= sum(a.nbytes for a in stored) + 4096   # small arrays
@@ -427,13 +429,15 @@ def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
         assert _root(p.topology.connectivity.base.base.values) is _root(topology.connectivity)
         if mixed:
             assert _root(p.topology.types) is _root(topology.types)
-    if not mixed:
-        # The set's rows are its connectivity, and a piece's the set's stretch read
-        # with its offset (_OffsetCells): neither gathered, only cell ids kept.
-        for dataset in (joined, next(iter(moved))):
-            before = memory_stats.live(second)
-            td.cell_centers(dataset)
-            assert memory_stats.live(second) - before <= 4 * dataset.num_cells + 1024
+    # One shape: the set's rows are its connectivity, and a piece's the set's stretch
+    # read with its offset (_OffsetCells): neither gathered, only cell ids kept. Several:
+    # the set gathered its rows by shape in to_device, and a piece's groups are their
+    # stretches, so a filter on a piece gathers nothing.
+    for dataset in (joined, *moved):
+        before = memory_stats.live(second)
+        td.cell_centers(dataset)
+        kept = memory_stats.live(second) - before
+        assert kept <= (1024 if mixed else 4 * dataset.num_cells + 1024), kept
     for before, after in zip(pieces, moved):
         for name in ("types", "offsets", "connectivity"):
             np.testing.assert_array_equal(tack.arrays.to_host(getattr(after.topology, name)),

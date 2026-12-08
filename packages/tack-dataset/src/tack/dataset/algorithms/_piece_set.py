@@ -44,7 +44,7 @@ from tack.arrays import (
     CountingArray,
     View,
 )
-from tack.dataset import ids
+from tack.dataset import ids, shapes
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.spaces import H1, Constant, Values
@@ -247,6 +247,7 @@ def on_device(pieces, target):
         return None
     first = pieces[0]
     if not all(type(p.topology) is UnstructuredTopology and not p.topology.has_polyhedra
+               and isinstance(p.topology.types, (ConstantArray, tack.Array))
                and p.dtype == first.dtype and p.num_cells and p.origin == first.origin
                and p.unit == first.unit and isinstance(p.geometry.space, H1)
                and p.geometry.space.order == 1 and p.geometry.gradient is None
@@ -285,6 +286,8 @@ def on_device(pieces, target):
     # CountingArray), in the set and in each piece, so the topology takes the stored
     # connectivity as its rows rather than gathering them (32 bytes a hexahedron).
     types_h = [arrays.to_host(p.topology.types).astype(np.uint8) for p in pieces]
+    if any(np.isin(t, (int(shapes.POLYGON), int(shapes.POLYHEDRON))).any() for t in types_h):
+        return None                     # their groups read the topology, not rows
     shape = int(types_h[0][0])
     k = int(offsets_h[0][1] - offsets_h[0][0]) if cells[0] else 0
     uniform = all((t == shape).all() and (o == np.arange(len(o), dtype=np.int64) * k).all()
@@ -331,6 +334,33 @@ def on_device(pieces, target):
             on_cells = values[name].shape[0] == cell_start[-1] and not (
                 values[name].shape[0] == point_start[-1] and _on(first.fields[name]) == "points")
             field_views[name] = views(values[name], cell_start if on_cells else point_start)
+        # Cells of several shapes: the set's groups gather its rows by shape once, in
+        # order of cell id, so each piece's cells of a shape are a stretch of its
+        # group's rows and ids; the piece's groups are those stretches, read less where
+        # its points and cells start (``_OffsetCells``), with no rows of their own.
+        piece_groups = None
+        if not uniform:
+            from tack.dataset.views import DomainGroup, _OffsetCells
+
+            set_groups = topology.groups()
+            per_piece = np.array([np.bincount(t, minlength=256) for t in types_h], np.int64)
+            before = np.cumsum(per_piece, axis=0) - per_piece    # a shape's earlier cells
+            piece_groups = []
+            for kk in range(len(pieces)):
+                made, start = [], 0
+                for group in set_groups:
+                    t = int(group.shape.ID)
+                    n = int(per_piece[kk, t])
+                    if not n:
+                        continue
+                    rows, cell_ids, _ = group.args
+                    a = int(before[kk, t])
+                    made.append(DomainGroup(
+                        _OffsetCells, group.shape,
+                        (rows._row_views([a, a + n])[0], cell_ids._row_views([a, a + n])[0], n,
+                         -int(point_start[kk]), -int(cell_start[kk])), n, start))
+                    start += n
+                piece_groups.append(made)
         moved = []
         k_corners = k
         for k, p in enumerate(pieces):
@@ -345,6 +375,9 @@ def on_device(pieces, target):
                 _Shifted(View(connectivity, int(corner_start[k]), int(corners[k])),
                          -int(point_start[k])),
                 num_points=int(points[k]), id_dtype=idt)
+            if piece_groups is not None:
+                piece_topology._known(sorted({int(g.shape.ID) for g in piece_groups[k]}))
+                piece_topology._groups = piece_groups[k]
             fields = {}
             for name, f in p.fields.entries():
                 kept = field_views[name][k] if name in field_views else f.values.to_device(target)

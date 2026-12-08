@@ -43,14 +43,12 @@ from tack.arrays import (
     ConstantArray,
     CountingArray,
     View,
-    _Implicit,
-    _metadata,
 )
 from tack.dataset import ids
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.spaces import H1, Constant, Values
-from tack.dataset.topology import UnstructuredTopology
+from tack.dataset.topology import UnstructuredTopology, _Shifted
 
 __all__ = ["piece_set"]
 
@@ -99,21 +97,6 @@ def _hide_local_ghosts(joined):
     local = ghosts[arrays.to_host(cells) >= 0]
     if len(local):
         _hide(marks, tack.array(local.astype(np.int64), tack.i64))
-
-
-@tack.device_class
-class _Shifted(_Implicit):
-    """``base[k] + shift``: a piece's point or corner ids in the set's numbering, read in
-    place."""
-
-    def __init__(self, base, shift):
-        self.base = arrays._operand(base)
-        self.shift = int(shift)
-        _metadata(self, arrays.size_of(self.base), None, arrays.dtype_of(self.base))
-
-    @tack.func
-    def get(self, k):
-        return self.base.get(k) + self.shift
 
 
 def _implicit_topology(pieces, cells, corner_start, point_start, idt):

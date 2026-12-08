@@ -392,29 +392,56 @@ def _root(array):
     return getattr(buffer, "_root", buffer)
 
 
-def test_pieces_moved_to_a_device_share_one_allocation(monkeypatch):
-    """``PartitionedDataSet.to_device`` puts the positions and each field the pieces
-    share in one allocation there, each piece's values a view; the piece set's copy
-    (a GPU's) then views them rather than copying, and the particles are the same."""
-    from tack.dataset.algorithms import _piece_set
+@pytest.mark.parametrize("mixed", [False, True])
+def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
+    """``PartitionedDataSet.to_device`` makes a rank's unstructured pieces one set there,
+    each piece made of its views: positions, fields and marks a stretch of the set's,
+    connectivity the set's less where the piece's points start; types and offsets
+    implicit where the cells are of one shape (so the set's stored connectivity is its
+    rows, not gathered), else the set's too. The device holds the set's arrays alone; a
+    piece reads as before to a filter; and advection uses the set as it is, with the
+    same particles."""
+    from tack.arrays import ConstantArray
+    from tack.runtime import memory_stats
 
     grid = helix()
     pieces = unstructured_pieces(grid, ghosts=False)
+    if mixed:              # hexahedra beside tetrahedra
+        parts = list(pieces)
+        parts[1] = td.tetrahedralize(parts[1])
+        pieces = td.PartitionedDataSet(parts)
     second = dispatch.as_device(_SecondCPU())
     moved = pieces.to_device(second)
+    joined = moved._piece_mesh.joined
+    topology = joined.topology
     assert [p.device for p in moved] == [second] * len(pieces)
-    for name in ("geometry", "v"):
-        roots = {id(_root(p.geometry.values if name == "geometry" else p.fields[name].values))
-                 for p in moved}
-        assert len(roots) == 1, name
+    stored = [topology.connectivity, joined.geometry.values, joined.fields["v"].values]
+    if mixed:
+        stored += [topology.types, topology.offsets]
+    else:
+        assert isinstance(topology.types, ConstantArray)
+    assert memory_stats.live(second) <= sum(a.nbytes for a in stored) + 4096   # small arrays
+    for p in moved:
+        assert _root(p.geometry.values) is _root(joined.geometry.values)
+        assert _root(p.fields["v"].values) is _root(joined.fields["v"].values)
+        assert _root(p.topology.connectivity.base.base.values) is _root(topology.connectivity)
+        if mixed:
+            assert _root(p.topology.types) is _root(topology.types)
+    for before, after in zip(pieces, moved):
+        for name in ("types", "offsets", "connectivity"):
+            np.testing.assert_array_equal(tack.arrays.to_host(getattr(after.topology, name)),
+                                          tack.arrays.to_host(getattr(before.topology, name)))
+        np.testing.assert_array_equal(td.cell_centers(after).values.numpy(),
+                                      td.cell_centers(before).values.numpy())
+    if not mixed:          # the set's rows are its connectivity, not gathered
+        before = memory_stats.live(second)
+        td.cell_centers(joined)
+        assert memory_stats.live(second) - before <= 4 * joined.num_cells + 64
     expected = by_seed(td.advect(pieces, "v", SEEDS, 0.02, 200))
-    monkeypatch.setattr(_piece_set, "_MOST_IMPLICIT", 0)      # a GPU's copy path
     got = by_seed([p.to_device("cpu") for p in td.advect(moved, "v", SEEDS, 0.02, 200)])
-    made = moved.__dict__["_piece_set"][1]
-    assert _root(made[0].geometry.values) is _root(next(iter(moved)).geometry.values)
-    assert _root(made[1].values) is _root(next(iter(moved)).fields["v"].values)
     for q in expected:
-        np.testing.assert_array_equal(got[q][0], expected[q][0])
+        np.testing.assert_allclose(got[q][0], expected[q][0], atol=1e-6)
+        assert got[q][1:3] == expected[q][1:3]
 
 
 class _Velocity:

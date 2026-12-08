@@ -15,8 +15,11 @@
 
 ### Added
 
-- `PartitionedDataSet.to_device(device)`: the pieces on a device, the positions and
-  each field they share in one allocation there, each piece's values a view, so
-  `advect` and `streamlines` read a rank's pieces in place on it rather than
-  copying them again (the blunt fin on Metal: the piece set +46 MiB, against +77
-  with the pieces moved one by one).
+- `PartitionedDataSet.to_device(device)`: a rank's unstructured pieces as one set on
+  the device, each piece made of its views (positions, fields, marks and cell types a
+  stretch of the set's; offsets and connectivity the set's less where the piece's
+  corners and points start, read in place; types and offsets implicit where the cells
+  are of one shape), so the device holds the mesh once and `advect` and `streamlines`
+  use the set as it is. Other pieces move one by one, as before. The blunt fin on
+  Metal: 76 MiB on the device in all, where moving the pieces and building the set
+  took 160.

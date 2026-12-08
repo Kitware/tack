@@ -74,6 +74,16 @@ class PartitionedDataSet:
         from tack.runtime.dispatch import as_device, backend_of
 
         target = as_device(backend_of(device))
+        if all(piece.device._backend.memory_domain != target._backend.memory_domain
+               for piece in self._partitions):
+            # Unstructured pieces as one set there, each a view of it (topology too).
+            from tack.dataset.algorithms._piece_set import on_device
+
+            made = on_device(list(self._partitions), target)
+            if made is not None:
+                out = PartitionedDataSet(made[0], self.world)
+                out._piece_mesh = made[1]
+                return out
         moved = [piece.to_device(target) for piece in self._partitions]
         copied = [new for new, old in zip(moved, self._partitions) if new is not old]
         if len(copied) > 1:

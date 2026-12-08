@@ -7,6 +7,8 @@ across three levels the paths are RK4's on the host whose velocity at each stage
 ``probe``'s of the hierarchy (the finest box's); ``advect`` ends where the paths do,
 and resumes. In f64, on every backend that has it."""
 
+import os
+
 import numpy as np
 import pytest
 from test_amr import amr_of, image
@@ -157,3 +159,81 @@ def test_what_advection_through_a_hierarchy_refuses():
     grown = td.ghost_cells(amr, 1)
     with pytest.raises(NotImplementedError, match="ghost layers"):
         td.streamlines(grown, "v", SEEDS, STEP, 5)
+
+
+# -- over MPI ranks (``_amr_advection_mpi.py``) ------------------------------------------
+
+
+def _cut(lo, cells, most=2):
+    """A box ``(lo, cells)`` cut into boxes of at most ``most`` cells a side."""
+    out = []
+    for k in range(0, cells[2], most):
+        for j in range(0, cells[1], most):
+            for i in range(0, cells[0], most):
+                out.append(((lo[0] + i, lo[1] + j, lo[2] + k),
+                            (min(most, cells[0] - i), min(most, cells[1] - j),
+                             min(most, cells[2] - k))))
+    return out
+
+
+def amr_across(world, on, deal="blocks"):
+    """Streamlines and advect through SPEC's hierarchy cut into boxes of two cells a
+    side, each level's boxes dealt to the ranks (``"blocks"``: in runs, so the global
+    order is one process's; ``"cards"``: in turn; ``"idle"``: in runs to every rank but
+    the last, which holds none), from this rank's share of SEEDS:
+    each seed's path (its stretches joined) and where advect leaves it, by seed."""
+    from tack.dataset.partitioned import PartitionedDataSet
+
+    levels = []
+    for level, h in zip(SPEC, SPACING):
+        boxes = [b for lo, cells in level for b in _cut(lo, cells)]
+        if deal == "blocks" or world.size == 1:
+            chosen = np.array_split(np.arange(len(boxes)), world.size)[world.rank]
+        elif deal == "idle":                # the last rank holds no box
+            chosen = (np.array_split(np.arange(len(boxes)), world.size - 1)[world.rank]
+                      if world.rank < world.size - 1 else np.zeros(0, np.int64))
+        else:
+            chosen = np.arange(len(boxes))[world.rank::world.size]
+        levels.append([_with_velocity(image(*boxes[i], h), on) for i in chosen])
+    amr = amr_of(levels, [2, 2], world=world)
+    seeds = np.array_split(SEEDS, world.size)[world.rank]
+    lines = td.streamlines(amr, "v", seeds, STEP, STEPS)
+    stretches = {}
+    for part in (lines if isinstance(lines, PartitionedDataSet) else [lines]):
+        x = part.geometry.values.numpy().reshape(-1, 3)
+        offsets = part.topology.line_offsets.numpy()
+        points = part.topology.line_points.numpy()
+        segment = (part.fields["segment"].values.numpy() if "segment" in part.fields
+                   else np.zeros(len(offsets) - 1, np.int64))
+        for c, s in enumerate(part.fields["seed"].values.numpy().tolist()):
+            stretches.setdefault(s, []).append(
+                (int(segment[c]), x[points[offsets[c]:offsets[c + 1]]].tolist()))
+    moved = td.advect(amr, "v", seeds, STEP, STEPS)
+    ends = {}
+    for part in (moved if isinstance(moved, PartitionedDataSet) else [moved]):
+        x = part.geometry.values.numpy().reshape(-1, 3)
+        seed = (part.fields["seed"].values.numpy() if "seed" in part.fields
+                else np.arange(len(x)))
+        for k, s in enumerate(seed.tolist()):
+            ends[s] = (x[k].tolist(), int(part.fields["steps"].values.numpy()[k]),
+                       int(part.fields["status"].values.numpy()[k]))
+    return stretches, ends
+
+
+def joined(stretches):
+    """Each seed's stretches (gathered from every rank) as one path: in order, each
+    after the first without the point it starts at, the one before's last."""
+    out = {}
+    for s, parts in stretches.items():
+        path = []
+        for k, (_, x) in enumerate(sorted(parts)):
+            path.extend(x if k == 0 else x[1:])
+        out[s] = path
+    return out
+
+
+def test_amr_advection_across_mpi_ranks(mpiexec):
+    script = os.path.join(os.path.dirname(__file__), "_amr_advection_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script)
+        assert run.returncode == 0 and run.stdout.count("ok:") == 6, run.stdout + run.stderr

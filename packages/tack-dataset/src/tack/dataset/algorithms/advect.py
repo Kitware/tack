@@ -54,11 +54,14 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     cells (not a ghost) holds it, steps until it leaves that piece, and is
     handed on, until none is in flight on any rank.
 
-    Of an ``AMRDataSet`` (``field`` by name; image boxes, one process, no ghost
-    layers), the particles go through every level at once, each step's velocity the
-    finest box's at that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it:
-    one launch, with no handoff from box to box (for a hierarchy across ranks or with
-    ghost layers, advect ``amr._as_pieces()``). ``locator`` does not apply.
+    Of an ``AMRDataSet`` (``field`` by name; image boxes, no ghost layers), the
+    particles go through every level at once, each step's velocity the finest box's at
+    that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it: one launch, with
+    no handoff from box to box. Over MPI ranks each rank advects through its own boxes
+    and a halo of the others' (received once, while their values are unchanged), and
+    a particle goes to the rank of the finest box holding it, the path one process's
+    wherever a step stays within the halo; the result is each particle on the rank it stopped on, as over pieces. (With
+    ghost layers, advect ``amr._as_pieces()``.) ``locator`` does not apply.
 
     Each particle is one thread that takes all its steps, so on a GPU a few
     seeds use a few threads of a device built for thousands, each slower than
@@ -78,6 +81,20 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     mesh = by_id = None
     from tack.dataset.amr import AMRDataSet
 
+    if isinstance(data, AMRDataSet) and data.world.size > 1:
+        # Over ranks, each rank through its boxes and a halo of the others', particles
+        # routed to the rank of the finest leaf holding them (_amr_advection).
+        from tack.dataset.algorithms._amr_advection import across_ranks
+        from tack.dataset.algorithms._particles import advect_pieces
+
+        # The rounds check the velocity and resolve the step on one box a rank; the
+        # hierarchy's boxes are checked alike by across_ranks.
+        first = next(iter(data), None)
+        one = PartitionedDataSet([] if first is None else [first[1]], data.world)
+        return advect_pieces(one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
+                    through=across_ranks(data, field, locator), tolerance=tolerance,
+                    min_step=min_step, max_step=max_step, max_length=max_length,
+                    terminal_speed=terminal_speed)
     if isinstance(data, AMRDataSet):
         # Through every level at once, as streamlines goes: a box stands for the
         # frame, the element type and the units.

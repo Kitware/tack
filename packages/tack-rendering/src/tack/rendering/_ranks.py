@@ -211,16 +211,16 @@ def composite(world, picture, rect, order, size):
 
 
 @tack.kernel
-def _box_weights(values, marks, starts, sizes, tf, lo, scale, out):
-    # A thread a box: its active cells (no finer box over them, not hidden) whose value
-    # the table gives some opacity, each weighing ``sizes[b]``.
+def _box_counts(values, marks, starts, tf, lo, scale, out):
+    # A thread a box: how many of its active cells (no finer box over them, not hidden)
+    # the table gives some opacity. Counted in integers, so no device needs f64.
     for b in range(out.shape[0]):
-        w = 0.0
+        n = tack.i64(0)
         for c in range(starts[b], starts[b + 1]):
             if (tack.i32(marks[c]) & _MASKED) == 0:
                 if _transfer(tf, (values[c] - lo) * scale)[3] > 0.0:
-                    w += 1.0
-        out[b] = w * sizes[b]
+                    n += 1
+        out[b] = n
 
 
 def visible_weights(amr, field, table, lo, hi):
@@ -243,14 +243,14 @@ def visible_weights(amr, field, table, lo, hi):
             values = arrays._joined([arrays.materialize(box.fields[field].values)
                                      for box in boxes])
             marks = arrays._joined([box.ghosts.cells for box in boxes])
-            out = tack.empty((len(boxes),), tack.f64)
+            out = tack.empty((len(boxes),), tack.i64)
             span = float(hi) - float(lo)
-            _box_weights(values, marks,
-                         tack.array(np.concatenate([[0], np.cumsum(cells)]), tack.i64),
-                         tack.array(sizes, tack.f64),
-                         tack.array(np.asarray(table, np.float32), tack.vec4()),
-                         float(lo), 1.0 / span if span > 0 else 0.0, out)
-            weights = out.numpy() + 1e-3 * cells * sizes
+            _box_counts(values, marks,
+                        tack.array(np.concatenate([[0], np.cumsum(cells)]), tack.i64),
+                        tack.array(np.asarray(table, np.float32), tack.vec4(tack.f32)),
+                        float(lo), 1.0 / span if span > 0 else 0.0, out)
+            # Each counted cell by its size squared, on the host in f64.
+            weights = out.numpy().astype(np.float64) * sizes + 1e-3 * cells * sizes
         for level, w in zip(levels, weights):
             mine[level].append(float(w))
     gathered = amr.world._allgather(mine)

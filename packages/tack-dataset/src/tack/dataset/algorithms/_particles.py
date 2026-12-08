@@ -250,7 +250,7 @@ def _unbits(message):
 
 
 def advect_pieces(data, field, seeds, step_size, steps, integrator="rk4", unit="time",
-                  neighbors=False, **adaptive):
+                  neighbors=False, through=None, **adaptive):
     """``advect`` over the pieces of ``data``: the particles where they stopped, a
     ``PartitionedDataSet`` of one vertex dataset per piece -- each particle on
     the piece it stopped in, or left from -- with ``steps``, ``time``,
@@ -260,7 +260,7 @@ def advect_pieces(data, field, seeds, step_size, steps, integrator="rk4", unit="
     passes its own, numbered after the ranks before it."""
     blocks, pieces, finished, _, nothing, time_unit, members = _rounds(
         data, field, seeds, step_size, steps, integrator, record=False, who="advect",
-        unit=unit, neighbors=neighbors, adaptive=adaptive)
+        unit=unit, neighbors=neighbors, adaptive=adaptive, through=through)
     shares = [(g, piece, finished[g]) for g, piece in zip(blocks.local, pieces)]
     if members is not None:
         from tack.dataset.algorithms._piece_set import members_of
@@ -289,7 +289,7 @@ def advect_pieces(data, field, seeds, step_size, steps, integrator="rk4", unit="
 
 
 def streamlines_pieces(data, field, seeds, step_size, steps, integrator="rk4", unit="time",
-                       neighbors=False, **adaptive):
+                       neighbors=False, through=None, **adaptive):
     """``streamlines`` over the pieces of ``data``: each piece's share of the
     paths, a ``PartitionedDataSet`` of polyline datasets. A particle's path is
     cut where it crosses from piece to piece: each piece holds the stretches it
@@ -300,7 +300,7 @@ def streamlines_pieces(data, field, seeds, step_size, steps, integrator="rk4", u
 
     blocks, pieces, _, traced, nothing, time_unit, members = _rounds(
         data, field, seeds, step_size, steps, integrator, record=True, who="streamlines",
-        unit=unit, neighbors=neighbors, adaptive=adaptive)
+        unit=unit, neighbors=neighbors, adaptive=adaptive, through=through)
     out = []
     if members is not None:
         # A stretch through the rank's pieces is one stretch, on the piece holding
@@ -324,7 +324,7 @@ def streamlines_pieces(data, field, seeds, step_size, steps, integrator="rk4", u
 
 
 def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit="time",
-            neighbors=False, adaptive=None):
+            neighbors=False, adaptive=None, through=None):
     """The rounds: ``(blocks, pieces, finished, traced, nothing, time_unit, members)``,
     the particles each piece finished with (the velocity resolved once a piece,
     ``fields_of``), with ``record`` each piece's stretches
@@ -334,7 +334,12 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     (``_piece_set``), ``(made, the pieces)`` to give each piece its share back
     (else ``None``; ``pieces`` is then the set alone). ``step_size`` and ``adaptive`` are as ``who`` (``advect`` or
     ``streamlines``) was given them: their quantities are read in the units of the
-    velocity the rounds resolve."""
+    velocity the rounds resolve.
+
+    ``through`` advects the rank through one mesh of its own instead of its pieces
+    (an AMR hierarchy's over ranks, ``_amr_advection.across_ranks``): called with the
+    pieces' origin and the piece of nothing, it gives the block's piece, field, box,
+    ``Routing``'s ``holds`` and ``_run``'s mesh options."""
     resolved = []
 
     def check():                             # what only a rank with pieces can see
@@ -356,7 +361,11 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     # no point, and sends its seeds to the pieces that do.
     nothing = _stand_in(data, origin)
     members = None
-    if nothing is not None:
+    route = None
+    if through is not None:
+        route = through(origin, nothing)
+        pieces, fields = route.pieces, route.fields
+    elif nothing is not None:
         pieces, fields = [nothing], [None]   # no particle ever stays on it
     else:
         # The rank's pieces as one mesh where they can be (_piece_set): particles
@@ -369,11 +378,14 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
             pieces, fields = [made[0]], [made[1]]
     blocks = tc.Blocks([piece.device for piece in pieces], data.world)
     locators = {}
-    for g, piece in zip(blocks.local, pieces):
-        if piece.num_points:
-            with piece.device:
-                locators[g] = cached_locator(piece)
-    boxes = _boxes(blocks, pieces, locators)
+    if route is None:
+        for g, piece in zip(blocks.local, pieces):
+            if piece.num_points:
+                with piece.device:
+                    locators[g] = cached_locator(piece)
+        boxes = _boxes(blocks, pieces, locators)
+    else:
+        boxes = dict.fromkeys(blocks.local, route.box)
     pending = _seeded(blocks, seeds, origin)
     time_unit = _time_unit(data, field, resolved)
     finished = {g: [] for g in blocks.local}
@@ -381,7 +393,8 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     for _ in range(int(steps) + 2):
         if not blocks.all_reduce({g: len(pending[g]) for g in blocks.local}):
             break
-        arrived, outside, extended = _route(blocks, pieces, locators, boxes, pending)
+        arrived, outside, extended = _route(blocks, pieces, locators, boxes, pending,
+                                            None if route is None else route.holds)
         for g in blocks.local:
             for seed, x, t in extended[g]:          # the stretch goes on to there
                 for batch in reversed(traced[g]):
@@ -394,7 +407,8 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
             pending[g], done = _advance(pieces[g - blocks.local.start],
                                         fields[g - blocks.local.start],
                                         arrived[g], step_size, steps, integrator, record,
-                                        traced[g], unit, neighbors, adaptive)
+                                        traced[g], unit, neighbors, adaptive,
+                                        None if route is None else route.run)
             finished[g].append(done)
     else:
         raise RuntimeError("particles were still in flight after a round per step")
@@ -451,13 +465,13 @@ def _seeded(blocks, seeds, origin):
     return pending
 
 
-def _route(blocks, pieces, locators, boxes, pending):
+def _route(blocks, pieces, locators, boxes, pending, holds=None):
     """Each particle in flight to the lowest piece one of whose own cells holds it
     (``tack.communication.Routing``): ``(arrived, outside, extended)``, the
     particles each piece takes, those no piece takes, left with the piece they
     were on, and per piece ``(seed, x, time)`` for each particle that goes on
     from further along its push out (``_Particles``' ``beyond_*``)."""
-    holds = _holder(blocks, pieces, locators)
+    holds = holds or _holder(blocks, pieces, locators)
     routing = tc.Routing(blocks, {g: pending[g].x for g in blocks.local}, boxes, holds)
     # A particle no piece holds, pushed out of the piece it was on, may be in a
     # sliver between pieces whose shared faces are not one surface (a
@@ -514,7 +528,7 @@ def _route(blocks, pieces, locators, boxes, pending):
 
 
 def _advance(piece, field, particles, step_size, steps, integrator, record, traced,
-             unit="time", neighbors=False, adaptive=None):
+             unit="time", neighbors=False, adaptive=None, run=None):
     """Advect a piece's particles: ``(in flight, finished)``. With ``record``, their
     stretches here go into ``traced``, packed (``_Stretches``)."""
     if not len(particles):
@@ -529,7 +543,7 @@ def _advance(piece, field, particles, step_size, steps, integrator, record, trac
         xs, times, taken, status, (trace, trace_times), lengths, capacity, carried = _run(
             piece, field, np.asarray(particles.x, dtype), step_size, steps, integrator,
             None, record, resume=resume, handoff=True, unit=unit, neighbors=neighbors,
-            **(adaptive or {}))
+            **(adaptive or {}), **(run or {}))
     out = _Particles(xs.numpy().reshape(-1, 3), time=times.numpy(), steps=taken.numpy(),
                      status=status.numpy(), seed=particles.seed,
                      segments=particles.segments + 1, step=carried[0].numpy(),

@@ -738,7 +738,7 @@ def check_piece(data, field):
 def _run(data, field, seeds, step_size, steps, integrator, locator, record, resume=None,
          handoff=False, unit="time", tolerance=None, min_step=None, max_step=None,
          max_length=None, neighbors=False, terminal_speed=None, before=None, until=None,
-         mesh=None, by_id=None):
+         mesh=None, by_id=None, ghosts=None):
     """``resume``, ``(times, steps, status)`` for the seeds -- or with each one's
     current step and length so far, ``(times, steps, status, step, travelled)``
     -- goes on from there: ``steps`` counts the steps already taken, and a
@@ -760,7 +760,9 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
 
     ``mesh`` and ``by_id``, given together, are the search and the velocity by cell id
     to advect through instead of ``data``'s (an AMR hierarchy's, ``_amr_advection``): ``data``
-    then gives only the frame, the element type and the units.
+    then gives only the frame, the element type and the units. ``ghosts``, with
+    ``handoff``, are the marks of ``mesh``'s cells by id to hand off from (a cell with
+    ``DUPLICATECELL``), in place of ``data``'s.
 
     Returns ``(xs, times, steps, status, (trace, trace_times), lengths, capacity,
     (step, travelled))``."""
@@ -827,7 +829,8 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
                 tack.copyto(into, values.to_device(into.device).astype(kind)
                             if isinstance(values, Array)
                             else np.asarray(values, kind.numpy_dtype))
-        marks = data.ghosts.cells if handoff and data.ghosts is not None else None
+        marks = ghosts if ghosts is not None else (
+            data.ghosts.cells if handoff and data.ghosts is not None else None)
         ghosts = marks if marks is not None else tack.zeros((1,), tack.u8)
         eps = float(np.finfo(dtype.numpy_dtype).eps)
         lengths.fill(0)

@@ -282,3 +282,55 @@ def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():
     assert len(coarse_needs) < sum(1 for a in every if a == 0) == len(fine)
     # Each fine box's rank needs the coarse box, whose leaves are around it.
     assert {int(a) for a, b in zip(first, second) if b == 0} == set(range(1, len(fine) + 1))
+
+
+def test_the_halo_by_covered_volume_is_the_halo_by_cells():
+    """``_near_leaves`` decides by the volume the next level's boxes cover, or walks the
+    cells where a finer box is not on whole coarse cells: either way the pairs it keeps
+    are those a walk over the footprint's cells keeps (a cell a leaf where no box of
+    the next level holds its first or last child), here with fine boxes on whole coarse
+    cells and one off them, and two halo widths."""
+    from tack.dataset.algorithms._amr_advection import _finest, _halo_pairs
+    from tack.dataset.algorithms._amr_probe import _HierarchySearch, _tables
+
+    # A refined region of fine boxes on whole coarse cells, whose inner boxes are no
+    # neighbours of a coarse leaf, and one box off the coarse cells.
+    fine = [((i, j, k), (4, 4, 4)) for k in range(8, 24, 4) for j in range(8, 24, 4)
+            for i in range(8, 24, 4)] + [((1, 3, 25), (5, 5, 5))]
+    levels = [[_with_velocity(image((0, 0, 0), (8, 16, 16), 1.0), "cells"),
+               _with_velocity(image((8, 0, 0), (8, 16, 16), 1.0), "cells")],
+              [_with_velocity(image(lo, cells, 0.5), "cells") for lo, cells in fine]]
+    amr = amr_of(levels, [2])
+    boxes = [box for _, box in amr]
+    search = _HierarchySearch(_tables(amr, boxes), 3, boxes[0].dtype, boxes[0].device)
+    scale, level_of, lo, hi = _finest(amr)
+    every = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])
+    # Each box on its own rank, so every pair that meets is a candidate.
+    owner = np.arange(len(every))
+
+    def leaf(level, q):
+        if level + 1 >= amr.num_levels:
+            return True
+        r = scale[level] // scale[level + 1]
+        finer = every[level_of == level + 1]
+        for child in (q * r, q * r + r - 1):
+            if np.any(np.all((finer[:, 0] <= child) & (child < finer[:, 1]), axis=1)):
+                return False
+        return True
+
+    for width in (1, 3):
+        widths = [width, width]
+        candidates = _halo_pairs(amr, owner, widths)
+        kept = set(zip(*(a.tolist() for a in _halo_pairs(amr, owner, widths, search))))
+        expected = set()
+        for a, b in zip(*candidates):
+            la, lb = level_of[a], level_of[b]
+            sa, sb = scale[la], scale[lb]
+            f_lo = np.maximum(every[b, 0] * sb // sa - width, every[a, 0])
+            f_hi = np.minimum(-(-(every[b, 1] * sb) // sa) + width, every[a, 1])
+            cells = [np.array(q) for q in np.ndindex(*np.maximum(f_hi - f_lo, 0))]
+            if any(leaf(la, f_lo + q) for q in cells):
+                expected.add((int(a), int(b)))
+        assert kept == expected, (width, sorted(kept ^ expected))
+        if width == 1:
+            assert len(expected) < len(candidates[0])    # the inner boxes dropped

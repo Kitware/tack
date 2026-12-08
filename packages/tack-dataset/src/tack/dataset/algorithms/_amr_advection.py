@@ -269,19 +269,13 @@ def _owners_of(mesh, points, owner, ranks, held):
 
 
 @tack.kernel
-def _gather_ranges(src, starts, offsets, nranges, out):
-    # Entry i of ``out`` is in range r (``offsets[r] <= i < offsets[r + 1]``, found by
-    # bisection), taken from ``src`` at ``starts[r] + i - offsets[r]``.
-    for i in range(out.shape[0]):
-        lo = tack.i64(0)
-        hi = tack.i64(nranges)
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if offsets[mid] <= i:
-                lo = mid
-            else:
-                hi = mid
-        out[i] = src[starts[lo] + i - offsets[lo]]
+def _gather_ranges(src, starts, offsets, out):
+    # Range r (a row of a box's part) copied from ``src`` at ``starts[r]`` to ``out`` at
+    # ``offsets[r]``: a thread a row, so nothing is searched.
+    for r in range(starts.shape[0]):
+        at = starts[r]
+        for i in range(offsets[r], offsets[r + 1]):
+            out[i] = src[at + i - offsets[r]]
 
 
 def _ranges(src, starts, counts, element):
@@ -292,7 +286,7 @@ def _ranges(src, starts, counts, element):
     if total:
         offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
         _gather_ranges(src, tack.array(starts.astype(np.int64), tack.i64),
-                       tack.array(offsets, tack.i64), len(counts), out)
+                       tack.array(offsets, tack.i64), out)
     return out
 
 
@@ -376,8 +370,70 @@ def _near_leaves(search, first, second, level_of, scale, widths, nlevels, dimens
             r2 = scale[3 * la + 2] // scale[3 * la + 5]
         if dimension == 2:
             r2 = tack.i64(1)
+        # The footprint holds a leaf where the next level's boxes, coarsened, cover less
+        # than all of it: their covered volume summed over the boxes the level's bins
+        # give, each counted in the bin of its meeting's low corner. Exact where those
+        # boxes lie on whole cells of this level (as AMReX's do); else walk the cells.
+        scan = 1
+        if hi0 <= lo0 or hi1 <= lo1 or hi2 <= lo2:
+            scan = 0
+        elif not finer:
+            found = 1                       # the finest level's cells are all leaves
+            scan = 0
+        else:
+            lf = la + 1
+            a3 = 3 * lf
+            f0 = lo0 * r0
+            g0 = hi0 * r0
+            f1 = lo1 * r1
+            g1 = hi1 * r1
+            f2 = lo2 * r2
+            g2 = hi2 * r2
+            s0 = search.bin_size[a3]
+            s1 = search.bin_size[a3 + 1]
+            s2 = search.bin_size[a3 + 2]
+            o0 = search.lvl_lo[a3]
+            o1 = search.lvl_lo[a3 + 1]
+            o2 = search.lvl_lo[a3 + 2]
+            bx0 = max((f0 - o0) // s0, 0)
+            bx1 = min((g0 - 1 - o0) // s0, search.bin_dims[a3] - 1)
+            by0 = max((f1 - o1) // s1, 0)
+            by1 = min((g1 - 1 - o1) // s1, search.bin_dims[a3 + 1] - 1)
+            bz0 = max((f2 - o2) // s2, 0)
+            bz1 = min((g2 - 1 - o2) // s2, search.bin_dims[a3 + 2] - 1)
+            covered = tack.i64(0)
+            misaligned = 0
+            for bz in range(bz0, bz1 + 1):
+                for by in range(by0, by1 + 1):
+                    for bx in range(bx0, bx1 + 1):
+                        b = search.bin_start[lf] + bx + search.bin_dims[a3] * (
+                            by + search.bin_dims[a3 + 1] * bz)
+                        for m in range(search.offsets[b], search.offsets[b + 1]):
+                            j = search.bin_ids[m]
+                            m0 = max(search.box_lo[3 * j], f0)
+                            n0 = min(search.box_hi[3 * j], g0)
+                            m1 = max(search.box_lo[3 * j + 1], f1)
+                            n1 = min(search.box_hi[3 * j + 1], g1)
+                            m2 = max(search.box_lo[3 * j + 2], f2)
+                            n2 = min(search.box_hi[3 * j + 2], g2)
+                            if (m0 < n0 and m1 < n1 and m2 < n2 and (m0 - o0) // s0 == bx
+                                    and (m1 - o1) // s1 == by and (m2 - o2) // s2 == bz):
+                                if (search.box_lo[3 * j] % r0 != 0
+                                        or search.box_hi[3 * j] % r0 != 0
+                                        or search.box_lo[3 * j + 1] % r1 != 0
+                                        or search.box_hi[3 * j + 1] % r1 != 0
+                                        or search.box_lo[3 * j + 2] % r2 != 0
+                                        or search.box_hi[3 * j + 2] % r2 != 0):
+                                    misaligned = 1
+                                else:
+                                    covered += ((n0 - m0) // r0) * ((n1 - m1) // r1) * (
+                                        (n2 - m2) // r2)
+            if misaligned == 0:
+                scan = 0
+                if covered < (hi0 - lo0) * (hi1 - lo1) * (hi2 - lo2):
+                    found = 1
         k = lo2
-        while k < hi2 and found == 0:
+        while k < hi2 and found == 0 and scan == 1:
             j = lo1
             while j < hi1 and found == 0:
                 i = lo0
@@ -480,17 +536,49 @@ def _windows(amr, owner, first, second, widths):
     return keys // len(owner), keys % len(owner), out_lo, out_hi
 
 
+@tack.kernel
+def _part_rows(lo, hi, box_lo, box_hi, start, plus, rows_at, starts, counts):
+    # A thread a part: the rows (x runs) of the window [lo, hi) of its box [box_lo,
+    # box_hi) among the box's values from ``start``, written from ``rows_at[n]`` on,
+    # x fastest, then y, then z; ``plus`` 1 for the box's points (the window's corners
+    # included), 0 for its cells. In 2D (``hi`` z one past ``lo`` z) one layer.
+    for n in range(start.shape[0]):
+        nx = box_hi[3 * n] - box_lo[3 * n] + plus
+        ny = box_hi[3 * n + 1] - box_lo[3 * n + 1] + plus
+        rows_y = hi[3 * n + 1] - lo[3 * n + 1] + plus
+        layers = hi[3 * n + 2] - lo[3 * n + 2] + plus
+        at = rows_at[n]
+        for k in range(layers):
+            for j in range(rows_y):
+                starts[at] = start[n] + (lo[3 * n] - box_lo[3 * n]) + nx * (
+                    (lo[3 * n + 1] + j - box_lo[3 * n + 1])
+                    + ny * (lo[3 * n + 2] + k - box_lo[3 * n + 2]))
+                counts[at] = hi[3 * n] - lo[3 * n] + plus
+                at += 1
+
+
 def _rows(lo, hi, box_lo, box_hi, start, points, dimension):
-    """The rows (x runs) of the window ``[lo, hi)`` of a box ``[box_lo, box_hi)`` among
-    its values from ``start``, as ``(starts, counts)``, x fastest, then y, then z:
-    of its cells, or with ``points`` of its points (the window's corners included)."""
+    """The rows (x runs) of the windows ``[lo, hi)`` (``(n, 3)``) of boxes ``[box_lo,
+    box_hi)`` among their values from ``start`` (each part's in turn), as ``(starts,
+    counts)``, x fastest, then y, then z: of their cells, or with ``points`` of their
+    points (the windows' corners included). One kernel, a thread a part."""
     plus = 1 if points else 0
-    nx = box_hi[0] - box_lo[0] + plus
-    ny = box_hi[1] - box_lo[1] + plus
-    top2 = hi[2] + plus if dimension == 3 else max(hi[2], lo[2] + 1)
-    k, j = np.meshgrid(np.arange(lo[2], top2), np.arange(lo[1], hi[1] + plus), indexing="ij")
-    starts = start + (lo[0] - box_lo[0]) + nx * ((j - box_lo[1]) + ny * (k - box_lo[2]))
-    return starts.reshape(-1), np.full(starts.size, hi[0] - lo[0] + plus, np.int64)
+    lo = np.asarray(lo, np.int64).reshape(-1, 3).copy()
+    hi = np.asarray(hi, np.int64).reshape(-1, 3).copy()
+    if dimension < 3:                                   # one layer of points or cells
+        hi[:, 2] = lo[:, 2] + 1 - plus
+    per = (hi[:, 1] - lo[:, 1] + plus) * (hi[:, 2] - lo[:, 2] + plus)
+    rows_at = np.concatenate([[0], np.cumsum(per)]).astype(np.int64)
+    total = int(rows_at[-1])
+    starts = tack.empty((max(total, 1),), tack.i64)
+    counts = tack.empty((max(total, 1),), tack.i64)
+    if len(lo) and total:
+        def i64(a):
+            return tack.array(np.ascontiguousarray(np.asarray(a, np.int64).reshape(-1)), tack.i64)
+
+        _part_rows(i64(lo), i64(hi), i64(box_lo), i64(box_hi), i64(start), plus,
+                   i64(rows_at), starts, counts)
+    return starts.numpy()[:total], counts.numpy()[:total]
 
 
 #: The most arrays a rank's values are read through in place (``tack.arrays.Concatenate``
@@ -614,15 +702,12 @@ class _Layout:
             if not len(rows):
                 continue
             rows = rows[np.argsort(box[rows], kind="stable")]
-            parts_c, parts_p = [], []
-            for n in rows:
-                g = box[n]
-                parts_c.append(_rows(part_lo[n], part_hi[n], every[g, 0], every[g, 1],
-                                     cell_start[g], False, d))
-                parts_p.append(_rows(part_lo[n], part_hi[n], every[g, 0], every[g, 1],
-                                     point_start[g], True, d))
-            self.sends[r] = tuple(np.concatenate([q[i] for q in part]) for part in
-                                  (parts_c, parts_p) for i in (0, 1))
+            g = box[rows]
+            with device:
+                self.sends[r] = (*_rows(part_lo[rows], part_hi[rows], every[g, 0],
+                                        every[g, 1], cell_start[g], False, d),
+                                 *_rows(part_lo[rows], part_hi[rows], every[g, 0],
+                                        every[g, 1], point_start[g], True, d))
         self.local = {int(g): k for k, g in enumerate(self.mine)}
         tables["cell_start"], tables["point_start"] = cell_start, point_start
         tables["win_lo"], tables["win_hi"] = win_lo, win_hi
@@ -720,8 +805,8 @@ class _AcrossRanks:
         speeds = amr.__dict__.setdefault("_advection_speeds", {})
         if speeds.get(field, (None,))[0] != token:
             with device:
-                speeds[field] = (token, max((_fastest(arrays.materialize(b.fields[field].values))
-                                             for b in boxes), default=0.0))
+                own = [arrays.materialize(b.fields[field].values) for b in boxes]
+                speeds[field] = (token, _fastest(_end_to_end(own)) if own else 0.0)
         # A step's stages lie within its length of where it starts: the halo spans the
         # longest step's reach (at the fastest speed, in time), in cells of each level,
         # so every whole step from this rank's leaves is one process's.

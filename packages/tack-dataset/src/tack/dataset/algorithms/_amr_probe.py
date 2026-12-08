@@ -82,6 +82,12 @@ class _HierarchySearch(_MeshSearch):
                          "bin_ids", "box_lo", "box_hi", "cell_start", "point_start"):
                 setattr(self, name, tack.array(np.ascontiguousarray(
                     tables[name], np.int64).reshape(-1), tack.i64))
+            # The part of each box whose values are here (its window, cells [win_lo,
+            # win_hi) of its level, its values from cell_start and point_start): the
+            # whole box unless the tables say otherwise.
+            for name, whole in (("win_lo", "box_lo"), ("win_hi", "box_hi")):
+                setattr(self, name, tack.array(np.ascontiguousarray(
+                    tables.get(name, tables[whole]), np.int64).reshape(-1), tack.i64))
 
     def with_marks(self, marks):
         """This search over the boxes' cell marks end to end: a cell hidden or refined
@@ -110,6 +116,24 @@ class _HierarchySearch(_MeshSearch):
                     found = j
                 m += 1
         return found
+
+    @tack.func
+    def held_at(self, b, q0, q1, q2):
+        """Cell ``q`` (of box ``b``'s level) among the values here -- ``cell_start[b]``
+        plus its place in ``b``'s window, x fastest -- or -1 where ``b``'s values are
+        not here (``cell_start`` -1) or ``q`` is outside its window."""
+        at = tack.i64(-1)
+        if self.cell_start[b] >= 0:
+            l0 = self.win_lo[3 * b]
+            l1 = self.win_lo[3 * b + 1]
+            l2 = self.win_lo[3 * b + 2]
+            h0 = self.win_hi[3 * b]
+            h1 = self.win_hi[3 * b + 1]
+            h2 = max(self.win_hi[3 * b + 2], l2 + 1)
+            if q0 >= l0 and q0 < h0 and q1 >= l1 and q1 < h1 and q2 >= l2 and q2 < h2:
+                at = self.cell_start[b] + (q0 - l0) + (h0 - l0) * ((q1 - l1)
+                                                                  + (h1 - l1) * (q2 - l2))
+        return at
 
     @tack.func
     def _corner(self, b, e, m):
@@ -168,12 +192,15 @@ class _HierarchySearch(_MeshSearch):
                                     + cy * (q2 - self.box_lo[3 * b + 2]))
                             # A held cell of a lower box, or a lower cell, can still win.
                             # A box whose values are not here (another rank's,
-                            # ``cell_start`` -1) is found as any other, its cells
+                            # ``cell_start`` -1, or a cell outside the part of it
+                            # here, ``held_at``) is found as any other, its cells
                             # taken as unmasked: the search knows where it is, not
                             # what it holds.
                             masked = 0
-                            if b >= 0 and self.cell_start[b] >= 0:
-                                masked = tack.i32(self.marks[self.cell_start[b] + e]) & _MASKED
+                            if b >= 0:
+                                at = self.held_at(b, q0, q1, q2)
+                                if at >= 0:
+                                    masked = tack.i32(self.marks[at]) & _MASKED
                             if (b >= 0 and (lheld == 0 or b < lb or (b == lb and e < le))
                                     and masked == 0):
                                 # The cell's corners as the box's image gives them,

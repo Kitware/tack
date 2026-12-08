@@ -102,9 +102,8 @@ for run in range(3):
     pieces = comm.allreduce(sum(len(v) for v in mine.values()))
     if rank == 0:
         print(f"    {total} points in {pieces} stretches", flush=True)
-layout = amr._advection_layout
-halo = comm.gather((sum(int(layout.cells[ids].sum()) for ids in layout.receives.values()),
-                    sum(b.num_cells for b in boxes)), root=0)
+layout = next(iter(amr._advection_layouts.values()))
+halo = comm.gather((layout.halo_cells, sum(b.num_cells for b in boxes)), root=0)
 if rank == 0:
     print("  halo cells a rank (own cells): " + ", ".join(f"{h:,} ({o:,})" for h, o in halo),
           flush=True)

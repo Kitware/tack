@@ -1057,3 +1057,35 @@ def test_levels_are_compared_where_the_data_starts():
     padded = render(16000)
     np.testing.assert_array_equal(padded, render(1))
     np.testing.assert_allclose(padded, plain, atol=1e-6)
+
+
+def test_ranks_composite_to_one_processs_picture(mpiexec):
+    """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by direct
+    send, the picture is one process's within 0.01, from four sides, one inside the
+    volume (``_amr_volume_mpi.py``)."""
+    import os
+
+    script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script)
+        assert run.returncode == 0 and run.stdout.count("ok:") == 8, run.stdout + run.stderr
+
+
+def test_kd_regions_cut_the_domain_by_weight():
+    """``kd_regions`` cuts the domain into disjoint boxes that fill it, each with about
+    its share of the boxes' cells, and ``front_to_back`` lists each once."""
+    from tack.rendering._ranks import front_to_back, kd_regions
+
+    boxes = np.array([[(0, 0, 0), (16, 16, 16)], [(8, 8, 8), (12, 12, 12)]], np.float64)
+    weights = np.array([16.0 ** 3, 8 * 4.0 ** 3 * 8])      # the fine box's cells weigh more
+    for parts in (2, 3, 5):
+        regions, tree = kd_regions((0, 0, 0), (16, 16, 16), boxes, weights, parts)
+        assert len(regions) == parts
+        volume = sum(np.prod(hi - lo) for lo, hi in regions)
+        assert volume == 16 ** 3
+        for a in range(parts):
+            for b in range(a + 1, parts):
+                (alo, ahi), (blo, bhi) = regions[a], regions[b]
+                assert not np.all((alo < bhi) & (blo < ahi))
+        order = front_to_back(tree, VIEW, np.zeros(3), np.full(3, 1 / 16))
+        assert sorted(order) == list(range(parts))

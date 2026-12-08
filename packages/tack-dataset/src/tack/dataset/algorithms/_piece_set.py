@@ -1,0 +1,225 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""A rank's pieces as one mesh, for particles that cross them (``_particles``).
+
+Over a ``PartitionedDataSet``, ``advect`` and ``streamlines`` move particles in rounds:
+each piece advances what it holds, and a particle that leaves its piece waits for the
+next round to be routed on. Every round costs host work and a launch per piece, and a
+launch over a piece's few particles cannot fill a device. So a rank's pieces of
+unstructured cells on one device are advected as one mesh, a *piece set*: their cells
+end to end, piece ``k``'s cell ``c`` the set's ``cell_start[k] + c``, and their points
+likewise, each piece keeping its own (a point two pieces share is two points, at the same
+position with the same values, so interpolation is unchanged). Particles then cross the
+rank's pieces inside one launch; rounds are left for crossings between ranks.
+
+- Nothing is matched or merged (``merge_pieces`` is the merged mesh, 0.94 s for the blunt
+  fin's six pieces of 220k cells; the set, a few copies).
+- Arrays the pieces already hold end to end in one allocation are views of it
+  (``tack.arrays._joined``); others are copied once.
+- The set is kept on the ``PartitionedDataSet`` and made again only when a piece's
+  arrays change (``tack.arrays._revision``), so its locator is kept too.
+- A ghost cell of one piece that another of the rank's pieces owns is in the set twice;
+  the search leaves the ghost copy out (``masked_marks``), as it leaves out every ghost
+  cell when particles are handed on.
+
+The blunt fin in water (1.3M hexahedra in 6 processor pieces), 1000 streamlines of 2000
+steps on 8 threads: 338 ms over the pieces, 67 ms through them merged."""
+
+import numpy as np
+
+import tack
+from tack import arrays
+from tack.dataset import ids
+from tack.dataset.dataset import DataSet, Field
+from tack.dataset.ghosts import Ghosts
+from tack.dataset.spaces import H1, Constant, Values
+from tack.dataset.topology import UnstructuredTopology
+
+__all__ = ["piece_set"]
+
+
+#: ``Ghosts.DUPLICATECELL`` and ``Ghosts.HIDDENCELL``.
+_DUPLICATE = tack.constant(int(Ghosts.DUPLICATECELL), tack.i32)
+_HIDDEN = tack.constant(int(Ghosts.HIDDENCELL), tack.i32)
+
+
+@tack.kernel
+def _owned_only(marks, out):
+    # Every ghost cell hidden too: a search over the owned cells alone.
+    for c in range(marks.shape[0]):
+        m = tack.i32(marks[c])
+        if (m & _DUPLICATE) != 0:
+            m = m | _HIDDEN
+        out[c] = tack.u8(m)
+
+
+@tack.kernel
+def _hide(marks, cells):
+    for i in range(cells.shape[0]):
+        marks[cells[i]] = tack.u8(tack.i32(marks[cells[i]]) | _HIDDEN)
+
+
+def _hide_local_ghosts(joined):
+    """Hide in ``joined`` (the set, its cell marks its own) each ghost cell another of
+    its pieces owns: its centre is in an owned cell of the set. The search then finds
+    the owned copy, and the particle goes on there; a ghost cell no piece of the set
+    owns (another rank's) stays a ghost, where a whole step hands a particle on."""
+    from tack.dataset.algorithms.cell_centers import cell_centers
+    from tack.dataset.locator import cached_locator
+
+    marks = joined.ghosts.cells
+    host = arrays.to_host(marks)
+    ghosts = np.flatnonzero(host & int(Ghosts.DUPLICATECELL))
+    if not len(ghosts):
+        return
+    owned = tack.empty_like(marks)
+    _owned_only(marks, owned)
+    centres = cell_centers(joined).values.numpy().reshape(-1, 3)[ghosts]
+    cells, _ = cached_locator(joined)._find_holding(centres, hidden=owned)
+    local = ghosts[arrays.to_host(cells) >= 0]
+    if len(local):
+        _hide(marks, tack.array(local.astype(np.int64), tack.i64))
+
+
+@tack.kernel
+def _shifted(src, count, shift, out, at):
+    # ``src``'s first ``count`` ids, each plus ``shift``, at ``out[at:]``.
+    for i in range(count):
+        out[at + i] = src[i] + shift
+
+
+def _on(field):
+    """``"points"`` or ``"cells"``: where a velocity's values are, or None for one the
+    set does not take (an order above 1, ``L2``)."""
+    space = field.space
+    if isinstance(space, H1) and space.order == 1:
+        return "points"
+    if isinstance(space, Constant):
+        return "cells"
+    if isinstance(space, Values) and space.on in ("points", "cells"):
+        return space.on
+    return None
+
+
+def _eligible(pieces, fields):
+    if len(pieces) < 2:
+        return False
+    first = pieces[0]
+    on = {_on(f) for f in fields}
+    return (len(on) == 1 and None not in on
+            and all(type(p.topology) is UnstructuredTopology and not p.topology.has_polyhedra
+                    and p.device == first.device and p.dtype == first.dtype
+                    and p.num_cells for p in pieces))
+
+
+def _revision(pieces, fields):
+    return tuple(
+        (id(p), arrays._revision([p.topology.types, p.topology.offsets, p.topology.connectivity,
+                                  p.geometry.values, f.values,
+                                  None if p.ghosts is None else p.ghosts.cells,
+                                  None if p.ghosts is None else p.ghosts.points]))
+        for p, f in zip(pieces, fields))
+
+
+def _marks(pieces, kind):
+    """The pieces' ghost marks of ``kind`` end to end, or None where no piece has any."""
+    if all(p.ghosts is None or getattr(p.ghosts, kind) is None for p in pieces):
+        return None
+    parts = []
+    for p in pieces:
+        marks = None if p.ghosts is None else getattr(p.ghosts, kind)
+        count = p.num_cells if kind == "cells" else p.num_points
+        parts.append(marks if marks is not None else tack.zeros((count,), tack.u8))
+    return arrays._joined(parts)
+
+
+def _made(pieces, fields):
+    first = pieces[0]
+    cells = np.array([p.num_cells for p in pieces], np.int64)
+    points = np.array([p.num_points for p in pieces], np.int64)
+    corners = np.array([int(p.topology.connectivity.shape[0]) for p in pieces], np.int64)
+    cell_start = np.concatenate([[0], np.cumsum(cells)])
+    point_start = np.concatenate([[0], np.cumsum(points)])
+    corner_start = np.concatenate([[0], np.cumsum(corners)])
+    idt = ids.choose(None, int(max(point_start[-1], corner_start[-1])),
+                     given=[p.topology.offsets for p in pieces])
+    with first.device:
+        offsets = tack.empty((int(cell_start[-1]) + 1,), idt)
+        connectivity = tack.empty((max(int(corner_start[-1]), 1),), idt)
+        for k, p in enumerate(pieces):
+            _shifted(arrays.materialize(p.topology.offsets), int(cells[k]), int(corner_start[k]),
+                     offsets, int(cell_start[k]))
+            _shifted(arrays.materialize(p.topology.connectivity), int(corners[k]),
+                     int(point_start[k]), connectivity, int(corner_start[k]))
+        last = tack.full((1,), int(corner_start[-1]), idt)
+        _shifted(last, 1, 0, offsets, int(cell_start[-1]))
+        types = arrays._joined([arrays.materialize(p.topology.types) for p in pieces])
+        topology = UnstructuredTopology(types, offsets, connectivity,
+                                        num_points=int(point_start[-1]), id_dtype=idt)
+        positions = arrays._joined([arrays.materialize(p.geometry.values) for p in pieces])
+        ghosts = None
+        cell_marks, point_marks = _marks(pieces, "cells"), _marks(pieces, "points")
+        if cell_marks is not None:
+            cell_marks = cell_marks.copy()          # the set's own: its hidden ghosts
+        if cell_marks is not None or point_marks is not None:
+            ghosts = Ghosts(cells=cell_marks, points=point_marks)
+        joined = DataSet(topology, positions, dtype=first.dtype, ghosts=ghosts, **first._frame())
+        if cell_marks is not None:
+            _hide_local_ghosts(joined)
+        values = arrays._joined([arrays.materialize(f.values) for f in fields])
+        on = _on(fields[0])
+        space = (H1(joined) if on == "points" and isinstance(fields[0].space, H1)
+                 else Constant(joined) if on == "cells" and isinstance(fields[0].space, Constant)
+                 else Values(joined, on))
+        field = Field(space, values, fields[0].unit)
+    # Each piece's box, for a particle that ends outside every piece (``members``).
+    boxes = []
+    for p in pieces:
+        x = p.positions()
+        boxes.append((x.min(axis=0), x.max(axis=0)))
+    return joined, field, (cell_start, boxes)
+
+
+def piece_set(data, pieces, fields):
+    """``(set, velocity, members)`` for this rank's ``pieces`` with velocities ``fields``
+    (one each, resolved), or None where they are not one (one piece, other cells than
+    unstructured shaped ones, two devices or element types, velocities of other
+    spaces). ``members`` is ``(cell_start, boxes)``: where each piece's cells start in
+    the set, and each piece's box. Kept on ``data`` until a piece changes."""
+    if not _eligible(pieces, fields):
+        return None
+    key = _revision(pieces, fields)
+    kept = data.__dict__.get("_piece_set")
+    if kept is not None and kept[0] == key:
+        return kept[1]
+    made = _made(pieces, fields)
+    data._piece_set = (key, made)
+    return made
+
+
+def members_of(made, x):
+    """Which piece of the set each point of ``x`` (``(n, 3)`` host, relative to the
+    pieces' origin) is in: the one owning the set's cell holding it, else the piece
+    whose box is nearest (a particle that left the mesh, from the piece it left)."""
+    from tack.dataset.ghosts import masked_marks
+    from tack.dataset.locator import cached_locator
+
+    joined, _, (cell_start, boxes) = made
+    x = np.asarray(x, np.float64).reshape(-1, 3)
+    out = np.zeros(len(x), np.int64)
+    if not len(x):
+        return out
+    with joined.device:
+        cells, _ = cached_locator(joined)._find_holding(
+            x.astype(joined.dtype.numpy_dtype), hidden=masked_marks(joined))
+    cells = arrays.to_host(cells).astype(np.int64)
+    held = cells >= 0
+    out[held] = np.searchsorted(cell_start, cells[held], side="right") - 1
+    if (~held).any():
+        lo = np.array([b[0] for b in boxes])
+        hi = np.array([b[1] for b in boxes])
+        away = np.maximum(np.maximum(lo[None] - x[~held][:, None], x[~held][:, None] - hi[None]),
+                          0.0)
+        out[~held] = np.argmin(np.linalg.norm(away, axis=2), axis=1)
+    return out

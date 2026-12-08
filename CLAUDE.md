@@ -378,8 +378,10 @@ finalization is about 50 ms a kernel unless the driver's own
 scalar pack buffers are device memory, so `load_variant` recreates them
 from the call's `effective_args`; CPU and Metal ignore that argument. Every
 backend now stores variants. Atomic rename writes, checksummed entries, owner-only directories;
-under MPI the default mode reads one bundle and writes nothing (a Slurm
-batch script is not MPI: Slurm's size is `SLURM_STEP_NUM_TASKS`). Entries
+under MPI the default mode reads one bundle and writes nothing where this
+Tack's bundle exists or the launch has more than `SMALL_MPI_JOB` (64) ranks
+or an unknown size (`mpi_size`, `_mpi_default`), else `write`, rank 0 storing
+(a Slurm batch script is not MPI: Slurm's size is `SLURM_STEP_NUM_TASKS`). Entries
 of every version share `TACK_CACHE_SIZE` (1 GiB): a writer prunes by mtime
 at most hourly (`.pruned` mark), and write-mode hits refresh mtime. The test
 suite runs with `TACK_CACHE=off` (`conftest.py`); `test_disk_cache.py` uses

@@ -14,8 +14,10 @@ Settings, read when the first kernel compiles:
   ``~/.cache/tack`` (Linux), ``%LOCALAPPDATA%\\tack\\Cache`` (Windows). On a
   supercomputer, a directory of your own on a scratch file system.
 - ``TACK_CACHE``: ``write`` (look up and store; the default), ``read`` (look
-  up only), ``bundle`` (only the directory's bundle file; the default under
-  MPI) or ``off``.
+  up only), ``bundle`` (only the directory's bundle file) or ``off``. Under MPI
+  the default is ``bundle`` where this Tack's bundle is in the directory or the
+  launch has more than ``SMALL_MPI_JOB`` (64) ranks, else ``write``, rank 0
+  storing.
 - ``TACK_CACHE_SIZE``: the most the entries of every Tack version may take,
   such as ``500M`` or ``2G``, or ``unlimited``; 1G by default. A writing
   process deletes the least recently used entries past it, at most once an
@@ -24,9 +26,10 @@ Settings, read when the first kernel compiles:
 ``configure(directory=..., mode=..., max_size=...)`` sets these from Python
 instead.
 
-For MPI jobs: run once with ``TACK_CACHE=write`` (one rank, or a small job)
-to fill the directory, run ``python -m tack.cache pack`` to gather it into
-one bundle file, then run the job. Each rank reads the bundle once instead
+For a small MPI job nothing is needed: rank 0 stores the kernels and the next
+run finds them. For a large one: run once with ``TACK_CACHE=write`` (one rank,
+or a small job) to fill the directory, run ``python -m tack.cache pack`` to
+gather it into one bundle file, then run the job. Each rank reads the bundle once instead
 of looking up a file per kernel, and nothing is written during the run.
 ``load_bundle(comm=comm)`` has rank 0 read it and broadcast it instead.
 

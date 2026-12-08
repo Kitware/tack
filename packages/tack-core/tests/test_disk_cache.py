@@ -415,12 +415,14 @@ def test_read_mode_writes_nothing_and_off_touches_nothing(tmp_path):
 
 
 _RANK_4_OF_8 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "8"}
+_RANK_4_OF_512 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "512"}
 
 
 def test_mpi_ranks_read_only_the_bundle(tmp_path):
     _cache_dir(tmp_path)
-    # Without a bundle, a rank compiles and neither reads nor writes entries.
-    rank = _run(tmp_path, env=_RANK_4_OF_8)
+    # Without a bundle, a rank of a large launch compiles and neither reads nor
+    # writes entries.
+    rank = _run(tmp_path, env=_RANK_4_OF_512)
     assert _entries(tmp_path) == []
     assert rank["stats"].get("ir_hit", 0) == 0
     # A warm-up run, packed; then the per-kernel files are gone and a rank
@@ -430,11 +432,28 @@ def test_mpi_ranks_read_only_the_bundle(tmp_path):
     assert count == len(_entries(tmp_path)) and path.exists()
     for entry in _entries(tmp_path):
         entry.unlink()
-    rank = _run(tmp_path, env=_RANK_4_OF_8)
-    assert rank["result"] == first["result"]
-    assert rank["stats"].get("bundle_entries") == count
+    for env in (_RANK_4_OF_512, _RANK_4_OF_8):      # a bundle is read, however small
+        rank = _run(tmp_path, env=env)
+        assert rank["result"] == first["result"]
+        assert rank["stats"].get("bundle_entries") == count
     assert rank["stats"].get("variant_miss", 0) == 0
     assert _entries(tmp_path) == []
+
+
+def test_a_small_launch_without_a_bundle_writes_from_rank_zero(tmp_path):
+    """Without a bundle, a launch of at most SMALL_MPI_JOB ranks defaults to ``write``:
+    rank 0 stores its kernels, another rank stores nothing and finds them, and the
+    next run starts warm on every rank."""
+    _cache_dir(tmp_path)
+    other = _run(tmp_path, env=_RANK_4_OF_8)
+    assert _entries(tmp_path) == []
+    assert other["stats"].get("ir_hit", 0) == 0
+    zero = _run(tmp_path, env={**_RANK_4_OF_8, "OMPI_COMM_WORLD_RANK": "0"})
+    assert _entries(tmp_path)
+    again = _run(tmp_path, env=_RANK_4_OF_8)
+    assert again["result"] == zero["result"] == other["result"]
+    assert again["stats"].get("variant_miss", 0) == 0
+    assert again["stats"].get("variant_hit", 0) > 0
 
 
 def test_only_rank_zero_writes(tmp_path):
@@ -738,10 +757,31 @@ def test_settings_from_the_environment(monkeypatch, tmp_path):
     assert disk_cache.settings()[1:] == ("write", None)
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "1")
     assert disk_cache.settings()[1:] == ("write", None)
+    # Under MPI without a bundle: write for a small launch, bundle (compiling in
+    # memory) for a large one or one of a size the launcher does not tell.
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "4")
+    assert disk_cache.settings()[1:] == ("write", 0)
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", str(disk_cache.SMALL_MPI_JOB + 1))
     assert disk_cache.settings()[1:] == ("bundle", 0)
     monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "3")
     monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "4")
+    assert disk_cache.settings()[1:] == ("write", 3)
+    assert disk_cache.mpi_size() == 4
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PMIX_RANK", "3")
+    assert disk_cache.mpi_size() is None
+    assert disk_cache.settings()[1:] == ("bundle", 3)
+    # With this Tack's bundle in the directory, a small launch reads it.
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "3")
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "4")
+    (tmp_path / f"bundle-{disk_cache._version()}.tack").write_bytes(b"")
+    assert disk_cache.settings()[1:] == ("bundle", 3)
+    # Given, a mode is kept.
+    monkeypatch.setenv("TACK_CACHE", "write")
+    assert disk_cache.settings()[1:] == ("write", 3)
+    monkeypatch.setenv("TACK_CACHE", "bundle")
+    (tmp_path / f"bundle-{disk_cache._version()}.tack").unlink()
     assert disk_cache.settings()[1:] == ("bundle", 3)
     monkeypatch.setenv("TACK_CACHE", "sometimes")
     with pytest.raises(ValueError, match="TACK_CACHE must be one of"):

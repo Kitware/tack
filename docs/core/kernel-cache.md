@@ -78,7 +78,7 @@ kernel compiles:
 | variable | meaning |
 |---|---|
 | `TACK_CACHE_DIR` | Where entries are kept. The default is `~/Library/Caches/tack` on macOS, `$XDG_CACHE_HOME/tack` or `~/.cache/tack` on Linux, and `%LOCALAPPDATA%\tack\Cache` on Windows. |
-| `TACK_CACHE` | `write` looks entries up and stores new ones, the default. `read` looks up but never stores. `bundle` reads only the directory's bundle file, the default under MPI. `off` turns the cache off. |
+| `TACK_CACHE` | `write` looks entries up and stores new ones, the default. `read` looks up but never stores. `bundle` reads only the directory's bundle file. `off` turns the cache off. Under MPI the default is `bundle` where the directory holds this Tack's bundle or the launch has more than 64 ranks (`SMALL_MPI_JOB`), else `write`. |
 | `TACK_CACHE_SIZE` | The most the entries may take, such as `500M` or `2G` in binary units, or `unlimited`. The default is `1G`. |
 
 `tack.cache.configure` sets the same from Python, over the environment. It
@@ -209,9 +209,17 @@ holds every entry, which each rank reads once.
    ```
 
 3. **Run the job** with the same `TACK_CACHE_DIR`. Under MPI the default
-   mode is `bundle`. Each rank reads the bundle once, and never looks up or
-   writes a file per kernel. A kernel the bundle lacks compiles in memory,
-   as it would without a cache.
+   mode is `bundle` once the directory holds this Tack's bundle. Each rank
+   reads the bundle once, and never looks up or writes a file per kernel. A
+   kernel the bundle lacks compiles in memory, as it would without a cache.
+
+A small job needs none of this. Without a bundle, a launch of at most 64 ranks
+(`tack.runtime.disk_cache.SMALL_MPI_JOB`: a workstation, or a node or two)
+defaults to `write`: rank 0 stores the kernels it compiles and the other ranks
+look them up, so the second run starts warm on every rank. A larger launch, or
+one whose launcher does not tell its size (PMIx, ALPS), defaults to `bundle`
+and, without one, compiles in memory, keeping a parallel file system free of
+per-kernel lookups from every rank. `TACK_CACHE` set to any mode keeps it.
 
 Tack recognizes an MPI launch from the launcher's environment variables:
 Open MPI, MPICH, Intel MPI, MVAPICH2, Cray PALS and ALPS, and Slurm's `srun`.

@@ -28,10 +28,13 @@ of ranks:
   entry write the same bytes, so the last rename wins harmlessly. No locks.
 - Every entry carries a checksum and its full key. A partial, corrupt or
   foreign entry is ignored and the kernel compiled as if it were absent.
-- Under MPI the default mode is ``bundle``: each rank reads one bundle file
-  (made by ``python -m tack.cache pack`` after a warm-up run) once, and never
-  looks up or writes per-kernel files. In ``write`` mode under MPI only rank 0
-  writes.
+- Under MPI the default mode is ``bundle`` where this Tack's bundle exists:
+  each rank reads one bundle file (made by ``python -m tack.cache pack`` after
+  a warm-up run) once, and never looks up or writes per-kernel files. Without
+  one, a launch of at most ``SMALL_MPI_JOB`` ranks (a workstation, a node or
+  two) defaults to ``write``, and a larger one, or one whose size the launcher
+  does not tell, to ``bundle``, compiling in memory. In ``write`` mode under MPI
+  only rank 0 writes; the others look up its entries.
 - The directory must belong to the user and be writable by nobody else:
   entries hold code, so a directory others can write to is refused.
 
@@ -42,7 +45,8 @@ of ranks:
 
 Settings: ``TACK_CACHE_DIR`` (or ``tack.cache.configure(directory=...)``),
 ``TACK_CACHE`` = ``off`` | ``bundle`` | ``read`` | ``write`` (the default is
-``write``, or ``bundle`` under MPI) and ``TACK_CACHE_SIZE`` (``max_size``).
+``write``; under MPI, ``bundle`` where a bundle exists or the launch is large, else
+``write``) and ``TACK_CACHE_SIZE`` (``max_size``).
 """
 
 import contextlib
@@ -74,6 +78,12 @@ _VERSION_BUNDLE = re.compile(r"bundle-v\d+-[0-9a-f]{16}\.tack")
 # it has one. Slurm's is the job step's: a batch script also has
 # SLURM_PROCID=0 and SLURM_NTASKS, but runs once, and only srun sets
 # SLURM_STEP_NUM_TASKS.
+#: The most ranks a launch may have for the cache's default under MPI to be ``write``
+#: without a bundle: their lookups of per-kernel files (rank 0 writing) cost a
+#: parallel file system little, and a run on a workstation or a node or two is warm
+#: from its second run. Larger launches read a bundle or compile in memory.
+SMALL_MPI_JOB = 64
+
 _LAUNCHERS = (("OMPI_COMM_WORLD_RANK", "OMPI_COMM_WORLD_SIZE"), ("PMI_RANK", "PMI_SIZE"),
               ("PMIX_RANK", None), ("MV2_COMM_WORLD_RANK", "MV2_COMM_WORLD_SIZE"),
               ("PALS_RANKID", "PALS_NRANKS"), ("SLURM_PROCID", "SLURM_STEP_NUM_TASKS"),
@@ -132,6 +142,35 @@ def mpi_rank():
         except ValueError:
             return 0
     return None
+
+
+def mpi_size():
+    """The number of ranks of this process's parallel launch, or None outside one or
+    where the launcher does not say (PMIx, ALPS)."""
+    if mpi_rank() is None:
+        return None
+    for rank_var, size_var in _LAUNCHERS:
+        if os.environ.get(rank_var, "") == "":
+            continue
+        try:
+            return int(os.environ.get(size_var, "")) if size_var else None
+        except ValueError:
+            return None
+    return None
+
+
+def _mpi_default(directory) -> str:
+    """The cache's default mode under MPI: ``bundle`` where this Tack's bundle is in
+    ``directory`` or the launch is larger than ``SMALL_MPI_JOB`` ranks (or of a size
+    the launcher does not tell), else ``write``."""
+    bundle = Path(directory) / f"bundle-{_version()}.tack"
+    try:
+        if bundle.exists():
+            return "bundle"
+    except OSError:
+        return "bundle"
+    size = mpi_size()
+    return "write" if size is not None and size <= SMALL_MPI_JOB else "bundle"
 
 
 def default_directory() -> Path:
@@ -203,7 +242,7 @@ def settings() -> tuple:
     if mode is None:
         env = os.environ.get("TACK_CACHE", "").strip().lower()
         if env in ("", "default"):
-            mode = "bundle" if rank is not None else "write"
+            mode = _mpi_default(directory) if rank is not None else "write"
         elif env in ("0", "false", "no", "none"):
             mode = "off"
         elif env in MODES:

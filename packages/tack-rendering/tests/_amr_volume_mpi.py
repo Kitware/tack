@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``test_amr_volume``'s check under MPI: ``mpiexec -n 3 python _amr_volume_mpi.py``.
+"""``test_amr_volume``'s check under MPI: ``mpiexec -n 3 python _amr_volume_mpi.py
+[device]`` (``cpu`` by default; ``metal``, ``cuda``, ...: every rank on that device).
 Each rank holds a share of each level's boxes (cut smaller, dealt in turn); the ranks
 render and composite, and rank 0 compares the picture with one process's of the whole
 hierarchy, from views on several sides, and prints ``ok`` for each or fails; then
@@ -17,6 +18,7 @@ import numpy as np
 import test_amr_volume as case
 from mpi4py import MPI
 
+import tack
 import tack.dataset as td
 import tack.rendering as tr
 from tack import communication as tc
@@ -46,6 +48,7 @@ def hierarchy(world, field):
 
 def main():
     comm = MPI.COMM_WORLD
+    tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
     world = tc.World(comm)
     for name, field, table in (("blobs", case._blobs, case._ramp_table()),
                                ("constant", case._constant, case._flat_table(0.05))):

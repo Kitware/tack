@@ -135,12 +135,19 @@ def advect_pieces(data, field, seeds, step_size, steps, integrator="rk4", unit="
 
     ``seeds`` are this rank's, an ``(n, 3)`` array; across MPI ranks each rank
     passes its own, numbered after the ranks before it."""
-    blocks, pieces, finished, _, nothing, time_unit = _rounds(
+    blocks, pieces, finished, _, nothing, time_unit, members = _rounds(
         data, field, seeds, step_size, steps, integrator, record=False, who="advect",
         unit=unit, neighbors=neighbors, adaptive=adaptive)
+    shares = [(g, piece, finished[g]) for g, piece in zip(blocks.local, pieces)]
+    if members is not None:
+        from tack.dataset.algorithms._piece_set import members_of
+
+        (made, originals), (g, _, done) = members, shares[0]
+        which = members_of(made, done.x)
+        shares = [(g, piece, done.take(np.flatnonzero(which == k)))
+                  for k, piece in enumerate(originals)]
     out = []
-    for g, piece in zip(blocks.local, pieces):
-        done = finished[g]
+    for g, piece, done in shares:
         if piece is nothing and not len(done):
             continue                # a rank without pieces keeps its seeds no piece held
         order = np.argsort(done.seed, kind="stable")
@@ -169,14 +176,24 @@ def streamlines_pieces(data, field, seeds, step_size, steps, integrator="rk4", u
     copy marks ``DUPLICATEPOINT``, so each path's points are owned once."""
     from tack.dataset.polyhedra import PolylineTopology
 
-    blocks, pieces, _, traced, nothing, time_unit = _rounds(
+    blocks, pieces, _, traced, nothing, time_unit, members = _rounds(
         data, field, seeds, step_size, steps, integrator, record=True, who="streamlines",
         unit=unit, neighbors=neighbors, adaptive=adaptive)
+    shares = [(g, piece, traced[g]) for g, piece in zip(blocks.local, pieces)]
+    if members is not None:
+        # A stretch through the rank's pieces is one stretch, on the piece holding
+        # its first point.
+        from tack.dataset.algorithms._piece_set import members_of
+
+        (made, originals), (g, _, mine) = members, shares[0]
+        which = members_of(made, np.array([x[0] for _, _, x, _ in mine]).reshape(-1, 3))
+        shares = [(g, piece, [s for s, k in zip(mine, which) if k == m])
+                  for m, piece in enumerate(originals)]
     out = []
-    for g, piece in zip(blocks.local, pieces):
+    for g, piece, stretches in shares:
         if piece is nothing:
             continue                # its seeds were traced on the pieces that held them
-        stretches = sorted(traced[g], key=lambda s: (s[0], s[1]))
+        stretches = sorted(stretches, key=lambda s: (s[0], s[1]))
         positions, times, marks, offsets, members, seed, segment = [], [], [], [0], [], [], []
         count = 0
         for seed_id, index, x, t in stretches:
@@ -215,12 +232,14 @@ def streamlines_pieces(data, field, seeds, step_size, steps, integrator="rk4", u
 
 def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit="time",
             neighbors=False, adaptive=None):
-    """The rounds: ``(blocks, pieces, finished, traced, nothing, time_unit)``, the
-    particles each piece finished with (the velocity resolved once a piece,
+    """The rounds: ``(blocks, pieces, finished, traced, nothing, time_unit, members)``,
+    the particles each piece finished with (the velocity resolved once a piece,
     ``fields_of``), with ``record`` each piece's stretches
     ``(seed, segment, positions, times)``, the piece of nothing standing in for a
-    rank without pieces (``_stand_in``, else ``None``) and the particles' unit of
-    time. ``step_size`` and ``adaptive`` are as ``who`` (``advect`` or
+    rank without pieces (``_stand_in``, else ``None``), the particles' unit of
+    time, and where the rank's pieces were advected as one piece set
+    (``_piece_set``), ``(made, the pieces)`` to give each piece its share back
+    (else ``None``; ``pieces`` is then the set alone). ``step_size`` and ``adaptive`` are as ``who`` (``advect`` or
     ``streamlines``) was given them: their quantities are read in the units of the
     velocity the rounds resolve."""
     resolved = []
@@ -243,8 +262,18 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     # A rank with no pieces takes part through a piece of nothing: its block holds
     # no point, and sends its seeds to the pieces that do.
     nothing = _stand_in(data, origin)
+    members = None
     if nothing is not None:
         pieces, fields = [nothing], [None]   # no particle ever stays on it
+    else:
+        # The rank's pieces as one mesh where they can be (_piece_set): particles
+        # cross them inside one launch, and rounds are left for other ranks.
+        from tack.dataset.algorithms._piece_set import piece_set
+
+        made = piece_set(data, pieces, fields)
+        if made is not None:
+            members = (made, pieces)
+            pieces, fields = [made[0]], [made[1]]
     blocks = tc.Blocks([piece.device for piece in pieces], data.world)
     locators = {}
     for g, piece in zip(blocks.local, pieces):
@@ -277,7 +306,7 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     else:
         raise RuntimeError("particles were still in flight after a round per step")
     return (blocks, pieces, {g: _Particles.joined(finished[g]) for g in blocks.local},
-            traced, nothing, time_unit)
+            traced, nothing, time_unit, members)
 
 
 def _boxes(blocks, pieces, locators):
@@ -360,7 +389,10 @@ def _route(blocks, pieces, locators, boxes, pending):
             particles.travelled[rows] += particles.beyond_length[rows]
             extended[g] = [(int(particles.seed[r]), particles.x[r].copy(), float(particles.time[r]))
                            for r in rows.tolist()]
-        routing = tc.Routing(blocks, {g: pending[g].x for g in blocks.local}, boxes, holds)
+            # Where they went, as ``further`` found it: routing everyone again gave
+            # the others what they had (a point's destination is its own), a third
+            # Routing a round.
+            routing.moved(g, rows, particles.x[rows], further.destination[g][placed])
     outside, state = {}, {}
     for g in blocks.local:
         particles = pending[g]

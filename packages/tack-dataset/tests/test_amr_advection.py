@@ -249,9 +249,12 @@ def joined(stretches):
 
 
 def test_amr_advection_across_mpi_ranks(mpiexec):
+    """Over 2 and 3 MPI ranks, every rank on this test's device."""
+    from tack.runtime.dispatch import get_backend
+
     script = os.path.join(os.path.dirname(__file__), "_amr_advection_mpi.py")
     for ranks in (2, 3):
-        run = mpiexec(ranks, script)
+        run = mpiexec(ranks, script, get_backend().name)
         assert run.returncode == 0 and run.stdout.count("ok:") == 8, run.stdout + run.stderr
 
 

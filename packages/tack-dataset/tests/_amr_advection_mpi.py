@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """``test_amr_advection``'s check under MPI: ``mpiexec -n 2 python
-_amr_advection_mpi.py``. Each rank holds a share of each level's boxes and of the
+_amr_advection_mpi.py [device]`` (``cpu`` by default; ``metal``, ``cuda``, ...: every
+rank on that device, in f64 where it has it, else f32). Each rank holds a share of each level's boxes and of the
 seeds; rank 0 compares the paths (the ranks' stretches joined) and where advect
 leaves each particle with one process given the whole hierarchy and every seed, bit
 for bit, and prints ``ok`` for each case or fails. Cell data with the boxes dealt in
@@ -25,7 +26,10 @@ from tack.lang.types import set_default_float
 
 def main():
     comm = MPI.COMM_WORLD
-    set_default_float(tack.f64)
+    device = tack.device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
+    tack.set_default_device(device)
+    # One process's paths are compared on the same device and in the same precision.
+    set_default_float(tack.f64 if device._backend.supports_f64 else tack.f32)
     for on in ("points", "cells"):
         for deal in ("blocks", "cards", "idle", "wide"):
             stretches, ends = case.amr_across(tc.World(comm), on, deal)
@@ -51,8 +55,8 @@ def main():
                     continue
                 assert all(got[s] == expected[s] for s in got), (on, deal)
                 assert finished == alone_ends, (on, deal)
-                print(f"ok: {on}, {deal}, {comm.size} ranks, {len(got)} paths in {segments} "
-                      f"stretches, bit for bit", flush=True)
+                print(f"ok: {on}, {deal}, {comm.size} ranks on {device}, {len(got)} paths in "
+                      f"{segments} stretches, bit for bit", flush=True)
 
 
 if __name__ == "__main__":

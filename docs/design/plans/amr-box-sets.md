@@ -25,7 +25,7 @@ isosurfaces across levels next.
 The decisions are what a filter sees (D1), over how much of the hierarchy (D2),
 what it gives back (D3), how the values are stored (D4), which filters take a
 hierarchy (D5), which fast paths come with it (D6), seams (D7), and what the box
-set offers AMR's own algorithms (D8).
+set offers AMR's own algorithms (D8), and what it does across ranks (D9).
 
 ## Where things stand
 
@@ -165,9 +165,15 @@ cells, and the filters unchanged.**
   `(cx, cy, cz * nboxes)`: the box is `k // cz` within the group, its own `k` is
   `k % cz`. AMR-Wind has 22 box shapes; 10 hold 95% of the boxes. Nothing is
   padded and nothing is searched.
-- **Boxes sorted by shape** inside the set, the hierarchy's order kept as a
-  permutation, so a global id finds its group among a few starts and its box by
-  division.
+- **Ids in the hierarchy's order; each group holds its boxes' ids.** The set's
+  cells and points are numbered as the joined arrays are, so kernels that index
+  by global id read those arrays directly (below). A group's boxes are then not
+  contiguous: each group holds the list of its boxes, and its view reads
+  `boxes[k // cz]`, one load a cell, so the permutation is inside the view. From
+  a global id, the box is found by a table of buckets of 512 ids (each bucket's
+  first box, then a step or two), not by a search: a binary search of 15,598
+  boxes for every corner made `cell_quality` 2.6 times slower. This is what the
+  prototype does.
 - **Positions are implicit**, each box's from its origin and spacing, as an
   image's are. Image boxes only, at first; rectilinear and curvilinear boxes
   later (their positions are stored arrays, which join as fields do).
@@ -212,15 +218,16 @@ passes `level=`, as `statistics` and `entropy` take it.
 **Recommendation: a filter that adds a field on the same cells or points
 (`project`, `gradients`, `magnitude`, ...) gives back the hierarchy with the
 field added, one array a device with every box a view of it. A filter that makes
-new geometry (contour, slice, clip, threshold, ...) gives one `DataSet`.**
+new geometry (contour, slice, clip, threshold, ...) gives one `DataSet`, which
+carries each cell's level only when asked, with one argument:
+`level_field=True`.**
 
 The new geometry keeps no box structure. VTK's contour of a
 `vtkOverlappingAMR` gives a block of polygons per box; appended, that is the one
-dataset a box set gives directly. **Open:** whether new
-geometry carries the level of each cell it came from, as a cell field, by
-default. The prototype carried each triangle's box; nothing needed it yet.
-Leaving it out by default, and offering it through the filters' usual way to
-carry fields, is the recommendation.
+dataset a box set gives directly. The level is not carried by default, since
+nothing needs it to be. But colouring by level is common, so asking for it is
+one argument rather than the usual carry of a field the caller makes first. (The
+prototype carried each triangle's box; the level follows from it.)
 
 ### D4. Values in one array a device
 
@@ -233,8 +240,8 @@ In situ data has one allocation per box (AMReX FABs, Conduit Blueprint domains).
 On the CPU, the prototype read those in place through a table of addresses (a
 new IR node, `tack.indirect_load`) at no measurable cost. That is a language
 change, with bounds checks, stores and GPU tables still to design, so it is
-**not in this plan**: in situ data is joined, one copy, until a plan of its own
-takes it up.
+**not in this plan**: in situ data is joined, one copy, until the next plan,
+which takes pointer tables up (see Not in this plan).
 
 ### D5. Which filters take a hierarchy: a list, each checked
 
@@ -303,6 +310,16 @@ box faces. With a layer of ghost cells from the siblings, they agree. Between
 levels a box set cannot close them, since a filter over it sees cells, not the
 coarse cells beside a fine box: that is an AMR algorithm's job (D8).
 
+**To measure first: reading across box faces instead of a ghost layer.** The
+ghost fill takes 4.5 s on AMR-Wind, more than contour and projection together.
+Within a level, projection to points needs only the cells on the other side of
+a box face, and the level's bins (D8) find the box holding any cell index. So
+projection could read a neighbouring box's cells directly, with no ghost layer
+and no copy, and close the seams within a level for less. This is measured
+against `ghost_cells(amr, 1)` in step 7; if it wins, projection uses it, and
+ghost layers stay for what needs more than one layer of cells (finite
+differences of higher order).
+
 ### D8. What the box set offers AMR's own algorithms
 
 **Recommendation: the box set's tables are public to `tack.dataset`'s AMR
@@ -316,12 +333,42 @@ and marks. `probe`'s search ([#548](https://github.com/Kitware/tack/pull/548))
 builds its own copy of these today, and the ghost fills theirs
 (`amr_ghosts._LevelBoxes`); once the box set exists they read its tables.
 
+**Volume rendering** ([#554](https://github.com/Kitware/tack/pull/554),
+`tack.rendering`, with the octree marcher of
+[#517](https://github.com/Kitware/tack/pull/517) to follow): its `AMRRenderer`
+builds its own copy of these tables (each level's bins of boxes, to find the box
+holding a cell) before laying the values out as bricks for its march. Once the
+box set exists it reads D8's tables for that. The bricks stay its own, a layout
+for sampling, not a mesh.
+
 **Crack-free isosurfaces across levels** is the first algorithm to write on
 it, in a plan of its own: a contour that meets where levels do, from the coarse
 and fine cells on both sides of a level's boundary (VTK's
 `vtkAMRDualContour` is one way, over the dual grid of cell centres). It is not a
 filter over a box set: it needs the nesting, which the box set's tables give
 it.
+
+### D9. Across ranks
+
+**Recommendation: a rank's box set holds the rank's own boxes. Filters that work
+a cell or a point at a time need no communication; new geometry is one dataset a
+rank, as a `PartitionedDataSet` over the hierarchy's `world`; reductions
+(`integrate`, `statistics`) go through `world`; the ghost fill (D7) is an
+exchange through `tack.communication`; and D8's tables are global, from every
+rank's boxes, which `AMRDataSet` already gathers.**
+
+- A set's ids are its rank's own. Where an algorithm needs global ids, they are
+  the hierarchy's global box order and the gathered counts, as `AMRDataSet`'s
+  own boxes are numbered.
+- **The partition matters more than the code.** The crack-free prototype's dual
+  mesh over ranks takes a halo of the boxes touching a rank's own (found by one
+  `_box_pairs` search). On AMR-Wind, with 8 cores in all, it took 1.32 s on one
+  rank. With the boxes dealt in the plotfile's file order, which clumps levels
+  on ranks so that a rank's halo is most of the hierarchy, it took 2.19 s on 2
+  ranks and 5.44 s on 4. Dealt by slabs of space balanced by cells, as AMReX
+  deals them, it took 1.09 s on both, with the same 27,176,964 triangles every
+  time. The box set does not choose the partition, but what exchanges (D7, D8)
+  is measured on both deals, and the readers say which deal they give.
 
 ## Not in this plan
 
@@ -333,7 +380,9 @@ it.
 - **The VTK round trip.** Writing a field back to a `vtkOverlappingAMR` makes
   15,598 VTK blocks (about 3.5 s). That needs bulk calls in VTK, to be
   designed with VTK's AMR maintainers.
-- **Pointer tables** for per-box storage (D4).
+- **Pointer tables** for per-box storage (D4): **the next plan after this one.**
+  In situ (Catalyst with AMReX) is a main consumer of AMR, and there joining the
+  FABs is one copy a step, which on a GPU doubles the field's memory.
 - **Crack-free contours across levels** (D8), in a plan of their own;
   regridding; periodic domains.
 
@@ -346,6 +395,9 @@ it.
   the permutation they make, and documented.
 - **AMR-Wind:** each step reports the table above for the filters it adds, on
   the CPU and Metal, and on CUDA, HIP and Level Zero when they are measured.
+- **Across ranks:** under `mpiexec -n 3`, including a rank with no boxes, every
+  filter on the list gives what one process gives, and the reductions the same
+  values (D9).
 - **Nothing else changes:** a dataset that is not a box set takes the same
   paths and gives the same bits as before.
 
@@ -359,7 +411,8 @@ Each step a pull request:
    cell_centers), each checked against box by box. Others refuse a hierarchy by
    name.
 2. **Outputs (D3):** fields back onto the hierarchy; new geometry as one
-   dataset. `level=` for one level.
+   dataset, with each cell's level on request (`level_field=True`). `level=`
+   for one level.
 3. **Projection to points** over a box set (D6).
 4. **Flying edges** over a box set: contour and slice (D6). Then plotfile to
    surface is measured against the prototype's 3 s.
@@ -367,7 +420,9 @@ Each step a pull request:
    time, each measured against box by box (D5).
 6. **Tack's VTK filters** take the box set for a `vtkOverlappingAMR`: one
    output where VTK gives one.
-7. **Ghost layers** (D7), and the remaining refactors (finite differences).
+7. **Ghost layers** (D7), exchanged across ranks (D9), with projection reading
+   across box faces measured against them; and the remaining refactors (finite
+   differences).
 8. **AMR's own algorithms on the box set's tables** (D8): `probe`'s search and
    the ghost fills read them instead of their own copies. Then the plan for
    crack-free isosurfaces.

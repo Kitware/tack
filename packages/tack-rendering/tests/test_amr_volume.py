@@ -1105,3 +1105,37 @@ def test_measured_weights_follow_what_each_region_took():
     # Each region holds weight 2 (a whole box and half of the third): times 4 and 2.
     out = measured_weights(extents, weights, regions, [4.0, 2.0])
     np.testing.assert_allclose(out, [2.0, 1.0, 2.0 * (0.5 * 2.0 + 0.5 * 1.0)])
+
+
+def test_balance_weights_need_no_f64():
+    """``visible_weights`` runs on a device without f64, as Metal is (a CPU posing as
+    one): the counts are integers and the weights are made on the host."""
+    from tack.rendering._ranks import visible_weights
+    from tack.runtime import dispatch
+    from tack.runtime.cpu import CPUBackend
+
+    class NoF64(CPUBackend):
+        display_name = "device without f64"
+
+        def __init__(self):
+            super().__init__()
+            self.supported_dtypes = frozenset(d for d in self.supported_dtypes
+                                              if d is not tack.f64)
+
+        @property
+        def memory_domain(self):
+            return ("cpu", 3)
+
+    device = dispatch.as_device(NoF64())
+    try:
+        tack.set_default_device(device)
+        amr = hierarchy()
+        table = _ramp_table()
+        weights = visible_weights(amr, "f", table, 0.0, 1.0)
+        # The table shows the blobs alone: some boxes weigh more than their floor.
+        cells = np.array([box.num_cells for _, box in amr], np.float64)
+        assert weights.shape == cells.shape and (weights > 0).all()
+        hidden = visible_weights(amr, "f", _flat_table(0.0), 0.0, 1.0)
+        assert (weights > hidden).any()
+    finally:
+        tack.set_default_device("cpu")

@@ -299,13 +299,30 @@ class VolumeRenderer:
         with self.device:
             picture = out.numpy().reshape(int(size[1]), int(size[0]), 4)
         self.timings["read_ms"] = 1000 * (time.perf_counter() - t)
+        if getattr(self, "region", None) is not None:
+            picture = self._composited(view, size, picture)
         return picture
+
+    def _composited(self, view, size, picture):
+        """Over ranks, every rank's picture composited front to back on rank 0."""
+        from tack.rendering._ranks import composite, front_to_back, screen_rect
+
+        t = time.perf_counter()
+        rect = screen_rect(view, size, self.bounds)
+        order = front_to_back(self.tree, view, *self._lattice)
+        out = composite(self.world, picture, rect, order, size)
+        self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
+        return out
 
     def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None, **options):
         """The volume blended over ``frame`` (``(h, w, 4)`` u8, row 0 at the top, drawn
         with ``view``) on the device: ``(h, w, 4)`` u8, alpha by source-over too.
         ``options`` are ``render``'s."""
         _frame_shape("the frame", frame, size, 4)
+        if getattr(self, "region", None) is not None:
+            # Over ranks: composited, then blended on rank 0.
+            picture = self.render(view, size, table, lo, hi, depth, **options)
+            return None if picture is None else blend(frame, picture)
         out = self._march(view, size, table, lo, hi, depth,
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
                           options.pop("min_step", 0.0), options.pop("jitter", 0.0),
@@ -327,12 +344,30 @@ class AMRRenderer(VolumeRenderer):
     (``tack.rendering.Tents``), macrocells ``macrocells`` along the longest axis, the
     values as 32-bit floats or, with ``bits`` 16, as 16-bit codes. ``keep`` holds some
     boxes only (per level their indices; a coarse cell stands in for a finer box left
-    out). Image boxes in 3D, one process, no ghost layers."""
+    out). Image boxes in 3D, no ghost layers.
+
+    Over MPI ranks (a hierarchy whose ``world`` has more than one), every rank makes it
+    and calls ``render`` together: each rank renders its region of a kd-tree of the
+    domain from the boxes that reach it, received once here, and the pictures are
+    composited by direct send (``tack.rendering._ranks``); ``render`` gives the picture
+    on rank 0 and ``None`` on the others. The value range and the unit of opacity (the
+    finest cell) are the whole hierarchy's. ``keep`` is for one process."""
 
     def __init__(self, amr, field, macrocells=64, bits=32, keep=None):
+        self.world = amr.world
+        if amr.world.size > 1:
+            self._over_ranks(amr, field, macrocells, bits, keep)
+            return
         first = next(iter(amr))[1]
         with first.device:
             tents, hierarchy, host = amr_tents(amr, field, keep, bits)
+        self._made_from(tents, hierarchy, host, host["range"], first.device, macrocells, bits)
+        self.region = None
+
+    def _made_from(self, tents, hierarchy, host, value_range, device, macrocells, bits):
+        """The renderer of ``tents``, made from ``hierarchy`` (``_hierarchy``'s, with its
+        ``host`` facts), over ``value_range``, on ``device``."""
+        with device:
             spacings = host["spacings"]
             # The march samples relative to level 0's lattice origin: a hierarchy far
             # from the world's origin (10^7) lost its differences in f32 world
@@ -353,14 +388,46 @@ class AMRRenderer(VolumeRenderer):
                 # The sampler decodes within half a step of each value: the bounds the
                 # skipping trusts must hold the decoded values too.
                 lows, highs = _widened(lows, highs, tents.qstep)
-        super().__init__(marched, host["bounds"], spacings[-1].min(), grid, lows, highs,
-                         firsts, lasts, host["range"], first.device, origin, host["extent"])
+        VolumeRenderer.__init__(self, marched, host["bounds"], spacings[-1].min(), grid, lows,
+                                highs, firsts, lasts, value_range, device, origin,
+                                host["extent"])
         #: The sampler (``Tents``) and the reference it was made from (``_Hierarchy``),
         #: in world coordinates, for queries; the march uses copies in its own frame.
         self.sampler = tents
         self.hierarchy = hierarchy
         self.levels = host["levels"]
         self._divided = {}
+
+    def _over_ranks(self, amr, field, macrocells, bits, keep):
+        from tack.rendering._amr import CodedTents, Tents, _cell_values, _hierarchy_of
+        from tack.rendering._ranks import lattices, region_boxes
+
+        if keep is not None:
+            raise NotImplementedError("keep is for a hierarchy in one process")
+        if amr.dimension != 3:
+            raise ValueError("the AMR volume renderer takes a 3D hierarchy")
+        if amr.layers:
+            raise ValueError("the AMR volume renderer takes boxes without ghost layers")
+        if bits not in (16, 32):
+            raise ValueError(f"bits is 16 or 32, not {bits}")
+        spacings, origin = lattices(amr)
+        region, regions, tree, levels = region_boxes(amr, field, _cell_values)
+        mine = next(iter(amr), None)
+        device = mine[1].device if mine is not None else tack.device("cpu")
+        ranges = amr.world._allgather(
+            None if not levels else (float(min(min(v.min() for v in lv[2]) for lv in levels)),
+                                     float(max(max(v.max() for v in lv[2]) for lv in levels))))
+        found = [r for r in ranges if r is not None]
+        value_range = (min(r[0] for r in found), max(r[1] for r in found))
+        with device:
+            # Each box as given, none of its cells hidden.
+            given = [(lo, hi, held, [None] * len(held)) for lo, hi, held in levels]
+            hierarchy, host = _hierarchy_of(given, amr.ratios, spacings, origin, region)
+            tents = Tents(hierarchy) if bits == 32 else CodedTents(hierarchy, value_range)
+        self._made_from(tents, hierarchy, host, value_range, device, macrocells, bits)
+        #: This rank's region (level 0's cells), every rank's, and the tree that cut them.
+        self.region, self.regions, self.tree = region, regions, tree
+        self._lattice = (origin, spacings[0])
 
     def divided(self, shift):
         if shift not in self._divided:

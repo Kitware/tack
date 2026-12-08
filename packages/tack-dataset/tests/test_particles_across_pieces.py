@@ -437,7 +437,8 @@ def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
         before = memory_stats.live(second)
         td.cell_centers(dataset)
         kept = memory_stats.live(second) - before
-        assert kept <= (1024 if mixed else 4 * dataset.num_cells + 1024), kept
+        ids = np.dtype(dataset.topology.id_dtype.numpy_dtype).itemsize   # 8 under --ids=i64
+        assert kept <= (1024 if mixed else ids * dataset.num_cells + 1024), kept
     for before, after in zip(pieces, moved):
         for name in ("types", "offsets", "connectivity"):
             np.testing.assert_array_equal(tack.arrays.to_host(getattr(after.topology, name)),

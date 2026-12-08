@@ -737,7 +737,8 @@ def check_piece(data, field):
 
 def _run(data, field, seeds, step_size, steps, integrator, locator, record, resume=None,
          handoff=False, unit="time", tolerance=None, min_step=None, max_step=None,
-         max_length=None, neighbors=False, terminal_speed=None, before=None, until=None):
+         max_length=None, neighbors=False, terminal_speed=None, before=None, until=None,
+         mesh=None, by_id=None):
     """``resume``, ``(times, steps, status)`` for the seeds -- or with each one's
     current step and length so far, ``(times, steps, status, step, travelled)``
     -- goes on from there: ``steps`` counts the steps already taken, and a
@@ -757,25 +758,33 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
     the mesh -- with ``handoff``, a piece's own cells, a ghost cell counting as
     outside.
 
+    ``mesh`` and ``by_id``, given together, are the search and the velocity by cell id
+    to advect through instead of ``data``'s (an AMR hierarchy's, ``_amr_advection``): ``data``
+    then gives only the frame, the element type and the units.
+
     Returns ``(xs, times, steps, status, (trace, trace_times), lengths, capacity,
     (step, travelled))``."""
     tol, low, high = check_arguments(steps, integrator, step_size, tolerance, min_step,
                                      max_step, max_length, terminal_speed, unit)
-    velocity, positions = check_piece(data, field)
+    if mesh is None:
+        velocity, positions = check_piece(data, field)
+    else:
+        velocity, positions = by_id, None
     if before is None:
         velocity = _Steady(velocity)
     else:
         if unit != "time" or not until > 0.0:
             raise ValueError("advection in time steps by time, to a positive end time")
         velocity = _InTime(_velocity(before, field), velocity, float(until))
-    locator = locator or cached_locator(data)
-    if not locator.serves(data):
-        raise ValueError("the locator was built for another topology or geometry, or "
-                         "Tack has written the positions since: make a new one")
-    from tack.dataset.ghosts import masked_marks
+    if mesh is None:
+        locator = locator or cached_locator(data)
+        if not locator.serves(data):
+            raise ValueError("the locator was built for another topology or geometry, or "
+                             "Tack has written the positions since: make a new one")
+        from tack.dataset.ghosts import masked_marks
 
-    mesh = mesh_search(data, locator, positions, strict=False, neighbors=neighbors,
-                       marks=masked_marks(data))
+        mesh = mesh_search(data, locator, positions, strict=False, neighbors=neighbors,
+                           marks=masked_marks(data))
     dtype = data.dtype
     # Seeds in an array of 3-vectors are copied on the device; anything else
     # comes from the host.

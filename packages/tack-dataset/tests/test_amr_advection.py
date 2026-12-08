@@ -1,0 +1,153 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Streamlines and advect through an AMR hierarchy, every level at once
+(``_amr_advection``): a hierarchy of one box gives the box's own paths bit for bit;
+across three levels the paths are RK4's on the host whose velocity at each stage is
+``probe``'s of the hierarchy (the finest box's); ``advect`` ends where the paths do,
+and resumes. In f64, on every backend that has it."""
+
+import numpy as np
+import pytest
+from test_amr import amr_of, image
+
+import tack
+import tack.dataset as td
+from tack.lang.types import get_default_float, set_default_float
+
+CENTRE = np.array([3.0, 2.0, 2.0])
+#: Three levels over [0, 8] x [0, 4] x [0, 4], ratio 2.
+SPEC = [[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4))],
+        [((2, 2, 2), (4, 4, 2)), ((6, 2, 2), (4, 4, 2))],
+        [((6, 6, 6), (4, 2, 2))]]
+SPACING = [1.0, 0.5, 0.25]
+#: Circles about CENTRE inside the domain; the last two through the level-2 box
+#: ([1.5, 2.5] x [1.5, 2] x [1.5, 2]).
+SEEDS = np.array([[3.0, 3.1, 1.6], [4.2, 2.3, 1.8], [3.6, 1.1, 2.4], [2.5, 2.9, 2.2],
+                  [2.2, 1.7, 1.7], [1.8, 2.0, 1.8]])
+STEP, STEPS = 0.05, 60
+
+
+@pytest.fixture(autouse=True)
+def _f64(f64_backend):
+    """The boxes in f64, as the host's reference."""
+    before = get_default_float()
+    set_default_float(tack.f64)
+    yield
+    set_default_float(before)
+
+
+def _swirl(x):
+    """A velocity turning about CENTRE's z axis, rising slowly."""
+    r = x - CENTRE
+    return np.column_stack([-r[:, 1], r[:, 0], 0.05 * np.ones(len(x))])
+
+
+def _with_velocity(box, on):
+    x = (td.cell_centers(box).values.numpy().reshape(-1, 3) if on == "cells"
+         else box.positions())
+    v = _swirl(x.astype(np.float64)).astype(box.dtype.numpy_dtype)
+    space = td.Constant(box) if on == "cells" else td.H1(box)
+    box.fields["v"] = td.Field(space, tack.array(v, tack.vec3(box.dtype)))
+    return box
+
+
+def _hierarchy(on):
+    levels = [[_with_velocity(image(lo, cells, h), on) for lo, cells in level]
+              for level, h in zip(SPEC, SPACING)]
+    return amr_of(levels, [2, 2])
+
+
+def _paths(out):
+    """Each seed's path, a host array of its points, by seed."""
+    x = out.geometry.values.numpy().reshape(-1, 3)
+    offsets = np.asarray(out.topology.line_offsets.numpy())
+    points = np.asarray(out.topology.line_points.numpy())
+    seed = out.fields["seed"].values.numpy()
+    return {int(seed[c]): x[points[offsets[c]:offsets[c + 1]]] for c in range(len(seed))}
+
+
+def _reference(amr, seeds):
+    """RK4 on the host, the velocity at each stage ``probe``'s: the finest box's."""
+    def v(x):
+        out = td.probe(amr, x, ["v"])
+        return out.fields["v"].values.numpy().reshape(-1, 3).astype(np.float64)
+
+    x = np.asarray(seeds, np.float64)
+    trail = [x.copy()]
+    for _ in range(STEPS):
+        k1 = v(x)
+        k2 = v(x + 0.5 * STEP * k1)
+        k3 = v(x + 0.5 * STEP * k2)
+        k4 = v(x + STEP * k3)
+        x = x + (STEP / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+        trail.append(x.copy())
+    return np.stack(trail, axis=1)
+
+
+def _finest(amr, x):
+    """The finest level whose boxes hold point ``x``."""
+    for level in range(amr.num_levels - 1, -1, -1):
+        q = np.floor(np.asarray(x) / SPACING[level]).astype(np.int64)
+        if any(np.all(q >= box[0]) and np.all(q < box[1]) for box in amr.boxes(level)):
+            return level
+    return -1
+
+
+@pytest.mark.parametrize("on", ["cells", "points"])
+def test_a_hierarchy_of_one_box_gives_the_boxs_own_paths(on):
+    box = _with_velocity(image((0, 0, 0), (8, 4, 4), 1.0), on)
+    ours = _paths(td.streamlines(amr_of([[box]]), "v", SEEDS, STEP, STEPS))
+    theirs = _paths(td.streamlines(box, "v", SEEDS, STEP, STEPS))
+    assert ours.keys() == theirs.keys()
+    for s in ours:
+        np.testing.assert_array_equal(ours[s], theirs[s])
+
+
+@pytest.mark.parametrize("on", ["cells", "points"])
+def test_paths_across_levels_are_rk4_through_the_finest_box(on):
+    """Each stage's velocity is the finest box's at that point: the paths are RK4's on
+    the host through ``probe``, through all three levels."""
+    amr = _hierarchy(on)
+    ours = _paths(td.streamlines(amr, "v", SEEDS, STEP, STEPS))
+    expected = _reference(amr, SEEDS)
+    assert sorted(ours) == list(range(len(SEEDS)))
+    for s, path in ours.items():
+        assert len(path) == STEPS + 1
+        np.testing.assert_allclose(path, expected[s], rtol=0, atol=1e-9)
+    visited = {_finest(amr, x) for path in ours.values() for x in path}
+    assert visited == {0, 1, 2}
+
+
+def test_advect_ends_where_the_paths_do_and_resumes():
+    """``advect``'s particles are the paths' last points, bit for bit; advected 30
+    steps and then on to 60 (``steps`` counts those taken), they end where 60 at
+    once do."""
+    amr = _hierarchy("cells")
+    ends = _paths(td.streamlines(amr, "v", SEEDS, STEP, STEPS))
+    moved = td.advect(amr, "v", SEEDS, STEP, STEPS)
+    x = moved.positions()
+    for s, path in ends.items():
+        np.testing.assert_array_equal(x[s], path[-1])
+    again = td.advect(amr, "v", td.advect(amr, "v", SEEDS, STEP, 30), STEP, STEPS)
+    np.testing.assert_array_equal(again.positions(), x)
+
+
+def test_a_seed_outside_the_hierarchy_stays():
+    amr = _hierarchy("cells")
+    moved = td.advect(amr, "v", np.array([[9.0, 2.0, 2.0], [3.0, 3.1, 1.6]]), STEP, 10)
+    steps = moved.fields["steps"].values.numpy()
+    assert steps.tolist() == [0, 10]
+    np.testing.assert_array_equal(moved.positions()[0], [9.0, 2.0, 2.0])
+
+
+def test_what_advection_through_a_hierarchy_refuses():
+    amr = _hierarchy("cells")
+    with pytest.raises(ValueError, match="no locator"):
+        td.streamlines(amr, "v", SEEDS, STEP, 5, locator=object())
+    field = next(iter(amr))[1].fields["v"]
+    with pytest.raises(TypeError, match="by name"):
+        td.advect(amr, field, SEEDS, STEP, 5)
+    grown = td.ghost_cells(amr, 1)
+    with pytest.raises(NotImplementedError, match="ghost layers"):
+        td.streamlines(grown, "v", SEEDS, STEP, 5)

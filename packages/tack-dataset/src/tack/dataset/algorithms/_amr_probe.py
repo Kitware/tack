@@ -194,7 +194,7 @@ class _HierarchySearch(_MeshSearch):
                                         and p[1] >= lo[1] - s and p[1] <= hi[1] + s
                                         and p[2] >= lo[2] - s and p[2] <= hi[2] + s):
                                     rank, pc = self._ranked_in(p, 0, self.kind, s, pts)
-                                    if rank < 2:
+                                    if rank <= self.ncells:   # held, or within the tolerance
                                         held = 1 if rank == 0 else 0
                                         if (lb < 0 or held > lheld or (held == lheld and (
                                                 b < lb or (b == lb and e < le)))):

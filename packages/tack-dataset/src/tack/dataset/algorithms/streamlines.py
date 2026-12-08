@@ -82,7 +82,13 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
 
     Over a ``PartitionedDataSet`` (``field`` by name, or an object whose
     ``on(piece)`` gives each piece's field, as a field expression does), paths cross from piece to
-    piece, each piece holding the stretches it traced."""
+    piece, each piece holding the stretches it traced.
+
+    Of an ``AMRDataSet`` (``field`` by name; image boxes, one process, no ghost
+    layers), the particles go through every level at once, each step's velocity the
+    finest box's at that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it:
+    one launch, with no handoff from box to box (for a hierarchy across ranks or with
+    ghost layers, advect ``amr._as_pieces()``). ``locator`` does not apply."""
     # A step as a time ("0.5 s") is in the spatial unit over the velocity's; as
     # a length ("1 mm"), in the spatial unit.
     if step_unit not in ("time", "length"):
@@ -96,6 +102,16 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
                                   max_step=max_step, max_length=max_length,
                                   terminal_speed=terminal_speed)
 
+    mesh = by_id = None
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        # Through every level at once (_amr_advection): the hierarchy's search finds
+        # the finest leaf holding each point, the velocity read from the joined
+        # arrays; a box stands for the frame, the element type and the units.
+        from tack.dataset.algorithms._amr_advection import hierarchy_mesh
+
+        data, mesh, by_id = hierarchy_mesh(data, field, locator)
     step_size, tolerance, min_step, max_step, max_length, terminal_speed = _parameters(
         data, field, step_unit, "streamlines", step_size, tolerance, min_step, max_step,
         max_length, terminal_speed)
@@ -106,7 +122,7 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
 
     _, _, _, _, (trace, trace_times), lengths, capacity, _ = _run(
         data, field, seeds, step_size, steps, integrator, locator, record=True, unit=step_unit,
-        neighbors=neighbors, **adaptive)
+        neighbors=neighbors, mesh=mesh, by_id=by_id, **adaptive)
     # Everything is chosen and numbered on the device; only counts come back.
     m = int(lengths.shape[0])
     idt = ids.for_output(data, m * capacity)

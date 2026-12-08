@@ -405,8 +405,8 @@ Values at other points, and paths through a velocity field.
 |---|---|---|---|---|
 | [`probe`](#tack.dataset.algorithms.probe.probe) | fields at given points or another dataset's points | dataset, pieces, AMR, octree | vtkProbeFilter, vtkAMRResampleFilter, vtkHyperTreeGridProbeFilter | Probe |
 | [`voxelize`](#tack.dataset.algorithms.voxelize.voxelize) | the share of each voxel the data covers, and fields' means over it | dataset, pieces, AMR, octree | — | — |
-| [`advect`](#tack.dataset.algorithms.advect.advect) | particles moved through a velocity field by fixed steps | dataset, pieces | — | ParticleAdvection |
-| [`streamlines`](#tack.dataset.algorithms.streamlines.streamlines) | the particles' paths, as polylines | dataset, pieces | vtkStreamTracer | Streamline |
+| [`advect`](#tack.dataset.algorithms.advect.advect) | particles moved through a velocity field by fixed steps | dataset, pieces, AMR hierarchy | — | ParticleAdvection |
+| [`streamlines`](#tack.dataset.algorithms.streamlines.streamlines) | the particles' paths, as polylines | dataset, pieces, AMR hierarchy | vtkStreamTracer | Streamline |
 
 ::: tack.dataset.algorithms.probe.probe
     options: {show_root_full_path: false}

@@ -37,7 +37,15 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.arrays import Cast, Concatenate, ConstantArray, View, _Implicit, _metadata
+from tack.arrays import (
+    Cast,
+    Concatenate,
+    ConstantArray,
+    CountingArray,
+    View,
+    _Implicit,
+    _metadata,
+)
 from tack.dataset import ids
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
@@ -229,6 +237,175 @@ def _made(pieces, fields):
     return joined, field, (cell_start, boxes)
 
 
+class _Mesh:
+    """A rank's pieces moved to a device as views of one set (``on_device``): the set
+    (``joined``), the pieces made of its views, where each piece's cells and points
+    start, and each piece's box."""
+
+    def __init__(self, joined, pieces, cell_start, boxes):
+        self.joined, self.pieces, self.cell_start, self.boxes = joined, pieces, cell_start, boxes
+        self.search = None          # the set with its ghosts another piece owns hidden
+
+
+def on_device(pieces, target):
+    """``pieces`` moved to ``target`` as one set there, each piece made of views of it:
+    ``(moved pieces, _Mesh)``, or None where they are not a set (fewer than two, not
+    all unstructured shaped cells of one element type, origin and unit, a curved
+    geometry or a field with a gradient). One upload an array: the positions, the cell
+    types, every field the pieces hold alike and the ghost marks are the set's,
+    a piece's a stretch of them (``Array._row_views``); a piece's offsets and
+    connectivity are the set's stretch less where its corners and points start
+    (``_Shifted``), read in place. So the device holds the mesh once, and a piece is
+    as any other dataset to every filter."""
+    from tack.dataset.dataset import _same_space
+    from tack.dataset.sets import Set
+
+    if len(pieces) < 2:
+        return None
+    first = pieces[0]
+    if not all(type(p.topology) is UnstructuredTopology and not p.topology.has_polyhedra
+               and p.dtype == first.dtype and p.num_cells and p.origin == first.origin
+               and p.unit == first.unit and isinstance(p.geometry.space, H1)
+               and p.geometry.space.order == 1 and p.geometry.gradient is None
+               and all(f.gradient is None for _, f in p.fields.entries()) for p in pieces):
+        return None
+    dtype = first.dtype
+    cells = np.array([p.num_cells for p in pieces], np.int64)
+    points = np.array([p.num_points for p in pieces], np.int64)
+    offsets_h = [arrays.to_host(p.topology.offsets).astype(np.int64) for p in pieces]
+    corners = np.array([o[-1] for o in offsets_h], np.int64)
+    cell_start = np.concatenate([[0], np.cumsum(cells)])
+    point_start = np.concatenate([[0], np.cumsum(points)])
+    corner_start = np.concatenate([[0], np.cumsum(corners)])
+    idt = ids.choose(None, int(max(point_start[-1], corner_start[-1])))
+    positions_h = [p.positions().astype(dtype.numpy_dtype) for p in pieces]
+    boxes = [(x.min(axis=0).astype(np.float64), x.max(axis=0).astype(np.float64))
+             for x in positions_h]
+    # The fields every piece holds alike: one name, kind of space, element type.
+    shared = []
+    for name, field in first.fields.entries():
+        others = [p.fields[name] if name in p.fields.keys() else None for p in pieces]
+        if all(f is not None and _same_space(f.space, field.space)
+               and arrays.element_type(f.values) == arrays.element_type(field.values)
+               for f in others):
+            shared.append(name)
+
+    def ghost_marks(kind, count):
+        if all(p.ghosts is None or getattr(p.ghosts, kind) is None for p in pieces):
+            return None
+        return np.concatenate([np.zeros(n, np.uint8)
+                               if p.ghosts is None or getattr(p.ghosts, kind) is None
+                               else arrays.to_host(getattr(p.ghosts, kind)).astype(np.uint8)
+                               for p, n in zip(pieces, count)])
+
+    # Cells all of one shape: types and offsets implicit (a ConstantArray and a
+    # CountingArray), in the set and in each piece, so the topology takes the stored
+    # connectivity as its rows rather than gathering them (32 bytes a hexahedron).
+    types_h = [arrays.to_host(p.topology.types).astype(np.uint8) for p in pieces]
+    shape = int(types_h[0][0])
+    k = int(offsets_h[0][1] - offsets_h[0][0]) if cells[0] else 0
+    uniform = all((t == shape).all() and (o == np.arange(len(o), dtype=np.int64) * k).all()
+                  for t, o in zip(types_h, offsets_h))
+    with target:
+        if uniform:
+            types = ConstantArray(shape, int(cell_start[-1]), dtype=tack.u8)
+            offsets = CountingArray(int(cell_start[-1]) + 1, start=0, step=k, dtype=idt)
+        else:
+            types = tack.array(np.concatenate(types_h), tack.u8)
+            offsets = tack.array(np.concatenate([o[:-1] + a for o, a in
+                                                 zip(offsets_h, corner_start)]
+                                                + [corner_start[-1:]]).astype(idt.numpy_dtype),
+                                 idt)
+        connectivity = tack.array(np.concatenate(
+            [arrays.to_host(p.topology.connectivity).astype(np.int64) + a
+             for p, a in zip(pieces, point_start)]).astype(idt.numpy_dtype), idt)
+        positions = tack.array(np.concatenate(positions_h), tack.vec(3, dtype))
+        cell_marks, point_marks = ghost_marks("cells", cells), ghost_marks("points", points)
+        cell_marks = None if cell_marks is None else tack.array(cell_marks, tack.u8)
+        point_marks = None if point_marks is None else tack.array(point_marks, tack.u8)
+        values = {name: tack.array(np.concatenate([arrays.to_host(p.fields[name].values)
+                                                   for p in pieces]),
+                                   arrays.element_type(first.fields[name].values))
+                  for name in shared}
+        topology = UnstructuredTopology(types, offsets, connectivity,
+                                        num_points=int(point_start[-1]), id_dtype=idt)
+        ghosts = (None if cell_marks is None and point_marks is None
+                  else Ghosts(cells=cell_marks, points=point_marks))
+        joined = DataSet(topology, positions, dtype=dtype, ghosts=ghosts, **first._frame())
+        for name in shared:
+            f = first.fields[name]
+            joined.fields[name] = Field(f.space._rebuilt_on(topology), values[name], f.unit,
+                                        kind=f.kind)
+
+        def views(array, starts):
+            return array._row_views(starts) if array is not None else [None] * len(pieces)
+
+        type_views = (None if uniform else views(types, cell_start))
+        position_views = views(positions, point_start)
+        cell_views, point_views = views(cell_marks, cell_start), views(point_marks, point_start)
+        field_views = {}
+        for name in shared:
+            on_cells = values[name].shape[0] == cell_start[-1] and not (
+                values[name].shape[0] == point_start[-1] and _on(first.fields[name]) == "points")
+            field_views[name] = views(values[name], cell_start if on_cells else point_start)
+        moved = []
+        k_corners = k
+        for k, p in enumerate(pieces):
+            piece_types, piece_offsets = (
+                (ConstantArray(shape, int(cells[k]), dtype=tack.u8),
+                 CountingArray(int(cells[k]) + 1, start=0, step=k_corners, dtype=idt))
+                if uniform else
+                (type_views[k], _Shifted(View(offsets, int(cell_start[k]), int(cells[k]) + 1),
+                                         -int(corner_start[k]))))
+            piece_topology = UnstructuredTopology(
+                piece_types, piece_offsets,
+                _Shifted(View(connectivity, int(corner_start[k]), int(corners[k])),
+                         -int(point_start[k])),
+                num_points=int(points[k]), id_dtype=idt)
+            fields = {}
+            for name, f in p.fields.entries():
+                kept = field_views[name][k] if name in field_views else f.values.to_device(target)
+                fields[name] = Field(f.space._rebuilt_on(piece_topology), kept, f.unit,
+                                     kind=f.kind)
+            sets = {name: Set._from_sorted_ids(piece_topology, st.on, st.ids.to_device(target))
+                    for name, st in p.sets.items()}
+            piece_ghosts = (None if cell_marks is None and point_marks is None
+                            else Ghosts(cells=cell_views[k], points=point_views[k]))
+            out = DataSet(piece_topology, position_views[k], fields, sets, dtype=dtype,
+                          ghosts=piece_ghosts,
+                          global_ids=None if p.global_ids is None
+                          else p.global_ids.to_device(target), **p._frame())
+            out._ghosts_lost = p._ghosts_lost
+            moved.append(out)
+    return moved, _Mesh(joined, moved, cell_start, boxes)
+
+
+def _from_mesh(mesh, fields):
+    """The piece set of pieces made by ``on_device``: the set itself, its velocity the
+    pieces' (a view of the set's where they are its views)."""
+    joined = mesh.joined
+    if mesh.search is None:
+        mesh.search = joined
+        if joined.ghosts is not None and joined.ghosts.cells is not None:
+            # The set's own marks, its ghosts another piece owns hidden; the pieces'
+            # (views of the set's) unchanged.
+            with joined.device:
+                search = DataSet(joined.topology, joined.geometry.values, dtype=joined.dtype,
+                                 ghosts=Ghosts(cells=joined.ghosts.cells.copy(),
+                                               points=joined.ghosts.points), **joined._frame())
+            _hide_local_ghosts(search)
+            mesh.search = search
+    search = mesh.search
+    with search.device:
+        values = arrays._joined([f.values for f in fields])
+        on = _on(fields[0])
+        space = (H1(search) if on == "points" and isinstance(fields[0].space, H1)
+                 else Constant(search) if on == "cells" and isinstance(fields[0].space, Constant)
+                 else Values(search, on))
+        field = Field(space, values, fields[0].unit)
+    return search, field, (mesh.cell_start, mesh.boxes)
+
+
 def piece_set(data, pieces, fields):
     """``(set, velocity, members)`` for this rank's ``pieces`` with velocities ``fields``
     (one each, resolved), or None where they are not one (one piece, other cells than
@@ -237,6 +414,10 @@ def piece_set(data, pieces, fields):
     the set, and each piece's box. Kept on ``data`` until a piece changes."""
     if not _eligible(pieces, fields):
         return None
+    mesh = data.__dict__.get("_piece_mesh")
+    if (mesh is not None and len(mesh.pieces) == len(pieces)
+            and all(a is b for a, b in zip(mesh.pieces, pieces))):
+        return _from_mesh(mesh, fields)
     key = _revision(pieces, fields)
     kept = data.__dict__.get("_piece_set")
     if kept is not None and kept[0] == key:

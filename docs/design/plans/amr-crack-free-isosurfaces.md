@@ -223,8 +223,16 @@ its boxes. Through #548's search those give the box holding any index.
   - **By space:** a deal like AMReX's keeps the halo a few boxes deep.
 
   The table above is that difference.
-- **Whole boxes:** the halo sends whole boxes, not only the layer one cell deep that
-  snapping reads. Trimming it is measured on a deal by space before it is done.
+- **Whole boxes:** the halo sends whole boxes, not only the part snapping reads.
+  Trimmed to the part of each box within a cell of the receiver's boxes, the same
+  triangles come out with 30 to 75% fewer halo cells and 0.3 to 0.7 GiB less a rank
+  (boxes dealt by space). But on one machine it is no faster: 1.14 to 1.20 s
+  against 1.06 to 1.18 s. Building the gather on the host costs what the smaller
+  exchange saves, through shared memory. Across nodes the smaller halo should
+  count for more; that is measured in step 2 before trimming is kept. Dealt in file
+  order, trimming by boxes barely helps, since a coarse box grown by a cell still
+  meets every finer box inside it. Only a criterion by leaves would leave those
+  out.
 
 ## Not in this plan
 

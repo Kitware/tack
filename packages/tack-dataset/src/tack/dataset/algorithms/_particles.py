@@ -115,6 +115,129 @@ class _Particles:
                                                              "segments")})
 
 
+@tack.kernel
+def _copy_stretches(src, src_times, src_at, count, dst_at, dst, dst_times):
+    # Stretch i's ``count[i]`` points from ``src_at[i]`` to ``dst_at[i]``.
+    for i in range(src_at.shape[0]):
+        for k in range(count[i]):
+            dst[dst_at[i] + k] = src[src_at[i] + k]
+            dst_times[dst_at[i] + k] = src_times[src_at[i] + k]
+
+
+@tack.kernel
+def _put_points(points, times, at, xs, ts):
+    for i in range(at.shape[0]):
+        points[at[i]] = xs[i]
+        times[at[i]] = ts[i]
+
+
+@tack.kernel
+def _mark_points(marks, at, mark):
+    for i in range(at.shape[0]):
+        marks[at[i]] = mark
+
+
+@tack.kernel
+def _line_points(starts, counts, line_offsets, line_points):
+    # A polyline per stretch of two points or more, through its points in order.
+    for i in range(starts.shape[0]):
+        for k in range(counts[i]):
+            line_points[line_offsets[i] + k] = starts[i] + k
+
+
+class _Stretches:
+    """The stretches a piece traced in one round, packed on its device: each particle's
+    points end to end (``points``, ``times``), from ``at[q]``, ``count[q]`` of them; and
+    on the host its ``seed``, ``segment`` and first point (``first``, where it started,
+    for the piece set's split). ``extra`` adds a point to a stretch (``{q: (x, t)}``):
+    where a particle pushed out went on from (``_route``). A tuple a particle, sliced
+    on the host and joined in Python, was 0.7 s of 20,000 streamlines over pieces."""
+
+    def __init__(self, trace, trace_times, lengths, capacity, particles, dtype):
+        from tack.algorithms import exclusive_scan
+        from tack.dataset.algorithms.streamlines import _paths
+
+        m = int(lengths.shape[0])
+        starts = tack.empty((m,), tack.i64)
+        total = exclusive_scan(lengths, starts, m) if m else 0
+        self.points = tack.empty((total,), tack.vec(3, dtype))
+        self.times = tack.empty((total,), dtype)
+        if m:
+            _paths(trace, trace_times, lengths, starts, capacity, self.points, self.times)
+        self.at = starts.numpy().astype(np.int64)
+        self.count = lengths.numpy().astype(np.int64)
+        self.seed = np.asarray(particles.seed, np.int64)
+        self.segment = np.asarray(particles.segments, np.int64)
+        self.first = np.asarray(particles.x, np.float64).astype(dtype.numpy_dtype).astype(
+            np.float64)
+        self.extra = {}
+
+
+def _assembled(batches, rows_of, piece, device, time_unit):
+    """The polyline dataset of the stretches ``rows_of(k)`` of each batch ``k`` of
+    ``batches`` (``_Stretches``), in order of seed and segment: their points end to end
+    (a stretch after its path's first starting at the point the one before ended at,
+    that copy marked ``DUPLICATEPOINT``), a polyline per stretch of two points or more
+    with ``seed`` and ``segment``, and ``time`` on the points."""
+    from tack.dataset.polyhedra import PolylineTopology
+
+    picked = [(k, np.asarray(rows_of(k), np.int64)) for k in range(len(batches))]
+    picked = [(k, rows) for k, rows in picked if len(rows)]
+    batch = np.concatenate([np.full(len(r), k, np.int64) for k, r in picked]) if picked \
+        else np.zeros(0, np.int64)
+    row = np.concatenate([r for _, r in picked]) if picked else np.zeros(0, np.int64)
+    seed = (np.concatenate([batches[k].seed[r] for k, r in picked]) if picked
+            else np.zeros(0, np.int64))
+    segment = (np.concatenate([batches[k].segment[r] for k, r in picked]) if picked
+               else np.zeros(0, np.int64))
+    count = (np.concatenate([batches[k].count[r] for k, r in picked]) if picked
+             else np.zeros(0, np.int64))
+    extra = np.array([int(q) in batches[k].extra for k, q in zip(batch, row)], bool)
+    order = np.lexsort((segment, seed))
+    batch, row, seed, segment, count, extra = (a[order] for a in
+                                               (batch, row, seed, segment, count, extra))
+    size = count + extra
+    starts = np.concatenate([[0], np.cumsum(size)[:-1]]).astype(np.int64)
+    total = int(size.sum())
+    dtype = piece.dtype
+    with device:
+        points = tack.empty((total,), tack.vec(3, dtype))
+        times = tack.empty((total,), dtype)
+        for k, _ in picked:
+            mine = np.flatnonzero(batch == k)
+            b = batches[k]
+            _copy_stretches(b.points, b.times, tack.array(b.at[row[mine]], tack.i64),
+                            tack.array(count[mine], tack.i64),
+                            tack.array(starts[mine], tack.i64), points, times)
+        if extra.any():
+            ends = np.flatnonzero(extra)
+            xs = np.array([batches[batch[i]].extra[int(row[i])][0] for i in ends])
+            ts = np.array([batches[batch[i]].extra[int(row[i])][1] for i in ends])
+            _put_points(points, times, tack.array((starts + count)[ends], tack.i64),
+                        tack.array(xs.astype(dtype.numpy_dtype), tack.vec(3, dtype)),
+                        tack.array(ts.astype(dtype.numpy_dtype), dtype))
+        marks = tack.zeros((total,), tack.u8)
+        later = np.flatnonzero(segment > 0)
+        if len(later):
+            _mark_points(marks, tack.array(starts[later], tack.i64), int(Ghosts.DUPLICATEPOINT))
+        lines = np.flatnonzero(size >= 2)
+        offsets = np.concatenate([[0], np.cumsum(size[lines])]).astype(np.int64)
+        members = tack.empty((max(int(offsets[-1]), 1),), tack.i64)
+        if len(lines):
+            _line_points(tack.array(starts[lines], tack.i64), tack.array(size[lines], tack.i64),
+                         tack.array(offsets, tack.i64), members)
+        if not len(lines):
+            members = tack.empty((0,), tack.i64)
+        topology = PolylineTopology(tack.array(offsets, tack.i64), members, num_points=total)
+        out = DataSet(topology, points, dtype=dtype, ghosts=Ghosts(points=marks),
+                      **piece._frame())
+        out.fields["seed"] = Field(Values(out, "cells"), tack.array(seed[lines], tack.i64))
+        out.fields["segment"] = Field(Values(out, "cells"),
+                                      tack.array(segment[lines].astype(np.int32), tack.i32))
+        out.fields["time"] = Field(Values(out, "points"), times, time_unit)
+    return out
+
+
 def _bits(x, device):
     bits = np.ascontiguousarray(np.asarray(x, np.float64).reshape(-1, 3)).view(np.uint64)
     return {f"x{axis}": tack.array(bits[:, axis].copy(), tack.u64, device=device)
@@ -174,59 +297,29 @@ def streamlines_pieces(data, field, seeds, step_size, steps, integrator="rk4", u
     stretch, from 0) on the cells and ``time`` on the points. A stretch after
     the first starts at the point the one before ended at, which that point's
     copy marks ``DUPLICATEPOINT``, so each path's points are owned once."""
-    from tack.dataset.polyhedra import PolylineTopology
 
     blocks, pieces, _, traced, nothing, time_unit, members = _rounds(
         data, field, seeds, step_size, steps, integrator, record=True, who="streamlines",
         unit=unit, neighbors=neighbors, adaptive=adaptive)
-    shares = [(g, piece, traced[g]) for g, piece in zip(blocks.local, pieces)]
+    out = []
     if members is not None:
         # A stretch through the rank's pieces is one stretch, on the piece holding
         # its first point.
         from tack.dataset.algorithms._piece_set import members_of
 
-        (made, originals), (g, _, mine) = members, shares[0]
-        which = members_of(made, np.array([x[0] for _, _, x, _ in mine]).reshape(-1, 3))
-        shares = [(g, piece, [s for s, k in zip(mine, which) if k == m])
-                  for m, piece in enumerate(originals)]
-    out = []
-    for g, piece, stretches in shares:
+        (made, originals), g = members, blocks.local.start
+        batches = traced[g]
+        which = [members_of(made, b.first) for b in batches]
+        for m, piece in enumerate(originals):
+            out.append(_assembled(batches, lambda k, m=m: np.flatnonzero(which[k] == m),
+                                  piece, blocks.device(g), time_unit))
+        return PartitionedDataSet(out, world=blocks.world)
+    for g, piece in zip(blocks.local, pieces):
         if piece is nothing:
             continue                # its seeds were traced on the pieces that held them
-        stretches = sorted(stretches, key=lambda s: (s[0], s[1]))
-        positions, times, marks, offsets, members, seed, segment = [], [], [], [0], [], [], []
-        count = 0
-        for seed_id, index, x, t in stretches:
-            n = len(x)
-            positions.append(x)
-            times.append(t)
-            mark = np.zeros(n, np.uint8)
-            if index > 0:
-                mark[0] = Ghosts.DUPLICATEPOINT
-            marks.append(mark)
-            if n >= 2:
-                members.extend(range(count, count + n))
-                offsets.append(offsets[-1] + n)
-                seed.append(seed_id)
-                segment.append(index)
-            count += n
-        dtype = piece.dtype.numpy_dtype
-        points = np.concatenate(positions).astype(dtype) if positions else np.zeros((0, 3), dtype)
-        with blocks.device(g):
-            topology = PolylineTopology(np.asarray(offsets, np.int64),
-                                        np.asarray(members, np.int64), num_points=count)
-            lines = DataSet(topology, points, dtype=piece.dtype,
-                            ghosts=Ghosts(points=np.concatenate(marks) if marks
-                                          else np.zeros(0, np.uint8)), **piece._frame())
-            lines.fields["seed"] = Field(Values(lines, "cells"),
-                                         tack.array(np.asarray(seed, np.int64), tack.i64))
-            lines.fields["segment"] = Field(Values(lines, "cells"),
-                                            tack.array(np.asarray(segment, np.int32),
-                                                       tack.i32))
-            lines.fields["time"] = Field(Values(lines, "points"), tack.array(
-                (np.concatenate(times) if times else np.zeros(0)).astype(dtype),
-                piece.dtype), time_unit)
-        out.append(lines)
+        batches = traced[g]
+        out.append(_assembled(batches, lambda k, b=batches: np.arange(len(b[k].seed)),
+                              piece, blocks.device(g), time_unit))
     return PartitionedDataSet(out, world=blocks.world)
 
 
@@ -291,10 +384,10 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
         arrived, outside, extended = _route(blocks, pieces, locators, boxes, pending)
         for g in blocks.local:
             for seed, x, t in extended[g]:          # the stretch goes on to there
-                for k in range(len(traced[g]) - 1, -1, -1):
-                    if traced[g][k][0] == seed:
-                        s_id, index, xs, ts = traced[g][k]
-                        traced[g][k] = (s_id, index, np.vstack([xs, x[None]]), np.append(ts, t))
+                for batch in reversed(traced[g]):
+                    rows = np.flatnonzero(batch.seed == seed)
+                    if len(rows):
+                        batch.extra[int(rows[-1])] = (x, t)
                         break
         for g in blocks.local:
             finished[g].append(outside[g])
@@ -422,8 +515,8 @@ def _route(blocks, pieces, locators, boxes, pending):
 
 def _advance(piece, field, particles, step_size, steps, integrator, record, traced,
              unit="time", neighbors=False, adaptive=None):
-    """Advect a piece's particles: ``(in flight, finished)``. With ``record``, each
-    particle's stretch here goes into ``traced``."""
+    """Advect a piece's particles: ``(in flight, finished)``. With ``record``, their
+    stretches here go into ``traced``, packed (``_Stretches``)."""
     if not len(particles):
         return particles, particles             # nothing in flight, nothing finished
     dtype = piece.dtype.numpy_dtype
@@ -445,13 +538,9 @@ def _advance(piece, field, particles, step_size, steps, integrator, record, trac
                                 carried[2].numpy().reshape(-1, 3).astype(np.float64).T)),
                      beyond_time=carried[3].numpy(), beyond_length=carried[4].numpy())
     if record:
-        lengths = lengths.numpy()
-        trace = trace.numpy().reshape(-1, capacity, 3)
-        trace_times = trace_times.numpy().reshape(-1, capacity)
-        for q in range(len(out)):
-            n = int(lengths[q])
-            traced.append((int(particles.seed[q]), int(particles.segments[q]),
-                           trace[q, :n].astype(np.float64), trace_times[q, :n]))
+        with piece.device:
+            traced.append(_Stretches(trace, trace_times, lengths, capacity, particles,
+                                     piece.dtype))
     moving = (out.status & (int(HANDOFF) | int(SPATIAL_BOUNDS))) != 0
     stopped = (out.status & (int(TERMINATE) | int(ZERO_VELOCITY))) != 0
     flying = out.take(np.flatnonzero(moving & ~stopped))

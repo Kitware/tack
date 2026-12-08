@@ -128,12 +128,22 @@ The rules, for a dual cell of a leaf:
 1. A corner that snaps to no leaf (outside the domain, or a hole) emits nothing.
 2. A corner that snaps to a finer level leaves the shape to that level.
 3. A corner that snaps to a lower leaf of the same level leaves the shape to that
-   leaf's dual cell.
+   leaf's dual cell. "Lower" is by the cells' index on their level's lattice, (k, then
+   j, then i), which every rank computes alike, never by a box id or a place in a
+   rank's arrays. That is what lets each rank emit its own leaves' dual cells with no
+   coordination (D6). The prototype compares exactly this.
 
 The shapes are hexahedra with repeated corners (wedges, pyramids, tetrahedra,
 degenerate ones), and `contour` takes them as they are. The surface is watertight
 because neighbouring cells build their shared dual faces from the same snapped
 corners.
+
+**Cell data as samples at the centres.** AMReX and AMR-Wind write finite-volume
+cell averages; the dual mesh reads them as point samples at the cells' centres,
+which agree with the averages to second order. That is the same stand
+[#513](https://github.com/Kitware/tack/pull/513) D4 takes, where `"multilinear"`
+refuses `kind="average"`: the dual contour interpolates the values as given and
+does not reconstruct from averages.
 
 Other ways considered:
 - **VTK's interface layer**, and Tack running `vtkAMRContourFilter`'s construction:
@@ -169,6 +179,34 @@ as point data), for any filter to take.**
 
 Then `contour`'s general path runs over the dual hexahedra.
 
+**Crossings named by their cells, snapped only at exact values.** The general
+`contour` snaps a crossing to an edge's end when it lies within half an ulp of the
+end (`_end_hit`), so that every cell, and every piece, names it as the same point
+at the same bits. Where a value sits that close to the level, a triangle can land
+in a face two dual cells share, and both emit it. AMR-Wind at 0.5 (f32 positions
+near 1,000 m, half an ulp about 6e-5 m) has values like 0.5000075:
+
+| Its surface (27.2M triangles) | Snapping within half an ulp | Only at exact values |
+|---|---:|---:|
+| Open edges inside the domain | 0 | 0 |
+| Non-manifold edges | 34 | 0 |
+| Duplicate triangles (pairs, oppositely oriented) | 15 | 0 |
+| Edges walked the same way twice | 68 | 0 |
+| Zero-area triangles | 2 | 596 |
+| Points at another's position | 0 | 311 |
+
+No crack either way: every open edge is on the domain's boundary (D4). Snapping
+only at exact values gives a manifold, consistently oriented surface; what it costs
+is slivers, zero-area triangles and points at one position, which marching cubes
+makes anywhere a value is close to the level. So the dual contour names each
+crossing by the global ids of the two cells whose centres its edge joins, as
+`octree_contour` does (a cell's global id is its box's and its place there, the same
+on every rank), and snaps only where a value equals the level. Points then match
+across cells and ranks by name, not by position, and the surface is a manifold.
+Removing coincident pairs after snapping was tried and is not enough: on AMR-Wind
+it left 13 non-manifold edges where the two sides of a fold triangulate
+differently.
+
 Two refinements wait until they are measured against this:
 - **Interiors by flying edges:** the dual cells inside a box are its cell-centred
   image's cells, and flying edges contours them without making them. The seams (a
@@ -189,6 +227,16 @@ VTK's interface filter reaches the faces, and ParaView caps them by stretching
 boundary duals with clamped values. Clamping invents values the data does not
 have, and the half cell is half of a level 0 cell at most. A caller who needs
 the surface closed at the domain's faces can clip it or cap it.
+
+**Periodic axes close instead.** AMR-Wind's atmospheric boundary layer cases are
+periodic in x and y, and there the half cell is a slot that shows when the domain
+is tiled. Where the hierarchy knows an axis is periodic, snapping wraps a corner's
+index across the face (modulo the level's extent), so the dual cells across it are
+made and the seam closes; over ranks the halo includes the boxes a rank's boxes
+touch through the wrap. A plotfile's header does not say which axes are periodic,
+so it comes from the reader or the caller, and `AMRDataSet` has to hold it:
+[#549](https://github.com/Kitware/tack/pull/549) lists periodic domains as later
+work, so this is a step after both, in this plan's order (step 5).
 
 ### D5. The tables it reads
 
@@ -252,13 +300,19 @@ its boxes. Through #548's search those give the box holding any index.
 
 ## Validation
 
-- **Watertight:** no open edges on VTK's Gaussian pulse, the test hierarchies
-  (level jumps of 1 and 2, ratios 2 and 4) and AMR-Wind. With hidden cells, open
-  edges only around the holes.
+- **Watertight and a manifold:** on VTK's Gaussian pulse, the test hierarchies
+  (level jumps of 1 and 2, ratios 2 and 4) and AMR-Wind, every edge is in exactly
+  two triangles, walked once each way (consistently oriented), and no triangle is
+  repeated. Open edges only on the domain's boundary (D4) and around holes; zero-area
+  triangles counted and reported (D3's slivers), not forbidden. The prototype's
+  checks (`examples/amr_dual/dual_check.py`, `amrwind_surface_checks.py`) count each.
 - **Inside a box:** the same triangles as flying edges on the box's cell-centred
   image.
 - **Over 2 and 3 MPI ranks** (a rank with no boxes among the cases): the ranks'
-  triangles together are the single process's, triangle for triangle.
+  triangles together are the single process's, triangle for triangle. Each rank
+  keeps its own copy of a crossing on a rank boundary, so the edge checks above run
+  on the ranks' surfaces merged (`merge_pieces`, by the crossings' names), not on
+  each rank's.
 - **Against references:**
   - **Wald's CUDA code:** the same construction, so the same triangles, up to
     order.
@@ -280,6 +334,7 @@ Each step a pull request:
 3. **Memory and the refinements of D3**, each kept only if it measures faster or
    smaller: positions of used points only, interiors by flying edges.
 4. **2D** contour lines, and the octree's dual mesh with #517.
+5. **Periodic axes** (D4), once `AMRDataSet` holds them (#549).
 
 ## Sources
 

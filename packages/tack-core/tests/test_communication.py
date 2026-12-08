@@ -464,6 +464,18 @@ def test_binned_box_tests_in_small_chunks(monkeypatch):
         assert np.array_equal(whole[d], brute[d])
 
 
+def test_points_in_the_boxes_cells_but_in_no_box():
+    """Points that fall in grid cells listing boxes, inside none of them, are in no
+    box (the cells of two boxes far apart reach the space between)."""
+    from tack.communication._route import _in_boxes
+
+    boxes = [(np.array([0.0, 0.0, 0.0]), np.array([1.0, 1.0, 1.0])),
+             (np.array([9.0, 9.0, 9.0]), np.array([10.0, 10.0, 10.0]))] * 3
+    x = np.array([[1.5, 0.5, 0.5], [0.5, 1.5, 0.5], [8.5, 9.5, 9.5]])
+    assert _in_boxes(x, boxes) == {}
+    assert sorted(_in_boxes(np.vstack([x, [[0.5, 0.5, 0.5]]]), boxes)) == [0, 2, 4]
+
+
 def test_stable_order_past_16_bits():
     """Box numbers past 2**16 sort stably in two 16-bit passes."""
     from tack.communication._route import _stable_order

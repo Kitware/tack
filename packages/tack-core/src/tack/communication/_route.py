@@ -329,9 +329,9 @@ class _BoxIndex:
                 keep &= (values >= self.lows[box, axis]) & (values <= self.highs[box, axis])
             points.append(point[keep])
             boxes.append(box[keep])
-        if not points:
+        point = np.concatenate(points) if points else np.zeros(0, np.int64)
+        if not len(point):              # in the boxes' cells, in none of the boxes
             return {}
-        point = np.concatenate(points)
         box = np.concatenate(boxes)
         order = _stable_order(box)                         # rows ascending within a box
         box, point = box[order], point[order]

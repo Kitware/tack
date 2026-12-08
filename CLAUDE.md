@@ -10,7 +10,7 @@ Tack is split into 3 packages under `packages/`:
 |---------|------|----------|
 | `tack-core` | `packages/tack-core/` | Kernels, arrays (and `tack.arrays`' implicit arrays), types, IR, codegen, backends, scan/sort/copy |
 | `tack-dataset` | `packages/tack-dataset/` | `tack.dataset` (data model and algorithms), VTK/MFEM interop (`tack.interop`), `tack.expr` (VTK calculator expressions over `tack.dataset` fields, compiled to kernels) |
-| `tack-rendering` | `packages/tack-rendering/` | `tack.rendering`: volume rendering by a Tack kernel (one march over any sampler with `sample(p, first, stop)`, empty space skipped by macrocells; `AMRRenderer`, tents across levels as bricks with a border), depending on tack-dataset; no VTK import |
+| `tack-rendering` | `packages/tack-rendering/` | `tack.rendering`: volume rendering by a Tack kernel (one march over any sampler with `sample(p, first, stop)`, empty space skipped by macrocells; `AMRRenderer`, tents across levels as bricks with a border; over MPI ranks a kd region a rank, its boxes received once, composited by direct send, `_ranks`), depending on tack-dataset; no VTK import |
 
 The archived path tracer in `archive/tack-rendering/` (outside the workspace, CI
 and docs; its design notes are in its `NOTES.md`) is not the package of that

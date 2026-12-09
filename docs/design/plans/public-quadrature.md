@@ -168,9 +168,13 @@ measure element, which D2 adds. The docstring and the guide say what that is
 for an assembly:
 
 - A product of two fields of order `p` (a mass matrix entry, `φ_i φ_j`) has
-  order `2p`: `order=2 * p`, or `p + q` for two orders. On any cell with a
-  polynomial map the measure element is a polynomial, so this is exact through
-  curved cells too.
+  order `2p`: `order=2 * p`, or `p + q` for two orders. On a cell of full
+  dimension (a solid in 3D, a polygon in 2D) with a polynomial map the measure
+  element `|det J|` is a polynomial, so this is exact through curved cells too.
+  On a surface or line cell it is `|J t1 × J t2|` or `|J t|`, a square root,
+  which is a polynomial only where the cell is flat (a planar surface cell, a
+  straight line): exact there, and on a curved surface or line no rule is
+  exact.
 - A product of gradients (a stiffness entry, `∇φ_i · ∇φ_j`) goes through the
   inverse Jacobian: `J^-T ∇̂φ_i · J^-T ∇̂φ_j |det J|`, whose `J^-T` is the
   cofactor matrix over `det J`. Where the map is affine and the Jacobian
@@ -225,7 +229,8 @@ names `vtkQuadraturePointsGenerator` and `vtkQuadraturePointInterpolator`.
 
 With `order=2 * p` it also gives the inner product of two fields of order
 `p`, the sum of `weight * a * b` over the points, exact wherever D2's rule is
-(D5).
+(cells of full dimension, and flat surface and line cells: D2, "Products and
+gradients"; D5).
 
 **Recommendation: yes.**
 
@@ -344,8 +349,12 @@ own (`dof_index(c, k)` negative), and its view already folds that function
 into the face's corners and edges for `value`; `basis_values` folds it the
 same way and gives 0 at `k`, so every entry pairs with a value the space
 stores. A field with an order per cell is refused, with the reason. The basis
-is the space's, but views come from fields, so an assembly takes the view of
-a field in the space whose values it never reads.
+is the space's, so a space gives a view of its own: `H1(data, p).view()` (and
+`view(group)`, as a field's), with the geometry, `basis_values`,
+`basis_gradients` and `dof_index` but no values, so `value` and `dof` are not
+on it. An assembly then needs no field whose values it never reads. A field's
+view is a space's view with its values added, so the two share one class
+hierarchy and cannot drift.
 
 **Recommendation: yes, in a second pull request,** since it touches every
 field view. Without it the assembly in Why is not covered; with it, a mass

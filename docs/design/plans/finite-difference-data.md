@@ -241,9 +241,13 @@ bounded by walls across it. Every operator (`reconstruct`, `collocate`,
   read (a periodic halo holds copies of the same samples). The valid region
   spans one period, the grid's extent along that axis. Samples offset by `½`
   along it, one per cell, wrap after their count: the sample after the last is
-  the first. Samples at the points (offset `0`) include both ends of the
-  period, as AMReX's nodal data does, so the last is the first again and they
-  wrap one sooner. Positions across
+  the first. Samples at the points (offset `0`) come in two layouts, which
+  the array's length tells apart along a periodic axis of `n` cells: `n + 1`
+  samples include both ends of the period, as AMReX's nodal data does, so the
+  last is the first again and they wrap one sooner; `n` samples leave the
+  duplicate end out, as spectral and many finite-difference codes store a
+  period, and wrap after their count, as cell samples do. Any other length is
+  refused, naming the two it could be. Positions across
   the wrap are shifted by the period, so `finite_differences` takes the
   spacing there right. A grid whose index wraps onto itself (an O-grid's seam,
   where the positions meet rather than jump) is a later case.

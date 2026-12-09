@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """``test_amr``'s check under MPI: ``mpiexec -n 2 python _amr_mpi.py``. Each rank
-holds a share of each level's boxes; rank 0 compares every box's marks with the
-whole hierarchy's in one process, and prints ``ok`` or fails. (Which sibling owns a
+holds a share of each level's boxes; rank 0 compares every box's marks, ghost
+layer and average_down with the whole hierarchy's in one process, and prints ``ok`` or fails. (Which sibling owns a
 shared point follows the boxes' global order, which depends on the ranks, so the
 siblings' ``DUPLICATEPOINT`` is compared by count.)"""
 
@@ -38,10 +38,18 @@ def main():
         probed = case.td.probe(whole, points).fields["c"].values.numpy()
         for rank in range(comm.size):
             expected["probe", rank] = probed[rank::comm.size].tolist()
+        # average_down last: it changes the boxes in place.
+        n_whole = case.td.statistics(whole, "c").n
+        case.td.average_down(whole, "c")
+        case.td.average_down(whole, "p")
+        for level, boxes in enumerate(whole.levels):
+            for k, box in enumerate(boxes):
+                expected[(level, k, "down")] = (box.fields["c"].values.numpy().tolist(),
+                                                box.fields["p"].values.numpy().tolist())
         got = {}
         for part, n in gathered:
             got.update(part)
-            assert n == case.td.statistics(whole, "c").n, (n, comm.size)
+            assert n == n_whole, (n, comm.size)
         assert got == expected
         print(f"ok: {len(got)} boxes, {comm.size} ranks", flush=True)
 

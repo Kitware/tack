@@ -263,6 +263,7 @@ nav:
           - Filters over an AMR hierarchy at once: design/plans/amr-box-sets.md
           - Device memory: design/plans/device-memory.md
           - Finite-difference data: design/plans/finite-difference-data.md
+          - Public quadrature: design/plans/public-quadrature.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

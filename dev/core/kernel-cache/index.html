@@ -1332,6 +1332,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#see-why-a-call-compiled" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See why a call compiled
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#keep-it-to-a-size" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2612,6 +2623,8 @@
       
         
       
+        
+      
     
     
     
@@ -2868,6 +2881,34 @@
     
   
     Finite-volume data and fluxes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/finite-difference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Finite-difference data
   
 
     
@@ -4903,6 +4944,8 @@
       
         
       
+        
+      
     
     
     
@@ -5153,6 +5196,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/public-quadrature/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Public quadrature
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -5333,6 +5404,17 @@
     <span class="md-ellipsis">
       
         Know when an entry is used
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-why-a-call-compiled" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See why a call compiled
       
     </span>
   </a>
@@ -5648,6 +5730,37 @@ machine. A damaged or partly written entry is ignored, and the kernel
 compiles.</p>
 <p>Debug mode is part of the key. A kernel compiled with bounds checks is a
 different kernel, so switching modes never mixes the two.</p>
+<h2 id="see-why-a-call-compiled">See why a call compiled<a class="headerlink" href="#see-why-a-call-compiled" title="Permanent link">&para;</a></h2>
+<p>Set <code>TACK_LOG_COMPILES=1</code> before Tack is imported, and every call that makes
+a new variant writes one line to stderr, saying what about the call made it
+new:</p>
+<div class="highlight"><pre><span></span><code><span class="nv">TACK_LOG_COMPILES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>my_pipeline.py
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>tack: compiled kernel=scale (pipeline.py:7) device=cpu outcome=built variants=2 frontend_ms=0.0 passes_ms=0.3 backend_ms=12.2 disk_ms=0.9 changed=&quot;a.shape[1] (baked): 32 -&gt; 64; out.shape[1] (baked): 32 -&gt; 64&quot;
+</code></pre></div>
+<ul>
+<li><code>changed</code> compares the new variant with the last one logged for that
+  kernel on that device, part by part: an argument's type (<code>a: f32 array -&gt;
+  f64 array</code>), a dimension the code bakes in (<code>a.shape[1] (baked)</code>, a row
+  stride), a device class's constant (<code>m.K (class constant): 2.0 -&gt; 3.0</code>), or
+  the class itself (<code>m class: Model#1 -&gt; Model#2</code>, a class defined afresh,
+  even under the same name). The first variant of a kernel has nothing to
+  compare with, and says so.</li>
+<li><code>outcome</code> is <code>built</code>, or <code>loaded</code> from this cache. A loaded variant skips
+  Tack's passes and code generation, but Metal still compiles the stored MSL
+  and CUDA loads its PTX through the driver.</li>
+<li><code>variants</code> is how many variants the kernel holds on the device now.</li>
+<li>The times are the host's: the kernel's translation (or the cache's copy of
+  it), Tack's passes, the backend's code generation and compilation, and
+  storing the entry.</li>
+</ul>
+<p>A call that finds its variant writes nothing, so a quiet log means nothing is
+recompiling. Run a filter twice on grids of two sizes, and only the kernels
+that bake a size in show up the second time:</p>
+<div class="highlight"><pre><span></span><code>tack: compiled kernel=_points (_flying_edges.py:415) device=cpu outcome=built variants=2 ... changed=&quot;windows.shape[0] (baked): 1024 -&gt; 2304&quot;
+</code></pre></div>
+<p>Changing a length that only bounds the parallel loop, or a scalar argument's
+value, never makes a variant, so it never shows up.</p>
 <h2 id="keep-it-to-a-size">Keep it to a size<a class="headerlink" href="#keep-it-to-a-size" title="Permanent link">&para;</a></h2>
 <p>The entries of every Tack version share one limit, <code>TACK_CACHE_SIZE</code>. Each
 Tack version, and each edit of a Tack checkout, keeps entries of its own, and

@@ -2456,6 +2456,8 @@
       
         
       
+        
+      
     
     
     
@@ -2712,6 +2714,34 @@
     
   
     Finite-volume data and fluxes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/finite-difference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Finite-difference data
   
 
     
@@ -5187,6 +5217,8 @@
       
         
       
+        
+      
     
     
     
@@ -5424,6 +5456,34 @@
     
   
     Finite-difference data
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/plans/public-quadrature/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Public quadrature
   
 
     
@@ -7167,6 +7227,11 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
 <td><code>TACK_NO_REINIT</code></td>
 <td><code>tack.set_default_device</code></td>
 <td>A boolean flag (<code>dispatch.env_flag</code>): when on, <code>set_default_device</code> leaves an existing default alone. <code>0</code>, <code>false</code>, <code>no</code>, <code>off</code> and empty mean off. See above</td>
+</tr>
+<tr>
+<td><code>TACK_LOG_COMPILES</code></td>
+<td><code>import tack</code> (<code>runtime/compile_log.py</code>)</td>
+<td>A boolean flag read like <code>TACK_NO_REINIT</code>: each new variant (built, or loaded from the disk cache) writes one line to stderr naming what changed in its key since the kernel's last logged variant, its outcome and its stages' times. Calls that find their variant write nothing. See <a href="../../core/kernel-cache/">The Kernel Cache</a></td>
 </tr>
 <tr>
 <td><code>TACK_CACHE</code></td>

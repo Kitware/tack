@@ -2454,6 +2454,8 @@
       
         
       
+        
+      
     
     
     
@@ -2710,6 +2712,34 @@
     
   
     Finite-volume data and fluxes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../visualization/finite-difference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Finite-difference data
   
 
     
@@ -5041,6 +5071,8 @@
       
         
       
+        
+      
     
     
     
@@ -5281,6 +5313,34 @@
     
   
     Finite-difference data
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plans/public-quadrature/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Public quadrature
   
 
     
@@ -6589,9 +6649,16 @@ reaches the warm path.</p>
 <li><strong>Define <code>@tack.device_class</code> classes once, at module level.</strong> A class
   defined per call is a new identity each time. Its variants are released
   when it is collected, but each call still pays a cold compile.</li>
-<li><strong>Expect re-specialization when a template's array changes shape.</strong> Its
-  full shape is part of the template key.</li>
+<li><strong>Expect re-specialization when a template's array changes rank or
+  type.</strong> Its rank, element type and layout are in the template key; its
+  sizes count only where the code bakes them in, as a plain array's do.</li>
 </ul>
+<p><code>TACK_LOG_COMPILES=1</code> shows which of these is happening: one line per new
+variant, naming the key parts that changed since the kernel's last logged
+variant (<code>variant_key_parts</code>, below <code>kernel_variant_key</code> in
+<code>runtime/kernel_utils.py</code>, which reads the real key's positions; the log is
+<code>runtime/compile_log.py</code>). It runs on the slow path only. A new part of the
+key needs a name there, or it is shown by its position.</p>
 <p>Specializing on baked-in dimensions is usually worth it: a known row
 stride lets LLVM and the vendor compilers fold and vectorize around it.
 The advice above is for the cases where the set of shapes is open-ended.</p>

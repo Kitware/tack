@@ -41,9 +41,10 @@ __all__ = ["FILTERS", "BoxSetTopology", "box_set"]
 FILTERS = ("advect", "average_down", "cell_centers", "cell_geometry", "cell_quality",
            "clip", "contour", "cross", "dot", "entropy", "extract_surface",
            "flow_quantities", "ghost_cells", "gradients", "implicit_values", "isovolume",
-           "log_values", "magnitude", "point_elevation", "probe", "project", "slice",
-           "slice_plane", "statistics", "streamlines", "threshold", "update_ghosts",
-           "values_at_centers", "voxelize")
+           "log_values", "magnitude", "mask", "mask_points", "point_elevation", "probe",
+           "project", "slice", "slice_plane", "statistics", "streamlines", "subdivide",
+           "tetrahedralize", "threshold", "update_ghosts", "values_at_centers",
+           "voxelize")
 
 
 class _BoxSetQuads:
@@ -385,6 +386,14 @@ def _parts(amr, level=None):
         shift = _bucket_shift(starts)
         first = _buckets(starts, shift)
         topology.box_levels = np.asarray([lv for lv, _ in placed], np.int64)
+        # Each box's lower corner in its level (cells), as the boxes are placed.
+        firsts = {lv: amr._first[lv] for lv in range(amr.num_levels)}
+        seen = dict.fromkeys(range(amr.num_levels), 0)
+        lows = []
+        for lv, _ in placed:
+            lows.append(amr._boxes[lv][firsts[lv] + seen[lv]][0])
+            seen[lv] += 1
+        topology.box_lo = np.asarray(lows, np.int64).reshape(-1, 3)
         positions = _BoxSetPoints(
             tack.array(starts, tack.i64),
             tack.array(rows[:, 0:3].reshape(-1).astype(dtype.numpy_dtype), dtype),

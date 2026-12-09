@@ -50,12 +50,9 @@ parameter docs name the function by its `__qualname__`:
 
 ```python
 class Lambda2(FieldAlgorithm):
-    FUNCTION = staticmethod(my_filters.lambda2)    # a function of one's own
+    FUNCTION = my_filters.lambda2    # a function of one's own
     FIELDS = ("velocity",)
 ```
-
-`staticmethod` keeps a plain function from binding as a method when read from an
-instance. A bare function also works: Tack reads it through the class.
 
 **Recommendation: yes.** The alternative, a `MODULE` naming where `FUNCTION` lives,
 is a second attribute that says less than the function itself.

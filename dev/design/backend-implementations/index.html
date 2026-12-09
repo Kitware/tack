@@ -5803,7 +5803,7 @@ Capabilities</a>.</p>
 <td>llvmlite, O3 pipeline, MCJIT</td>
 <td><code>newLibraryWithSource</code></td>
 <td>NVRTC → CUBIN (or PTX)</td>
-<td>hipRTC → code object</td>
+<td>comgr (hipRTC for textures) → code object</td>
 <td><code>libocloc</code> → SPIR-V → <code>zeModuleCreate</code></td>
 </tr>
 <tr>
@@ -6120,17 +6120,74 @@ not create or destroy a context; the HIP runtime manages it. The backend
 then asks whether the device has texture hardware at all
 (<code>hipDeviceAttributeImageSupport</code>) and, if so, the smallest of its maximum
 3D texture extents.</p>
-<p><strong>Compilation.</strong> <code>_compile_code_object</code> creates a hipRTC program and
-compiles it with the options in <code>_HIPRTC_OPTIONS</code>, which is one:
+<p><strong>Compilation.</strong> <code>_compile_code_object</code> compiles through comgr, ROCm's
+compiler library, with a header of Tack's own (<code>runtime/hip_comgr.py</code>).
+hipRTC is a thin layer over comgr: it compiles a program to a relocatable
+object with <code>-nogpuinc -include hiprtc_runtime.h</code> and links it, two comgr
+actions. On an MI210 host (ROCm 7.1.1, an EPYC 7402) that took about
+280 ms a kernel, 270 of them clang parsing <code>hiprtc_runtime.h</code>, the whole
+HIP device runtime; <code>-O0</code> was no faster and the link took 4 ms. NVRTC on
+the same host compiles a kernel in 17 ms. Tack's generated code uses a
+sliver of that header: thread and block indices, <code>__syncthreads</code>, bit
+casts, atomics, printf, and the math functions, which ROCm's header takes
+from clang's own <code>__clang_hip_math.h</code>. So the backend calls comgr's two
+actions itself, through ctypes, on the comgr the HIP runtime loaded, and
+gives it <code>hip_comgr.PREAMBLE</code> as an include data object named
+<code>hip/hip_runtime.h</code>. comgr puts its include data objects first on the
+include path, so the <code>#include</code> every generated source starts with
+resolves to the preamble, and the source stays one hipcc or hipRTC
+compiles. The preamble includes clang's HIP wrapper for the math and
+copies the rest from ROCm's <code>amd_hip_runtime.h</code>, <code>amd_device_functions.h</code>
+and <code>amd_hip_atomic.h</code>. Over the 7,473 sources the HIP test suite
+generates, the code objects have the same instructions, kernel descriptors
+and metadata as hipRTC's; the <code>__hip_cuid_*</code> symbol, a hash of the source,
+differs, and in 4 of them it is printed a digit shorter, which moves the
+sections after the string table by an alignment step and with them the
+PC-relative offsets of the loads from <code>.rodata</code>. The median compile, 14 at
+a time, went from 307 ms to 84 ms; alone, 60 to 80 ms. The HIP suite on 16
+workers took 6:38 instead of 10:35, and example 42 with Tack's cache off
+32 s instead of 89 (<code>test_hip_comgr.py</code> compiles a set of kernels covering
+every part of the preamble both ways). Writing the math by hand too saves about 25 ms more,
+but clang's wrapper is the definition hipRTC uses, so it stays.</p>
+<p>A source that samples a texture (<code>tex3D</code>) goes to hipRTC
+(<code>hip_comgr.needs_hiprtc</code>), as does every source where comgr cannot be
+loaded, or with <code>TACK_HIP_COMPILER=hiprtc</code>. A source comgr refuses is
+compiled again by hipRTC: if hipRTC refuses it too, its diagnostics are
+the error, and if hipRTC takes it, the preamble lacks something the
+generator now emits. That is recorded in <code>_comgr_refused</code>, and the
+missing definition belongs in the preamble, copied from ROCm's.</p>
+<p>The preamble's <code>#include &lt;__clang_hip_runtime_wrapper.h&gt;</code> is read from
+clang's resource directory on disk, which comgr finds at
+<code>&lt;ROCm&gt;/llvm/lib/clang/&lt;version&gt;/include</code>; hipRTC's header is built in and
+needs nothing there. Where that directory is not comgr's own, the include
+fails: on an MI300X host with ROCm 7.0.2 (comgr built with clang 20), a
+second ROCm's packages had pointed <code>/opt/rocm-7.0.2/llvm</code> at their clang 23,
+and every compile failed on the include. A header the preamble cannot find
+(<code>hip_comgr.HeadersNotFound</code>) is not the source's fault, so it is not
+recorded as a refusal: <code>hip_comgr</code> warns once and turns comgr off for the
+process, and every kernel from then on compiles through hipRTC, four times
+slower but the same code. <code>TACK_HIP_COMPILER=hiprtc</code> chooses that without
+the warning. The disk
+cache's target names comgr's version and <code>hip_comgr.FINGERPRINT</code>, a hash
+of the preamble and its options, beside hipRTC's version.</p>
+<p>comgr keeps a cache of its own, in <code>~/.cache/comgr</code> unless
+<code>AMD_COMGR_CACHE_DIR</code> says otherwise. It saves Tack nothing: a kernel's
+code generation is a few milliseconds, the same with the cache on local
+disk or off, and Tack's disk cache keeps the code objects. With the home
+directory on NFS it cost 1.1 to 1.3 s a compile, through hipRTC or comgr
+directly. comgr reads <code>AMD_COMGR_CACHE</code> at its first action, so
+<code>hip_backend</code> sets it to 0 when imported, unless the user set it.</p>
+<p>Both compilers take the options in <code>_HIPRTC_OPTIONS</code>, which is one:
 <code>-ffp-contract=on</code>. hipRTC's default is clang's for HIP,
 <code>-ffp-contract=fast</code>, which fuses a multiply into an add or subtract in a
 later statement; on AMD GPUs it did so where the product had another use,
 so one variable held two values (with <code>p = k * 0.2</code>, <code>p - p</code> came out as
 the product's rounding error instead of zero), and a contour of a computed
 array took finite values for infinite ones. <code>on</code> fuses only inside one
-expression, which is what the contract permits. hipRTC targets the
-current device by default, and no unsafe or relaxed math option is
-requested. The result is a code object loaded with <code>hipModuleLoadData</code>.
+expression, which is what the contract permits. comgr compiles for the
+backend's device (<code>_isa</code>, from its <code>gcnArchName</code>), hipRTC for the current
+one, which is the backend's while it compiles, and no unsafe or relaxed
+math option is requested. The result is a code object loaded with <code>hipModuleLoadData</code>.
 The disk cache stores that code object, machine code for one
 architecture, with the entry name, parameter and scalar pack layouts, and
 <code>load_variant</code> remakes the pack arrays from the call's arguments.

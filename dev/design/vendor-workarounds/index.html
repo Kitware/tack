@@ -5590,6 +5590,27 @@ end: they follow from the contract, and no vendor fix would remove them.</p>
 <td><code>test_launch_limits.py</code></td>
 </tr>
 <tr>
+<td>Kernels compile through comgr with Tack's own <code>hip/hip_runtime.h</code> (<code>runtime/hip_comgr.py</code>), not through hipRTC; textures still go to hipRTC.</td>
+<td>ROCm 7.1.1's hipRTC on two MI210s (gfx90a; an EPYC 7402 host; illyad, 2026-12-06)</td>
+<td>About 280 ms a kernel, 270 of it clang parsing <code>hiprtc_runtime.h</code> (NVRTC: 17 ms on the same host). Through comgr with the preamble: median 84 ms over the suite's 7,473 HIP sources, the same instructions, descriptors and metadata; the HIP suite took 6:38 instead of 10:35 on 16 workers, and example 42 32 s instead of 89 with Tack's cache off.</td>
+<td><code>runtime/hip_comgr.py</code>, <code>hip_backend._compile_code_object</code></td>
+<td><code>test_hip_comgr.py</code></td>
+</tr>
+<tr>
+<td>Where comgr cannot find a header the preamble includes, Tack warns once and compiles through hipRTC for the rest of the process.</td>
+<td>ROCm 7.0.2 on an MI300X host (mustafar-rocm, 2026-12-06), where another ROCm's alternatives pointed <code>/opt/rocm-7.0.2/llvm</code> at clang 23</td>
+<td>comgr (clang 20) looks for <code>__clang_hip_runtime_wrapper.h</code> under <code>&lt;ROCm&gt;/llvm/lib/clang/20/include</code>, which was not there; hipRTC's header is built in and was unaffected. Without the switch, every kernel was a failed comgr compile, then hipRTC, then a false entry in <code>_comgr_refused</code>.</td>
+<td><code>hip_comgr.HeadersNotFound</code>, <code>hip_comgr._turn_off</code></td>
+<td><code>test_hip_comgr.py</code> (<code>test_missing_headers_warn_once_and_switch_to_hiprtc</code>)</td>
+</tr>
+<tr>
+<td><code>AMD_COMGR_CACHE</code> is set to 0 when <code>hip_backend</code> is imported, unless set already.</td>
+<td>ROCm 7.1.1's comgr with <code>~/.cache</code> on NFS (illyad, 2026-12-05)</td>
+<td>comgr's cache added 1.1-1.3 s to every compile (1.55 s a kernel through hipRTC, 0.28 s without it), and saved nothing on local disk either. comgr reads the variable at its first action.</td>
+<td><code>runtime/hip_backend.py</code></td>
+<td>none dedicated; <code>test_hip_comgr.py</code> runs with it</td>
+</tr>
+<tr>
 <td>Arrays take <code>hipMalloc</code> memory through Tack's cache of dropped arrays' buffers (<code>buffer_cache.BufferCache</code>, <code>_Queue.cache</code>), not the stream-ordered pool.</td>
 <td>ROCm 7.1.1 on two MI210s (illyad, 2026-10-27)</td>
 <td><code>hipMallocAsync</code> slows with every allocation the pool has made (<code>amd::VmHeap::InsertBlock</code>): over the 512 eta pieces' global ids from 63 to 600 µs a call, 2.7 ms when trimmed after each step, and the port stalled for two hours. Plain <code>hipMalloc</code> stays at 17 µs, but each <code>hipFree</code> waits for the device (the pieces' contours 24.7 s against 7.8 pooled).</td>

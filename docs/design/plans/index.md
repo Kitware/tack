@@ -31,3 +31,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Mutation rules, stage 1](mutation-rules.md) | [#323](https://github.com/Kitware/tack/issues/323) | Accepted |
 | [Field quantities](field-quantities.md) | [#467](https://github.com/Kitware/tack/issues/467) | Proposed |
 | [Filters over an AMR hierarchy at once](amr-box-sets.md) | [#372](https://github.com/Kitware/tack/issues/372) | Proposed |
+| [Device memory: copies, accounting and spilling](device-memory.md) | [#469](https://github.com/Kitware/tack/issues/469), [#387](https://github.com/Kitware/tack/issues/387) | Proposed |

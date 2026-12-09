@@ -1250,6 +1250,16 @@ def test_connected_components_keeps_its_inputs_type():
     assert "point_region" in out.point_data.keys()
 
 
+
+def test_connected_components_take_a_feature_angle():
+    """A cube's surface on shared points: one region through points, six at 30 degrees."""
+    cube = vtk.vtkCleanPolyData()(vtk.vtkCubeSource()())
+    whole = ta.ConnectedComponents()(cube)
+    sides = ta.ConnectedComponents(feature_angle=30.0)(cube)
+    assert np.unique(np.asarray(whole.cell_data["region"])).tolist() == [0]
+    assert sorted(np.asarray(sides.cell_data["region"]).tolist()) == list(range(6))
+
+
 # ── Seeds on a port ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("make", [

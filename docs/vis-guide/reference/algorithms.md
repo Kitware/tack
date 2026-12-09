@@ -167,7 +167,7 @@ Which cells belong together, which are wound wrong, and which points are one.
 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
-| [`connected_components`](#tack.dataset.algorithms.connected_components.connected_components) | regions of cells connected through points (or within a radius) | dataset, pieces | vtkConnectivityFilter, vtkEuclideanClusterExtraction | CellSetConnectivity |
+| [`connected_components`](#tack.dataset.algorithms.connected_components.connected_components) | regions of cells connected through points (or within a radius); a surface split at its sharp edges (`feature_angle`) | dataset, pieces | vtkConnectivityFilter, vtkEuclideanClusterExtraction | CellSetConnectivity |
 | [`check_winding`](#tack.dataset.algorithms.check_winding.check_winding) | cells whose faces do not wind consistently, as a cell set | dataset | — | — |
 | [`merge_points`](#tack.dataset.algorithms.merge_points.merge_points) | coincident points (or points within a tolerance) made one | dataset | vtkStaticCleanUnstructuredGrid | CleanGrid |
 

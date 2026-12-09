@@ -243,3 +243,147 @@ def components_across(world):
              for p in td.split(data, (2, 2, 2), ghost_layers=1)]
     mine = np.array_split(np.arange(len(every)), world.size)[world.rank]
     return _across(td.PartitionedDataSet([every[i] for i in mine], world))
+
+
+# -- split at sharp edges (feature_angle) ------------------------------------------------
+
+def _surface(points, cells):
+    """A surface of quads, triangles and polygons from lists of point ids."""
+    kinds = {3: 5, 4: 9}
+    types = [kinds.get(len(c), 7) for c in cells]
+    offsets = np.concatenate(([0], np.cumsum([len(c) for c in cells])))
+    return td.DataSet(td.UnstructuredTopology(types, offsets, np.concatenate(cells),
+                                              num_points=len(points)),
+                      np.asarray(points, np.float32))
+
+
+def _cylinder(segments=16, flipped=()):
+    """A closed cylinder: ``segments`` side quads, two polygon caps; cells in
+    ``flipped`` wound the other way."""
+    t = 2 * np.pi * np.arange(segments) / segments
+    ring = np.stack([np.cos(t), np.sin(t)], 1)
+    points = np.concatenate([np.c_[ring, np.zeros(segments)], np.c_[ring, np.ones(segments)]])
+    cells = [[k, (k + 1) % segments, segments + (k + 1) % segments, segments + k]
+             for k in range(segments)]
+    cells += [list(range(segments))[::-1], list(range(segments, 2 * segments))]
+    cells = [c[::-1] if i in flipped else c for i, c in enumerate(cells)]
+    return _surface(points, cells)
+
+
+def _sphere(around=24, up=12):
+    lat = np.pi * np.arange(1, up) / up
+    lon = 2 * np.pi * np.arange(around) / around
+    rings = [np.c_[np.sin(a) * np.cos(lon), np.sin(a) * np.sin(lon), np.full(around, np.cos(a))]
+             for a in lat]
+    points = np.concatenate([*rings, [[0, 0, 1]], [[0, 0, -1]]])
+    north, south = len(points) - 2, len(points) - 1
+    cells = [[north, k, (k + 1) % around] for k in range(around)]
+    for r in range(up - 2):
+        a, b = r * around, (r + 1) * around
+        cells += [[a + k, b + k, b + (k + 1) % around, a + (k + 1) % around]
+                  for k in range(around)]
+    last = (up - 2) * around
+    cells += [[last + (k + 1) % around, last + k, south] for k in range(around)]
+    return _surface(points, cells)
+
+
+def _split(data, angle):
+    cells, points = _regions(td.connected_components(data, feature_angle=angle))
+    return cells, points
+
+
+def test_a_box_splits_into_its_sides_below_ninety_degrees():
+    box = td.uniform_grid((5, 4, 3))
+    surface = td.extract_surface(box, td.boundary_faces(box))
+    for angle in (10, 45, 89):
+        cells, _ = _split(surface, angle)
+        assert sorted(np.bincount(cells).tolist()) == [6, 6, 8, 8, 12, 12]
+    for angle in (91, 180):
+        assert set(_split(surface, angle)[0].tolist()) == {0}
+    # Point connectivity joins them all, whatever the angle.
+    assert set(_regions(td.connected_components(surface))[0].tolist()) == {0}
+
+
+def test_min_size_of_a_split_counts_the_points_each_region_uses():
+    # The sides of a 5x4x3 box use 20, 20, 15, 15, 12 and 12 points. A point on a
+    # split edge is labelled with one side, but min_size counts it in each.
+    box = td.uniform_grid((5, 4, 3))
+    surface = td.extract_surface(box, td.boundary_faces(box))
+    quads = surface.topology.connectivity.numpy().reshape(-1, 4)
+    sides = _split(surface, 30)[0]
+    used = [len(np.unique(quads[sides == r])) for r in range(6)]
+    assert sorted(used) == [12, 12, 15, 15, 20, 20]
+    for least in (12, 13, 16, 21):
+        cells, points = _regions(td.connected_components(surface, feature_angle=30,
+                                                         min_size=least))
+        # The sides using at least ``least`` points, numbered again in order.
+        kept = [r for r in range(6) if used[r] >= least]
+        number = np.full(6, -1)
+        number[kept] = np.arange(len(kept))
+        assert cells.tolist() == number[sides].tolist()
+        # Each point takes its lowest kept cell's region, -1 if no kept cell uses it.
+        expected = np.full(surface.num_points, -1)
+        for c in np.flatnonzero(cells >= 0)[::-1]:
+            expected[quads[c]] = cells[c]
+        assert points.tolist() == expected.tolist()
+
+
+@pytest.mark.parametrize("flipped", [(), (0, 3, 7, 16)])
+def test_a_cylinder_splits_into_its_side_and_caps_however_wound(flipped):
+    data = _cylinder(16, flipped)
+    cells, points = _split(data, 30)                   # 22.5 degrees between side quads
+    assert cells.tolist() == [0] * 16 + [1, 2]
+    cells, _ = _split(data, 20)                        # every side quad on its own
+    assert cells.tolist() == list(range(18))
+    # A point takes its lowest cell's region: the side's, on the rims.
+    assert set(_split(data, 30)[1].tolist()) == {0}
+
+
+def test_a_smooth_sphere_is_one_region():
+    data = _sphere()
+    assert set(_split(data, 30)[0].tolist()) == {0}
+    assert _split(data, 1)[0].max() + 1 == data.num_cells   # at least 2 degrees apart
+
+
+def test_corners_and_non_manifold_edges_join_nothing():
+    # Two squares touching at a corner point: one region by points, two by edges.
+    points = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 1, 0], [2, 2, 0], [1, 2, 0]]
+    touching = _surface(points, [[0, 1, 2, 3], [2, 4, 5, 6]])
+    assert set(_regions(td.connected_components(touching))[0].tolist()) == {0}
+    assert _split(touching, 30)[0].tolist() == [0, 1]
+    # Three flat fins on one edge: none joins across it, however flat.
+    points = [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [-1, 0, 0], [-1, 1, 0],
+              [0, 0, 1], [0, 1, 1]]
+    fins = _surface(points, [[0, 2, 3, 1], [4, 0, 1, 5], [0, 1, 7, 6]])
+    assert _split(fins, 179)[0].tolist() == [0, 1, 2]
+
+
+def test_split_hidden_cells_and_other_cells():
+    data = _cylinder(8)
+    marks = np.zeros(data.num_cells, np.uint8)
+    marks[2] = Ghosts.HIDDENCELL
+    data.ghosts = Ghosts(cells=marks)
+    cells, _ = _split(data, 50)
+    assert cells[2] == -1 and len(set(cells[cells >= 0].tolist())) == 3   # the side cut open
+    assert set(cells[:8][cells[:8] >= 0].tolist()) == {0}
+
+
+def test_split_refusals():
+    box = td.uniform_grid((3, 3, 3))
+    with pytest.raises(ValueError, match="extract_surface first"):
+        td.connected_components(box, feature_angle=30)
+    surface = td.extract_surface(box, td.boundary_faces(box))
+    with pytest.raises(ValueError, match="0 to 180"):
+        td.connected_components(surface, feature_angle=200)
+    with pytest.raises(ValueError, match="give one"):
+        td.connected_components(surface, feature_angle=30, radius=0.1)
+    with pytest.raises(NotImplementedError, match="merge them first"):
+        td.connected_components(td.PartitionedDataSet([surface, surface]), feature_angle=30)
+
+
+def test_split_on_a_device_without_f64():
+    from test_dataset_devices import _NoF64CPU
+
+    device = dispatch.as_device(_NoF64CPU())
+    data = _cylinder(16).to_device(device)
+    assert _split(data, 30)[0].tolist() == [0] * 16 + [1, 2]

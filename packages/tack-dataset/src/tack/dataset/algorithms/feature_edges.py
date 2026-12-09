@@ -122,6 +122,48 @@ def _chosen(flags, slots, kinds, rows, connectivity, kind_out, count):
             kind_out[s] = kinds[r]
 
 
+def _cell_loops(data, what="feature_edges"):
+    """``(data, offsets, loops)``: each 2D cell's loop of point ids round it, as CSR
+    (a cell's corners in the order going round it); hidden and refined cells with
+    empty loops, a polygonal topology's taken away first (``data`` the dataset
+    left). The geometry must be ``H1`` (``what`` names the caller)."""
+    from tack.dataset.algorithms._refine import _masks
+    from tack.dataset.ghosts import visible
+    from tack.dataset.polyhedra import PolygonalTopology
+
+    # A shape mesh leaves hidden and refined cells out in place (their loops
+    # empty); polygons take the cells left.
+    if isinstance(data.topology, PolygonalTopology):
+        data = visible(data)
+    marks, hidden = _masks(data)
+    if not isinstance(data.geometry.space, H1):
+        raise TypeError(f"{what} keeps the points, so needs an H1 geometry")
+    topology = data.topology
+    idt = data.id_dtype
+    n_cells = data.num_cells
+    if isinstance(topology, PolygonalTopology):
+        offsets, loops = (ids.as_ids(a, idt) for a in topology.loops())
+        return data, offsets, loops
+    sizes = tack.zeros((n_cells,), tack.i64)
+    groups = [g for g in data.launch_groups("cells", []) if g.count]
+    for group in groups:
+        if group.shape in _ROUND:
+            _loop_sizes(data.domain_view("cells", group), len(_ROUND[group.shape]), sizes,
+                        marks, hidden)
+        elif group.shape is shapes.Polygon:                # beside shapes
+            _own_sizes(group.view(), sizes, marks, hidden)
+    offsets = tack.empty((n_cells + 1,), tack.i64)
+    total = int(exclusive_scan(sizes, offsets, n_cells, close=True))
+    loops = tack.empty((total,), idt)
+    for group in groups:
+        if group.shape in _ROUND:
+            order = _table(("round", group.shape), _ROUND[group.shape])
+            _shape_loops(data.domain_view("cells", group), order, offsets, loops)
+        elif group.shape is shapes.Polygon:
+            _own_loops(group.view(), offsets, loops)
+    return data, offsets, loops
+
+
 @on_inputs_device
 def feature_edges(data, angle=30.0, boundary=True, feature=True, non_manifold=True,
                   manifold=False, fields=None):
@@ -142,46 +184,14 @@ def feature_edges(data, angle=30.0, boundary=True, feature=True, non_manifold=Tr
     points (``fields`` chooses which, as ``extract_edges``); cell fields are
     left behind, an edge belonging to every cell around it. Hidden cells are
     left out. The geometry must be ``H1``."""
-    from tack.dataset.algorithms._refine import _masks
-    from tack.dataset.ghosts import visible
-    from tack.dataset.polyhedra import PolygonalTopology
-
-    # A shape mesh leaves hidden and refined cells out in place (their loops
-    # empty); polygons take the cells left.
-    if isinstance(data.topology, PolygonalTopology):
-        data = visible(data)
-    marks, hidden = _masks(data)
-    if not isinstance(data.geometry.space, H1):
-        raise TypeError("feature_edges keeps the points, so needs an H1 geometry")
-    topology = data.topology
-    if topology.dimension == 3:
+    if data.topology.dimension == 3:
         raise ValueError("feature_edges takes a surface; take a volume mesh's with "
                          "extract_surface first")
     if not 0.0 <= angle <= 180.0:
         raise ValueError(f"the feature angle is in degrees, 0 to 180, not {angle!r}")
+    data, offsets, loops = _cell_loops(data)
     idt = data.id_dtype
     n_cells = data.num_cells
-    # Each 2D cell's loop of point ids.
-    if isinstance(topology, PolygonalTopology):
-        offsets, loops = (ids.as_ids(a, idt) for a in topology.loops())
-    else:
-        sizes = tack.zeros((n_cells,), tack.i64)
-        groups = [g for g in data.launch_groups("cells", []) if g.count]
-        for group in groups:
-            if group.shape in _ROUND:
-                _loop_sizes(data.domain_view("cells", group), len(_ROUND[group.shape]), sizes,
-                            marks, hidden)
-            elif group.shape is shapes.Polygon:                # beside shapes
-                _own_sizes(group.view(), sizes, marks, hidden)
-        offsets = tack.empty((n_cells + 1,), tack.i64)
-        total = int(exclusive_scan(sizes, offsets, n_cells, close=True))
-        loops = tack.empty((total,), idt)
-        for group in groups:
-            if group.shape in _ROUND:
-                order = _table(("round", group.shape), _ROUND[group.shape])
-                _shape_loops(data.domain_view("cells", group), order, offsets, loops)
-            elif group.shape is shapes.Polygon:
-                _own_loops(group.view(), offsets, loops)
     total = int(loops.shape[0])
     positions = _point_values(data.geometry.values, data.num_points)
     keys = tack.empty((total,), tack.vec(2, idt))

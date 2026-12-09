@@ -26,6 +26,7 @@ see ``shape_signature`` — and it makes the pristine IR from
 
 import struct
 import threading
+import time
 import weakref
 
 import numpy as np
@@ -42,7 +43,7 @@ from tack.lang.workgroup_participation import (
     check_workgroup_participation,
 )
 from tack.lang.workgroup_support import check_workgroup_support
-from tack.runtime import debug_bounds, dispatch
+from tack.runtime import compile_log, debug_bounds, dispatch
 
 
 def as_address(ptr) -> int | None:
@@ -158,6 +159,58 @@ def kernel_variant_key(ir_func, kernel, vector_arrays, template_args,
         # Keep the structural key: stringifying it loses class identity.
         tmpl_key = kernel._make_cache_key(vector_arrays, template_args)
     return (param_sig, vec_sig, tmpl_key, shape_sig, disjoint)
+
+
+def variant_key_parts(key, probe, template, template_args) -> dict:
+    """``kernel_variant_key``'s ``key`` as named parts, ``{name: value}``, each value
+    a short string: what a compile log compares between two variants of a kernel.
+
+    It reads the key's own positions, never the arguments again, so it cannot say
+    something the key does not: the parameters' types and kinds (``probe``'s
+    parameters, in the key's order), the vector widths, the template part (each
+    template's class, class constants, arrays' types and ranks, runtime scalars,
+    function-valued attributes and nested classes), the dimensions the code bakes
+    in (``ir_shape_deps(template)``, in ``shape_sig``'s order) and the disjoint
+    flag. Kept beside ``kernel_variant_key``, which it must follow: a part it does
+    not know is named by its position, not guessed at."""
+    param_sig, vec_sig, tmpl_key, shape_sig, disjoint = key
+    parts = {}
+    for p, (annotation, is_array, is_texture, texture_shape) in zip(probe.params, param_sig):
+        kind = ("texture" if is_texture else "array" if is_array
+                else "scalar" if is_array is not None else "untyped")
+        name = getattr(annotation, "name", None) or str(annotation)
+        parts[p.name] = f"{name} {kind}" + (f" {texture_shape}" if texture_shape else "")
+    for name, width in vec_sig:
+        parts[f"{name} components"] = str(width)
+    names = {idx: name for idx, (name, _) in (template_args or {}).items()}
+    for part in tmpl_key:
+        label = part[0]
+        if label == "vec":
+            continue                                  # vec_sig named them
+        if label.startswith("tmpl_") and len(part) == 7:
+            arg = names.get(int(label[5:]), label)
+            token, constants, arrays, runtime, funcs, nested = part[1:]
+            parts[f"{arg} class"] = repr(token)
+            for k, kind, value in constants:
+                parts[f"{arg}.{k} (class constant)"] = repr(value if kind is not float
+                                                            else struct.unpack("!d", value)[0])
+            for k, dtype, rank, width, matrix, layout in arrays:
+                parts[f"{arg}.{k} (array)"] = (f"{getattr(dtype, 'name', dtype)} rank {rank}"
+                                              + (f" width {width}" if width else "")
+                                              + (f" matrix {matrix}" if matrix else "")
+                                              + (f" {layout}" if layout != "aos" else ""))
+            parts[f"{arg} runtime scalars"] = ", ".join(runtime)
+            for k, func in funcs:
+                parts[f"{arg}.{k} (function)"] = getattr(func, "__qualname__", repr(func))
+            for path, token in nested:
+                parts[f"{arg}.{'.'.join(path) if isinstance(path, tuple) else path} class"] = \
+                    repr(token)
+        else:
+            parts[f"template part {label}"] = repr(part[1:])
+    for (name, dim), size in zip(ir_shape_deps(template), shape_sig):
+        parts[f"{name}.shape[{dim}] (baked)"] = str(size)
+    parts["arrays disjoint"] = str(bool(disjoint))
+    return parts
 
 
 def _static_array_aliases(ir_func) -> dict:
@@ -620,6 +673,9 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     debug = dispatch._debug
     if debug:
         debug_bounds.check()        # a launch that came without a check
+    # TACK_LOG_COMPILES: the stages' times, taken only while it is on.
+    log = compile_log.enabled
+    started = time.perf_counter() if log else 0.0
 
     # The fast path (`_fast_resolve`) ran before this, outside the template
     # scope; this is the slow path, which records what it resolves for it.
@@ -646,6 +702,7 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     ).functions[0]
     if debug:
         effective_args = debug_bounds.hidden_args(backend, template, effective_args)
+    times = {"frontend": time.perf_counter() - started} if log else None
 
     check_workgroup_support(
         template, supports_workgroups=backend.supports_workgroups,
@@ -673,48 +730,35 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
         from tack.runtime import disk_cache
         disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
                                           shape_sig, disjoint)
+        loading = time.perf_counter() if log else 0.0
         variant = _stored_variant(backend, disk_key, template, effective_args)
         if variant is not None:
             slot[key] = variant
+            if log:
+                times.update(passes=0.0, backend=time.perf_counter() - loading, disk=0.0)
+                compile_log.logged(kernel, backend,
+                                   variant_key_parts(key, probe, template, template_args),
+                                   "loaded", len(slot), times, debug)
     if variant is None:
-        from tack.lang.ir_optimize import optimize_ir
-        from tack.lang.ir_resolve import resolve_ir
-        from tack.lang.ir_verify import verify_stage
-
-        ir_func = clone_ir(template)
-        resolve_ir(ir_func, name_to_array)
-        verify_stage(ir_func, 'resolved')
-        infer_param_types(ir_func, effective_args)
-        store_texture_shapes(ir_func, effective_args)
-        verify_stage(ir_func, 'inferred')
-        check_dispatch_types(ir_func, effective_args,
-                             supported_dtypes=backend.supported_dtypes,
-                             backend_name=backend.label)
-        _localize_outer_scalars(ir_func)
-        verify_stage(ir_func, 'localized')
-        atomic_targets = check_atomic_support(
-            ir_func, backend_name=backend.name,
-            supported_dtypes=backend.supported_atomic_dtypes,
-        )
-        check_atomic_alignment(ir_func.name, atomic_targets, effective_args)
-        full_groups = (backend.supports_workgroups and
-                       check_workgroup_participation(ir_func))
-        if full_groups:
-            check_workgroup_launch(ir_func.name, _get_loop_range(ir_func, effective_args),
-                                   backend_label=backend.label)
-        optimize_ir(ir_func)
-        verify_stage(ir_func, 'optimized')
-        ir_func.disjoint_arrays = disjoint
-        variant = KernelVariant(ir_func, build(ir_func, effective_args),
-                                requires_full_workgroups=full_groups,
-                                atomic_targets=atomic_targets,
-                                written_arrays=_written_array_args(
-                                    template, effective_args),
-                                has_textures=any(isinstance(a, Texture3D)
-                                                 for a in effective_args))
+        try:
+            variant = _built_variant(template, name_to_array, effective_args,
+                                     store_texture_shapes, backend, disjoint, build, times)
+        except BaseException:
+            if log:
+                compile_log.logged(kernel, backend,
+                                   variant_key_parts(key, probe, template, template_args),
+                                   f"failed-in-{'backend' if 'passes' in times else 'passes'}",
+                                   len(slot), times, debug)
+            raise
         slot[key] = variant
+        mark = time.perf_counter() if log else 0.0
         _store_variant(backend, disk_key, variant)
-        variant.ir = _launch_skeleton(ir_func)
+        variant.ir = _launch_skeleton(variant.ir)
+        if log:
+            times["disk"] = time.perf_counter() - mark
+            compile_log.logged(kernel, backend,
+                               variant_key_parts(key, probe, template, template_args),
+                               "built", len(slot), times, debug)
     elif variant.requires_full_workgroups:
         check_workgroup_launch(variant.ir.name, _get_loop_range(variant.ir, effective_args),
                                backend_label=backend.label)
@@ -733,6 +777,53 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     if debug:
         debug_bounds.launched(effective_args, template)
     return variant, effective_args
+
+
+def _built_variant(template, name_to_array, effective_args, store_texture_shapes, backend,
+                   disjoint, build, times):
+    """A new variant: the IR passes on a copy of ``template``, then the backend's
+    ``build`` (code generation and compilation). ``times``, where a compile log
+    is on, gets the two stages' durations."""
+    from tack.lang.ir_optimize import optimize_ir
+    from tack.lang.ir_resolve import resolve_ir
+    from tack.lang.ir_verify import verify_stage
+
+    started = time.perf_counter() if times is not None else 0.0
+    ir_func = clone_ir(template)
+    resolve_ir(ir_func, name_to_array)
+    verify_stage(ir_func, 'resolved')
+    infer_param_types(ir_func, effective_args)
+    store_texture_shapes(ir_func, effective_args)
+    verify_stage(ir_func, 'inferred')
+    check_dispatch_types(ir_func, effective_args,
+                         supported_dtypes=backend.supported_dtypes,
+                         backend_name=backend.label)
+    _localize_outer_scalars(ir_func)
+    verify_stage(ir_func, 'localized')
+    atomic_targets = check_atomic_support(
+        ir_func, backend_name=backend.name,
+        supported_dtypes=backend.supported_atomic_dtypes,
+    )
+    check_atomic_alignment(ir_func.name, atomic_targets, effective_args)
+    full_groups = (backend.supports_workgroups and
+                   check_workgroup_participation(ir_func))
+    if full_groups:
+        check_workgroup_launch(ir_func.name, _get_loop_range(ir_func, effective_args),
+                               backend_label=backend.label)
+    optimize_ir(ir_func)
+    verify_stage(ir_func, 'optimized')
+    ir_func.disjoint_arrays = disjoint
+    if times is not None:
+        built = time.perf_counter()
+        times["passes"] = built - started
+    payload = build(ir_func, effective_args)
+    if times is not None:
+        times["backend"] = time.perf_counter() - built
+    return KernelVariant(ir_func, payload,
+                         requires_full_workgroups=full_groups,
+                         atomic_targets=atomic_targets,
+                         written_arrays=_written_array_args(template, effective_args),
+                         has_textures=any(isinstance(a, Texture3D) for a in effective_args))
 
 
 def _stored_variant(backend, disk_key, template, effective_args):

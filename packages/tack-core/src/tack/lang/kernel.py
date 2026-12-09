@@ -4,6 +4,7 @@
 """Tack kernel decorator — captures Python functions for compilation."""
 
 import ast
+import itertools
 import struct
 import textwrap
 import threading
@@ -42,19 +43,28 @@ class _ClassToken:
     collected, every specialization built for it is dropped.
     """
 
-    __slots__ = ('__weakref__', 'kernels')
+    __slots__ = ('__weakref__', 'kernels', 'name', 'serial')
 
-    def __init__(self):
+    def __init__(self, name="", serial=0):
         self.kernels = weakref.WeakSet()  # kernels specialized on this class
+        # For diagnostics only (TACK_LOG_COMPILES): the class's name and a number
+        # no other class of this process gets, so two classes of one name -- one
+        # defined per call -- are told apart. Equality stays identity.
+        self.name = name
+        self.serial = serial
+
+    def __repr__(self):
+        return f"{self.name}#{self.serial}"
 
 
 _class_tokens = weakref.WeakKeyDictionary()  # class → _ClassToken
+_token_serials = itertools.count(1)
 
 
 def _class_token(cls) -> _ClassToken:
     token = _class_tokens.get(cls)
     if token is None:
-        fresh = _ClassToken()
+        fresh = _ClassToken(cls.__qualname__, next(_token_serials))
         token = _class_tokens.setdefault(cls, fresh)
         if token is fresh:
             weakref.finalize(cls, _retire_class, token)

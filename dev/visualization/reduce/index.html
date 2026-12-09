@@ -2757,6 +2757,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#split-a-surface-at-its-sharp-edges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Split a surface at its sharp edges
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#regions-over-pieces" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5309,6 +5320,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#split-a-surface-at-its-sharp-edges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Split a surface at its sharp edges
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#regions-over-pieces" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5657,6 +5679,43 @@ the label -1, and numbers the rest again in the same order.</p>
 <p><code>periodic=</code> joins points across the faces of a periodic box, as a cosmology
 box needs. The <a href="../points-and-particles/">points and particles page</a> covers
 clustering and halo catalogues in full.</p>
+<h3 id="split-a-surface-at-its-sharp-edges">Split a surface at its sharp edges<a class="headerlink" href="#split-a-surface-at-its-sharp-edges" title="Permanent link">&para;</a></h3>
+<p>With <code>feature_angle</code> (degrees), a surface splits where it folds: two cells
+join only through an edge they share, and only where their normals are less
+than the angle apart. That is how CMB split a model's faces. A box's surface
+splits into its six sides at any angle under 90 degrees. A smooth fillet
+joins the faces on either side of it, so a part whose faces are connected
+somewhere by a rounded edge stays one region, even if a sharp edge separates
+them elsewhere. Cells that only touch at a corner point, and the cells around
+an edge three or more cells share, are not joined. The angle is the surface's
+however its cells are wound. A point takes its lowest cell's region, but
+<code>min_size</code> counts the points each region's cells use, so a point on a split
+edge counts toward every side there. The box below has sides of 20, 20, 15,
+15, 12 and 12 points: <code>min_size=12</code> keeps all six, <code>min_size=13</code> four.</p>
+<!-- tack-check: split-faces -->
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+
+<span class="n">box</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">uniform_grid</span><span class="p">((</span><span class="mi">5</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
+<span class="n">surface</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">extract_surface</span><span class="p">(</span><span class="n">box</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">boundary_faces</span><span class="p">(</span><span class="n">box</span><span class="p">))</span>
+
+<span class="n">sides</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">connected_components</span><span class="p">(</span><span class="n">surface</span><span class="p">,</span> <span class="n">feature_angle</span><span class="o">=</span><span class="mi">30</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">bincount</span><span class="p">(</span><span class="n">sides</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;region&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>      <span class="c1"># [12  8  6  6  8 12]</span>
+<span class="n">whole</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">connected_components</span><span class="p">(</span><span class="n">surface</span><span class="p">)</span>                       <span class="c1"># through points: one</span>
+<span class="k">assert</span> <span class="n">sides</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;region&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">==</span> <span class="mi">5</span>
+<span class="k">assert</span> <span class="n">whole</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;region&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span>
+<span class="k">for</span> <span class="n">least</span><span class="p">,</span> <span class="n">kept</span> <span class="ow">in</span> <span class="p">((</span><span class="mi">12</span><span class="p">,</span> <span class="mi">6</span><span class="p">),</span> <span class="p">(</span><span class="mi">13</span><span class="p">,</span> <span class="mi">4</span><span class="p">)):</span>
+    <span class="n">big</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">connected_components</span><span class="p">(</span><span class="n">surface</span><span class="p">,</span> <span class="n">feature_angle</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">min_size</span><span class="o">=</span><span class="n">least</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="n">big</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;region&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">==</span> <span class="n">kept</span>
+</code></pre></div>
+<p>To find the walls of a flow, take the boundary of the volume mesh, split it by
+plain connectivity (a vehicle's body apart from the domain's box), then split
+the body at its edges. <code>feature_angle</code> takes a surface, one dataset (not
+pieces), and not with <code>radius</code>.</p>
 <h3 id="regions-over-pieces">Regions over pieces<a class="headerlink" href="#regions-over-pieces" title="Permanent link">&para;</a></h3>
 <p>Over a <code>PartitionedDataSet</code>, regions are numbered across every piece of every
 MPI rank. Each piece labels its own cells, and pieces join the regions that

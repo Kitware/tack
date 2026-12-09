@@ -6859,6 +6859,10 @@ and pass it on; without one, nothing changes (it is compiled out).</p>
 <td>each point's unit normal from the covariance of its <code>k</code> nearest points (itself included) or those within <code>radius</code>: the eigenvector of the least eigenvalue, in closed form; signed toward <code>viewpoint</code> (a world position) or along <code>direction</code> (up). Zero with fewer than three neighbours, or on a line. VTK's <code>vtkPCANormalEstimation</code> agrees within 0.1°</td>
 </tr>
 <tr>
+<td><code>connected_components(data, feature_angle=)</code></td>
+<td>a surface's cells joined only through shared edges whose normals are less than the angle apart (CMB's face split): a box's six sides below 90 degrees; corner points, non-manifold edges and boundary edges join nothing; the angle independent of winding (cells wound against each other turn one normal); a point takes its lowest cell's region; <code>min_size</code> counts the points a region's cells use, a point on a split edge in each region there, and a point whose region is dropped takes its lowest kept cell's; one dataset of 2D cells</td>
+</tr>
+<tr>
 <td><code>connected_components(data, radius=, min_size=None)</code></td>
 <td>with <code>radius</code>, points within it of each other connect too: on a point cloud, Euclidean clusters (VTK's <code>vtkEuclideanClusterExtraction</code>, one to one) and friends-of-friends halos with the linking length. The radius hook walks the locator's bins (nothing stored per pair, each pair once). <code>min_size</code> makes regions of fewer points -1 and numbers the rest again</td>
 </tr>

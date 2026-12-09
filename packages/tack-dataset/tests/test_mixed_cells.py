@@ -1419,18 +1419,23 @@ def _l_prism_beside_a_hexahedron():
     beside a hexahedron (a shape) where its cube was."""
     from test_polyhedra import _l_prism
 
-    top, pts = _l_prism()
+    return _prism_beside_a_hexahedron(*_l_prism())
+
+
+def _prism_beside_a_hexahedron(top, pts):
+    """A polyhedral topology's first cell, beside a hexahedron (a shape) where its
+    second, a cube of the last eight points, was."""
     first = top.cell_offsets.numpy()[:2]
     faces = top.cell_faces.numpy()[first[0]:first[1]]
     fo, fp = top.face_offsets.numpy(), top.face_points.numpy()
     face_points = np.concatenate([fp[fo[f]:fo[f + 1]] for f in faces])
     face_offsets = np.r_[0, np.cumsum([fo[f + 1] - fo[f] for f in faces])]
     sides = top.cell_face_sides.numpy()[first[0]:first[1]]
-    c = 14
+    c = len(pts) - 8
     hexahedron = [c + 0, c + 1, c + 3, c + 2, c + 4, c + 5, c + 7, c + 6]
     topology = td.UnstructuredTopology(
-        np.array([POLYHEDRON, 12], np.uint8), np.array([0, 14, 22]),
-        np.r_[np.arange(14), hexahedron], num_points=len(pts),
+        np.array([POLYHEDRON, 12], np.uint8), np.array([0, c, c + 8]),
+        np.r_[np.arange(c), hexahedron], num_points=len(pts),
         polyhedra=(face_offsets, face_points, np.array([0, len(faces), len(faces)]),
                    np.arange(len(faces)), sides))
     return td.DataSet(topology, tack.array(pts, tack.vec3(tack.f64)))
@@ -1453,6 +1458,25 @@ def test_a_mixed_meshs_concave_polyhedron_is_fanned_from_a_point_inside(many):
     want = 2 * probes[:, 0] + 3 * probes[:, 1] - probes[:, 2] + 1
     np.testing.assert_allclose(out.fields["u"].values.numpy()[::stride][valid == 1],
                                want[valid == 1], rtol=1e-12)
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["from the cells", "from the points"])
+def test_a_mixed_meshs_polyhedron_with_no_kernel_holds_its_points(many):
+    """test_polyhedra's C-shaped prism, which has no kernel, beside a hexahedron: it
+    holds its points by its winding number, and mean value coordinates hold a linear
+    field there, as in a polyhedral topology."""
+    from test_polyhedra import _C_HELD, _C_PROBES, _c_prism, _linear
+
+    data = _prism_beside_a_hexahedron(*_c_prism())
+    data.fields["u"] = td.Field(td.H1(data), tack.array(_linear(data.positions())))
+    locator = td.CellLocator(data)
+    np.testing.assert_array_equal(locator.moved_cell_points[0].numpy(), [-2, -1])
+    stride = 100 if many else 1
+    out = td.probe(data, np.repeat(_C_PROBES, stride, axis=0), locator=locator)
+    valid = out.fields["valid"].values.numpy()[::stride]
+    np.testing.assert_array_equal(valid, _C_HELD)
+    np.testing.assert_allclose(out.fields["u"].values.numpy()[::stride][valid == 1],
+                               _linear(_C_PROBES)[valid == 1], atol=1e-12)
 
 
 @pytest.mark.parametrize("neighbors", [False, True])

@@ -40,7 +40,6 @@ points bucketed by the cell found.
 """
 
 import copy
-import warnings
 from typing import NamedTuple
 
 import numpy as np
@@ -77,9 +76,21 @@ class Locations(NamedTuple):
 _TOLERANCE = 1e-3
 
 #: ``moved_cell_points``' start for a polyhedron with no kernel: no point inside it
-#: sees all of its faces, so it holds no points (found, if anywhere, in a neighbour
-#: it overlaps).
+#: sees all of its faces, so its sub-tetrahedra overlap. It holds a point by its
+#: winding number (``views._PolyhedralLocation.locate_by_winding``), the location's
+#: sub-tetrahedron ``views.NO_KERNEL_TET``.
 _SKIPPED = tack.constant(-2)
+
+#: ``moved_cell_points``' start for a polyhedron with no kernel and no volume (flat,
+#: or its faces doubled back on each other): its faces wind round nothing, so it
+#: holds no points, near ones included -- mean value coordinates are undefined
+#: there, their weights cancelling -- and both searches leave it out.
+_NO_VOLUME = tack.constant(-3)
+
+# A cell's volume is none when it is within this share of the sum of its fan
+# triangles' |f| |a| |b|, the size of what the volume's terms round against (f32
+# rounds a flat cell's to a few 1e-7 of it).
+_FLAT = tack.constant(1e-5)
 
 
 @tack.kernel
@@ -216,8 +227,9 @@ def _cell_point(cells, c, starts, weights, moved):
 
 @tack.kernel
 def _not_star_shaped(cells, starts, weights, moved, bad):
-    # 1 where a sub-tetrahedron is inverted, or the cell has no volume: a cell
-    # not star-shaped from its cell point, whose sub-tetrahedra overlap.
+    # 1 where a sub-tetrahedron is inverted, or the cell's volume is not positive:
+    # a cell not star-shaped from its cell point, whose sub-tetrahedra overlap. 2
+    # where, besides, it has no volume (_NO_VOLUME), which no point can fix.
     for c in cells:
         p = _cell_point(cells, c, starts, weights, moved)
         total = 0.0
@@ -231,7 +243,20 @@ def _not_star_shaped(cells, starts, weights, moved, bad):
                     cells.side_position(c, k, nxt) - p))
                 total += v
                 least = min(least, v)
-        bad[cells.entity_id(c)] = 1 if total <= 0.0 or least < -1e-5 * total else 0
+        flag = 1 if total <= 0.0 or least < -1e-5 * total else 0
+        if flag == 1:
+            size = 0.0
+            for k in range(cells.num_faces(c)):
+                n = cells.side_num_points(c, k)
+                f = cells.face_point(c, k) - p
+                for j in range(n):
+                    nxt = j + 1 if j + 1 < n else 0
+                    a = cells.side_position(c, k, j) - p
+                    b = cells.side_position(c, k, nxt) - p
+                    size += sqrt(f.dot(f) * a.dot(a) * b.dot(b))
+            if abs(total) <= _FLAT * size:
+                flag = 2
+        bad[cells.entity_id(c)] = flag
 
 
 @tack.kernel
@@ -305,7 +330,7 @@ def _kernel_points(cells, bad, starts, weights):
     # weighted sum of its values.
     for c in cells:
         e = cells.entity_id(c)
-        if bad[e] == 0:
+        if bad[e] != 1:                          # star-shaped, or no volume
             starts[e] = -1
         else:
             npts = cells.num_points(c)
@@ -362,7 +387,7 @@ def _kernel_points(cells, bad, starts, weights):
 def _moved_counts(cells, bad, counts):
     for c in cells:
         e = cells.entity_id(c)
-        counts[e] = cells.num_points(c) if bad[e] == 1 else 0
+        counts[e] = cells.num_points(c) if bad[e] == 1 else 0     # 2: no volume
 
 
 @tack.kernel
@@ -374,17 +399,20 @@ def _unmoved(cells, starts):
 
 @tack.kernel
 def _skip(bad, starts):
-    # A cell still not star-shaped from its point holds no points.
+    # A cell still not star-shaped from its point is located by its winding number;
+    # one with no volume holds nothing.
     for e in range(bad.shape[0]):
         if bad[e] == 1:
             starts[e] = _SKIPPED
+        elif bad[e] == 2:
+            starts[e] = _NO_VOLUME
 
 
 def _moved_cell_points(data, bad):
-    """``(starts, weights)`` for the polyhedra ``bad`` flags (``_kernel_points``):
+    """``(starts, weights)`` for the polyhedra ``bad`` flags 1 (``_kernel_points``):
     room for each one's points' weights, by a scan, then the point and weights;
-    ``starts`` -1 for the others, and ``_SKIPPED`` for those with no kernel
-    found."""
+    ``starts`` -1 for the others (those with no volume, flagged 2, included), and
+    ``_SKIPPED`` for those with no kernel found."""
     n = data.num_cells
     idt = data.id_dtype
     counts = tack.zeros((n,), idt)           # a shape beside polyhedra moves nothing
@@ -416,8 +444,8 @@ def _test_points_in_polyhedra(cells, points, lo, hi, bin_offsets, bin_points, ox
         j1 = min(tack.i64(floor((b[1] + slack - oy) * iy)), ny - 1)
         k1 = min(tack.i64(floor((b[2] + slack - oz) * iz)), nz - 1)
         skipped = starts[e] if moved == 1 else -1
-        if skipped == _SKIPPED:
-            k1 = k0 - 1                          # no kernel: it holds no points
+        if skipped == _NO_VOLUME:
+            k1 = k0 - 1                          # no volume: it holds no points
         if hidden == 1 and (tack.i32(marks[e]) & _MASKED) != 0:
             k1 = k0 - 1                          # left out: it holds no points
         for k in range(k0, k1 + 1):
@@ -430,7 +458,13 @@ def _test_points_in_polyhedra(cells, points, lo, hi, bin_offsets, bin_points, ox
                         if (x[0] >= a[0] - slack and x[0] <= b[0] + slack
                                 and x[1] >= a[1] - slack and x[1] <= b[1] + slack
                                 and x[2] >= a[2] - slack and x[2] <= b[2] + slack):
-                            t, pc, inside = cells.locate_from(c, middle, x, slack)
+                            t = -1
+                            pc = x - x
+                            inside = 0
+                            if skipped == _SKIPPED:
+                                t, pc, inside = cells.locate_by_winding(c, middle, x, slack)
+                            else:
+                                t, pc, inside = cells.locate_from(c, middle, x, slack)
                             if t >= 0:
                                 rank = e if inside == 1 else e + ncells
                                 if write == 0:
@@ -694,10 +728,12 @@ class CellLocator:
         #: sum of its points by ``weights[starts[c] + j]`` (``starts[c]`` -1 for a cell
         #: that keeps the mean). ``find``'s ``tets`` and ``pcs`` there are relative to
         #: that point; ``probe`` and advection evaluate there. A polyhedron with no
-        #: kernel (tangled, inside out, a face whose fan folds, no volume) has
-        #: ``starts[c]`` -2 and holds no points: one inside it is found in a
-        #: neighbour it overlaps, or nowhere, and a particle reaching it stops as at
-        #: the mesh's edge. Making it is warned about.
+        #: kernel (tangled, inside out, a face whose fan folds) has ``starts[c]`` -2:
+        #: it holds a point by its winding number, and point data there is
+        #: interpolated by mean value coordinates (``views.NO_KERNEL_TET``). One with
+        #: no volume as well (flat, or folded back on itself) has ``starts[c]`` -3
+        #: and holds no points, near ones included: its faces wind round nothing,
+        #: and mean value coordinates are undefined beside it (``_NO_VOLUME``).
         self.moved_cell_points = None
         if n and self.polyhedral:
             bad = tack.zeros((n,), tack.i32)
@@ -711,15 +747,9 @@ class CellLocator:
             elif dimension == 2:
                 # A polyline needs no fan, so has no such failure.
                 _for_cells(_not_star_shaped_polygons, data, True, bad)
-            count = int(bad.numpy().sum())
+            count = int(np.count_nonzero(bad.numpy()))
             if count and dimension == 3:
                 _skip(bad, self.moved_cell_points[0])
-                warnings.warn(
-                    f"{count} of the {n} cells are not star-shaped from any point found "
-                    "inside them -- none sees all of their faces (tangled or inside-out "
-                    "cells) -- or have no volume: they hold no points. A point inside "
-                    "one is found in a neighbour it overlaps, or nowhere; a particle "
-                    "reaching one stops.", stacklevel=2)
             elif count:
                 raise NotImplementedError(
                     f"{count} of the {n} cells are not star-shaped from their cell point "

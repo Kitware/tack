@@ -796,19 +796,58 @@ the points from which every triangle of its face fans is seen from inside.
     evaluate with, and probe's evaluation from the cells
     (`_evaluate_in_moved_tets`, `tet_value_from`).
   - A mesh without such cells compiles the path out.
-- **Cells with no kernel are skipped, with a warning.** These are tangled or
-  inside-out cells, cells with a face whose own fan folds over, and cells with
-  no volume. `starts` is -2 for them, and both searches leave them out.
-  - A point inside one is found in a neighbour it overlaps, or nowhere, and a
-    particle reaching one stops.
-  - On the AhmedML volume there were 12: wall cells 2–3 mm across at the
-    nose's four corners, which none of 338 streamlines aimed at those edges
-    entered.
-  - VTK's `vtkStreamTracer` traces through such cells without a word: in 9 of
-    the 12 its `FindCell` returns a neighbour for the cell's centroid.
-  - Locating in them properly would need a solid-angle (winding number) test
-    and another interpolant, mean value coordinates. That is on the roadmap
-    for 0.9.
+- **Cells with no kernel hold points by their winding number.** These are
+  tangled or inside-out cells, and cells with a face whose own fan folds over.
+  `starts` is -2 for them (`_SKIPPED`), and their sub-tetrahedra overlap, so
+  neither the fan's locating nor its interpolant holds there (#334).
+  - **Inside test.** `locate_by_winding` sums the solid angles of the cell's
+    face triangles (each face fanned from its face point, as its neighbour fans
+    it, so the cells' surfaces meet) over 4π, by Van Oosterom and Strackee's
+    formula. A point is held where that is 1 or -1, so an inside-out cell holds
+    its points too. A point outside but within the slack of a face triangle is
+    near, as in other cells.
+  - **Cells with no volume hold nothing.** A cell whose faces lie on each other
+    (flat, or folded back on itself) winds round no point, but its faces' slack
+    would still take near points, and mean value coordinates are undefined
+    there: its faces' weights cancel in pairs (a flat cube beside a cube gave
+    2.0 on the CPU and -12 on CUDA for 3.5, 1e-4 above it). `_not_star_shaped`
+    flags a cell with no kernel 2 where six times its signed volume (the sum of
+    its fan's triple products) is at most 1e-5 (`_FLAT`) of the sum of its fan
+    triangles' `|f| |a| |b|`, which those products round against (f32 rounds a
+    flat cell's to a few 1e-7 of it). `starts` is -3 for it (`_NO_VOLUME`), and
+    both searches leave it out, as all cells with no kernel were before. A
+    tangled cell whose parts wound either way have equal volumes is left out
+    too.
+  - **The location.** Its sub-tetrahedron is `views.NO_KERNEL_TET` (positive
+    and past any fan's, so callers testing `t >= 0` need no change), and its
+    `pc` is the point less the cell point (the mean).
+  - **Interpolant.** `mvc_value`: mean value coordinates over the same
+    triangles (Ju, Schaefer and Warren, 2005, in the robust form
+    `vtkMeanValueCoordinatesInterpolator` uses), defined in any closed
+    polyhedron and exact for a linear field. A face point takes the mean of
+    its face's values. A point on a triangle takes its barycentric weights;
+    the angle tolerance is VTK's 1e-8, since the arcs' shortfall from 2π
+    shrinks as the square of the distance (1e-5 snapped points 0.3% of a
+    triangle away onto it).
+  - **Who reads it.** The search from the cells (`_test_points_in_polyhedra`),
+    the by-id `_PolyhedralMesh` (`locate_held`, `tet_value_of`), which probe
+    and advection use, and probe's evaluation from the cells
+    (`_evaluate_in_moved_tets`). Advection's shortcut, a cell that holds the
+    particle well inside (`_well_inside`), does not stop at such a cell, which
+    may overlap its neighbours.
+  - **Not done.** Gradients there: nothing reads a polyhedral location's
+    gradient yet.
+  - **On the AhmedML volume** 12 cells have no kernel when read as polyhedra
+    (`polyhedral="all", orient=True`): wall cells 2–3 mm across at the nose's
+    four corners. The default reading reads 10 of them as polyhedra and the
+    other two, which VTK has as shaped cells, as shapes (counted 2026-12-07:
+    `starts` -2 in 12 and 10 cells, -3 in none). Until #334 the polyhedra held no
+    points. Now each of the default reading's 10 holds its centre and the
+    points a third of the way from it to each of its points (80 in all), none
+    found in a neighbour, and every interpolated `UMean` is within the range
+    of the cell's own point values (2026-12-05). VTK's `vtkStreamTracer`
+    traces through such cells without a word: in 9 of the 12 its `FindCell`
+    returns a neighbour for the cell's centroid.
 
 **Tests, and why not VTK.** The proposal planned exact agreement with
 `vtkProbeFilter` and `vtkGradientFilter` on linear fields. On VTK 9.7.1

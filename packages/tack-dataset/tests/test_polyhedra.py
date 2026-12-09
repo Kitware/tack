@@ -14,6 +14,7 @@ own test meshes, copied into data/vtk/, are read and checked.
 
 import os
 import types
+import warnings
 
 import numpy as np
 import pytest
@@ -1257,35 +1258,92 @@ def test_sub_tetrahedra_reproduce_a_linear_field(backend, name):
     np.testing.assert_allclose(values[:, 0], values[:, 1], atol=1e-5)
 
 
-def test_a_cell_not_star_shaped_from_any_point_holds_no_points(backend):
+def _c_prism():
     """A C-shaped prism whose top and bottom are each one face: their face points are
     in the notch, so their own fans fold over, and no cell point makes every
-    sub-tetrahedron positive. The locator warns and leaves it out -- a point inside
-    it is found nowhere, and a particle there stops -- rather than find points it
-    does not hold, or refuse the whole mesh. Beside it, a cube still holds its
-    points."""
+    sub-tetrahedron positive -- it has no kernel. Beside it, a cube, which keeps its
+    mean."""
     ring = np.array([[0, 0], [3, 0], [3, 1], [1, 1], [1, 2], [3, 2], [3, 3], [0, 3]], float)
     cube = np.array([[i & 1, (i >> 1) & 1, (i >> 2) & 1] for i in range(8)], float)
     cube[:, 0] += 5.0
-    pts = np.r_[np.c_[ring, np.zeros(8)], np.c_[ring, np.ones(8)], cube].astype(np.float32)
+    pts = np.r_[np.c_[ring, np.zeros(8)], np.c_[ring, np.ones(8)], cube]
     faces = [list(range(8))[::-1], list(range(8, 16))]
     faces += [[j, (j + 1) % 8, 8 + (j + 1) % 8, 8 + j] for j in range(8)]
     cube_faces = [[16, 18, 19, 17], [20, 21, 23, 22], [16, 17, 21, 20], [18, 22, 23, 19],
                   [16, 20, 22, 18], [17, 19, 23, 21]]
-    data = td.DataSet(td.PolyhedralTopology.from_cell_faces([faces, cube_faces], 24, pts,
-                                                            orient=True), pts)
-    data.fields["v"] = td.Field(td.H1(data), tack.array(np.tile([1.0, 0.0, 0.0], (24, 1))
-                                                        .astype(np.float32), tack.vec3()))
-    with pytest.warns(UserWarning, match="1 of the 2 cells are not star-shaped"):
+    top = td.PolyhedralTopology.from_cell_faces([faces, cube_faces], 24, pts, orient=True)
+    return top, pts
+
+
+#: Points in the C (its spine, both arms, a corner, its top face, the notch's wall),
+#: one in the notch, outside it, and one in the cube.
+_C_PROBES = np.array([[0.5, 1.5, 0.5], [2.5, 0.5, 0.3], [2.5, 2.5, 0.7], [0.2, 0.2, 0.9],
+                      [0.5, 1.5, 1.0], [1.0, 1.5, 0.5], [2.0, 1.5, 0.5], [5.5, 0.5, 0.5]])
+_C_HELD = [1, 1, 1, 1, 1, 1, 0, 1]
+
+
+def _linear(x):
+    return 2 * x[:, 0] + 3 * x[:, 1] - x[:, 2] + 1
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["from the cells", "from the points"])
+def test_a_cell_with_no_kernel_holds_its_points_by_winding_number(backend, many):
+    """A cell with no kernel (``_c_prism``) holds a point where its faces wind round it
+    once, and point data there is interpolated by mean value coordinates, which are
+    exact for a linear field: probes find it in the C and not in the notch, and a
+    particle runs up its spine to the far end. No warning: the cell is handled."""
+    top, pts = _c_prism()
+    data = td.DataSet(top, pts.astype(np.float32))
+    x = data.positions().astype(np.float64)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(_linear(x).astype(np.float32)))
+    data.fields["v"] = td.Field(td.H1(data), tack.array(
+        np.tile([0.0, 1.0, 0.0], (len(x), 1)).astype(np.float32), tack.vec3()))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         locator = td.CellLocator(data)
-    starts = locator.moved_cell_points[0].numpy()
-    np.testing.assert_array_equal(starts, [-2, -1])
-    for many in (1, 100):                          # from the cells, and from the points
-        where = np.repeat([[0.5, 1.5, 0.5], [5.5, 0.5, 0.5]], many, axis=0)
-        found = locator.find(where).cells.numpy()[::many]
-        np.testing.assert_array_equal(found, [-1, 1])
-    end = td.advect(data, "v", np.array([[0.5, 1.5, 0.5]]), 0.1, 5, locator=locator)
-    assert not end.fields["status"].values.numpy()[0] & td.ParticleStatus.SUCCESS
+    np.testing.assert_array_equal(locator.moved_cell_points[0].numpy(), [-2, -1])
+    stride = 100 if many else 1                    # many: the points' search
+    out = td.probe(data, np.repeat(_C_PROBES, stride, axis=0), locator=locator)
+    valid = out.fields["valid"].values.numpy()[::stride]
+    np.testing.assert_array_equal(valid, _C_HELD)
+    got = out.fields["u"].values.numpy()[::stride]
+    np.testing.assert_allclose(got[valid == 1], _linear(_C_PROBES)[valid == 1], atol=1e-5)
+    end = td.advect(data, "v", np.array([[0.5, 0.5, 0.5]]), 0.05, 100, locator=locator)
+    assert end.fields["status"].values.numpy()[0] & td.ParticleStatus.SPATIAL_BOUNDS
+    p = end.positions()[0]
+    np.testing.assert_allclose(p[[0, 2]], [0.5, 0.5], atol=1e-5)
+    assert 3.0 <= p[1] < 3.06
+
+
+def test_mean_value_coordinates_are_exact_in_f64(f64_backend):
+    """Mean value coordinates hold a linear field, a vector one too, at points all over
+    a cell with no kernel, near and on its faces included, to rounding."""
+    top, pts = _c_prism()
+    data = td.DataSet(top, pts, dtype=tack.f64)
+    x = data.positions()
+    data.fields["u"] = td.Field(td.H1(data), tack.array(_linear(x)))
+    data.fields["w"] = td.Field(td.H1(data), tack.array(
+        np.c_[x[:, 1] - x[:, 2], 2 * x[:, 0], x[:, 0] + x[:, 1] + x[:, 2]], tack.vec3(tack.f64)))
+    rng = np.random.default_rng(7)
+    where = rng.uniform([0, 0, 0], [3, 3, 1], (2000, 3))
+    where[:20, 0] = 0.0                            # on the spine's outer face
+    where[20:40, :2] = [[1.0, 1.5]]                # on the notch's wall
+    out = td.probe(data, where)
+    held = out.fields["valid"].values.numpy() == 1
+    notch = (where[:, 0] > 1) & (where[:, 1] > 1) & (where[:, 1] < 2)
+    # In the notch, a point within the locator's tolerance (0.1% of the diagonal)
+    # of the cell's faces is near enough to count: of the notch's walls, or of the
+    # top or bottom (fanned from its face point, in the notch, so over it).
+    slack = 1e-3 * np.sqrt(19.0)
+    depth = np.minimum.reduce([where[:, 0] - 1, where[:, 1] - 1, 2 - where[:, 1],
+                               where[:, 2], 1 - where[:, 2]])
+    assert held[~notch].all()
+    assert not held[notch & (depth > slack)].any()
+    np.testing.assert_allclose(out.fields["u"].values.numpy()[held], _linear(where)[held],
+                               atol=1e-12)
+    w = where[held]
+    np.testing.assert_allclose(out.fields["w"].values.numpy()[held],
+                               np.c_[w[:, 1] - w[:, 2], 2 * w[:, 0], w.sum(axis=1)], atol=1e-12)
 
 
 def _l_prism():
@@ -1359,16 +1417,65 @@ def test_a_moved_cell_point_is_exact_in_f64(f64_backend):
                                2 * probes[:, 0] + 3 * probes[:, 1] - probes[:, 2], atol=1e-13)
 
 
-def test_an_inside_out_cell_has_no_kernel(backend):
-    """A cube wound inward: no point sees all of its faces from inside, so it holds no
-    points, with a warning that says why."""
+def test_an_inside_out_cell_holds_its_points(backend):
+    """A cube wound inward has no kernel (no point sees all of its faces from inside),
+    but its faces wind round its inside all the same, once the other way: it holds
+    its points, and a linear field there is exact."""
     cube = np.array([[i & 1, (i >> 1) & 1, (i >> 2) & 1] for i in range(8)], np.float32)
     faces = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4],
              [1, 5, 7, 3]]
     data = td.DataSet(td.PolyhedralTopology.from_cell_faces([faces], 8), cube)
-    with pytest.warns(UserWarning, match="no volume|none sees all"):
-        locator = td.CellLocator(data)
-    assert locator.find([[0.5, 0.5, 0.5]]).cells.numpy()[0] == -1
+    data.fields["u"] = td.Field(td.H1(data), tack.array(_linear(cube.astype(np.float64))
+                                                        .astype(np.float32)))
+    locator = td.CellLocator(data)
+    assert locator.moved_cell_points[0].numpy()[0] == -2
+    where = np.array([[0.5, 0.5, 0.5], [0.1, 0.8, 0.3], [1.5, 0.5, 0.5]])
+    out = td.probe(data, where, locator=locator)
+    np.testing.assert_array_equal(out.fields["valid"].values.numpy(), [1, 1, 0])
+    np.testing.assert_allclose(out.fields["u"].values.numpy()[:2], _linear(where)[:2],
+                               atol=1e-5)
+
+
+@pytest.mark.parametrize("tilt", [False, True], ids=["flat", "tilted"])
+@pytest.mark.parametrize("many", [False, True], ids=["from the cells", "from the points"])
+def test_a_cell_with_no_volume_holds_no_points(backend, tilt, many):
+    """A cube squashed flat (its top on its bottom; tilted, its plane rounded in f32)
+    beside a cube: its faces wind round nothing, and mean value coordinates are
+    undefined beside it, their weights cancelling, so it holds no point, not even
+    one within the slack of its faces (which once took 2.0 on the CPU and -12 on
+    CUDA for 3.5). The cube still holds its points."""
+    corners = np.array([[i & 1, (i >> 1) & 1, (i >> 2) & 1] for i in range(8)], float)
+    flat = corners.copy()
+    flat[:, 2] = 0.0
+    cube = corners.copy()
+    cube[:, 0] += 1.0
+    pts = np.r_[flat, cube]
+
+    def plane(x):                                # tilted, the flat cell's plane
+        return 0.3 * x[:, 0] + 0.7 * x[:, 1] if tilt else 0.0 * x[:, 0]
+
+    pts[:, 2] += plane(pts)
+    faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2],
+             [1, 3, 7, 5]]
+    top = td.PolyhedralTopology.from_cell_faces([faces, [[p + 8 for p in f] for f in faces]],
+                                                16)
+    data = td.DataSet(top, pts.astype(np.float32))
+    x = data.positions().astype(np.float64)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(
+        (2 * x[:, 0] + 3 * x[:, 1] + 1).astype(np.float32)))
+    locator = td.CellLocator(data)
+    np.testing.assert_array_equal(locator.moved_cell_points[0].numpy(), [-3, -1])
+    where = np.array([[0.5, 0.5, 1e-4], [0.5, 0.5, -1e-4], [0.2, 0.7, 0.0],
+                      [1.5, 0.5, 0.5]])
+    where[:, 2] += plane(where)
+    stride = 100 if many else 1                    # many: the points' search
+    out = td.probe(data, np.repeat(where, stride, axis=0), locator=locator)
+    np.testing.assert_array_equal(out.fields["valid"].values.numpy()[::stride], [0, 0, 0, 1])
+    got = out.fields["u"].values.numpy()[::stride]
+    assert np.isfinite(got).all()
+    np.testing.assert_allclose(got[3], 2 * where[3, 0] + 3 * where[3, 1] + 1, rtol=1e-5)
+    found = locator.find(np.repeat(where, stride, axis=0)).cells.numpy()[::stride]
+    np.testing.assert_array_equal(found, [-1, -1, -1, 1])
 
 
 def test_global_ids_over_polyhedral_and_shape_pieces():

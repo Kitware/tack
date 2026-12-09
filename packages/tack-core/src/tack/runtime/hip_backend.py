@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tack HIP backend — compiles kernels via hipRTC and dispatches on AMD GPUs.
+"""Tack HIP backend — compiles kernels via comgr and dispatches on AMD GPUs.
 
 Pipeline:
-    Tack IR → HIP C source → hipRTC (code object) → hipModuleLoad → hipLaunchKernel
+    Tack IR → HIP C source → comgr with Tack's header (hip_comgr; hipRTC for
+    textures) → code object → hipModuleLoad → hipLaunchKernel
 
 Arrays are device-resident: ``tack.empty()`` allocates a device buffer via
 ``hipMalloc``, through a cache of dropped arrays' buffers.  Transfers are explicit:
@@ -42,7 +43,7 @@ from tack.lang.ir_array_table import launch_params
 from tack.lang.parallel_dims import launch_geometry
 from tack.lang.types import ScalarType, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64
 from tack.lang.workgroup_participation import WORKGROUP_SIZE
-from tack.runtime import device_fill
+from tack.runtime import device_fill, hip_comgr
 from tack.runtime.backend import DeviceMemoryError
 from tack.runtime.buffer_cache import BufferCache
 from tack.runtime.gpu_backend import GPUBackend
@@ -576,11 +577,45 @@ class HIPBuffer(DeviceBuffer):
 # statement while another read of the same variable kept it rounded, so on
 # AMD GPUs `p - p` was the product's rounding error, not zero. Part of the
 # disk cache's target, so that changing an option misses the code objects
-# compiled without it.
+# compiled without it. The comgr path (hip_comgr) passes them too.
 _HIPRTC_OPTIONS = [b"-ffp-contract=on"]
 
+# comgr keeps a cache of its own, in ~/.cache/comgr unless
+# AMD_COMGR_CACHE_DIR says otherwise. It saves Tack nothing (a kernel's
+# codegen is a few milliseconds, and Tack's disk cache keeps the code
+# objects), and where the home directory is on NFS it cost 1.1-1.3 s a
+# compile (an MI210 host: 1.55 s a kernel through hipRTC, 0.28 s without
+# it). comgr reads the variable at its first action, so it is set before
+# any compile, unless the user set it.
+os.environ.setdefault("AMD_COMGR_CACHE", "0")
 
-def _compile_code_object(hip_source: str, func_name: str) -> bytes:
+# Sources hipRTC compiled because comgr refused them: a gap in
+# hip_comgr.PREAMBLE, which the tests check stays empty.
+_comgr_refused = []
+
+
+def _compile_code_object(hip_source: str, func_name: str, isa=None) -> bytes:
+    """Compile HIP C source to a code object: through comgr with Tack's own
+    header (`hip_comgr`) for ``isa``, through hipRTC for a source that
+    samples a texture, without an ``isa``, or where comgr is missing. Where
+    comgr cannot find clang's headers, hip_comgr warns once and turns itself
+    off, and every kernel from then on compiles through hipRTC."""
+    if isa is not None and not hip_comgr.needs_hiprtc(hip_source) \
+            and hip_comgr.comgr() is not None:
+        try:
+            return hip_comgr.compile_source(hip_source, func_name, isa, _HIPRTC_OPTIONS)
+        except hip_comgr.HeadersNotFound:
+            pass                             # not this source's fault: hipRTC below
+        except hip_comgr.CompileError:
+            # hipRTC's diagnostics are the ones to show for a source neither
+            # accepts; one it accepts is a gap in the preamble.
+            code = _compile_with_hiprtc(hip_source, func_name)
+            _comgr_refused.append(func_name)
+            return code
+    return _compile_with_hiprtc(hip_source, func_name)
+
+
+def _compile_with_hiprtc(hip_source: str, func_name: str) -> bytes:
     """Compile HIP C source to a code object via hipRTC."""
     src = hip_source.encode("utf-8")
     err, prog = hiprtc.hiprtcCreateProgram(
@@ -783,7 +818,7 @@ class CompiledHIPKernel:
 
 
 class HIPBackend(GPUBackend):
-    """HIP GPU backend — device-resident arrays, hipRTC compilation."""
+    """HIP GPU backend — device-resident arrays, comgr compilation."""
 
     name = "hip"
     display_name = "HIP"
@@ -1048,40 +1083,63 @@ class HIPBackend(GPUBackend):
         """Compile Tack IR → HIP C → code object → hipFunction."""
         kernel_name = kernel_entry_name(ir_func.name)
         hip_source = generate_hip_source(ir_func)
-        code = _compile_code_object(hip_source, kernel_name)
+        code = _compile_code_object(hip_source, kernel_name, self._isa)
         params = launch_params(ir_func)    # less the arrays an array table holds
         param_types = [p.type_annotation for p in params]
         param_is_array = [p._is_array for p in params]
         param_is_texture = [p._is_texture for p in params]
         return _load_kernel(code, kernel_name, param_types, param_is_array, param_is_texture)
 
+    _arch_name = None
+
+    def _arch(self):
+        """The device's name and gcnArchName (e.g. gfx90a:sramecc+:xnack-)."""
+        if self._arch_name is None:
+            err, props = _call_with_output(hip.hipGetDeviceProperties,
+                                           hip.hipDeviceProp_t, self._device)
+            _check_hip(err)
+            self._arch_name = (_text(props.name), _text(props.gcnArchName))
+        return self._arch_name
+
+    @property
+    def _isa(self):
+        """comgr's name for the device's instruction set; None for a backend
+        built without a device (tests make one with ``__new__``), which
+        compiles through hipRTC for the current device."""
+        if getattr(self, "_device", None) is None:
+            return None
+        return f"amdgcn-amd-amdhsa--{self._arch()[1]}"
+
     # ── The disk cache: code objects, loaded as they are ──────────────
     # A code object is machine code for one architecture and its feature
     # flags (gcnArchName, e.g. gfx90a:sramecc+:xnack-), so the target names
     # them, with the device, the ROCm runtime that loads the code, and the
-    # hipRTC, hip-python and options that made it. The device also covers
-    # the texture fallback, which changes the generated source: an MI300X
-    # (gfx942, no texture hardware) and an MI210 have different targets.
+    # compilers, hip-python and options that made it: comgr with Tack's
+    # header (its version and hip_comgr.FINGERPRINT, a hash of the header
+    # and its options), and hipRTC for texture kernels. The device also
+    # covers the texture fallback, which changes the generated source: an
+    # MI300X (gfx942, no texture hardware) and an MI210 have different targets.
 
     _target = None
 
     def cache_target(self):
         if self._target is None:
-            err, props = _call_with_output(hip.hipGetDeviceProperties,
-                                           hip.hipDeviceProp_t, self._device)
-            _check_hip(err)
-            device_name = _text(props.name)
-            arch = _text(props.gcnArchName)
+            device_name, arch = self._arch()
             err, runtime_version = hip.hipRuntimeGetVersion()
             _check_hip(err)
             err, driver_version = hip.hipDriverGetVersion()
             _check_hip(err)
             err, rtc_major, rtc_minor = hiprtc.hiprtcVersion()
             _check_hiprtc(err)
+            comgr = hip_comgr.comgr()
+            compiler = ("comgr none" if comgr is None else
+                        f"comgr {comgr.version[0]}.{comgr.version[1]} "
+                        f"header {hip_comgr.FINGERPRINT}")
             options = " ".join(o.decode() for o in _HIPRTC_OPTIONS)
             self._target = (f"{device_name} {arch}; runtime {runtime_version}; "
                             f"driver {driver_version}; hiprtc {rtc_major}.{rtc_minor}; "
-                            f"hip-python {_HIP_PYTHON_VERSION}; options [{options}]")
+                            f"{compiler}; hip-python {_HIP_PYTHON_VERSION}; "
+                            f"options [{options}]")
         return self._target
 
     def variant_artifact(self, payload):
@@ -1163,7 +1221,7 @@ class HIPBackend(GPUBackend):
             "max": "reduce_max_f32",
         }
         src = _REDUCE_SRC[op]
-        code = _compile_code_object(src, func_names[op])
+        code = _compile_code_object(src, func_names[op], self._isa)
         err, module = hip.hipModuleLoadData(code)
         _check_hip(err)
         err, func = hip.hipModuleGetFunction(module, func_names[op].encode())

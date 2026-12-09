@@ -275,6 +275,17 @@ error. Use a ROCm release newer than 7.1 if you can. On 7.0 and 7.1, check
 integer-heavy kernels against the CPU. Go by the ROCm release, not by
 `hiprtcVersion()`, which reports 9.0 on 7.0.2.
 
+Tack compiles HIP kernels with ROCm's compiler library, comgr, directly,
+which takes about a quarter of hipRTC's time. Kernels that use textures still
+compile through hipRTC. Set `TACK_HIP_COMPILER=hiprtc` to compile every kernel
+through hipRTC. If comgr cannot find clang's headers, which it reads from
+`<ROCm>/llvm/lib/clang/<version>/include`, Tack warns once and compiles
+through hipRTC from then on. This happens when `/opt/rocm/llvm` points at
+another ROCm's LLVM. Tack also sets `AMD_COMGR_CACHE=0`, unless you set it
+yourself. comgr's cache, in `~/.cache/comgr`, makes nothing faster for Tack,
+and on a home directory mounted over NFS it added more than a second to
+every compile.
+
 AMD's CDNA GPUs, such as the MI300, have no texture hardware, and the MI200
 cannot filter 3D textures linearly. On those, Tack samples 3D textures in
 software.

@@ -158,7 +158,7 @@ Tack is a Python-first GPU compute framework inspired by Taichi. Kernels are dec
 | CPU | `llvm_gen.py` → LLVM IR | llvmlite JIT | ctypes function call |
 | Metal | `msl_gen.py` → MSL source | Metal API (pyobjc) | compute pipeline |
 | CUDA | `cuda_gen.py` → CUDA C source | NVRTC → CUBIN (PTX on a device NVRTC does not know) | cuLaunchKernel |
-| HIP | `hip_gen.py` → HIP C source (extends CUDA) | hipRTC → code object | hipModuleLaunchKernel |
+| HIP | `hip_gen.py` → HIP C source (extends CUDA) | comgr with Tack's header (`hip_comgr.py`; hipRTC for textures) → code object | hipModuleLaunchKernel |
 | Level Zero | `opencl_gen.py` → OpenCL C source (extends CUDA) | libocloc → SPIR-V | zeCommandListAppendLaunchKernel |
 | Warp (prototype) | `warp_gen.py` → `@wp.kernel` Python source | Warp | `wp.launch` on Warp's current stream |
 
@@ -366,7 +366,8 @@ CUBIN loads with no compile, where PTX cost the driver 2.1 s for 49
 kernels whenever its own cache was cold); HIP: the code
 object, loaded with `hipModuleLoadData`, its target naming the device and
 `gcnArchName` with its feature flags, the ROCm runtime and driver, hipRTC,
-hip-python and the hipRTC options; Level Zero: the
+comgr and `hip_comgr.FINGERPRINT` (its header and options), hip-python and
+the hipRTC options; Level Zero: the
 native binary (`zeModuleGetNativeBinary`) and the SPIR-V, loaded with
 `zeModuleCreate` as `ZE_MODULE_FORMAT_NATIVE`, from the SPIR-V if the
 driver refuses the binary (`native_refused` in the stats), its target
@@ -789,7 +790,7 @@ The CPU backend fans a loop range out to its thread pool only when the serial ru
 
 ## HIP backend notes
 
-The HIP codegen (`hip_gen.py`) extends `CUDACodeGen` — HIP device code uses the same syntax as CUDA (`blockIdx`, `threadIdx`, `__global__`, `__shared__`, `__syncthreads`). The differences are `#include <hip/hip_runtime.h>` and the texture handle type, which HIP spells `hipTextureObject_t` (`_TEXTURE_OBJECT_TYPE`, overridden from CUDA's). The runtime (`hip_backend.py`) uses `hip-python` bindings for hipRTC compilation and dispatch. hipRTC compiles with `_HIPRTC_OPTIONS` (`-ffp-contract=on`, see the floating-point baseline), which `cache_target()` names, so a stored code object compiled with other options is not reused.
+The HIP codegen (`hip_gen.py`) extends `CUDACodeGen` — HIP device code uses the same syntax as CUDA (`blockIdx`, `threadIdx`, `__global__`, `__shared__`, `__syncthreads`). The differences are `#include <hip/hip_runtime.h>` and the texture handle type, which HIP spells `hipTextureObject_t` (`_TEXTURE_OBJECT_TYPE`, overridden from CUDA's). The runtime (`hip_backend.py`) uses `hip-python` bindings for dispatch. Kernels compile through comgr, the library under hipRTC, called with ctypes (`runtime/hip_comgr.py`): the same two actions hipRTC runs (compile to relocatable, link), with Tack's `PREAMBLE` given to comgr as `hip/hip_runtime.h`, so the include every generated source starts with resolves to it. hipRTC spends ~270 of its ~280 ms a kernel parsing its runtime header; the preamble is clang's HIP math wrapper plus what Tack uses of ROCm's headers (indices, `__syncthreads`, bit casts, atomics, printf), copied from them, and a kernel compiles in 60-85 ms to the same instructions, descriptors and metadata (`test_hip_comgr.py`; over the 7,473 sources the HIP suite generates, only `__hip_cuid_*` differs, and the layout after it where its hash prints shorter). A source using `tex3D` goes to hipRTC (`needs_hiprtc`), as does any where comgr cannot be loaded or `TACK_HIP_COMPILER=hiprtc`; a source comgr refuses is retried with hipRTC, whose error is the one raised, and one hipRTC accepts is recorded in `_comgr_refused`, a gap in the preamble. The exception is a header the preamble includes that clang cannot find (clang's HIP wrapper is read from comgr's resource directory on disk, at `<ROCm>/llvm/lib/clang/<version>/include`, which another ROCm's alternatives can repoint): `hip_comgr` raises `HeadersNotFound`, warns once and turns comgr off, and the process compiles through hipRTC from then on, unrecorded. Something new in `hip_gen.py`'s output that the preamble lacks belongs in the preamble, copied from ROCm's definition. Both compile with `_HIPRTC_OPTIONS` (`-ffp-contract=on`, see the floating-point baseline), which `cache_target()` names, so a stored code object compiled with other options is not reused. The backend sets `AMD_COMGR_CACHE=0` unless the user set it: comgr's own cache saves nothing here and cost 1.1 s a compile with the home directory on NFS.
 
 **Textures need a device that has them.** CDNA parts — gfx940/941/942, i.e. MI300 — have no texture/image hardware, and hipRTC refuses `tex3D` outright ("The image/texture API not supported on the device"). The backend asks `hipDeviceAttributeImageSupport` at init and falls back to software trilinear sampling where the answer is no, the same way the Level Zero backend handles Xe-HPC. gfx90a (MI200) says yes but refuses a linearly filtered 3D texture (`hipErrorNotSupported` from `hipCreateTextureObject`; point sampling works), so init also makes one 2×2×2 texture and falls back when that is refused. The decision is `texture_in_hardware()`, which `_store_texture_shapes` consults before the variant key is built, because it changes the generated code, and which `Texture3D` consults to choose its storage; `tack.inspect` calls the same hook.
 

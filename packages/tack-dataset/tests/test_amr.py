@@ -623,7 +623,15 @@ def across(world):
         for box, whole in zip(boxes, keys[level]):
             out[(level, whole, "ghosts")] = (box.fields["c"].values.numpy().tolist(),
                                              box.fields["p"].values.numpy().tolist())
-    return out, td.statistics(amr, "c").n
+    n = td.statistics(amr, "c").n
+    # average_down over the ranks, finer boxes on other ranks: in place, so last.
+    td.average_down(amr, "c")
+    td.average_down(amr, "p")
+    for level, boxes in enumerate(amr.levels):
+        for box, whole in zip(boxes, keys[level]):
+            out[(level, whole, "down")] = (box.fields["c"].values.numpy().tolist(),
+                                           box.fields["p"].values.numpy().tolist())
+    return out, n
 
 
 def _unmarked(box):

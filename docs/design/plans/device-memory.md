@@ -268,6 +268,11 @@ root also keeps a **pin count**, and an operation:
 3. reads the pointers;
 4. queues the work, and unpins.
 
+Steps 1 to 4 run under the residency lock (below). A pin taken outside it would
+leave a gap: another thread's spiller, holding the lock, could see the count at
+0 and spill the root between the pin and the pointer read. Under the lock, a
+spiller on another thread runs before step 1 or after step 4, never between.
+
 The spiller skips any root whose pin count is above zero, whichever thread pinned
 it. Pinning everything before restoring anything means no restore can spill
 another argument, and restoring everything before reading any pointer means no

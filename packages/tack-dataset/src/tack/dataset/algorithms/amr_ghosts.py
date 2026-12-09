@@ -753,9 +753,12 @@ _MOST_FINE = tack.constant(64)
 
 @tack.kernel
 def _down_cells_of(coarse, fine, r0, r1, r2, ids, offsets, n, write, starts, counts, targets,
-                   groups, places):
+                   groups, places, marks, use_marks):
     # Each own cell of the coarse boxes: the fine cells over it, by fine box (the
     # lowest holding each), then x fastest within; -1 for a cell no fine box covers.
+    # With ``use_marks``, a cell the hierarchy has not marked refined (``marks``, the
+    # group's cells' marks, which it sets where finer boxes overlap) has none, and
+    # looks for none.
     for e in range(counts.shape[0]):
         b = _entry(offsets, n, e)
         j = ids[b]
@@ -766,13 +769,26 @@ def _down_cells_of(coarse, fine, r0, r1, r2, ids, offsets, n, write, starts, cou
         count = 0
         n1 = r1 if fine.d > 1 else 1
         n2 = r2 if fine.d > 2 else 1
+        if use_marks == 1 and (tack.i32(marks[coarse.place(j, q0, q1, q2, 0)])
+                               & _REFINED_CELL) == 0:
+            n2 = 0                                      # no fine cell over it
+        last = -1 + 0 * e
         for k2 in range(n2):
             for k1 in range(n1):
                 for k0 in range(r0):
                     f0 = q0 * r0 + k0
                     f1 = q1 * r1 + k1 if fine.d > 1 else q1
                     f2 = q2 * r2 + k2 if fine.d > 2 else q2
-                    s = fine.find(f0, f1, f2, 0, -1, big)
+                    # The box the last fine cell was in first: a level's boxes do not
+                    # overlap (the hierarchy refuses that), so the box holding a cell
+                    # is the only one, as the bins' search finds it.
+                    s = -1 + 0 * e
+                    if last >= 0 and fine.holds(last, f0, f1, f2, 0) == 1:
+                        s = last
+                    else:
+                        s = fine.find(f0, f1, f2, 0, -1, big)
+                    if s >= 0:
+                        last = s
                     if s >= 0:
                         # Insert after every entry of a box at most s: by box, stable.
                         at = count
@@ -1048,6 +1064,30 @@ def _hidden_by_box(groups, hidden, kind):
     return out
 
 
+# A cell a finer box overlaps (Ghosts.REFINEDCELL), as the hierarchy marks it.
+_REFINED_CELL = tack.constant(8, tack.i32)
+# False makes average_down look for fine cells over every coarse cell (a test
+# compares the two).
+_DOWN_BY_MARKS = True
+
+
+def _group_marks(amr, groups, g):
+    """Group ``g``'s cells' marks laid out as its cells are (its boxes' end to end,
+    in its order), and 1; or a stand-in and 0 where they are not (boxes whose
+    arrays are not the boxes themselves, as a ghost layer's are, or without marks)."""
+    from tack.dataset.ghosts import Ghosts
+
+    assert int(_REFINED_CELL) == int(Ghosts.REFINEDCELL)
+    members = groups.members[g]
+    pieces = [groups.pieces[i] for i in members]
+    same = all(np.array_equal(amr._extents[lv][k], amr._boxes[lv][k])
+               for lv, k in (groups.local[i] for i in members))
+    marks = [p.ghosts.cells if p.ghosts is not None else None for p in pieces]
+    if not _DOWN_BY_MARKS or not same or not pieces or any(m is None for m in marks):
+        return tack.zeros((1,), tack.u8), 0
+    return (arrays._joined(marks) if len(marks) > 1 else marks[0]), 1
+
+
 def _down_parts(amr, groups, level, kind):
     """Every group's ``average_down`` part for ``level``'s boxes (``_Part``s): each
     covered coarse cell (point) and the fine cells (point) over it."""
@@ -1085,9 +1125,10 @@ def _down_parts(amr, groups, level, kind):
                 continue
             counts = tack.empty((total,), tack.i64)
             one = tack.zeros((1,), tack.i64)
+            marks, use_marks = _group_marks(amr, groups, g)
             if total:
                 _down_cells_of(coarse, fine, *map(int, r), ids_d, offsets_d, nb, 0, one, counts,
-                               one, one, one)
+                               one, one, one, marks, use_marks)
             starts = tack.empty((max(total, 1),), tack.i64)
             if total:
                 _clamped(counts, starts)
@@ -1096,7 +1137,7 @@ def _down_parts(amr, groups, level, kind):
             where = tack.empty((max(m, 1),), tack.i64)
             if total:
                 _down_cells_of(coarse, fine, *map(int, r), ids_d, offsets_d, nb, 1, starts,
-                               counts, targets, grp, where)
+                               counts, targets, grp, where, marks, use_marks)
             parts[g], _ = _counted(counts, targets, starts, m,
                                    (grp, where, tack.full((max(m, 1),), 1, tack.i64), 1))
     return parts

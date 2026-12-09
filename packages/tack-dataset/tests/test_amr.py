@@ -1164,3 +1164,28 @@ def test_blocks_lying_end_to_end_come_back_as_one_shared_array():
         assert not _is_view_of_one([box.fields["c"].values for _, box in other])
         for (_, box), want in zip(other, expected["c"]):
             np.testing.assert_array_equal(box.fields["c"].values.numpy(), want)
+
+
+@pytest.mark.parametrize("kind", ["image", "curvilinear"])
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("field", ["c", "p"])
+def test_average_down_by_the_refined_marks_is_the_same(kind, d, field, monkeypatch):
+    """average_down looks for fine cells only over the coarse cells the hierarchy
+    marked refined (``_DOWN_BY_MARKS``): the same values as looking over every one,
+    bit for bit; and a hierarchy with a ghost layer, whose boxes' arrays are not the
+    boxes, looks over every one."""
+    import importlib
+
+    module = importlib.import_module("tack.dataset.algorithms.amr_ghosts")
+    ours = hierarchy(kind, d)
+    td.average_down(ours, field)
+    monkeypatch.setattr(module, "_DOWN_BY_MARKS", False)
+    theirs = hierarchy(kind, d)
+    td.average_down(theirs, field)
+    for (_, a), (_, b) in zip(ours, theirs):
+        np.testing.assert_array_equal(a.fields[field].values.numpy(),
+                                      b.fields[field].values.numpy())
+    monkeypatch.setattr(module, "_DOWN_BY_MARKS", True)
+    grown = td.ghost_cells(hierarchy(kind, d), 1)
+    groups = module._Groups(grown, grown._extents)
+    assert module._group_marks(grown, groups, next(iter(groups.members)))[1] == 0

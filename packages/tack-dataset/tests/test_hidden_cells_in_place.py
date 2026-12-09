@@ -90,3 +90,26 @@ def test_integrate_leaves_masked_cells_out_as_extracting_them_did(backend, make)
         assert a.measure == b.measure and set(a.values) == set(b.values)
         for name in b.values:
             assert np.array_equal(np.asarray(a.values[name]), np.asarray(b.values[name])), name
+
+
+@tack.kernel
+def _mark_every_third(marks, bit):
+    for i in range(marks.shape[0]):
+        if i % 3 == 0:
+            marks[i] = tack.u8(bit)
+
+
+def test_whether_marks_have_a_bit_is_kept_until_they_change():
+    """``ghosts._has`` keeps its answer with the marks while their contents' token
+    stands, and asks again once a kernel, a fill or a host write has changed them."""
+    from tack.dataset.ghosts import _has
+
+    marks = tack.zeros((1000,), tack.u8)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)            # kept
+    _mark_every_third(marks, int(td.Ghosts.REFINEDCELL))
+    assert _has(marks, td.Ghosts.REFINEDCELL)
+    marks.fill(0)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)
+    marks.fill(int(td.Ghosts.HIDDENCELL))
+    assert _has(marks, td.Ghosts.HIDDENCELL) and not _has(marks, td.Ghosts.REFINEDCELL)

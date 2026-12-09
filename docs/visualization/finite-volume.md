@@ -274,3 +274,6 @@ upwind mass outflow, and the traces and jumps.
   or a higher-order representation.
 - [Derive](derive.md) covers gradients and flow quantities from fields with a
   basis.
+- [Finite-difference data](finite-difference.md) covers samples on a lattice:
+  where each value is, the reconstruction between them, and difference
+  operators.

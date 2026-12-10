@@ -279,6 +279,11 @@ def _hierarchy(amr, field, keep=None):
     if amr.layers:
         raise ValueError("the AMR volume renderer takes boxes without ghost layers")
     spacings, origin = _lattices(amr)
+    # The tables measure the boxes from the domain's first cell, each level's from that
+    # cell refined: from logical index 0, a hierarchy whose indices start at 16
+    # million sampled coordinates far from its data, and lost them in f32.
+    base = np.asarray(amr.domain[0], np.int64)
+    shift = base
     pieces = [list(level) for level in amr.levels]
     held = []
     for level in range(amr.num_levels):
@@ -293,11 +298,13 @@ def _hierarchy(amr, field, keep=None):
     bin_origin, bin_size, bin_dims, bin_base, brick_box = [], [], [], [], []
     at_value = at_word = first = 0
     for level in range(levels):
-        boxes = amr.boxes(level)[held[level]]
+        ratio = np.asarray(amr.ratios[level] if level < len(amr.ratios) else 1, np.int64)
+        boxes = amr.boxes(level)[held[level]] - shift
         lo, hi = boxes[:, 0], boxes[:, 1]
+        shift = shift * ratio
         finer = amr.boxes(level + 1)[held[level + 1]] if level + 1 < levels else np.zeros(
             (0, 2, 3), np.int64)
-        ratio = np.asarray(amr.ratios[level] if level < len(amr.ratios) else 1, np.int64)
+        finer = finer - shift
         for index, blo, bhi in zip(held[level], lo, hi, strict=True):
             cells = int(np.prod(bhi - blo))
             box_lo.extend(int(v) for v in blo)
@@ -359,7 +366,7 @@ def _hierarchy(amr, field, keep=None):
         "box_refined": ints(box_refined), "box_level": ints(box_level),
         "refined": tack.array(np.concatenate(refined)), "values": tack.array(flat),
     }
-    out = _Hierarchy(tables, origin, levels, len(box_level))
+    out = _Hierarchy(tables, origin + base * spacings[0], levels, len(box_level))
     lo, hi = (np.asarray(c, np.float64) for c in amr.domain)
     bounds = np.empty(6)
     bounds[0::2] = origin + lo * spacings[0]

@@ -32,15 +32,17 @@ def _blobs(p):
             + 0.6 * np.exp(-np.sum((p - (0.25, 0.7, 0.3)) ** 2, axis=-1) / 0.01))
 
 
-def _box(lo, hi, h, field, shift=(0.0, 0.0, 0.0)):
+def _box(lo, hi, h, field, shift=(0.0, 0.0, 0.0), index_shift=(0, 0, 0)):
     """A box of cells ``lo`` to ``hi`` of size ``h``, its values ``field`` at the cell
-    centres; placed ``shift`` away, its values those of the unshifted box."""
+    centres; placed ``shift`` away, its values those of the unshifted box; its logical
+    indices ``index_shift`` on, where it is unchanged."""
     cells = tuple(int(b - a) for a, b in zip(lo, hi))
     corner = tuple(a * h for a in lo)
     grid = td.uniform_grid(tuple(n + 1 for n in cells),
                            origin=tuple(c + s for c, s in zip(corner, shift)),
                            spacing=(h,) * 3)
-    box = td.DataSet(td.StructuredTopology(tuple(n + 1 for n in cells), offset=tuple(lo)),
+    box = td.DataSet(td.StructuredTopology(tuple(n + 1 for n in cells),
+                                           offset=tuple(a + b for a, b in zip(lo, index_shift))),
                      grid.geometry.values)
     k, j, i = np.meshgrid(*(np.arange(n) for n in cells[::-1]), indexing="ij")
     centres = np.stack([i, j, k], axis=-1).reshape(-1, 3) + 0.5
@@ -646,4 +648,44 @@ def test_an_orthographic_ray_along_a_face_runs_its_length():
         picture = renderer.render(view, (1, 1), _flat_table(0.05), 0.0, 1.0,
                                   unit_distance=unit)
         assert picture[0, 0, 3] == pytest.approx(want, rel=2e-3), x
+
+
+@pytest.mark.parametrize("bits", [32, 16])
+def test_logical_indices_far_from_zero_render_the_same(bits):
+    """The same three levels, in the same place with the same values, their logical x
+    indices 16 million on (scaled by each ratio): the same picture, exactly. Measured
+    from index 0 the samples were far from the data, and a channel moved by 0.47."""
+    def made(start):
+        return td.AMRDataSet(
+            [[_box(lo, hi, 1.0 / (16 * 2 ** level), _blobs,
+                   index_shift=(start * 2 ** level, 0, 0)) for lo, hi in boxes]
+             for level, boxes in enumerate(BOXES)], ratios=[2, 2])
+
+    pictures = [tr.AMRRenderer(made(start), "f", bits=bits).render(VIEW, SIZE,
+                                                                   _ramp_table(), 0.0, 1.0)
+                for start in (0, 16_000_000)]
+    assert pictures[0][..., 3].max() > 0.1
+    np.testing.assert_array_equal(pictures[1], pictures[0])
+
+
+def test_a_ray_on_a_face_two_regions_share_is_drawn_once():
+    """An orthographic ray on x = 0.5, where the cube is split into two regions: the
+    fragments composite to the whole cube's picture (each half drew it: at a unit
+    of one cell, 0.806 for 0.560), and a region of no width there draws nothing."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    unit = 4.0
+    view = _orthographic((0.5, 0.5, 3.0), (0.5, 0.5, 0.5), (0, 1, 0), -0.25, 0.25, -0.25,
+                         0.25, 1.0, 5.0)
+
+    def render(region=None):
+        return renderer.render(view, (1, 1), _flat_table(0.05), 0.0, 1.0, unit_distance=unit,
+                               region=region)
+
+    whole = render()
+    left = render((0.0, 0.5, 0.0, 1.0, 0.0, 1.0))
+    right = render((0.5, 1.0, 0.0, 1.0, 0.0, 1.0))
+    composite = left + (1 - left[..., 3:]) * right
+    assert whole[0, 0, 3] > 0.1
+    np.testing.assert_allclose(composite, whole, atol=1e-6)
+    assert render((0.5, 0.5, 0.0, 1.0, 0.0, 1.0)).max() == 0.0
 

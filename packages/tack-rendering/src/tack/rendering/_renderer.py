@@ -198,7 +198,7 @@ class VolumeRenderer:
         if region is not None:
             box = tuple(max(a, b) if i % 2 == 0 else min(a, b)
                         for i, (a, b) in enumerate(zip(self.bounds, region)))
-        if any(box[2 * a] > box[2 * a + 1] for a in range(3)):
+        if any(box[2 * a] >= box[2 * a + 1] for a in range(3)):
             # The region misses the volume on some axis: nothing to march.
             with self.device:
                 out = tack.zeros((count,), tack.vec4(tack.f32))
@@ -214,7 +214,10 @@ class VolumeRenderer:
             starts = tack.empty((count,), tack.vec3(tack.f32))
             dirs = tack.empty((count,), tack.vec3(tack.f32))
             tmaxs = tack.empty((count,), tack.f32)
-            _rays(tack.array(coefficients), depths, ends, w, h, *relative, starts, dirs, tmaxs)
+            open_upper = sum(1 << axis for axis in range(3)
+                             if box[2 * axis + 1] < self.bounds[2 * axis + 1])
+            _rays(tack.array(coefficients), depths, ends, w, h, *relative, open_upper,
+                  starts, dirs, tmaxs)
             # Each ray starts at its entry and runs its length from there.
             tmins = tack.zeros((count,), tack.f32)
             sub = self.divided(divide) if divide >= 0 else None

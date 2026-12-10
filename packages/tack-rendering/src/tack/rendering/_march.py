@@ -330,15 +330,17 @@ def _linear3(c, at, x, y):
 
 
 @tack.func
-def _slab(p, d, lo, hi):
+def _slab(p, d, lo, hi, open_upper):
     """Where the ray ``p + t d`` crosses the planes ``lo`` and ``hi`` of one axis: the
     nearer and the farther ``t``. A ray parallel to them is not limited on this axis
     where it runs between them or on one (an orthographic ray along a face), and
-    misses where it runs outside."""
+    misses where it runs outside, or on ``hi`` where ``open_upper`` is not 0: a
+    region's upper face inside the volume belongs to the region beyond it, so a ray on
+    a face two regions share is drawn once."""
     enter = -3.0e38
     leave = 3.0e38
     if d == 0.0:
-        if p < lo or p > hi:
+        if p < lo or p > hi or (open_upper != 0 and p == hi):
             enter = 3.0e38
             leave = -3.0e38
     else:
@@ -350,13 +352,15 @@ def _slab(p, d, lo, hi):
 
 
 @tack.kernel
-def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, starts, dirs, lengths):
+def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs, lengths):
     """Each pixel's ray (row 0 at the top) from ``ray_coefficients``' ``c``: where it
     enters what it sees of the box (``x0`` to ``z1``, less O), past the near plane, its
     unit direction, and how far it runs from there: to where it leaves the box, the far
     plane or (``ends`` 1) the frame's ``depth`` there (0 the near plane, 1 the far),
     whichever comes first; 0 for a ray that sees none of it. Everything is measured
-    from O, so the subtractions are of points near the box, wherever the camera is."""
+    from O, so the subtractions are of points near the box, wherever the camera is.
+    ``open_upper`` has bit ``a`` set where the box's upper face on axis ``a`` is a
+    region's, inside the volume, not the volume's own (``_slab``)."""
     for k in range(starts.shape[0]):
         x = (tack.f32(k % w) + 0.5) / tack.f32(w) * 2.0 - 1.0
         y = 1.0 - (tack.f32(k // w) + 0.5) / tack.f32(h) * 2.0
@@ -379,9 +383,9 @@ def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, starts, dirs, lengths):
                 surface = (_linear3(c, 44, x, y) + tack.vec3(c[37], c[38], c[39]) * dz) / (
                     c[53] + x * c[54] + y * c[55] + c[40] * dz)
                 t_out = min(t_out, (surface - q).dot(d))
-        ax, bx = _slab(q[0], d[0], x0, x1)
-        ay, by = _slab(q[1], d[1], y0, y1)
-        az, bz = _slab(q[2], d[2], z0, z1)
+        ax, bx = _slab(q[0], d[0], x0, x1, open_upper & 1)
+        ay, by = _slab(q[1], d[1], y0, y1, open_upper & 2)
+        az, bz = _slab(q[2], d[2], z0, z1, open_upper & 4)
         t_in = max(t_in, ax, ay, az)
         t_out = min(t_out, bx, by, bz)
         run = 0.0

@@ -5,6 +5,8 @@
 from the boxes, pictures against what a constant field must give, and the parts of a
 render (skipping, depth, regions, blending) against each other."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -12,6 +14,7 @@ import tack
 import tack.dataset as td
 import tack.rendering as tr
 from tack.rendering._amr import _hierarchy_at, _tents_at
+from tack.rendering._march import _step_opacity
 
 pytestmark = pytest.mark.quick
 
@@ -491,4 +494,96 @@ def test_a_region_missing_the_volume_reports_no_rays_cut_short():
     renderer.truncated = 7
     renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0, region=(0, 1, 0, 1, 1.5, 2))
     assert renderer.truncated == 0
+
+
+def _orthographic(position, focal_point, view_up, left, right, bottom, top, near, far):
+    """An orthographic world-to-clip matrix, depth 0 at ``near`` and 1 at ``far``."""
+    eye = np.asarray(position, np.float64)
+    forward = np.asarray(focal_point, np.float64) - eye
+    forward /= np.linalg.norm(forward)
+    side = np.cross(forward, np.asarray(view_up, np.float64))
+    side /= np.linalg.norm(side)
+    up = np.cross(side, forward)
+    view = np.identity(4)
+    view[0, :3], view[1, :3], view[2, :3] = side, up, -forward
+    view[:3, 3] = -view[:3, :3] @ eye
+    projection = np.identity(4)
+    projection[0, 0], projection[0, 3] = 2 / (right - left), -(right + left) / (right - left)
+    projection[1, 1], projection[1, 3] = 2 / (top - bottom), -(top + bottom) / (top - bottom)
+    projection[2, 2], projection[2, 3] = -1 / (far - near), -near / (far - near)
+    return projection @ view
+
+
+def test_a_distant_camera_sees_what_a_near_one_does():
+    """The rays are measured from the volume, not the near plane: a camera 2000 or 10^8
+    away on the same axis sees the unit cube's centre as one 3 away does (at 2000 a
+    step of 0.0002 cells did not advance an f32 distance from the near plane, and at
+    10^8 the entry and exit rounded to one value), however fine the step."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    table = _flat_table(0.05)
+    unit = 4.0
+    want = 1 - (1 - 0.05) ** (1.0 / (unit * renderer.cell))     # through z in [0, 1]
+    for distance in (3.0, 2000.0, 1.0e8):
+        # The near plane where a camera keeps it, the volume far beyond.
+        view = tr.perspective((0.5, 0.5, 0.5 + distance), (0.5, 0.5, 0.5), (0, 1, 0), 1.0,
+                              1.0, 0.2, 2.0 * distance)
+        for step in (0.5, 0.0002):
+            picture = renderer.render(view, (1, 1), table, 0.0, 1.0, unit_distance=unit,
+                                      sample_distance=step, divide=-1)
+            assert picture[0, 0, 3] == pytest.approx(want, rel=2e-3), (distance, step)
+            assert renderer.truncated == 0
+
+
+def test_orthographic_rays_hit_and_miss_the_volume():
+    """An orthographic view's rays are parallel: through the cube each runs its depth,
+    and those that miss it see nothing, without an infinite distance overflowing on
+    its way to f32 (it warned twice)."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    table = _flat_table(0.05)
+    unit = 4.0
+    through = _orthographic((0.5, 0.5, 3.0), (0.5, 0.5, 0.5), (0, 1, 0), -0.25, 0.25,
+                            -0.25, 0.25, 1.0, 5.0)
+    past = _orthographic((0.5, 0.5, 3.0), (0.5, 0.5, 0.5), (0, 1, 0), 5.0, 6.0, 5.0, 6.0,
+                         1.0, 5.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        hit = renderer.render(through, (6, 6), table, 0.0, 1.0, unit_distance=unit)
+        missed = renderer.render(past, (6, 6), table, 0.0, 1.0, unit_distance=unit)
+    want = 1 - (1 - 0.05) ** (1.0 / (unit * renderer.cell))
+    np.testing.assert_allclose(hit[..., 3], want, rtol=2e-3)
+    assert missed.max() == 0.0
+
+
+def test_a_one_row_table_is_a_constant_transfer_function():
+    """A table of one row (``vtk_table(..., size=1)``) is that row everywhere: the march
+    reads two rows to interpolate, and read row -1. Rows of another shape are refused."""
+    renderer = tr.AMRRenderer(hierarchy(), "f")
+    row = np.array([[1.0, 0.5, 0.25, 0.05]], np.float32)
+    one = renderer.render(VIEW, SIZE, row, 0.0, 1.0)
+    np.testing.assert_allclose(one, renderer.render(VIEW, SIZE, np.repeat(row, 2, axis=0),
+                                                    0.0, 1.0), atol=1e-7)
+    assert one[..., 3].max() > 0.5
+    for bad in (np.zeros((0, 4), np.float32), np.zeros((4, 3), np.float32)):
+        with pytest.raises(ValueError, match="transfer table"):
+            renderer.render(VIEW, SIZE, bad, 0.0, 1.0)
+
+
+@tack.kernel
+def _opacities(a, lengths, out):
+    for i in range(lengths.shape[0]):
+        out[i] = _step_opacity(a[i], lengths[i])
+
+
+def test_a_step_opacity_stays_within_zero_and_one():
+    """An optically thick step is fully opaque, never more: at a depth of 103.8 the CPU
+    gave 1.005, from the log of a subnormal exp. Thin steps keep their accuracy."""
+    a = np.array([0.9, 0.9, 0.9, 0.5, 1e-4, 1.0, 0.3], np.float32)
+    lengths = np.array([45.0, 1000.0, 17.4, 1.0, 1e-3, 1e-6, 0.0], np.float32)
+    out = tack.empty((len(a),))
+    _opacities(tack.array(a), tack.array(lengths), out)
+    got = out.numpy()
+    want = 1 - (1 - a.astype(np.float64)) ** lengths.astype(np.float64)
+    assert ((got >= 0.0) & (got <= 1.0)).all()
+    assert got[0] == got[1] == 1.0
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-12)
 

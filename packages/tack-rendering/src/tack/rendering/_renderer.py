@@ -22,7 +22,15 @@ import numpy as np
 
 import tack
 from tack.rendering._amr import _macro_grid, _sub_grids, amr_tents
-from tack.rendering._march import macro_words, march, rays, sub_away, visible
+from tack.rendering._march import (
+    _rays,
+    macro_words,
+    march,
+    ray_coefficients,
+    sub_away,
+    transfer_table,
+    visible,
+)
 
 __all__ = ["AMRRenderer", "VolumeRenderer", "blend", "perspective", "vtk_table", "vtk_view"]
 
@@ -169,7 +177,7 @@ class VolumeRenderer:
         w, h = (int(v) for v in size)
         count = w * h
         f32 = np.float32
-        table = np.ascontiguousarray(table, f32)
+        table = transfer_table(table)
         if lo is None or hi is None:
             if self.range is None:
                 raise ValueError("give lo and hi: the renderer knows no value range")
@@ -189,12 +197,18 @@ class VolumeRenderer:
             self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
             self.truncated = 0
             return out
-        near, dirs, enter, leave = rays(view, (w, h), box, depth)
+        coefficients, relative = ray_coefficients(view, box)
         with self.device:
-            starts = tack.array(near.astype(f32), tack.vec3(tack.f32))
-            dirs = tack.array(dirs.astype(f32), tack.vec3(tack.f32))
-            tmins = tack.array(enter.astype(f32))
-            tmaxs = tack.array(leave.astype(f32))
+            if depth is None:
+                depths, ends = tack.empty((1,), tack.f32), 0
+            else:
+                depths, ends = tack.array(np.ascontiguousarray(depth, f32).reshape(-1)), 1
+            starts = tack.empty((count,), tack.vec3(tack.f32))
+            dirs = tack.empty((count,), tack.vec3(tack.f32))
+            tmaxs = tack.empty((count,), tack.f32)
+            _rays(tack.array(coefficients), depths, ends, w, h, *relative, starts, dirs, tmaxs)
+            # Each ray starts at its entry and runs its length from there.
+            tmins = tack.zeros((count,), tack.f32)
             sub = self.divided(divide) if divide >= 0 else None
             key = (table.tobytes(), float(lo), float(hi), divide)
             if self._words[0] != key:

@@ -23,7 +23,7 @@ Empty space is skipped at two scales:
   ``sub_away`` gives each cell how many cells away, within its macrocell, the
   nearest visible one is.
 
-The rays (``rays``) start on the near plane of a view (a 4 x 4 world-to-clip
+The rays (``_rays``, from ``ray_coefficients``) start on the near plane of a view (a 4 x 4 world-to-clip
 matrix, depth 0 at the near plane and 1 at the far) and end where they leave the
 volume's box or the far plane or, given a frame's depth buffer, at the surface
 drawn there.
@@ -33,7 +33,7 @@ import numpy as np
 
 import tack
 
-__all__ = ["macro_words", "march", "rays", "sub_away", "visible"]
+__all__ = ["macro_words", "march", "ray_coefficients", "sub_away", "visible"]
 
 #: A ray stops once its opacity reaches this.
 OPAQUE = tack.constant(0.99)
@@ -45,10 +45,20 @@ LEVELS = 15
 DIVIDED = (1 << 17) - 1
 
 
+def transfer_table(table):
+    """``table`` as the march and ``visible`` read it: ``(n, 4)`` f32 RGBA, n at least
+    2. One row is a constant transfer function, its row twice (interpolation reads two
+    rows); none, or another shape, is refused."""
+    table = np.ascontiguousarray(table, np.float32)
+    if table.ndim != 2 or table.shape[1] != 4 or len(table) == 0:
+        raise ValueError(f"a transfer table is (n, 4) RGBA rows, not {table.shape}")
+    return np.repeat(table, 2, axis=0) if len(table) == 1 else table
+
+
 @tack.func
 def _transfer(tf, t):
     """The table ``tf`` (RGBA rows over [0, 1]) at ``t``, linearly interpolated."""
-    n = tf.shape[0]
+    n = tf.shape[0]                 # at least 2 (``transfer_table``)
     x = min(max(t, 0.0), 1.0) * tack.f32(n - 1)
     i = min(int(x), n - 2)
     f = x - tack.f32(i)
@@ -82,12 +92,15 @@ def _expm1(x):
 def _step_opacity(a, length):
     """The opacity of ``length`` units of a medium ``a`` opaque per unit,
     ``1 - (1 - a)^length``, without the cancellation that rounds a small step's to 0
-    in f32 (``-expm1(length log1p(-a))``)."""
+    in f32 (``-expm1(length log1p(-a))``), and 1 for an optically thick one."""
     out = 0.0
     if length > 0.0:
         out = 1.0
-        if a < 1.0:
-            out = -_expm1(length * _log1p(-a))
+        depth = length * _log1p(-a) if a < 1.0 else -100.0
+        # Beyond an optical depth of 40 the transmittance (below 1e-17) is lost in an
+        # f32 opacity; deeper, exp underflows to a subnormal whose log is too coarse.
+        if depth > -40.0:
+            out = min(max(-_expm1(depth), 0.0), 1.0)
     return out
 
 
@@ -245,39 +258,115 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 # -- the rays ---------------------------------------------------------------------------
 
 
-def rays(view, size, box, depth=None):
-    """Each pixel's ray through ``view`` (a world-to-clip matrix) at ``size`` (w, h),
-    row 0 at the top: its start on the near plane, its unit direction, and where it
-    enters and leaves ``box`` (``(x0, x1, y0, y1, z0, z1)``), leaving no later than the
-    far plane, nor than the frame's ``depth`` there (``(h, w)``; 0 the near plane, 1 the
-    far). NumPy arrays: starts and directions ``(w h, 3)``, entries and exits ``(w h,)``.
+def ray_coefficients(view, box):
+    """What ``_rays`` needs of ``view`` (a world-to-clip matrix) to find each pixel's
+    ray in f32 without losing it, worked out once a view in f64: 44 f32 values.
 
-    In f64 on the host: through an f32 inverse, a far plane far from the near one
-    (10^7 against 0.2) unprojects to a homogeneous w of 0, and every ray was lost."""
-    w, h = (int(v) for v in size)
-    inverse = np.linalg.inv(np.asarray(view, np.float64))
-    j, i = np.mgrid[0:h, 0:w]
-    x = ((i + 0.5) / w * 2 - 1).reshape(-1)
-    y = (1 - (j + 0.5) / h * 2).reshape(-1)
+    The rays are measured from O, the centre of ``box``. A pixel's ray meets the plane
+    of O's depth at Q, and Q - O, the ray's direction, and its points on the near and
+    far planes and at a depth are each a ratio of two functions linear in the pixel's
+    normalized coordinates (x, y), whose coefficients come from the inverse view here,
+    combined in f64: the cancellations that lost a ray in f32 (a far plane at 10^7, a
+    camera 10^8 away) happen here instead. Layout (each vector's constant, x and y
+    coefficients, 3 values each; each scalar's constant, x and y):
 
-    def unproject(z):
-        p = np.stack([x, y, np.broadcast_to(z, x.shape), np.ones_like(x)], axis=1) @ inverse.T
-        return p[:, :3] / p[:, 3:]
+    - 0-8: Q - O times its denominator; 9-11 the denominator;
+    - 12-20: the direction (along increasing depth), to be normalized;
+    - 21-29: the near-plane point less O, times its denominator; 30-32 the denominator;
+    - 33-35, 36: the far-plane point's constants (its x and y terms are the near's);
+    - 37-39, 40: what a depth z adds to the near-plane point's numerator and
+      denominator, per unit z;
+    - 41-43: O."""
+    m = np.linalg.inv(np.asarray(view, np.float64))
+    n, w = m[:3], m[3]
+    o = (np.asarray(box[0::2], np.float64) + np.asarray(box[1::2], np.float64)) / 2
+    clip = np.asarray(view, np.float64) @ np.append(o, 1.0)
+    z = clip[2] / clip[3] if clip[3] > 0.0 else 0.5
+    z = float(np.clip(z, 0.0, 1.0)) if np.isfinite(z) else 0.5
+    num0 = n[:, 2] * z + n[:, 3]                 # the numerator's constant at depth z
+    den0 = w[2] * z + w[3]
+    out = np.zeros(44, np.float64)
+    out[0:3] = num0 - o * den0
+    out[3:6] = n[:, 0] - o * w[0]
+    out[6:9] = n[:, 1] - o * w[1]
+    out[9:12] = (den0, w[0], w[1])
+    # d/dz of the point, times the denominator squared (positive): along the ray.
+    out[12:15] = n[:, 2] * den0 - num0 * w[2]
+    out[15:18] = n[:, 2] * w[0] - n[:, 0] * w[2]
+    out[18:21] = n[:, 2] * w[1] - n[:, 1] * w[2]
+    out[21:24] = n[:, 3] - o * w[3]
+    out[24:27] = n[:, 0] - o * w[0]
+    out[27:30] = n[:, 1] - o * w[1]
+    out[30:33] = (w[3], w[0], w[1])
+    out[33:36] = n[:, 2] + n[:, 3] - o * (w[2] + w[3])
+    out[36] = w[2] + w[3]
+    out[37:40] = n[:, 2] - o * w[2]
+    out[40] = w[2]
+    out[41:44] = o
+    return out.astype(np.float32), tuple(float(v) for v in
+                                         np.ravel(np.subtract(np.reshape(box, (3, 2)),
+                                                              o[:, None])))
 
-    near = unproject(0.0)
-    d = unproject(1.0) - near
-    reach = np.linalg.norm(d, axis=1)                   # the far plane's distance
-    d /= reach[:, None]
-    lo, hi = np.array(box[0::2], np.float64), np.array(box[1::2], np.float64)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        a, b = (lo - near) / d, (hi - near) / d
-    enter = np.nan_to_num(np.minimum(a, b), nan=-np.inf).max(axis=1)
-    leave = np.nan_to_num(np.maximum(a, b), nan=np.inf).min(axis=1)
-    leave = np.minimum(leave, reach)
-    if depth is not None:
-        surface = unproject(np.asarray(depth, np.float64).reshape(-1)) - near
-        leave = np.minimum(leave, np.linalg.norm(surface, axis=1))
-    return near, d, np.maximum(enter, 0.0), leave
+
+@tack.func
+def _linear3(c, at, x, y):
+    """``c[at:at+3] + x c[at+3:at+6] + y c[at+6:at+9]``."""
+    return tack.vec3(c[at] + x * c[at + 3] + y * c[at + 6],
+                     c[at + 1] + x * c[at + 4] + y * c[at + 7],
+                     c[at + 2] + x * c[at + 5] + y * c[at + 8])
+
+
+@tack.func
+def _slab(p, d, lo, hi):
+    """Where the ray ``p + t d`` crosses the planes ``lo`` and ``hi`` of one axis: the
+    nearer and the farther ``t`` (finite: a ray along the planes gets +-1e20)."""
+    inv = _safe_inverse(d)
+    a = (lo - p) * inv
+    b = (hi - p) * inv
+    return min(a, b), max(a, b)
+
+
+@tack.kernel
+def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, starts, dirs, lengths):
+    """Each pixel's ray (row 0 at the top) from ``ray_coefficients``' ``c``: where it
+    enters what it sees of the box (``x0`` to ``z1``, less O), past the near plane, its
+    unit direction, and how far it runs from there: to where it leaves the box, the far
+    plane or (``ends`` 1) the frame's ``depth`` there (0 the near plane, 1 the far),
+    whichever comes first; 0 for a ray that sees none of it. Everything is measured
+    from O, so the subtractions are of points near the box, wherever the camera is."""
+    for k in range(starts.shape[0]):
+        x = (tack.f32(k % w) + 0.5) / tack.f32(w) * 2.0 - 1.0
+        y = 1.0 - (tack.f32(k // w) + 0.5) / tack.f32(h) * 2.0
+        q = _linear3(c, 0, x, y) / (c[9] + x * c[10] + y * c[11])
+        d = _linear3(c, 12, x, y)
+        d = d / sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        nw = c[30] + x * c[31] + y * c[32]
+        near_point = _linear3(c, 21, x, y) / nw
+        t_in = (near_point - q).dot(d)
+        fw = c[36] + x * c[31] + y * c[32]
+        t_out = 3.0e38
+        if fw > 0.0:
+            far_point = tack.vec3(c[33] + x * c[24] + y * c[27], c[34] + x * c[25] + y * c[28],
+                                  c[35] + x * c[26] + y * c[29]) / fw
+            t_out = (far_point - q).dot(d)
+        if ends == 1:
+            z = depth[k]
+            surface = (_linear3(c, 21, x, y) + tack.vec3(c[37], c[38], c[39]) * z) / (
+                nw + c[40] * z)
+            t_out = min(t_out, (surface - q).dot(d))
+        ax, bx = _slab(q[0], d[0], x0, x1)
+        ay, by = _slab(q[1], d[1], y0, y1)
+        az, bz = _slab(q[2], d[2], z0, z1)
+        t_in = max(t_in, ax, ay, az)
+        t_out = min(t_out, bx, by, bz)
+        run = 0.0
+        entry = q
+        if t_out - t_in > 0.0:
+            run = t_out - t_in
+            entry = q + d * t_in
+        starts[k] = tack.vec3(c[41], c[42], c[43]) + entry
+        dirs[k] = d
+        lengths[k] = run
 
 
 # -- empty space ------------------------------------------------------------------------

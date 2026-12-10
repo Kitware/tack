@@ -339,9 +339,15 @@ def _tables(amr, boxes):
 
 
 def _search(amr, boxes):
-    """The hierarchy's ``_HierarchySearch``, made on first use and kept on it (its
-    boxes and their images are fixed once made), or ``None`` where it cannot
-    serve."""
+    """The hierarchy's ``_HierarchySearch``, made on first use and kept on it, or
+    ``None`` where it cannot serve.
+
+    Kept for good, which is right because a hierarchy's boxes and their geometry
+    are fixed once it is made: ``AMRDataSet`` has no way to replace a box or move
+    one, and an image box's origin and spacing are numbers, not arrays a caller
+    could write. What changes a hierarchy (``with_field``, ``ghost_cells``)
+    makes a new one, which makes its own search; fields are read
+    at each probe, never kept here."""
     if "_probe_search" not in amr.__dict__:
         from tack.dataset.amr import _box_device
 

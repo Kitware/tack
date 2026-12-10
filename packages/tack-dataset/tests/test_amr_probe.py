@@ -136,12 +136,12 @@ def _assert_same_bits(ours, theirs):
 
 
 @pytest.mark.parametrize("d", [2, 3])
-def test_the_levels_lattices_find_what_the_boxes_find(d):
+def test_the_levels_lattices_find_what_the_boxes_find(backend, d):
     """A hierarchy of image boxes is probed by arithmetic on its levels' lattices,
     in one launch, and each point takes what probing it box by box gives, bit for
     bit: on faces and corners of boxes and levels, a hair inside and outside
     them and beyond the domain, beside hidden cells; point and cell fields,
-    integer and vector ones."""
+    integer and vector ones. On every backend (the hierarchy made there)."""
     from tack.dataset.algorithms._amr_probe import probe_hierarchy
     from tack.dataset.ghosts import Ghosts
 
@@ -168,9 +168,11 @@ def test_the_levels_lattices_find_what_the_boxes_find(d):
 
 @needs_vtk
 @pytest.mark.parametrize("dtype", [tack.f32, tack.f64])
-def test_the_levels_lattices_find_what_the_boxes_find_in_vtks_pulse(dtype):
+def test_the_levels_lattices_find_what_the_boxes_find_in_vtks_pulse(backend, dtype):
     """The same over VTK's Gaussian pulse, its levels' values one array each, as
-    ``vtk_to_dataset`` gives them."""
+    ``vtk_to_dataset`` gives them; on every backend with the values' type."""
+    if dtype not in dispatch.get_backend().supported_dtypes:
+        pytest.skip(f"{backend} has no {dtype}")
     source = vtkAMRGaussianPulseSource(dimension=3)
     source.Update()
     amr = vtk_to_dataset(source.GetOutput(), dtype=dtype)

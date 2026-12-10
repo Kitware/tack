@@ -23,7 +23,7 @@ Empty space is skipped at two scales:
   ``sub_away`` gives each cell how many cells away, within its macrocell, the
   nearest visible one is.
 
-The rays (``_rays``) start on the near plane of a view (a 4 x 4 world-to-clip
+The rays (``rays``) start on the near plane of a view (a 4 x 4 world-to-clip
 matrix, depth 0 at the near plane and 1 at the far) and end where they leave the
 volume's box or the far plane or, given a frame's depth buffer, at the surface
 drawn there.
@@ -33,7 +33,7 @@ import numpy as np
 
 import tack
 
-__all__ = ["macro_words", "march", "sub_away", "visible"]
+__all__ = ["macro_words", "march", "rays", "sub_away", "visible"]
 
 #: A ray stops once its opacity reaches this.
 OPAQUE = tack.constant(0.99)
@@ -53,6 +53,42 @@ def _transfer(tf, t):
     i = min(int(x), n - 2)
     f = x - tack.f32(i)
     return tf[i] * (1.0 - f) + tf[i + 1] * f
+
+
+@tack.func
+def _log1p(x):
+    """``log(1 + x)``, accurate where ``x`` is small (Kahan: the rounding of ``1 + x``
+    divided back out), for ``x`` above -1."""
+    u = 1.0 + x
+    out = x
+    if u != 1.0:
+        out = log(u) * x / (u - 1.0)
+    return out
+
+
+@tack.func
+def _expm1(x):
+    """``exp(x) - 1``, accurate where ``x`` is small (Kahan's), for ``x`` at most 0."""
+    u = exp(x)
+    out = x
+    if u != 1.0:
+        out = -1.0
+        if u > 0.0:
+            out = (u - 1.0) * x / log(u)
+    return out
+
+
+@tack.func
+def _step_opacity(a, length):
+    """The opacity of ``length`` units of a medium ``a`` opaque per unit,
+    ``1 - (1 - a)^length``, without the cancellation that rounds a small step's to 0
+    in f32 (``-expm1(length log1p(-a))``)."""
+    out = 0.0
+    if length > 0.0:
+        out = 1.0
+        if a < 1.0:
+            out = -_expm1(length * _log1p(-a))
+    return out
 
 
 @tack.func
@@ -184,10 +220,15 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                     fresh = 0
                     step = (1.0 - offset) * h
                 c = _transfer(tf, (value - lo) * scale)
+                # The stretch this step covers is where the ray gets to less where it
+                # was, as f32 rounds them: at t near 2 a step of 1e-5 advances up to 1%
+                # more or less than its length, and the stretches then add up to the
+                # path exactly. The last ends at the ray's end (the frame's depth, a
+                # region's wall).
+                nt = t + step
+                stretch = max(min(nt, t1) - t, 0.0)
                 if data == 1 and c[3] > 0.0:
-                    # The last step ends at the ray's end (the frame's depth, a
-                    # region's wall): its stretch is no longer.
-                    alpha = 1.0 - pow(1.0 - c[3], max(min(step, t1 - t), 0.0) / unit)
+                    alpha = _step_opacity(c[3], stretch / unit)
                     w = (1.0 - a) * alpha
                     r += w * c[0]
                     g += w * c[1]
@@ -195,7 +236,7 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                     a += w
                     if a >= OPAQUE:
                         break
-                t += step
+                t = nt
         if t < t1 and a < OPAQUE and steps >= most:
             tack.atomic_add(truncated, 0, 1)
         out[k] = tack.vec4(r, g, b, a)
@@ -204,53 +245,39 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 # -- the rays ---------------------------------------------------------------------------
 
 
-@tack.func
-def _unproject(inverse, x, y, z):
-    """The world point of normalized device coordinates ``(x, y, z)``, by the inverse
-    (16 values, row major) of the world-to-clip matrix."""
-    px = inverse[0] * x + inverse[1] * y + inverse[2] * z + inverse[3]
-    py = inverse[4] * x + inverse[5] * y + inverse[6] * z + inverse[7]
-    pz = inverse[8] * x + inverse[9] * y + inverse[10] * z + inverse[11]
-    pw = inverse[12] * x + inverse[13] * y + inverse[14] * z + inverse[15]
-    return tack.vec3(px / pw, py / pw, pz / pw)
+def rays(view, size, box, depth=None):
+    """Each pixel's ray through ``view`` (a world-to-clip matrix) at ``size`` (w, h),
+    row 0 at the top: its start on the near plane, its unit direction, and where it
+    enters and leaves ``box`` (``(x0, x1, y0, y1, z0, z1)``), leaving no later than the
+    far plane, nor than the frame's ``depth`` there (``(h, w)``; 0 the near plane, 1 the
+    far). NumPy arrays: starts and directions ``(w h, 3)``, entries and exits ``(w h,)``.
 
+    In f64 on the host: through an f32 inverse, a far plane far from the near one
+    (10^7 against 0.2) unprojects to a homogeneous w of 0, and every ray was lost."""
+    w, h = (int(v) for v in size)
+    inverse = np.linalg.inv(np.asarray(view, np.float64))
+    j, i = np.mgrid[0:h, 0:w]
+    x = ((i + 0.5) / w * 2 - 1).reshape(-1)
+    y = (1 - (j + 0.5) / h * 2).reshape(-1)
 
-@tack.func
-def _slab(p, d, lo, hi):
-    """Where the ray ``p + t d`` crosses the planes ``lo`` and ``hi`` of one axis: the
-    nearer and the farther ``t``."""
-    inv = _safe_inverse(d)
-    a = (lo - p) * inv
-    b = (hi - p) * inv
-    return min(a, b), max(a, b)
+    def unproject(z):
+        p = np.stack([x, y, np.broadcast_to(z, x.shape), np.ones_like(x)], axis=1) @ inverse.T
+        return p[:, :3] / p[:, 3:]
 
-
-@tack.kernel
-def _rays(inverse, depth, ends, w, h, x0, x1, y0, y1, z0, z1, starts, dirs, tmins, tmaxs):
-    """Each pixel's ray (row 0 at the top): its start on the near plane, its unit
-    direction, and where it enters and leaves the box, leaving no later than the far
-    plane, nor than the frame's ``depth`` there (``ends`` 1; depth 0 is the near
-    plane, 1 the far)."""
-    for k in range(starts.shape[0]):
-        x = (tack.f32(k % w) + 0.5) / tack.f32(w) * 2.0 - 1.0
-        y = 1.0 - (tack.f32(k // w) + 0.5) / tack.f32(h) * 2.0
-        near = _unproject(inverse, x, y, 0.0)
-        far = _unproject(inverse, x, y, 1.0)
-        d = far - near
-        reach = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])    # the far plane's distance
-        d = d / reach
-        ax, bx = _slab(near[0], d[0], x0, x1)
-        ay, by = _slab(near[1], d[1], y0, y1)
-        az, bz = _slab(near[2], d[2], z0, z1)
-        # No farther than the far plane, nor than the frame's surface where given.
-        t1 = min(bx, by, bz, reach)
-        if ends == 1:
-            e = _unproject(inverse, x, y, depth[k]) - near
-            t1 = min(t1, sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]))
-        starts[k] = near
-        dirs[k] = d
-        tmins[k] = max(ax, ay, az, 0.0)
-        tmaxs[k] = t1
+    near = unproject(0.0)
+    d = unproject(1.0) - near
+    reach = np.linalg.norm(d, axis=1)                   # the far plane's distance
+    d /= reach[:, None]
+    lo, hi = np.array(box[0::2], np.float64), np.array(box[1::2], np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a, b = (lo - near) / d, (hi - near) / d
+    enter = np.nan_to_num(np.minimum(a, b), nan=-np.inf).max(axis=1)
+    leave = np.nan_to_num(np.maximum(a, b), nan=np.inf).min(axis=1)
+    leave = np.minimum(leave, reach)
+    if depth is not None:
+        surface = unproject(np.asarray(depth, np.float64).reshape(-1)) - near
+        leave = np.minimum(leave, np.linalg.norm(surface, axis=1))
+    return near, d, np.maximum(enter, 0.0), leave
 
 
 # -- empty space ------------------------------------------------------------------------

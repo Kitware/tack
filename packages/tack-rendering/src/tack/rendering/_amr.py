@@ -320,8 +320,10 @@ def _hierarchy(amr, field, keep=None):
             # Cells the input hides (HIDDENCELL) are left out as refined ones are: in
             # the sampling, the macrocells' ranges and the value range.
             hidden = _hidden(pieces[level][index], cells)
-            shown.append(values[-1][~hidden])
             bits = _refined_by(blo, bhi, finer, ratio).reshape(-1) | hidden
+            # The range (the default table span, and the 16-bit codes' scale) from the
+            # cells that can be sampled: refined and hidden ones cannot.
+            shown.append(values[-1][~bits])
             words = -(-cells // 32)
             packed = np.zeros(words * 32, bool)
             packed[:cells] = bits
@@ -364,7 +366,7 @@ def _hierarchy(amr, field, keep=None):
     bounds[1::2] = origin + hi * spacings[0]
     seen = np.concatenate(shown) if shown else flat
     if not len(seen):
-        seen = np.zeros(1, np.float32)          # every cell hidden: nothing to range
+        seen = np.zeros(1, np.float32)          # no cell sampled: nothing to range
     host = {"cells": len(flat), "levels": levels, "range": (float(seen.min()), float(seen.max())),
             "spacings": spacings[:levels], "bounds": tuple(float(v) for v in bounds)}
     return out, host

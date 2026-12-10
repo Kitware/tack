@@ -22,7 +22,7 @@ import numpy as np
 
 import tack
 from tack.rendering._amr import _macro_grid, _sub_grids, amr_tents
-from tack.rendering._march import _rays, macro_words, march, sub_away, visible
+from tack.rendering._march import macro_words, march, rays, sub_away, visible
 
 __all__ = ["AMRRenderer", "VolumeRenderer", "blend", "perspective", "vtk_table", "vtk_view"]
 
@@ -67,6 +67,19 @@ def vtk_table(color, opacity, lo, hi, size=256):
     rgb = np.array([color.GetColor(v) for v in x])
     a = np.array([opacity.GetValue(v) for v in x])
     return np.concatenate([rgb, a[:, None]], axis=1).astype(np.float32)
+
+
+def _table_range(lo, hi):
+    """``[lo, hi]`` as the table spans it. A range of one value (a constant field's,
+    by default) is widened about it, so that value takes the table's middle entry, in
+    the march and in what can show alike: both divide by ``hi - lo``."""
+    lo, hi = float(lo), float(hi)
+    if hi < lo:
+        raise ValueError(f"the table's range runs from lo to hi, not from {lo} to {hi}")
+    if hi == lo:
+        half = max(abs(lo), 1.0) * 1e-3
+        lo, hi = lo - half, hi + half
+    return lo, hi
 
 
 def _frame_shape(name, array, size, channels=None):
@@ -136,6 +149,8 @@ class VolumeRenderer:
             self.lasts = lasts if lasts is not None else tack.full((count,), -1, tack.i32)
         self.range = tuple(value_range) if value_range is not None else None
         self._words = (None, None)
+        #: Rays the last render stopped short of their end (``_most_steps``).
+        self.truncated = 0
         #: The last render's parts in ms: the rays and the tables (``rays_ms``), the
         #: march (``march_ms``), the read or the blend.
         self.timings = {}
@@ -160,6 +175,7 @@ class VolumeRenderer:
                 raise ValueError("give lo and hi: the renderer knows no value range")
             lo = self.range[0] if lo is None else lo
             hi = self.range[1] if hi is None else hi
+        lo, hi = _table_range(lo, hi)
         if depth is not None:
             _frame_shape("depth", depth, (w, h))
         box = self.bounds
@@ -171,19 +187,14 @@ class VolumeRenderer:
             with self.device:
                 out = tack.zeros((count,), tack.vec4(tack.f32))
             self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
+            self.truncated = 0
             return out
+        near, dirs, enter, leave = rays(view, (w, h), box, depth)
         with self.device:
-            inverse = tack.array(np.linalg.inv(np.asarray(view, np.float64))
-                                 .astype(f32).reshape(-1))
-            if depth is None:
-                depths, ends = tack.empty((1,), tack.f32), 0
-            else:
-                depths, ends = tack.array(np.ascontiguousarray(depth, f32).reshape(-1)), 1
-            starts = tack.empty((count,), tack.vec3(tack.f32))
-            dirs = tack.empty((count,), tack.vec3(tack.f32))
-            tmins = tack.empty((count,), tack.f32)
-            tmaxs = tack.empty((count,), tack.f32)
-            _rays(inverse, depths, ends, w, h, *box, starts, dirs, tmins, tmaxs)
+            starts = tack.array(near.astype(f32), tack.vec3(tack.f32))
+            dirs = tack.array(dirs.astype(f32), tack.vec3(tack.f32))
+            tmins = tack.array(enter.astype(f32))
+            tmaxs = tack.array(leave.astype(f32))
             sub = self.divided(divide) if divide >= 0 else None
             key = (table.tobytes(), float(lo), float(hi), divide)
             if self._words[0] != key:
@@ -216,8 +227,6 @@ class VolumeRenderer:
             t2 = time.perf_counter()
             stopped = int(truncated[0])
         self.timings = {"rays_ms": 1000 * (t1 - t0), "march_ms": 1000 * (t2 - t1)}
-        #: Rays the last render stopped short of their end (``_most_steps``); 0 when
-        #: every ray was integrated whole.
         self.truncated = stopped
         if stopped:
             warnings.warn(f"{stopped} rays stopped after {most} steps, short of the "
@@ -298,6 +307,10 @@ class AMRRenderer(VolumeRenderer):
             spacings = host["spacings"]
             grid, lows, highs, firsts, lasts = _macro_grid(
                 hierarchy, host["cells"], host["bounds"], spacings[0], macrocells)
+            if bits == 16:
+                # The sampler decodes within half a step of each value: the bounds the
+                # skipping trusts must hold the decoded values too.
+                lows, highs = _widened(lows, highs, tents.qstep)
         super().__init__(tents, host["bounds"], spacings[-1].min(), grid, lows, highs,
                          firsts, lasts, host["range"], first.device)
         #: The reference the march's sampler was made from (``_Hierarchy``).
@@ -311,3 +324,18 @@ class AMRRenderer(VolumeRenderer):
                 self._divided[shift] = _sub_grids(self.sampler, self.grid, self.firsts,
                                                   self.lasts, shift)
         return self._divided[shift]
+
+
+@tack.kernel
+def _widen(lows, highs, by):
+    for m in range(lows.shape[0]):
+        if lows[m] <= highs[m]:
+            lows[m] = lows[m] - by
+            highs[m] = highs[m] + by
+
+
+def _widened(lows, highs, step):
+    """Each macrocell's ``[low, high]`` (none where high is below low) a ``step``
+    wider on each side, in place."""
+    _widen(lows, highs, float(step))
+    return lows, highs

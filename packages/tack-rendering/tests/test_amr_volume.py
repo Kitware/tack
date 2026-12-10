@@ -379,3 +379,116 @@ def test_what_the_amr_renderer_refuses():
     with pytest.raises(ValueError, match="bits"):
         tr.AMRRenderer(amr, "f", bits=8)
 
+
+def test_a_faint_medium_at_a_fine_step_keeps_its_opacity():
+    """``1 - (1 - a)^(step/unit)`` rounds to 0 in f32 for a faint medium and a fine
+    step, so each step added nothing: a ray of opacity ``1e-4`` per cell read 0 at a
+    step of 0.0002 cells. The per-step opacity is computed without that cancellation,
+    and the analytic opacity holds at a coarse step and a fine one."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    size = (4, 3)
+    _, _, t0, t1 = _rays(VIEW, size, renderer.bounds)
+    length = np.maximum(t1 - t0, 0).reshape(size[1], size[0])
+    expected = 1 - (1 - 1e-4) ** (length / renderer.cell)
+    assert expected.max() > 1e-3
+    for step in (0.5, 0.0002):
+        picture = renderer.render(VIEW, size, _flat_table(1e-4), 0.0, 1.0, unit_distance=1.0,
+                                  sample_distance=step, divide=-1)
+        np.testing.assert_allclose(picture[..., 3], expected, rtol=2e-3, atol=1e-7)
+        assert renderer.truncated == 0
+
+
+def test_cells_no_sample_reaches_are_out_of_the_range():
+    """The value range (the default table span and the 16-bit codes' scale) is the
+    sampled cells': a coarse value a finer box covers whole (10^6 here) does not stretch
+    it, and fine values 1.25 and 1.75 decode apart (both were 1.03125)."""
+    def field(p):
+        x = p[..., 0]
+        return np.where(x < 0.5, 1.25, 1.75)
+
+    coarse = [_box(lo, hi, 1 / 16, lambda p: np.full(p.shape[:-1], 1.0e6)) for lo, hi in
+              BOXES[0]]
+    fine = [_box((0, 0, 0), (32, 32, 32), 1 / 32, field)]
+    amr = td.AMRDataSet([coarse, fine], ratios=[2])
+    renderer = tr.AMRRenderer(amr, "f", bits=16)
+    assert renderer.range == (1.25, 1.75)
+    points = np.array([[0.25, 0.5, 0.5], [0.75, 0.5, 0.5]], np.float32)
+    values, sizes = tack.empty((2,)), tack.empty((2,))
+    _tents_at(renderer.sampler, tack.array(points, tack.vec3()), 0, renderer.levels, values,
+              sizes)
+    np.testing.assert_allclose(values.numpy(), [1.25, 1.75], atol=1e-4)
+
+
+def test_coded_values_are_within_the_macrocells_bounds():
+    """With 16-bit values the sampler decodes within half a step of each value; the
+    macrocells' bounds hold the decoded values too. Built from the original values, a
+    macrocell whose original value a narrow transfer function hides was skipped while
+    its decoded value shows: a picture of 0.386 opacity went blank with 16 macrocells."""
+    def wide(p):
+        return np.where(p[..., 0] < 0.75, 0.0, 1000.0)
+
+    value = 0.500001
+    boxes = [_box(BOXES[0][0][0], BOXES[0][0][1], 1 / 16,
+                  lambda p: np.full(p.shape[:-1], value)),
+             _box(BOXES[0][1][0], BOXES[0][1][1], 1 / 16, wide)]
+    amr = td.AMRDataSet([boxes])
+    renderer = tr.AMRRenderer(amr, "f", bits=16, macrocells=16)
+    coded = renderer.sampler
+    decoded = coded.qlo + np.round((value - coded.qlo) / coded.qstep) * coded.qstep
+    lows, highs = renderer.lows.numpy(), renderer.highs.numpy()
+    holding = (lows <= value) & (value <= highs)
+    assert holding.any()
+    assert ((lows[holding] <= decoded) & (decoded <= highs[holding])).all()
+    # A table only the decoded value shows through: no pixel the single macrocell
+    # shows goes blank with sixteen.
+    table = np.zeros((2001, 4), np.float32)
+    table[:, :3] = 1.0
+    at = round(decoded * 2000)
+    table[at - 1:at + 2, 3] = 0.3
+    assert abs(decoded - value) * 2000 > 3       # the original value's entries are clear
+    one, sixteen = (tr.AMRRenderer(amr, "f", bits=16, macrocells=m).render(
+        VIEW, SIZE, table, 0.0, 1.0, divide=-1)[..., 3] for m in (1, 16))
+    assert one.max() > 0.1
+    assert (sixteen[one > 0.05] > 0.0).all()
+
+
+def test_a_far_plane_far_away_keeps_the_rays():
+    """The rays are found in f64: with the near plane at 0.2 and the far at 10^7 the
+    f32 inverse put the far point at a homogeneous w of 0 and the picture went blank.
+    The far plane, past the volume either way, changes nothing."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    table = _flat_table(0.05)
+    near_far = [tr.perspective((1.7, 1.3, 2.4), (0.5, 0.5, 0.5), (0, 1, 0), 35, 4 / 3, 0.2,
+                               far) for far in (12.0, 1.0e7)]
+    pictures = [renderer.render(view, SIZE, table, 0.0, 1.0) for view in near_far]
+    assert pictures[0][SIZE[1] // 2, SIZE[0] // 2, 3] > 0.5
+    np.testing.assert_allclose(pictures[1], pictures[0], atol=1e-4)
+
+
+def test_a_constant_fields_default_range_is_the_tables_middle():
+    """A constant field's range is one value: by default its table span is widened about
+    it, so the value takes the table's middle entry in the march and in what can show
+    alike (both divided by ``hi - lo``, 0)."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    assert renderer.range == (0.5, 0.5)
+    table = np.zeros((3, 4), np.float32)
+    table[1] = (1.0, 0.5, 0.25, 0.05)           # only the middle shows
+    picture = renderer.render(VIEW, SIZE, table)
+    assert np.isfinite(picture).all() and picture[..., 3].max() > 0.5
+    np.testing.assert_allclose(picture, renderer.render(VIEW, SIZE, table, 0.0, 1.0),
+                               atol=1e-5)
+    with pytest.raises(ValueError, match="from lo to hi"):
+        renderer.render(VIEW, SIZE, table, 1.0, 0.0)
+
+
+def test_a_region_missing_the_volume_reports_no_rays_cut_short():
+    """``truncated`` describes the last render, the transparent one of a region that
+    misses the volume too (it was not set, or kept an earlier render's)."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    assert renderer.truncated == 0
+    renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0, region=(0, 1, 0, 1, 1.5, 2))
+    assert renderer.truncated == 0
+    renderer.truncated = 7
+    renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0, region=(0, 1, 0, 1, 1.5, 2))
+    assert renderer.truncated == 0
+

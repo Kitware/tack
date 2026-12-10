@@ -37,3 +37,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Public quadrature](public-quadrature.md) | [#544](https://github.com/Kitware/tack/issues/544) | Proposed |
 | [VTK wrappers of one's own filters](vtk-wrappers-of-ones-own.md) | [#546](https://github.com/Kitware/tack/issues/546) | Proposed |
 | [Clip and isovolume of structured grids by their edges](structured-clip.md) | [#573](https://github.com/Kitware/tack/issues/573) | Proposed |
+| [AMR filters that need neighbours](amr-neighbour-filters.md) | [#580](https://github.com/Kitware/tack/issues/580) | Proposed |

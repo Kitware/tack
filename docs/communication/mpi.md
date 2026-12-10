@@ -170,10 +170,11 @@ TACK_CPU_THREADS=8 mpiexec -n 4 python run.py      # 4 ranks of 8 threads on 32 
 ## Keep compiled kernels for a large job
 
 Each rank compiles the kernels it calls, the first time it calls them. Tack
-keeps compiled kernels on disk, so a later run starts warm. With thousands of
-ranks on a shared file system, looking up one file per kernel per rank is
-slow. A *bundle* avoids it: one file that holds every compiled kernel, which
-each rank reads once.
+keeps compiled kernels on disk, so a later run starts warm. A job of up to 64
+ranks does that by itself: rank 0 stores the kernels and the other ranks look
+them up. With thousands of ranks on a shared file system, looking up one file
+per kernel per rank is slow. A *bundle* avoids it: one file that holds every
+compiled kernel, which each rank reads once.
 
 1. Warm the cache with a small run, on one rank or a few, with
    `TACK_CACHE=write` and `TACK_CACHE_DIR` set to a directory of your own on

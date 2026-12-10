@@ -19,6 +19,7 @@ import sys
 import textwrap
 import time
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -414,27 +415,50 @@ def test_read_mode_writes_nothing_and_off_touches_nothing(tmp_path):
     assert off["stats"] == {}
 
 
-_RANK_4_OF_8 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "8"}
+# Ranks of a launch, with TACK_CACHE unset (``_run`` sets ``write``): the default.
+_RANK_4_OF_8 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "8", "TACK_CACHE": None}
+_RANK_4_OF_512 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "512",
+                  "TACK_CACHE": None}
 
 
 def test_mpi_ranks_read_only_the_bundle(tmp_path):
     _cache_dir(tmp_path)
-    # Without a bundle, a rank compiles and neither reads nor writes entries.
-    rank = _run(tmp_path, env=_RANK_4_OF_8)
-    assert _entries(tmp_path) == []
-    assert rank["stats"].get("ir_hit", 0) == 0
-    # A warm-up run, packed; then the per-kernel files are gone and a rank
-    # finds everything in the bundle.
+    # A warm-up run leaves loose entries. Without a bundle, a rank of a large
+    # launch compiles and neither reads them nor writes: a lookup of one would hit.
     first = _run(tmp_path)
+    loose = _entries(tmp_path)
+    assert loose
+    rank = _run(tmp_path, env=_RANK_4_OF_512)
+    assert _entries(tmp_path) == loose
+    assert rank["stats"].get("ir_hit", 0) == rank["stats"].get("variant_hit", 0) == 0
+    assert rank["stats"].get("variant_miss", 0) > 0
+    # Packed, the per-kernel files gone, a rank finds everything in the bundle.
     path, count = disk_cache.pack(tmp_path / "cache")
     assert count == len(_entries(tmp_path)) and path.exists()
     for entry in _entries(tmp_path):
         entry.unlink()
-    rank = _run(tmp_path, env=_RANK_4_OF_8)
-    assert rank["result"] == first["result"]
-    assert rank["stats"].get("bundle_entries") == count
+    for env in (_RANK_4_OF_512, _RANK_4_OF_8):      # a bundle is read, however small
+        rank = _run(tmp_path, env=env)
+        assert rank["result"] == first["result"]
+        assert rank["stats"].get("bundle_entries") == count
     assert rank["stats"].get("variant_miss", 0) == 0
     assert _entries(tmp_path) == []
+
+
+def test_a_small_launch_without_a_bundle_writes_from_rank_zero(tmp_path):
+    """Without a bundle, a launch of at most SMALL_MPI_JOB ranks defaults to ``write``:
+    rank 0 stores its kernels, another rank stores nothing and finds them, and the
+    next run starts warm on every rank."""
+    _cache_dir(tmp_path)
+    other = _run(tmp_path, env=_RANK_4_OF_8)
+    assert _entries(tmp_path) == []
+    assert other["stats"].get("ir_hit", 0) == 0
+    zero = _run(tmp_path, env={**_RANK_4_OF_8, "OMPI_COMM_WORLD_RANK": "0"})
+    assert _entries(tmp_path)
+    again = _run(tmp_path, env=_RANK_4_OF_8)
+    assert again["result"] == zero["result"] == other["result"]
+    assert again["stats"].get("variant_miss", 0) == 0
+    assert again["stats"].get("variant_hit", 0) > 0
 
 
 def test_only_rank_zero_writes(tmp_path):
@@ -634,7 +658,8 @@ def test_an_entry_open_elsewhere_does_not_stop_writes(tmp_path):
 
 
 class _FakeComm:
-    """What ``load_bundle`` uses of an mpi4py communicator."""
+    """What ``load_bundle`` uses of an mpi4py communicator: a receiving rank's
+    ``data`` is what rank 0 broadcasts, ``(bundle bytes, its cache's mode)``."""
 
     def __init__(self, rank, data=None):
         self.rank = rank
@@ -657,9 +682,130 @@ def test_load_bundle_broadcasts_from_rank_zero(tmp_path):
         # Another rank is handed the bytes and never reads the file.
         moved = path.with_suffix(".moved")
         path.rename(moved)
-        assert disk_cache.load_bundle(comm=_FakeComm(1, moved.read_bytes())) == count
+        assert disk_cache.load_bundle(comm=_FakeComm(1, (moved.read_bytes(), "bundle"))) == count
     finally:
         disk_cache.configure()
+
+
+@pytest.mark.parametrize("rank, size", [(1, 2), (23, 512)])
+def test_a_rank_receiving_the_bundle_never_asks_the_file_system(
+        tmp_path, monkeypatch, rank, size):
+    """A receiving rank, with the default mode, given the bundle by broadcast never
+    looks in the cache directory (on a shared file system, a metadata request from
+    every rank at once): a large launch's mode follows from its size, and a small
+    one's, which depends on what the directory holds, comes with the bytes."""
+    cache_dir = _cache_dir(tmp_path)
+    _run(tmp_path)
+    path, count = disk_cache.pack(cache_dir)
+    data = path.read_bytes()
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TACK_CACHE", raising=False)
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", str(rank))
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", str(size))
+    looked = []
+    for method in ("exists", "stat", "is_dir", "is_file", "iterdir", "mkdir",
+                   "open", "read_bytes"):
+        real = getattr(Path, method)
+
+        def watched(self, *args, _real=real, _method=method, **kwargs):
+            if str(self).startswith(str(cache_dir)):
+                looked.append((_method, str(self)))
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, watched)
+    try:
+        disk_cache.configure(directory=cache_dir)
+        assert disk_cache.load_bundle(comm=_FakeComm(rank, (data, "bundle"))) == count
+        assert disk_cache._cache().mode == "bundle"
+    finally:
+        disk_cache.configure()
+    assert looked == []
+
+
+def test_the_active_mode_is_reported_after_a_bundle_is_packed(tmp_path, monkeypatch):
+    """A small launch's rank 0 writes; a bundle packed while it runs does not change
+    the mode of its active cache, and ``settings()`` and ``describe()`` say so.
+    Asked about the directory, ``describe`` resolves its mode there anew."""
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TACK_CACHE", raising=False)
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "0")
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "8")
+    cache_dir = _cache_dir(tmp_path)
+    try:
+        disk_cache.configure(directory=cache_dir)
+        assert disk_cache._cache().mode == "write"
+        (cache_dir / f"bundle-{disk_cache._version()}.tack").write_bytes(b"")
+        assert disk_cache.settings()[1] == "write"
+        assert disk_cache.describe()["mode"] == "write"
+        assert disk_cache._cache().mode == "write"
+        assert disk_cache.describe(cache_dir)["mode"] == "bundle"
+    finally:
+        disk_cache.configure()
+
+
+def test_describe_resolves_the_mode_for_its_directory(tmp_path, monkeypatch):
+    """The default mode under MPI depends on the directory: ``describe(other)`` (and
+    ``python -m tack.cache --dir other info``) reports the mode for ``other``."""
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TACK_CACHE", raising=False)
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "0")
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "8")
+    configured = tmp_path / "configured"
+    other = tmp_path / "other"
+    configured.mkdir(mode=0o700)
+    other.mkdir(mode=0o700)
+    (other / f"bundle-{disk_cache._version()}.tack").write_bytes(b"")
+    try:
+        disk_cache.configure(directory=configured)
+        assert disk_cache.describe()["mode"] == "write"
+        described = disk_cache.describe(other)
+        assert described["mode"] == "bundle"
+        assert described["bundle"] == str(other / f"bundle-{disk_cache._version()}.tack")
+    finally:
+        disk_cache.configure()
+
+
+class _RecordingComm(_FakeComm):
+    """A ``_FakeComm`` that counts the broadcasts it is asked for."""
+
+    def __init__(self, rank, data=None):
+        super().__init__(rank, data)
+        self.bcasts = 0
+
+    def bcast(self, data, root=0):
+        self.bcasts += 1
+        return super().bcast(data, root)
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_every_rank_enters_the_broadcast_whatever_its_mode(tmp_path, rank):
+    """A rank whose cache is off still takes part in ``load_bundle(comm=...)``'s
+    broadcast: when rank 0 returned before broadcasting, a rank whose mode was not
+    off waited in it for good."""
+    cache_dir = _cache_dir(tmp_path)
+    comm = _RecordingComm(rank, (None, "off"))
+    try:
+        disk_cache.configure(directory=cache_dir, mode="off")
+        assert disk_cache.load_bundle(comm=comm) == 0
+    finally:
+        disk_cache.configure()
+    assert comm.bcasts == 1
+
+
+def test_load_bundle_after_the_cache_is_made_on_two_ranks(tmp_path, mpiexec):
+    """Two MPI ranks make their cache with ``TACK_CACHE=off``, then the variable
+    changes and they load a bundle collectively: each uses its active cache (off),
+    and neither waits for the other (rank 1 used to read the new value, ``write``,
+    and wait in the broadcast rank 0 never entered)."""
+    script = os.path.join(os.path.dirname(__file__), "_disk_cache_mpi.py")
+    run = mpiexec(2, script, str(_cache_dir(tmp_path)))
+    report = run.stdout + run.stderr
+    assert run.returncode == 0, report
+    for rank in (0, 1):
+        assert f"rank {rank}: off, 0 entries" in run.stdout, report
 
 
 @pytest.mark.parametrize("problem, says", [
@@ -691,7 +837,7 @@ def test_load_bundle_says_why_it_reads_nothing(tmp_path, problem, says):
             assert disk_cache.load_bundle() == 0
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            assert disk_cache.load_bundle(comm=_FakeComm(1, None)) == 0
+            assert disk_cache.load_bundle(comm=_FakeComm(1, (None, "bundle"))) == 0
     finally:
         disk_cache.configure()
 
@@ -738,10 +884,52 @@ def test_settings_from_the_environment(monkeypatch, tmp_path):
     assert disk_cache.settings()[1:] == ("write", None)
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "1")
     assert disk_cache.settings()[1:] == ("write", None)
+    # Under MPI without a bundle: write for a small launch, bundle (compiling in
+    # memory) for a large one or one of a size the launcher does not tell.
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "4")
+    assert disk_cache.settings()[1:] == ("write", 0)
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", str(disk_cache.SMALL_MPI_JOB + 1))
     assert disk_cache.settings()[1:] == ("bundle", 0)
     monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "3")
     monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "4")
+    assert disk_cache.settings()[1:] == ("write", 3)
+    assert disk_cache.mpi_size() == 4
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PMIX_RANK", "3")
+    assert disk_cache.mpi_size() is None
+    assert disk_cache.settings()[1:] == ("bundle", 3)
+    # PMIx under srun --mpi=pmix: the step's size, the namespace being the step's.
+    for name, value in (("SLURM_PROCID", "3"), ("SLURM_STEP_NUM_TASKS", "4"),
+                        ("SLURM_JOB_ID", "77"), ("SLURM_STEP_ID", "0"),
+                        ("PMIX_NAMESPACE", "slurm.pmix.77.0")):
+        monkeypatch.setenv(name, value)
+    assert disk_cache.mpi_size() == 4
+    assert disk_cache.settings()[1:] == ("write", 3)
+    # PMIx ranks an mpirun starts inside a one-task step inherit the step's
+    # variables, every rank the same: no rank may read a size from them (rank 0's
+    # number matched the step's and it chose write, rank 1 bundle).
+    monkeypatch.setenv("SLURM_PROCID", "0")
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "1")
+    monkeypatch.setenv("PMIX_NAMESPACE", "prterun-host-1234@1")
+    for pmix_rank in ("0", "1"):
+        monkeypatch.setenv("PMIX_RANK", pmix_rank)
+        assert disk_cache.mpi_size() is None
+        assert disk_cache.settings()[1:] == ("bundle", int(pmix_rank))
+    monkeypatch.setenv("PMIX_RANK", "3")
+    for name in ("SLURM_PROCID", "SLURM_STEP_NUM_TASKS", "SLURM_JOB_ID",
+                 "SLURM_STEP_ID", "PMIX_NAMESPACE"):
+        monkeypatch.delenv(name)
+    # With this Tack's bundle in the directory, a small launch reads it.
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "3")
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "4")
+    (tmp_path / f"bundle-{disk_cache._version()}.tack").write_bytes(b"")
+    assert disk_cache.settings()[1:] == ("bundle", 3)
+    # Given, a mode is kept.
+    monkeypatch.setenv("TACK_CACHE", "write")
+    assert disk_cache.settings()[1:] == ("write", 3)
+    monkeypatch.setenv("TACK_CACHE", "bundle")
+    (tmp_path / f"bundle-{disk_cache._version()}.tack").unlink()
     assert disk_cache.settings()[1:] == ("bundle", 3)
     monkeypatch.setenv("TACK_CACHE", "sometimes")
     with pytest.raises(ValueError, match="TACK_CACHE must be one of"):

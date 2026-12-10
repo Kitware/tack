@@ -127,11 +127,12 @@ def _jitter(px, py):
 @tack.func
 def _leave(q, d, inv, lo, hi, m):
     """Where the ray ``q + t d`` leaves cells ``lo`` up to ``hi`` (``m`` wide) on one
-    axis."""
+    axis; never, for a ray parallel to the axis's faces (on one, it would leave at 0
+    and creep on by the skip's epsilon to the step limit)."""
     face = tack.f32(lo) * m
     if d >= 0.0:
         face = tack.f32(hi) * m
-    return (face - q) * inv
+    return 3.0e38 if d == 0.0 else (face - q) * inv
 
 
 @tack.kernel
@@ -258,9 +259,14 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 # -- the rays ---------------------------------------------------------------------------
 
 
-def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0)):
+def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     """What ``_rays`` needs of ``view`` (a world-to-clip matrix) to find each pixel's
-    ray in f32 without losing it, worked out once a view in f64: 57 f32 values.
+    ray in f32 without losing it, worked out once a view in f64: 57 f32 values, and
+    ``cut_to`` (``box`` by default) less O, the box the rays are cut to.
+
+    O is ``box``'s centre whatever ``cut_to`` is: two regions of one volume, rendered
+    each with ``cut_to`` its own, then find every ray alike and agree on which owns a
+    ray on the face they share (about their own centres they did not, off the middle).
 
     The rays are measured from O, the centre of ``box``. A pixel's ray meets the plane
     of O's depth at Q, and Q - O, the ray's direction, and its points on the near and
@@ -316,8 +322,9 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0)):
     out[47:53] = out[3:9]
     out[53:56] = (wr, w[0], w[1])
     out[56] = zr
+    cut = box if cut_to is None else cut_to
     return out.astype(np.float32), tuple(float(v) for v in
-                                         np.ravel(np.subtract(np.reshape(box, (3, 2)),
+                                         np.ravel(np.subtract(np.reshape(cut, (3, 2)),
                                                               o[:, None])))
 
 

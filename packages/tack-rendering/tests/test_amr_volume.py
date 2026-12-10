@@ -689,3 +689,102 @@ def test_a_ray_on_a_face_two_regions_share_is_drawn_once():
     np.testing.assert_allclose(composite, whole, atol=1e-6)
     assert render((0.5, 0.5, 0.0, 1.0, 0.0, 1.0)).max() == 0.0
 
+
+
+def test_an_orthographic_ray_on_the_outer_face_crosses_the_skipping():
+    """A ray on the face x = 1, parallel to it, beside data it cannot see: every
+    macrocell of the last column has a visible neighbour, so the ray skips each by
+    leaving it on x, where it was at the face already. It left at distance 0 and
+    crept on by the skip's epsilon to the step limit (0 opacity, one ray cut short,
+    where x = 0.999 gave 0.327); parallel to a face, a ray has no exit on that axis."""
+    nz = 16
+    grid = td.uniform_grid((17, 17, nz + 1), spacing=(1 / 16, 1 / 16, 1 / 2))
+    box = td.DataSet(td.StructuredTopology((17, 17, nz + 1), offset=(0, 0, 0)),
+                     grid.geometry.values)
+    k, _, i = np.meshgrid(np.arange(nz), np.arange(16), np.arange(16), indexing="ij")
+    # Seen everywhere but the last two columns, and there along the bottom only.
+    values = np.where((i < 14) | (k == 0), 1.0, 0.0).astype(np.float32).reshape(-1)
+    box.fields["f"] = td.Field(td.Constant(box), tack.array(values))
+    renderer = tr.AMRRenderer(td.AMRDataSet([[box]]), "f")
+    table = np.array([[1, 1, 1, 0.0], [1, 1, 1, 0.05]], np.float32)
+    seen = []
+    for x in (1.0, 0.999):
+        view = _orthographic((x, 0.5, 10.0), (x, 0.5, 1.0), (0, 1, 0), -0.25, 0.25, -0.25,
+                             0.25, 1.0, 12.0)
+        seen.append(renderer.render(view, (1, 1), table, 0.0, 1.0)[0, 0, 3])
+        assert renderer.truncated == 0, x
+    assert seen[1] > 0.1
+    assert seen[0] == pytest.approx(seen[1], rel=1e-5)
+
+
+def test_a_volume_renderers_default_levels_are_level_zero():
+    """Built as documented, without ``firsts`` and ``lasts``, a renderer samples level
+    0 everywhere: the default handed the sampler no level (``stop`` 0) and drew
+    nothing."""
+    amr_renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    plain = tr.VolumeRenderer(amr_renderer._marched, amr_renderer.bounds, amr_renderer.cell,
+                              amr_renderer.grid, amr_renderer.lows, amr_renderer.highs,
+                              value_range=amr_renderer.range,
+                              sample_origin=amr_renderer.sample_origin)
+    table = _flat_table(0.05)
+    want = amr_renderer.render(VIEW, SIZE, table, 0.0, 1.0, divide=-1)
+    assert want[..., 3].max() > 0.5
+    np.testing.assert_allclose(plain.render(VIEW, SIZE, table, 0.0, 1.0, divide=-1), want,
+                               atol=1e-6)
+
+
+def test_boxes_off_the_lattice_or_not_images_are_refused():
+    """Every box held is checked: a fine box moved a quarter off its level's lattice
+    sampled its data where it is not (refused), a rectilinear box beside an image one
+    was rendered as an image when it came second (refused, in either order), and an
+    empty last level ends the hierarchy rather than raising StopIteration."""
+    level0 = [_box(lo, hi, 1 / 16, _constant) for lo, hi in BOXES[0]]
+    moved = [_box(*BOXES[1][0], 1 / 32, _constant, shift=(0.25, 0.0, 0.0))]
+    with pytest.raises(ValueError, match="off the hierarchy's lattice"):
+        tr.AMRRenderer(td.AMRDataSet([level0, moved], ratios=[2]), "f")
+    lo, hi = BOXES[0][1]
+    axes = [np.arange(a, b + 1) / 16 for a, b in zip(lo, hi)]
+    rectilinear = td.DataSet(td.StructuredTopology(tuple(len(x) for x in axes), offset=lo),
+                             td.rectilinear_grid(*axes).geometry.values)
+    rectilinear.fields["f"] = td.Field(td.Constant(rectilinear),
+                                       tack.full((rectilinear.num_cells,), 0.5, tack.f32))
+    for boxes in ([level0[0], rectilinear], [rectilinear, level0[0]]):
+        with pytest.raises(TypeError, match="image boxes"):
+            tr.AMRRenderer(td.AMRDataSet([boxes]), "f")
+    trailing = td.AMRDataSet([level0, []], ratios=[2])
+    assert tr.AMRRenderer(trailing, "f").levels == 1
+
+
+def test_a_padded_domain_keeps_the_lookup_bricks_large():
+    """Two aligned 32^3 boxes need two lookup entries, also in a domain padded by a cell:
+    the bricks' size is the corners' divisor from the table's first corner (from the
+    domain's it fell to 1, and 65,536 entries)."""
+    def made(domain):
+        boxes = [_box((0, 0, 0), (32, 32, 32), 1 / 64, _constant),
+                 _box((32, 0, 0), (64, 32, 32), 1 / 64, _constant)]
+        return tr.AMRRenderer(td.AMRDataSet([boxes], domain=domain), "f")
+
+    for domain in (None, ((-1, 0, 0), (64, 32, 32))):
+        assert len(made(domain).hierarchy.brick_box) == 2, domain
+
+
+@pytest.mark.parametrize("split", [0.9, 0.3, 0.005, 0.5])
+def test_two_regions_split_anywhere_composite_to_the_whole(split):
+    """Each region's rays are found about the volume's centre, not its own, so two
+    regions agree on which owns a ray on their shared face wherever the split is. A
+    pixel off the view's centre runs on the split, its coordinate rounded: about each
+    region's own centre the halves lost it at 0.9 (0 where the whole gave 0.560) and
+    took it twice or partly elsewhere."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    view = _orthographic((split - 0.1, 0.5, 3.0), (split - 0.1, 0.5, 0.5), (0, 1, 0), -0.25,
+                         0.25, -0.25, 0.25, 1.0, 5.0)
+
+    def render(region=None):
+        # Five pixels a side, 0.1 apart: the fourth column's rays run on the split.
+        return renderer.render(view, (5, 5), _flat_table(0.05), 0.0, 1.0, region=region)
+
+    whole = render()
+    left = render((0.0, split, 0.0, 1.0, 0.0, 1.0))
+    right = render((split, 1.0, 0.0, 1.0, 0.0, 1.0))
+    assert whole[2, 3, 3] > 0.5
+    np.testing.assert_allclose(left + (1 - left[..., 3:]) * right, whole, atol=1e-6)

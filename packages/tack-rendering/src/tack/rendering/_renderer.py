@@ -136,8 +136,8 @@ class VolumeRenderer:
     - ``lows``, ``highs``: per macrocell the least and greatest value a sample there
       can take (f32; greatest below least where none);
     - ``firsts``, ``lasts``: per macrocell the levels reaching it (i32), handed to
-      ``sample`` as ``first`` and ``stop = last + 1``; None gives every macrocell 0
-      and 0;
+      ``sample`` as ``first`` and ``stop = last + 1``; None gives every macrocell
+      level 0 alone (``first`` 0, ``stop`` 1);
     - ``value_range``: the field's, the default ``[lo, hi]`` of a table;
     - ``device``: the device of the sampler's arrays (the default device if None);
     - ``sample_origin``: the point the sampler and ``grid`` measure from (their
@@ -162,7 +162,7 @@ class VolumeRenderer:
         with self.device:
             count = len(lows)
             self.firsts = firsts if firsts is not None else tack.zeros((count,), tack.i32)
-            self.lasts = lasts if lasts is not None else tack.full((count,), -1, tack.i32)
+            self.lasts = lasts if lasts is not None else tack.zeros((count,), tack.i32)
         self.range = tuple(value_range) if value_range is not None else None
         self._words = (None, None)
         #: Rays the last render stopped short of their end (``_most_steps``).
@@ -205,7 +205,8 @@ class VolumeRenderer:
             self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
             self.truncated = 0
             return out
-        coefficients, relative = ray_coefficients(view, box, self.sample_origin)
+        coefficients, relative = ray_coefficients(view, self.bounds, self.sample_origin,
+                                                  box)
         with self.device:
             if depth is None:
                 depths, ends = tack.empty((1,), tack.f32), 0

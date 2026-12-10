@@ -246,20 +246,45 @@ def _refined_by(lo, hi, children, ratio):
     return out
 
 
-def _lattices(amr):
-    """Each level's cell size (three per level) and the origin of level 0's index 0,
-    from the hierarchy's image boxes."""
+def _lattices(amr, held):
+    """Each held level's cell size (three per level) and the origin of level 0's index
+    0, from the boxes ``held`` (per level their indices), each checked: an image, of
+    finite positive cell size, its level's cell size, its lattice where level 0's is
+    (a box moved off it sampled its data at the wrong place), and each level's cells
+    the coarser level's over the ratio."""
     from tack.dataset.amr import _lattice
 
     spacings, origin = [], None
-    for level in range(amr.num_levels):
-        piece = next(iter(amr.levels[level]))
-        lattice = _lattice(piece, 3)
-        if lattice is None:
-            raise TypeError("the AMR volume renderer takes image boxes")
-        spacing, corner = lattice
-        spacings.append(spacing)
-        origin = corner if origin is None else origin
+    for level, chosen in enumerate(held):
+        boxes = list(amr.levels[level])
+        size = None
+        for index in chosen:
+            lattice = _lattice(boxes[index], 3)
+            if lattice is None:
+                raise TypeError(f"the AMR volume renderer takes image boxes; box {index} "
+                                f"of level {level} is not one")
+            spacing, corner = lattice
+            if not (np.isfinite(spacing).all() and (spacing > 0).all()):
+                raise ValueError(f"box {index} of level {level} has a cell size of "
+                                 f"{tuple(spacing)}")
+            if size is None:
+                size = spacing
+            elif not np.allclose(spacing, size, rtol=1e-6, atol=0.0):
+                raise ValueError(f"box {index} of level {level} has cells of "
+                                 f"{tuple(spacing)}, its level {tuple(size)}")
+            if origin is None:
+                origin = corner
+            elif (np.abs(corner - origin) > 1e-3 * spacing).any():
+                raise ValueError(f"box {index} of level {level} is off the hierarchy's "
+                                 f"lattice: its index 0 is at {tuple(corner)}, level 0's "
+                                 f"at {tuple(origin)}")
+        if spacings:
+            ratio = np.asarray(amr.ratios[level - 1], np.float64)
+            if not np.allclose(size * ratio, spacings[-1], rtol=1e-6, atol=0.0):
+                raise ValueError(f"level {level}'s cells {tuple(size)} are not level "
+                                 f"{level - 1}'s {tuple(spacings[-1])} over the ratio "
+                                 f"{tuple(ratio)}")
+        spacings.append(size)
     return np.array(spacings, np.float64), origin
 
 
@@ -278,7 +303,6 @@ def _hierarchy(amr, field, keep=None):
         raise NotImplementedError("the AMR volume renderer takes a hierarchy in one process")
     if amr.layers:
         raise ValueError("the AMR volume renderer takes boxes without ghost layers")
-    spacings, origin = _lattices(amr)
     # The tables measure the boxes from the domain's first cell, each level's from that
     # cell refined: from logical index 0, a hierarchy whose indices start at 16
     # million sampled coordinates far from its data, and lost them in f32.
@@ -293,6 +317,7 @@ def _hierarchy(amr, field, keep=None):
             break
         held.append(chosen)
     levels = len(held)
+    spacings, origin = _lattices(amr, held)
     box_lo, box_dims, box_values, box_refined, box_level = [], [], [], [], []
     values, refined, shown = [], [], []
     bin_origin, bin_size, bin_dims, bin_base, brick_box = [], [], [], [], []
@@ -339,9 +364,12 @@ def _hierarchy(amr, field, keep=None):
             at_word += words
         # The level's bricks: the corners' greatest common divisor, so that a brick lies
         # in one box or none; a dense table of each brick's box over the level's boxes.
-        size = max(int(np.gcd.reduce(np.concatenate([lo.ravel(), hi.ravel()])
-                                     .astype(np.int64))), 1)
+        # In the frame the table is indexed in, from its first corner: from anywhere
+        # else a domain padded by a cell took the divisor to 1 (65,536 entries for two
+        # 32^3 boxes, where 2 do).
         start = lo.min(axis=0)
+        size = max(int(np.gcd.reduce(np.concatenate([lo - start, hi - start])
+                                     .astype(np.int64), axis=None)), 1)
         dims = (hi.max(axis=0) - start) // size
         table = np.full(tuple(int(d) for d in dims[::-1]), -1, np.int32)
         for b, (blo, bhi) in enumerate(zip(lo, hi)):

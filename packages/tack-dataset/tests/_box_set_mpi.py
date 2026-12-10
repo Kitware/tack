@@ -83,13 +83,29 @@ def main():
                     [cut(b) for b in boxes], ["c"]), (name, d, deal)
                 cells = comm.allreduce(cuts.num_cells)
                 assert cells == cut(alone).num_cells, (name, d, deal, cells)
-            # Projection of the cell field to points: each rank's boxes' own.
-            projected = td.project(amr, "c", td.H1).values.numpy()
-            if boxes:
-                np.testing.assert_array_equal(projected, np.concatenate(
-                    [td.project(b, "c", td.H1(b)).values.numpy() for b in boxes]))
+            # Projection of the cell field to points, across box faces (siblings on
+            # other ranks through the halo): each box's points one process's, box by box.
+            def by_box(hierarchy):
+                values = td.project(hierarchy, "c", td.H1).values.numpy()
+                out, at = {}, 0
+                for level, b in hierarchy:
+                    lo = tuple(b.topology.offset)
+                    out[(level, lo)] = values[at:at + b.num_points].tolist()
+                    at += b.num_points
+                return out
+            mine_points = by_box(amr)
+            every = {}
+            for part in comm.allgather(mine_points):
+                every.update(part)
+            assert every == by_box(alone), (d, deal)
+            # Gradients at the cells: each rank's boxes' own.
+            grads = td.gradients(amr, "p").values.numpy()
+            mine_boxes = [b for _, b in amr]
+            if mine_boxes:
+                np.testing.assert_array_equal(grads, np.concatenate(
+                    [td.gradients(b, "p").values.numpy() for b in mine_boxes]))
             else:
-                assert len(projected) == 0
+                assert len(grads) == 0
             total = comm.allreduce(mine.num_cells)
             assert total == expected, (d, deal, total, expected)
             if comm.rank == 0:

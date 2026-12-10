@@ -145,8 +145,8 @@ speed = td.magnitude(amr, "velocity")           # a field on the box set's point
 ```
 
 Some filters take the hierarchy itself: `threshold`, `magnitude`,
-`cell_centers`, `contour`, `slice`, `slice_plane` and `project` over its box
-set, each checked to give what it gives box by box; `statistics`, `entropy`, `probe`, `voxelize`,
+`cell_centers`, `contour`, `slice`, `slice_plane`, `project`, `gradients` (at
+the cells) and `flow_quantities` over its box set, each checked to give what it gives box by box; `statistics`, `entropy`, `probe`, `voxelize`,
 `ghost_cells`, `update_ghosts` and `average_down` their own way. Any other
 filter refuses a hierarchy, by its name: run it on `amr.box_set()`, on each box
 (`for level, box in amr`), or on a level (`amr.levels[k]`). On AMR-Wind's
@@ -171,10 +171,30 @@ amr = amr.with_field("vorticity_p", td.project(amr, "mag_vorticity", td.H1))
 surface = td.contour(amr, "vorticity_p", 0.5)
 ```
 
-A point on a face that boxes share takes each box's own mean, as box by box
-gives it, so neighbouring boxes can disagree there and a contour shows hairline
-seams along box faces; reading the neighbouring box's cells across the face
-(the plan's D7) is to come.
+A point's cells are found in its level, across box faces: a cell outside the
+point's own box is read in the sibling box of the same level that holds it,
+found by the level's bins of boxes, so boxes that share a point give it one
+value and a contour has no seams along box faces. Where every cell around a
+point lies in its level, the value is what a ghost layer (`ghost_cells(amr, 1)`)
+and a projection of each grown box give, bit for bit, without copying the
+siblings' cells. At a coarse-fine face only the level's own cells count, the
+mean of those there; the surfaces of two levels do not meet there (crack-free
+contours across levels are a separate plan). Over MPI ranks, a sibling on
+another rank is read through a halo one cell deep, received in one exchange a
+call, and the result is one process's.
+
+Derivatives build on that: a cell field goes to the points across box faces,
+then `gradients` at the cells and `flow_quantities` give, say, the vorticity of
+an AMR code's velocity, with no seams between sibling boxes:
+
+```python
+amr = amr.with_field("u", td.project(amr, "velocity", td.H1))
+amr = amr.with_field("grad_u", td.gradients(amr, "u"))
+vorticity = td.flow_quantities(amr, "grad_u").vorticity
+```
+
+`gradients` of a cell field itself is refused (it is zero in each cell), and so
+are gradients at the points, whose cells would be in sibling boxes too.
 
 `contour` and `slice` stack each group of same-shaped boxes into one
 structured grid, the layers of cells between boxes hidden, so flying edges runs

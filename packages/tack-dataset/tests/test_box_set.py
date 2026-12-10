@@ -152,6 +152,56 @@ def test_box_sets_across_mpi_ranks(mpiexec):
         assert run.returncode == 0 and run.stdout.count("ok:") == 4, run.stdout + run.stderr
 
 
+@pytest.mark.parametrize("d", [2, 3])
+def test_a_field_of_the_box_set_goes_back_onto_the_boxes(d):
+    """``with_field`` puts a field of the box set on every box, each box's share a view
+    of the field's one array, and leaves the hierarchy it came from as it was; the new
+    hierarchy's box set has the field too."""
+    amr = hierarchy(d)
+    speed = td.magnitude(amr, "v")
+    out = amr.with_field("speed", speed)
+    assert isinstance(out, AMRDataSet) and out.num_levels == amr.num_levels
+    def root(values):
+        return getattr(values._buffer, "_root", values._buffer)
+
+    for (_, before), (_, after) in zip(amr, out):
+        assert "speed" not in before.fields
+        np.testing.assert_array_equal(after.fields["speed"].values.numpy(),
+                                      td.magnitude(before, "v").values.numpy())
+        assert root(after.fields["speed"].values) is root(speed.values)  # a view, no copy
+        assert after.topology is before.topology and after.ghosts is before.ghosts
+        assert after.sets is not before.sets and dict(after.sets) == dict(before.sets)
+    np.testing.assert_array_equal(out.box_set().fields["speed"].values.numpy(),
+                                  speed.values.numpy())
+    # Cell fields too, and a field from another hierarchy's box set is refused.
+    centers = out.with_field("centers", td.cell_centers(out))
+    assert set(next(iter(centers))[1].fields) >= {"speed", "centers"}
+    with pytest.raises(ValueError, match="box set"):
+        out.with_field("again", td.magnitude(hierarchy(d), "v"))
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_one_level_and_each_cells_level(d):
+    """``level=`` takes one level's boxes alone, as those boxes give it one by one;
+    ``level_field=True`` gives each cell ``threshold`` keeps its box's level."""
+    amr = hierarchy(d)
+    for level in range(amr.num_levels):
+        boxes = [b for lv, b in amr if lv == level]
+        np.testing.assert_array_equal(
+            td.magnitude(amr, "v", level=level).values.numpy(),
+            np.concatenate([td.magnitude(b, "v").values.numpy() for b in boxes]))
+        kept = td.threshold(amr, "c", 0.0, 100.0, level=level)
+        assert kept.num_cells == sum(td.threshold(b, "c", 0.0, 100.0).num_cells
+                                     for b in boxes)
+    whole = td.threshold(amr, "c", 0.0, 100.0, level_field=True)
+    expected = np.concatenate([np.full(td.threshold(b, "c", 0.0, 100.0).num_cells, lv)
+                               for lv, b in amr])
+    np.testing.assert_array_equal(whole.fields["level"].values.numpy(), expected)
+    assert set(np.unique(expected)) == set(range(amr.num_levels))
+    with pytest.raises(ValueError, match="for an AMRDataSet"):
+        td.threshold(next(iter(amr))[1], "c", 0.0, 1.0, level=0)
+
+
 def test_the_point_buckets_are_as_large_as_the_smallest_box():
     """A bucket of the points' table has as many points as the smallest box, rounded
     down to a power of two, at least 16, so a lookup steps through one box at most
@@ -166,3 +216,31 @@ def test_the_point_buckets_are_as_large_as_the_smallest_box():
     amr = hierarchy(3)
     data = amr.box_set()
     assert data.geometry.values.shift == 4
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_a_level_with_its_refined_cells(d):
+    """``box_set(level=k, refined=True)`` takes the level's cells a finer level covers
+    as its own, to compare the coarse level with the finer data: every cell of the
+    level is visible, its marks a copy without the refined bits, the hierarchy's
+    unchanged. It takes one level."""
+    from tack.dataset.ghosts import Ghosts
+
+    amr = hierarchy(d)
+    before = amr.box_set().ghosts.cells.numpy().copy()
+    for level in range(amr.num_levels):
+        boxes = [b for lv, b in amr if lv == level]
+        data = amr.box_set(level=level, refined=True)
+        cells = data.ghosts.cells.numpy()
+        points = data.ghosts.points.numpy()
+        assert not (cells & Ghosts.REFINEDCELL).any()
+        assert not (points & Ghosts.REFINEDPOINT).any()
+        masked = amr.box_set(level=level).ghosts.cells.numpy()
+        np.testing.assert_array_equal(cells, masked & ~np.uint8(Ghosts.REFINEDCELL))
+        kept = td.threshold(data, "c", -1e30, 1e30)
+        assert kept.num_cells == sum(b.num_cells for b in boxes)
+        if level < amr.num_levels - 1:
+            assert (masked & Ghosts.REFINEDCELL).any()
+    np.testing.assert_array_equal(amr.box_set().ghosts.cells.numpy(), before)
+    with pytest.raises(ValueError, match="one level"):
+        amr.box_set(refined=True)

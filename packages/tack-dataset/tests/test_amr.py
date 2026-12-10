@@ -711,6 +711,44 @@ def test_statistics_a_level_at_a_time_are_the_boxes(kind, name, weights):
         assert a.unit == by_box.unit and a.weight_unit == by_box.weight_unit
 
 
+@pytest.mark.parametrize("kind", ["image", "curvilinear"])
+@pytest.mark.parametrize("name, weights", [("c", None), ("p", None), ("c", "volume"),
+                                           ("c", "c"), ("k", None)])
+def test_entropy_a_level_at_a_time_is_the_boxes(kind, name, weights):
+    """Entropy takes each level's extrema and histogram as one array, as statistics
+    takes its moments: the same counts as box by box, so the same bits without
+    weights (counts are whole numbers) and the same to rounding with them. ``k``
+    is an implicit field (``CountingArray``), which goes box by box."""
+    def levels():
+        out = [[(image(lo, cells, h) if kind == "image" else _as(kind, image(lo, cells, h)))
+                for lo, cells in level] for level, h in
+               zip([[((0, 0), (4, 8)), ((4, 0), (4, 8))],
+                    [((2, 2), (4, 4)), ((6, 2), (2, 4)), ((2, 10), (8, 4))],
+                    [((6, 6), (4, 4))]], [1.0, 0.5, 0.25])]
+        for level in out:
+            for box in level:
+                box.fields["k"] = td.Field(td.Constant(box), tack.arrays.CountingArray(
+                    box.num_cells, 0.0, 0.5, dtype=tack.f32))
+        return out
+
+    by_box = td.entropy(td.AMRDataSet(levels(), [2, 2])._as_pieces(), name, 7, weights)
+    for amr in (amr_of(levels(), [2, 2]), td.AMRDataSet(levels(), [2, 2])):
+        ours = td.entropy(amr, name, 7, weights)
+        if weights is None:
+            assert ours == by_box
+        else:
+            assert ours == pytest.approx(by_box, rel=1e-12)
+
+
+def test_entropy_of_a_hierarchy_takes_a_scalar_field():
+    amr = hierarchy()
+    for _, box in amr:
+        box.fields["v"] = td.Field(td.Constant(box), tack.zeros((box.num_cells,),
+                                                                tack.vec3(tack.f32)))
+    with pytest.raises(TypeError, match="scalar"):
+        td.entropy(amr, "v")
+
+
 def test_statistics_of_a_level_take_ids_that_reach_the_level(monkeypatch):
     """A level's marks are its boxes' end to end, so the owned ids taken from them
     are as wide as the level needs, whatever one box's ids are: ``i64`` for a level

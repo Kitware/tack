@@ -278,7 +278,6 @@ def _amr_statistics(amr, field, weights):
     from tack import communication as tc
     from tack.dataset import units
     from tack.dataset.algorithms._common import _measure_unit
-    from tack.dataset.amr import _by_device
 
     pieces = amr._as_pieces()
     given = _per_piece(pieces, field, weights, "statistics")
@@ -294,10 +293,7 @@ def _amr_statistics(amr, field, weights):
     every = [pair for part in amr.world._allgather(mine) for pair in part]
     unit = units.common("statistics' boxes' field", [u for u, _ in every])
     weight_unit = units.common("statistics' boxes' weights", [w for _, w in every])
-    groups = []
-    for level in amr.levels:
-        level = list(level)
-        groups += [(device, [level[k] for k in ks]) for device, ks in _by_device(level)]
+    groups = _level_groups(amr)
     blocks = tc.Blocks([device for device, _ in groups], amr.world)
     moments = None
     for part in blocks.all_gather({g: _level_moments(boxes, given, amr.dimension)
@@ -309,13 +305,26 @@ def _amr_statistics(amr, field, weights):
     return _summary(*moments)._replace(unit=unit, weight_unit=weight_unit)
 
 
-def _level_moments(boxes, given, d):
-    """The moments of one level's boxes on one device, as one array: their values,
-    marks and weights end to end (`tack.arrays._joined`: the level's own array where
-    the boxes are views of it, as ``vtk_to_dataset`` and the sources give them, else
-    a copy), the entries the marks leave owned taken once (`owned_ids`), one
-    `_array_moments`. Fields the marks do not place (not on cells or points), and
-    boxes that lost their marks, go box by box as before."""
+def _level_groups(amr):
+    """``[(device, boxes)]``: this rank's boxes of each level on each device, the
+    levels in order, what `_level_values` reduces as one array each."""
+    from tack.dataset.amr import _by_device
+
+    groups = []
+    for level in amr.levels:
+        level = list(level)
+        groups += [(device, [level[k] for k in ks]) for device, ks in _by_device(level)]
+    return groups
+
+
+def _level_values(boxes, given, d):
+    """One level's boxes on one device as one array: the values the marks leave
+    owned and their weights (``None`` without), each taken once (`owned_ids`) from
+    the boxes' values, marks and weights end to end (`tack.arrays._joined`: the
+    level's own array where the boxes are views of it, as ``vtk_to_dataset`` and
+    the sources give them, else a copy). ``None`` for fields the marks do not
+    place (not on cells or points) and boxes that lost their marks, which go box
+    by box. Called on the boxes' device."""
     from tack import arrays
     from tack.dataset.algorithms.ghost_cells import _kind
     from tack.dataset.carry import _take
@@ -333,30 +342,40 @@ def _level_moments(boxes, given, d):
         weight_fields = [_weights(b, f, given[id(b)][1]) for b, f in zip(boxes, fields)]
         plain = all(type(w.values) is Array for w in weight_fields)
     if not plain:
-        moments = None
-        for b in boxes:
-            part = _moments(b, *given[id(b)])
-            if part is not None:
-                moments = part if moments is None else _merged(moments, part)
-        return moments
+        return None
+    values = arrays._joined([f.values for f in fields])
+    if weights is None:
+        w = None
+    elif isinstance(weights, str) and weights == "volume":
+        if kind != "cells":
+            raise TypeError("volume weights are a cell's measure: they take a cell field")
+        w = _volumes(boxes, d)
+    else:
+        w = arrays._joined([wf.values for wf in weight_fields])
+    marks = arrays._joined([getattr(b.ghosts, kind) for b in boxes])
+    skipped = Ghosts.SKIPPED_CELLS if kind == "cells" else Ghosts.SKIPPED_POINTS
+    # A box's ids reach its own entries; a level's marks are many boxes' end to end.
+    ids = owned_ids(marks, skipped, at_least(boxes[0].id_dtype, marks.shape[0]))
+    if ids is not None:
+        values = _take(values, ids)
+        w = None if w is None else _take(w, ids)
+    return values, w
+
+
+def _level_moments(boxes, given, d):
+    """The moments of one level's boxes on one device, as one array
+    (`_level_values`), one `_array_moments`; box by box where `_level_values`
+    gives ``None``."""
     with boxes[0].device:
-        values = arrays._joined([f.values for f in fields])
-        if weights is None:
-            w = None
-        elif isinstance(weights, str) and weights == "volume":
-            if kind != "cells":
-                raise TypeError("volume weights are a cell's measure: they take a cell field")
-            w = _volumes(boxes, d)
-        else:
-            w = arrays._joined([wf.values for wf in weight_fields])
-        marks = arrays._joined([getattr(b.ghosts, kind) for b in boxes])
-        skipped = Ghosts.SKIPPED_CELLS if kind == "cells" else Ghosts.SKIPPED_POINTS
-        # A box's ids reach its own entries; a level's marks are many boxes' end to end.
-        ids = owned_ids(marks, skipped, at_least(boxes[0].id_dtype, marks.shape[0]))
-        if ids is not None:
-            values = _take(values, ids)
-            w = None if w is None else _take(w, ids)
-        return _array_moments(values, w)
+        taken = _level_values(boxes, given, d)
+        if taken is not None:
+            return _array_moments(*taken)
+    moments = None
+    for b in boxes:
+        part = _moments(b, *given[id(b)])
+        if part is not None:
+            moments = part if moments is None else _merged(moments, part)
+    return moments
 
 
 def _volumes(boxes, d):

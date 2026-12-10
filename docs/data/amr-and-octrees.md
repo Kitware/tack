@@ -158,7 +158,7 @@ what it gives box by box:
   level or a coarser one, not those between sibling boxes or around refined
   regions; `each_box=True` gives every box's own surface.
 
-`statistics`, `entropy`, `probe`, `voxelize`,
+`statistics`, `entropy`, `probe`, `voxelize`, `streamlines`, `advect`,
 `ghost_cells`, `update_ghosts` and `average_down` their own way. Any other
 filter refuses a hierarchy, by its name: run it on `amr.box_set()`, on each box
 (`for level, box in amr`), or on a level (`amr.levels[k]`). On AMR-Wind's

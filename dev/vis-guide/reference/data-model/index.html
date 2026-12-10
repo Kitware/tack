@@ -4302,6 +4302,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#tack.dataset.AMRDataSet.box_set" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        box_set
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.AMRDataSet.with_field" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        with_field
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4540,6 +4562,45 @@
     <span class="md-ellipsis">
       
         cell_points
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.BoxSetTopology" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BoxSetTopology
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="BoxSetTopology">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.BoxSetTopology.dimension" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        dimension
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.BoxSetTopology.point_grids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        point_grids
       
     </span>
   </a>
@@ -9690,6 +9751,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#tack.dataset.AMRDataSet.box_set" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        box_set
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.AMRDataSet.with_field" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        with_field
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -9928,6 +10011,45 @@
     <span class="md-ellipsis">
       
         cell_points
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.BoxSetTopology" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BoxSetTopology
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="BoxSetTopology">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.BoxSetTopology.dimension" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        dimension
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.BoxSetTopology.point_grids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        point_grids
       
     </span>
   </a>
@@ -15393,17 +15515,7 @@ kept), sharing their topology, geometry and fields. Iterating over it gives
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 74</span>
-<span class="normal"> 75</span>
-<span class="normal"> 76</span>
-<span class="normal"> 77</span>
-<span class="normal"> 78</span>
-<span class="normal"> 79</span>
-<span class="normal"> 80</span>
-<span class="normal"> 81</span>
-<span class="normal"> 82</span>
-<span class="normal"> 83</span>
-<span class="normal"> 84</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 84</span>
 <span class="normal"> 85</span>
 <span class="normal"> 86</span>
 <span class="normal"> 87</span>
@@ -15423,7 +15535,17 @@ kept), sharing their topology, geometry and fields. Iterating over it gives
 <span class="normal">101</span>
 <span class="normal">102</span>
 <span class="normal">103</span>
-<span class="normal">104</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">levels</span><span class="p">,</span> <span class="n">ratios</span><span class="o">=</span><span class="p">(),</span> <span class="n">domain</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">world</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">104</span>
+<span class="normal">105</span>
+<span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span>
+<span class="normal">113</span>
+<span class="normal">114</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">levels</span><span class="p">,</span> <span class="n">ratios</span><span class="o">=</span><span class="p">(),</span> <span class="n">domain</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">world</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
     <span class="n">levels</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">levels</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">levels</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;an AMRDataSet has at least one level&quot;</span><span class="p">)</span>
@@ -15488,13 +15610,13 @@ kept), sharing their topology, geometry and fields. Iterating over it gives
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">118</span>
-<span class="normal">119</span>
-<span class="normal">120</span>
-<span class="normal">121</span>
-<span class="normal">122</span>
-<span class="normal">123</span>
-<span class="normal">124</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">level_domain</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">):</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">128</span>
+<span class="normal">129</span>
+<span class="normal">130</span>
+<span class="normal">131</span>
+<span class="normal">132</span>
+<span class="normal">133</span>
+<span class="normal">134</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">level_domain</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;``domain`` refined to ``level``: its cell-index box there.&quot;&quot;&quot;</span>
     <span class="n">scale</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
     <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">ratios</span><span class="p">[:</span><span class="n">level</span><span class="p">]:</span>
@@ -15527,15 +15649,217 @@ in the order given. Axes a box does not have are <code>[0, 1)</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">132</span>
-<span class="normal">133</span>
-<span class="normal">134</span>
-<span class="normal">135</span>
-<span class="normal">136</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">boxes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">):</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">142</span>
+<span class="normal">143</span>
+<span class="normal">144</span>
+<span class="normal">145</span>
+<span class="normal">146</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">boxes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Every rank&#39;s boxes of ``level``, an ``(n, 2, 3)`` integer array of cell-index</span>
 <span class="sd">    boxes ``[lo, hi)``, in order of global index: rank 0&#39;s first, each rank&#39;s</span>
 <span class="sd">    in the order given. Axes a box does not have are ``[0, 1)``.&quot;&quot;&quot;</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_boxes</span><span class="p">[</span><span class="n">level</span><span class="p">]</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.AMRDataSet.box_set" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">box_set</span>
+
+
+<a href="#tack.dataset.AMRDataSet.box_set" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">box_set</span><span class="p">(</span>
+    <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">refined</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>This rank's boxes as one <code>DataSet</code> (<code>tack.dataset.box_set</code>): every box's
+cells and points end to end, the fields <code>fields</code> (all by default) and marks
+joined, refined and hidden cells masked; one <code>level</code>'s boxes alone (with
+<code>refined</code>, its refined cells too, unmasked), and with <code>level_field</code> each
+cell's level as a cell field <code>level</code>. Image boxes of 2
+or 3 dimensions on one device. The filters that take a hierarchy
+(<code>box_set.FILTERS</code>) run over it; any filter runs over it as over a dataset,
+and <code>with_field</code> puts a field of it back on the boxes.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">157</span>
+<span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span>
+<span class="normal">161</span>
+<span class="normal">162</span>
+<span class="normal">163</span>
+<span class="normal">164</span>
+<span class="normal">165</span>
+<span class="normal">166</span>
+<span class="normal">167</span>
+<span class="normal">168</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">box_set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">refined</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;This rank&#39;s boxes as one ``DataSet`` (``tack.dataset.box_set``): every box&#39;s</span>
+<span class="sd">    cells and points end to end, the fields ``fields`` (all by default) and marks</span>
+<span class="sd">    joined, refined and hidden cells masked; one ``level``&#39;s boxes alone (with</span>
+<span class="sd">    ``refined``, its refined cells too, unmasked), and with ``level_field`` each</span>
+<span class="sd">    cell&#39;s level as a cell field ``level``. Image boxes of 2</span>
+<span class="sd">    or 3 dimensions on one device. The filters that take a hierarchy</span>
+<span class="sd">    (``box_set.FILTERS``) run over it; any filter runs over it as over a dataset,</span>
+<span class="sd">    and ``with_field`` puts a field of it back on the boxes.&quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_set</span>
+
+    <span class="k">return</span> <span class="n">box_set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">,</span> <span class="n">refined</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.AMRDataSet.with_field" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">with_field</span>
+
+
+<a href="#tack.dataset.AMRDataSet.with_field" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">with_field</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>This hierarchy with <code>field</code> added to every box as <code>name</code>: a field on its
+box set (<code>box_set()</code>, every level), as <code>magnitude</code> or <code>cell_centers</code> of
+the hierarchy give one, each box's share a view of its values, so nothing is
+copied. The boxes keep everything else; the hierarchy's marks and tables are
+shared.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span>
+<span class="normal">174</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span>
+<span class="normal">178</span>
+<span class="normal">179</span>
+<span class="normal">180</span>
+<span class="normal">181</span>
+<span class="normal">182</span>
+<span class="normal">183</span>
+<span class="normal">184</span>
+<span class="normal">185</span>
+<span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span>
+<span class="normal">189</span>
+<span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span>
+<span class="normal">193</span>
+<span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span>
+<span class="normal">198</span>
+<span class="normal">199</span>
+<span class="normal">200</span>
+<span class="normal">201</span>
+<span class="normal">202</span>
+<span class="normal">203</span>
+<span class="normal">204</span>
+<span class="normal">205</span>
+<span class="normal">206</span>
+<span class="normal">207</span>
+<span class="normal">208</span>
+<span class="normal">209</span>
+<span class="normal">210</span>
+<span class="normal">211</span>
+<span class="normal">212</span>
+<span class="normal">213</span>
+<span class="normal">214</span>
+<span class="normal">215</span>
+<span class="normal">216</span>
+<span class="normal">217</span>
+<span class="normal">218</span>
+<span class="normal">219</span>
+<span class="normal">220</span>
+<span class="normal">221</span>
+<span class="normal">222</span>
+<span class="normal">223</span>
+<span class="normal">224</span>
+<span class="normal">225</span>
+<span class="normal">226</span>
+<span class="normal">227</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_field</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;This hierarchy with ``field`` added to every box as ``name``: a field on its</span>
+<span class="sd">    box set (``box_set()``, every level), as ``magnitude`` or ``cell_centers`` of</span>
+<span class="sd">    the hierarchy give one, each box&#39;s share a view of its values, so nothing is</span>
+<span class="sd">    copied. The boxes keep everything else; the hierarchy&#39;s marks and tables are</span>
+<span class="sd">    shared.&quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">_parts</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">DataSet</span><span class="p">,</span> <span class="n">Field</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.sets</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sets</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.spaces</span><span class="w"> </span><span class="kn">import</span> <span class="n">H1</span><span class="p">,</span> <span class="n">Constant</span><span class="p">,</span> <span class="n">Values</span>
+
+    <span class="n">topology</span> <span class="o">=</span> <span class="n">_parts</span><span class="p">(</span><span class="bp">self</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="k">if</span> <span class="n">field</span><span class="o">.</span><span class="n">space</span><span class="o">.</span><span class="n">topology</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">topology</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;with_field takes a field on this hierarchy&#39;s box set, every &quot;</span>
+                         <span class="s2">&quot;level (amr.box_set()), as a filter of the hierarchy gives it&quot;</span><span class="p">)</span>
+    <span class="n">space</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">space</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">Values</span><span class="p">):</span>
+        <span class="n">on</span> <span class="o">=</span> <span class="n">space</span><span class="o">.</span><span class="n">on</span>
+    <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">Constant</span><span class="p">):</span>
+        <span class="n">on</span> <span class="o">=</span> <span class="s2">&quot;cells&quot;</span>
+    <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">H1</span><span class="p">)</span> <span class="ow">and</span> <span class="n">space</span><span class="o">.</span><span class="n">order</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="n">on</span> <span class="o">=</span> <span class="s2">&quot;points&quot;</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;with_field takes a field on cells or points, not &quot;</span>
+                                  <span class="sa">f</span><span class="s2">&quot;in </span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">space</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">on</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="s2">&quot;points&quot;</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;with_field takes a field on cells or points, not &quot;</span>
+                                  <span class="sa">f</span><span class="s2">&quot;on </span><span class="si">{</span><span class="n">on</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="n">starts</span> <span class="o">=</span> <span class="p">(</span><span class="n">topology</span><span class="o">.</span><span class="n">cell_start</span> <span class="k">if</span> <span class="n">on</span> <span class="o">==</span> <span class="s2">&quot;cells&quot;</span> <span class="k">else</span> <span class="n">topology</span><span class="o">.</span><span class="n">point_start</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">values</span>
+    <span class="n">levels</span> <span class="o">=</span> <span class="p">[[]</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">num_levels</span><span class="p">)]</span>
+    <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="p">(</span><span class="n">level</span><span class="p">,</span> <span class="n">box</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">count</span> <span class="o">=</span> <span class="n">box</span><span class="o">.</span><span class="n">num_cells</span> <span class="k">if</span> <span class="n">on</span> <span class="o">==</span> <span class="s2">&quot;cells&quot;</span> <span class="k">else</span> <span class="n">box</span><span class="o">.</span><span class="n">num_points</span>
+        <span class="n">start</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">starts</span><span class="p">[</span><span class="n">k</span><span class="p">])</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">Values</span><span class="p">):</span>
+            <span class="n">target</span> <span class="o">=</span> <span class="n">Values</span><span class="p">(</span><span class="n">box</span><span class="p">,</span> <span class="n">on</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">target</span> <span class="o">=</span> <span class="n">Constant</span><span class="p">(</span><span class="n">box</span><span class="p">)</span> <span class="k">if</span> <span class="n">on</span> <span class="o">==</span> <span class="s2">&quot;cells&quot;</span> <span class="k">else</span> <span class="n">H1</span><span class="p">(</span><span class="n">box</span><span class="p">)</span>
+        <span class="n">share</span> <span class="o">=</span> <span class="n">Field</span><span class="o">.</span><span class="n">_assembled</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">values</span><span class="p">[</span><span class="n">start</span><span class="p">:</span><span class="n">start</span> <span class="o">+</span> <span class="n">count</span><span class="p">],</span> <span class="n">field</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
+        <span class="n">kept</span> <span class="o">=</span> <span class="p">[(</span><span class="n">n</span><span class="p">,</span> <span class="n">f</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">box</span><span class="o">.</span><span class="n">fields</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">n</span> <span class="o">!=</span> <span class="n">name</span><span class="p">]</span>
+        <span class="n">made</span> <span class="o">=</span> <span class="n">DataSet</span><span class="o">.</span><span class="n">_assembled</span><span class="p">(</span><span class="n">box</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="n">box</span><span class="o">.</span><span class="n">geometry</span><span class="p">,</span> <span class="p">[</span><span class="o">*</span><span class="n">kept</span><span class="p">,</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">share</span><span class="p">)],</span>
+                                  <span class="n">box</span><span class="o">.</span><span class="n">ghosts</span><span class="p">,</span> <span class="n">box</span><span class="o">.</span><span class="n">global_ids</span><span class="p">,</span> <span class="n">box</span><span class="o">.</span><span class="n">origin</span><span class="p">,</span> <span class="n">box</span><span class="o">.</span><span class="n">time</span><span class="p">,</span>
+                                  <span class="n">box</span><span class="o">.</span><span class="n">time_unit</span><span class="p">)</span>
+        <span class="c1"># A copy: a set added to the new box is not on the old one.</span>
+        <span class="n">made</span><span class="o">.</span><span class="n">_sets</span> <span class="o">=</span> <span class="n">Sets</span><span class="p">(</span><span class="n">box</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="n">box</span><span class="o">.</span><span class="n">_sets</span><span class="p">)</span>
+        <span class="n">levels</span><span class="p">[</span><span class="n">level</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">made</span><span class="p">)</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">AMRDataSet</span><span class="o">.</span><span class="fm">__new__</span><span class="p">(</span><span class="n">AMRDataSet</span><span class="p">)</span>
+    <span class="n">out</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">({</span><span class="n">k</span><span class="p">:</span> <span class="n">v</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                         <span class="k">if</span> <span class="ow">not</span> <span class="n">k</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">&quot;_box_set&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection&quot;</span><span class="p">,</span> <span class="s2">&quot;_probe&quot;</span><span class="p">))})</span>
+    <span class="c1"># The same boxes make the same set; what a rank without boxes knows of the</span>
+    <span class="c1"># fields gains this one.</span>
+    <span class="n">parts</span> <span class="o">=</span> <span class="n">_parts</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
+    <span class="n">schema</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">parts</span><span class="p">[</span><span class="mi">5</span><span class="p">])</span>
+    <span class="n">schema</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">on</span><span class="p">,</span> <span class="n">arrays</span><span class="o">.</span><span class="n">dtype_of</span><span class="p">(</span><span class="n">values</span><span class="p">),</span> <span class="n">arrays</span><span class="o">.</span><span class="n">width_of</span><span class="p">(</span><span class="n">values</span><span class="p">),</span> <span class="n">field</span><span class="o">.</span><span class="n">unit</span><span class="p">,</span>
+                    <span class="n">on</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">Values</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">out</span><span class="o">.</span><span class="n">_box_set_parts</span> <span class="o">=</span> <span class="p">{</span><span class="kc">None</span><span class="p">:</span> <span class="p">(</span><span class="o">*</span><span class="n">parts</span><span class="p">[:</span><span class="mi">5</span><span class="p">],</span> <span class="n">schema</span><span class="p">)}</span>
+    <span class="n">out</span><span class="o">.</span><span class="n">levels</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">PartitionedDataSet</span><span class="p">(</span><span class="n">pieces</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">world</span><span class="p">)</span> <span class="k">for</span> <span class="n">pieces</span> <span class="ow">in</span> <span class="n">levels</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">out</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -16723,6 +17047,197 @@ first use and kept. A cell naming a point more than once has it once.</p>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cell_points</span> <span class="o">=</span> <span class="n">_derive_cell_points</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">identity</span><span class="p">,</span> <span class="n">identity</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">offsets</span><span class="p">,</span>
                                                 <span class="bp">self</span><span class="o">.</span><span class="n">connectivity</span><span class="p">)</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cell_points</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="tack.dataset.BoxSetTopology" class="doc doc-heading">
+            <span class="doc doc-object-name doc-class-name">tack.dataset.BoxSetTopology</span>
+
+
+<a href="#tack.dataset.BoxSetTopology" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">BoxSetTopology</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">dimension</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents first">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="tack.dataset.topology._Topology">_Topology</span></code></p>
+
+
+
+        <p>The cells of an AMR hierarchy's boxes as one topology, one launch group per
+box shape (<code>tack.dataset.box_set</code>'s docstring). <code>cells</code> holds each box's cells
+along each axis, <code>(n, 3)</code> in the hierarchy's order (a 2D box's third is 1);
+<code>dimension</code> is 2 or 3.</p>
+
+
+
+
+
+
+
+
+                  <details class="mkdocstrings-source">
+                    <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/box_set.py</code></summary>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">243</span>
+<span class="normal">244</span>
+<span class="normal">245</span>
+<span class="normal">246</span>
+<span class="normal">247</span>
+<span class="normal">248</span>
+<span class="normal">249</span>
+<span class="normal">250</span>
+<span class="normal">251</span>
+<span class="normal">252</span>
+<span class="normal">253</span>
+<span class="normal">254</span>
+<span class="normal">255</span>
+<span class="normal">256</span>
+<span class="normal">257</span>
+<span class="normal">258</span>
+<span class="normal">259</span>
+<span class="normal">260</span>
+<span class="normal">261</span>
+<span class="normal">262</span>
+<span class="normal">263</span>
+<span class="normal">264</span>
+<span class="normal">265</span>
+<span class="normal">266</span>
+<span class="normal">267</span>
+<span class="normal">268</span>
+<span class="normal">269</span>
+<span class="normal">270</span>
+<span class="normal">271</span>
+<span class="normal">272</span>
+<span class="normal">273</span>
+<span class="normal">274</span>
+<span class="normal">275</span>
+<span class="normal">276</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cells</span><span class="p">,</span> <span class="n">dimension</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+    <span class="n">cells</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">dimension</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;a box set&#39;s boxes have 2 or 3 dimensions, not </span><span class="si">{</span><span class="n">dimension</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_dimension</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">dimension</span><span class="p">)</span>
+    <span class="n">live</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">dimension</span>
+    <span class="n">counts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">prod</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">points</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">prod</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">live</span><span class="p">,</span> <span class="n">cells</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="c1">#: Each box&#39;s cells along each axis.</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">box_cells</span> <span class="o">=</span> <span class="n">cells</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">num_cells</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">num_points</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">id_dtype</span> <span class="o">=</span> <span class="n">ids</span><span class="o">.</span><span class="n">choose</span><span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="nb">max</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">num_points</span><span class="p">,</span> <span class="mi">12</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+    <span class="n">npt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">id_dtype</span><span class="o">.</span><span class="n">numpy_dtype</span>
+    <span class="n">kind</span> <span class="o">=</span> <span class="n">_BoxSetHexahedra</span> <span class="k">if</span> <span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="k">else</span> <span class="n">_BoxSetQuads</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="n">shapes</span><span class="o">.</span><span class="n">Hexahedron</span> <span class="k">if</span> <span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="k">else</span> <span class="n">shapes</span><span class="o">.</span><span class="n">Quad</span>
+    <span class="k">with</span> <span class="n">device</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">cell_start</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([[</span><span class="mi">0</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">counts</span><span class="p">)[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]])</span>
+                                     <span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">npt</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">id_dtype</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">point_start</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([[</span><span class="mi">0</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">points</span><span class="p">)[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]])</span>
+                                      <span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">npt</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">id_dtype</span><span class="p">)</span>
+        <span class="n">by_shape</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">for</span> <span class="n">b</span><span class="p">,</span> <span class="n">box</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="nb">tuple</span><span class="p">,</span> <span class="n">cells</span><span class="p">)):</span>
+            <span class="n">by_shape</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">box</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">b</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_groups</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">start</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">for</span> <span class="p">(</span><span class="n">cx</span><span class="p">,</span> <span class="n">cy</span><span class="p">,</span> <span class="n">cz</span><span class="p">),</span> <span class="n">members</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">by_shape</span><span class="o">.</span><span class="n">items</span><span class="p">()):</span>
+            <span class="n">boxes</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">members</span><span class="p">,</span> <span class="n">npt</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">id_dtype</span><span class="p">)</span>
+            <span class="n">count</span> <span class="o">=</span> <span class="n">cx</span> <span class="o">*</span> <span class="n">cy</span> <span class="o">*</span> <span class="n">cz</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">members</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_groups</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">DomainGroup</span><span class="p">(</span>
+                <span class="n">kind</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">cx</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">cy</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">cz</span><span class="p">),</span> <span class="n">boxes</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">cell_start</span><span class="p">,</span>
+                              <span class="bp">self</span><span class="o">.</span><span class="n">point_start</span><span class="p">,</span> <span class="n">count</span><span class="p">),</span> <span class="n">count</span><span class="p">,</span> <span class="n">start</span><span class="p">))</span>
+            <span class="n">start</span> <span class="o">+=</span> <span class="n">count</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_found_device</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">device</span><span class="p">,</span> <span class="s2">&quot;_backend&quot;</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+                  </details>
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="tack.dataset.BoxSetTopology.dimension" class="doc doc-heading">
+            <span class="doc doc-object-name doc-attribute-name">dimension</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#tack.dataset.BoxSetTopology.dimension" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="n">dimension</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The boxes' dimension, 2 or 3, which a rank without boxes keeps too.</p>
+
+    </div>
+
+</div>
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.BoxSetTopology.point_grids" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">point_grids</span>
+
+
+<a href="#tack.dataset.BoxSetTopology.point_grids" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">point_grids</span><span class="p">()</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Its points as grids in which the cells around a point are its neighbours by
+index, for <code>project</code> and <code>gradients</code> at points (as <code>StructuredTopology</code>'s):
+one a box shape, <code>(cx, cy, cz, nx, ny, nz, boxes, cell_start, point_start)</code>,
+a box's points all its own (a 2D box one point layer, its cells one).</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/box_set.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">283</span>
+<span class="normal">284</span>
+<span class="normal">285</span>
+<span class="normal">286</span>
+<span class="normal">287</span>
+<span class="normal">288</span>
+<span class="normal">289</span>
+<span class="normal">290</span>
+<span class="normal">291</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">point_grids</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Its points as grids in which the cells around a point are its neighbours by</span>
+<span class="sd">    index, for ``project`` and ``gradients`` at points (as ``StructuredTopology``&#39;s):</span>
+<span class="sd">    one a box shape, ``(cx, cy, cz, nx, ny, nz, boxes, cell_start, point_start)``,</span>
+<span class="sd">    a box&#39;s points all its own (a 2D box one point layer, its cells one).&quot;&quot;&quot;</span>
+    <span class="n">three</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dimension</span> <span class="o">==</span> <span class="mi">3</span>
+    <span class="k">return</span> <span class="p">[(</span><span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span>
+             <span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span> <span class="k">if</span> <span class="n">three</span> <span class="k">else</span> <span class="mi">1</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">args</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">cell_start</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">point_start</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">g</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_groups</span><span class="p">]</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

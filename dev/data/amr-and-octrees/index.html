@@ -2231,6 +2231,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#filters-over-every-box-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Filters over every box at once
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5503,6 +5514,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#filters-over-every-box-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Filters over every box at once
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5852,9 +5874,99 @@ arrays box by box.</p>
 </ul>
 <p>So every region and every location belongs to exactly one box, at the
 finest level that holds it. Reductions over the hierarchy count each once.
-Filters run per box and leave refined cells out of what they make. The
-boxes the hierarchy holds are copies of those you gave, with these marks,
-sharing their topology, geometry and fields.</p>
+Filters leave refined cells out of what they make. The boxes the hierarchy
+holds are copies of those you gave, with these marks, sharing their topology,
+geometry and fields.</p>
+<h3 id="filters-over-every-box-at-once">Filters over every box at once<a class="headerlink" href="#filters-over-every-box-at-once" title="Permanent link">&para;</a></h3>
+<p><code>amr.box_set()</code> is the hierarchy's boxes as one <code>DataSet</code>, over a
+<code>BoxSetTopology</code>: every box's cells and points end to end, in the hierarchy's
+order, with the fields and marks joined, so refined cells are masked as they
+are in each box. Positions are implicit, each box's from its image. Any filter
+runs over it as over any dataset, every box in one launch.</p>
+<div class="highlight"><pre><span></span><code><span class="n">data</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">box_set</span><span class="p">()</span>                     <span class="c1"># image boxes, 2D or 3D</span>
+<span class="n">kept</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">threshold</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;density&quot;</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)</span>   <span class="c1"># over the box set, one dataset</span>
+<span class="n">speed</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">magnitude</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;velocity&quot;</span><span class="p">)</span>           <span class="c1"># a field on the box set&#39;s points</span>
+</code></pre></div>
+<p>Some filters take the hierarchy itself, over its box set, each checked to give
+what it gives box by box:</p>
+<ul>
+<li><strong>Fields an entity:</strong> <code>magnitude</code>, <code>dot</code>, <code>cross</code>, <code>log_values</code>,
+  <code>implicit_values</code>, <code>point_elevation</code>, <code>values_at_centers</code>, <code>cell_centers</code>,
+  <code>cell_geometry</code>, <code>cell_quality</code>, <code>project</code>, <code>gradients</code>, <code>flow_quantities</code>.
+  Each gives a field on the box set, which <code>amr.with_field</code> puts on the boxes.</li>
+<li><strong>New geometry:</strong> <code>threshold</code>, <code>contour</code>, <code>slice</code>, <code>slice_plane</code>, <code>clip</code>,
+  <code>isovolume</code>, <code>extract_surface</code>. Each gives one dataset (one a rank over MPI),
+  with each cell's level on request (<code>level_field=True</code>). <code>extract_surface</code> of a
+  3D hierarchy is its boundary: the faces whose cell beyond is in no box of their
+  level or a coarser one, not those between sibling boxes or around refined
+  regions; <code>each_box=True</code> gives every box's own surface.</li>
+</ul>
+<p><code>statistics</code>, <code>entropy</code>, <code>probe</code>, <code>voxelize</code>,
+<code>ghost_cells</code>, <code>update_ghosts</code> and <code>average_down</code> their own way. Any other
+filter refuses a hierarchy, by its name: run it on <code>amr.box_set()</code>, on each box
+(<code>for level, box in amr</code>), or on a level (<code>amr.levels[k]</code>). On AMR-Wind's
+183M cells over 15,598 boxes, on the CPU, a threshold takes 0.43 s over the box
+set against 13.6 s box by box, and on Metal 0.85 s against 86 s.</p>
+<p>A filter that makes a field over the box set gives that field, as it does on
+any dataset; <code>amr.with_field(name, field)</code> puts it on the boxes, each box's
+share a view of the field's one array, nothing copied:</p>
+<div class="highlight"><pre><span></span><code><span class="n">amr</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">with_field</span><span class="p">(</span><span class="s2">&quot;speed&quot;</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">magnitude</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;velocity&quot;</span><span class="p">))</span>
+</code></pre></div>
+<p>A contour needs values on points, and an AMR code's fields are on cells:
+<code>project</code> takes them there, each point the mean of its box's cells around it,
+found by index rather than through point links. The target space is a space's
+class (or a space of the box set):</p>
+<div class="highlight"><pre><span></span><code><span class="n">amr</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">with_field</span><span class="p">(</span><span class="s2">&quot;vorticity_p&quot;</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">project</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;mag_vorticity&quot;</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">H1</span><span class="p">))</span>
+<span class="n">surface</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">contour</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;vorticity_p&quot;</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
+</code></pre></div>
+<p>A point's cells are found in its level, across box faces: a cell outside the
+point's own box is read in the sibling box of the same level that holds it,
+found by the level's bins of boxes, so boxes that share a point give it one
+value and a contour has no seams along box faces. Where every cell around a
+point lies in its level, the value is what a ghost layer (<code>ghost_cells(amr, 1)</code>)
+and a projection of each grown box give, bit for bit, without copying the
+siblings' cells. At a coarse-fine face only the level's own cells count, the
+mean of those there; the surfaces of two levels do not meet there (crack-free
+contours across levels are a separate plan). Over MPI ranks, a sibling on
+another rank is read through a halo one cell deep, received in one exchange a
+call, and the result is one process's.</p>
+<p>Derivatives build on that: a cell field goes to the points across box faces,
+then <code>gradients</code> at the cells and <code>flow_quantities</code> give, say, the vorticity of
+an AMR code's velocity, with no seams between sibling boxes:</p>
+<div class="highlight"><pre><span></span><code><span class="n">amr</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">with_field</span><span class="p">(</span><span class="s2">&quot;u&quot;</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">project</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;velocity&quot;</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">H1</span><span class="p">))</span>
+<span class="n">amr</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">with_field</span><span class="p">(</span><span class="s2">&quot;grad_u&quot;</span><span class="p">,</span> <span class="n">td</span><span class="o">.</span><span class="n">gradients</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;u&quot;</span><span class="p">))</span>
+<span class="n">vorticity</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">flow_quantities</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;grad_u&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">vorticity</span>
+</code></pre></div>
+<p><code>gradients</code> of a cell field itself is refused (it is zero in each cell).
+Gradients at the points of a 3D hierarchy's point data read across box faces as
+projection does: a point's cells are found in its level, and a sibling's cell
+gives its gradient at the point as the sibling computes it, so boxes sharing a
+point give it one gradient. Inside a box it is box by box's, bit for bit; where
+every cell around a point is in its level, a ghost layer's. A 2D hierarchy's
+gradients at the points are refused for now.</p>
+<p><code>contour</code> and <code>slice</code> stack each group of same-shaped boxes into one
+structured grid, the layers of cells between boxes hidden, so flying edges runs
+on it as on one image; a slice leaves out the boxes its plane cannot cut. Each
+box's surface is what box by box gives, its points its own (no point is merged
+between boxes, and a point field's contour still cracks between levels). On
+AMR-Wind, a contour of the vorticity (projected to points) takes 1.0 s over the
+box set against 21 s box by box, with the same 21.8M triangles, and a slice
+through the middle 0.14 s against 15.5 s.</p>
+<p>A filter that makes new geometry gives one dataset, with no box structure.
+<code>level_field=True</code> gives each of its cells the level it came from, as a cell
+field <code>level</code>, and <code>level=k</code> takes one level's boxes alone (its refined cells
+still left out):</p>
+<div class="highlight"><pre><span></span><code><span class="n">surface</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">threshold</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;density&quot;</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">finest</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">threshold</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;density&quot;</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="n">amr</span><span class="o">.</span><span class="n">num_levels</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+</code></pre></div>
+<p>To compare a coarse level with the finer data, <code>amr.box_set(level=k,
+refined=True)</code> takes the level's boxes with the cells a finer level covers
+unmasked, as the level's own; any filter runs over it as over a dataset:</p>
+<div class="highlight"><pre><span></span><code><span class="n">coarse</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">threshold</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">box_set</span><span class="p">([</span><span class="s2">&quot;density&quot;</span><span class="p">],</span> <span class="n">level</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">refined</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+                      <span class="s2">&quot;density&quot;</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)</span>
+</code></pre></div>
+<p>Over MPI ranks, a rank's box set holds its own boxes; <code>threshold</code> gives a
+<code>PartitionedDataSet</code> of one dataset a rank.</p>
 <p>Over MPI ranks, each rank passes its own boxes of each level and a <code>world</code>
 (see <a href="../../communication/blocks-and-worlds/">Blocks and worlds</a>). The
 hierarchy gathers every rank's box extents when it is made, so the marks are

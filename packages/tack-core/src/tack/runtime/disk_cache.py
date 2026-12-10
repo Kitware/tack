@@ -146,29 +146,42 @@ def mpi_rank():
 
 def mpi_size():
     """The number of ranks of this process's parallel launch, or None outside one or
-    where no launcher says (PMIx and ALPS alone do not).
+    where no launcher says.
 
-    The first launcher that gives a size and the same rank: PMIx gives no size,
-    and under ``srun`` Slurm gives the step's (``SLURM_PROCID`` the PMIx rank,
-    ``SLURM_STEP_NUM_TASKS`` the size). A rank that differs is another launch's,
-    such as the batch step's around an ``mpirun``."""
-    rank = mpi_rank()
-    if rank is None:
+    The launcher that gives the rank gives the size. PMIx gives none; under
+    ``srun --mpi=pmix`` Slurm's step does, which is this launch only when the PMIx
+    namespace is the step's (``slurm.pmix.<SLURM_JOB_ID>.<SLURM_STEP_ID>``, as
+    Slurm's PMIx plugin names it). Slurm variables alone prove nothing: ranks an
+    ``mpirun`` starts inside a step inherit that step's ``SLURM_PROCID`` and
+    ``SLURM_STEP_NUM_TASKS``, every rank the same, and a size read from them
+    would differ from rank to rank in meaning. ALPS gives none."""
+    if mpi_rank() is None:
         return None
     for rank_var, size_var in _LAUNCHERS:
-        value = os.environ.get(rank_var, "")
-        size = os.environ.get(size_var, "") if size_var else ""
-        if value == "" or size == "":
+        if os.environ.get(rank_var, "") == "":
             continue
+        if size_var is None:
+            if rank_var == "PMIX_RANK" and _slurm_step_is_this_pmix_launch():
+                size_var = "SLURM_STEP_NUM_TASKS"
+            else:
+                return None
         try:
-            if int(value) == rank:
-                return int(size)
+            return int(os.environ.get(size_var, ""))
         except ValueError:
-            continue
+            return None
     return None
 
 
-def _mpi_default(directory) -> str:
+def _slurm_step_is_this_pmix_launch() -> bool:
+    """Whether the PMIx namespace is the Slurm step's, so the step's size is the
+    launch's."""
+    job = os.environ.get("SLURM_JOB_ID", "")
+    step = os.environ.get("SLURM_STEP_ID", "")
+    return (job != "" and step != ""
+            and os.environ.get("PMIX_NAMESPACE", "") == f"slurm.pmix.{job}.{step}")
+
+
+def _mpi_default(directory, probe=True):
     """The cache's default mode under MPI: ``bundle`` where the launch is larger than
     ``SMALL_MPI_JOB`` ranks (or of a size no launcher tells) or this Tack's bundle is
     in ``directory``, else ``write``. The size is decided first, so a rank of a large
@@ -177,6 +190,8 @@ def _mpi_default(directory) -> str:
     size = mpi_size()
     if size is None or size > SMALL_MPI_JOB:
         return "bundle"
+    if not probe:
+        return None             # a small launch's default needs the directory
     bundle = Path(directory) / f"bundle-{_version()}.tack"
     try:
         return "bundle" if bundle.exists() else "write"
@@ -242,9 +257,16 @@ def size_limit():
     return parse_size(size)
 
 
-def settings(directory=None) -> tuple:
-    """``(directory, mode, rank)`` as they apply now; with ``directory``, as they
-    would for that directory (the default mode under MPI depends on it)."""
+def settings(directory=None, probe=True) -> tuple:
+    """``(directory, mode, rank)`` as they apply now: the active cache's once a
+    kernel has made one (a bundle packed since does not change its mode); with
+    ``directory``, as they would for that directory (the default mode under MPI
+    depends on it). With ``probe`` False the file system is not asked, and a small
+    MPI launch's default mode, which depends on what the directory holds, is None."""
+    if directory is None and probe:
+        state = _state
+        if state is not None:
+            return state.directory, state.mode, state.rank
     if directory is None:
         directory = _overrides.get("directory")
     if directory is None:
@@ -256,7 +278,7 @@ def settings(directory=None) -> tuple:
     if mode is None:
         env = os.environ.get("TACK_CACHE", "").strip().lower()
         if env in ("", "default"):
-            mode = _mpi_default(directory) if rank is not None else "write"
+            mode = _mpi_default(directory, probe) if rank is not None else "write"
         elif env in ("0", "false", "no", "none"):
             mode = "off"
         elif env in MODES:
@@ -884,22 +906,36 @@ def load_bundle(path=None, comm=None) -> int:
     """Read a bundle into this process's cache, once.
 
     With an mpi4py communicator, rank 0 of ``comm`` reads the file and
-    broadcasts it, so the other ranks never touch the file system. Call it
-    on every rank of ``comm`` (it is collective), before the first kernel.
-    Returns the number of entries. A bundle that is missing, unreadable,
-    damaged or not the user's own is not used: the reader (rank 0) warns
-    why, and every rank returns 0 and compiles its kernels."""
-    cache = _cache()
-    if cache is None:
-        return 0
-    path = Path(path) if path is not None else cache.bundle_path
-    data = entries = None
-    if comm is None or comm.Get_rank() == 0:
-        data, entries = _read_bundle_file(path)
-    if comm is not None:
-        data = comm.bcast(data, root=0)
-    if entries is None:
+    broadcasts it with its cache's mode, so the other ranks never touch the file
+    system: not for the bundle, and not for the default mode either, which for a
+    small launch depends on what the cache directory holds (they take the
+    reader's). Call it on every rank of ``comm`` (it is collective), before the
+    first kernel. Returns the number of entries. A bundle that is missing,
+    unreadable, damaged or not the user's own is not used: the reader (rank 0)
+    warns why, and every rank returns 0 and compiles its kernels."""
+    global _state
+    if comm is not None and comm.Get_rank() != 0:
+        directory, mode, rank = settings(probe=False)
+        if mode == "off":
+            return 0
+        data, sent = comm.bcast(None, root=0)
+        with _lock:
+            if _state is None:
+                _state = _Cache(directory, mode or sent, rank, max_size=size_limit())
+            cache = _state
+        if cache.mode == "off":
+            return 0
         entries = read_bundle(data) if data is not None else {}
+    else:
+        cache = _cache()
+        if cache is None:
+            return 0
+        path = Path(path) if path is not None else cache.bundle_path
+        data, entries = _read_bundle_file(path)
+        if comm is not None:
+            comm.bcast((data, cache.mode), root=0)
+        if entries is None:
+            entries = {}
     with _lock:
         cache.bundle = entries
     _count("bundle_entries", len(entries))
@@ -1038,7 +1074,7 @@ def clear(directory=None, all_versions=False) -> int:
 
 def describe(directory=None) -> dict:
     """The settings in effect and what the directory holds for this Tack."""
-    directory, mode, rank = settings(directory)
+    directory, mode, rank = settings(directory)     # the active cache's, by default
     cache = _Cache(directory, mode, rank)
     files = [p for p in cache.root.rglob("*") if p.is_file()] if cache.root.exists() else []
     every = ([p for v in _version_dirs(directory) for p in v.rglob("*") if p.is_file()]

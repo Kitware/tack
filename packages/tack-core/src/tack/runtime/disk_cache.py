@@ -263,7 +263,7 @@ def settings(directory=None, probe=True) -> tuple:
     ``directory``, as they would for that directory (the default mode under MPI
     depends on it). With ``probe`` False the file system is not asked, and a small
     MPI launch's default mode, which depends on what the directory holds, is None."""
-    if directory is None and probe:
+    if directory is None:
         state = _state
         if state is not None:
             return state.directory, state.mode, state.rank
@@ -915,25 +915,29 @@ def load_bundle(path=None, comm=None) -> int:
     warns why, and every rank returns 0 and compiles its kernels."""
     global _state
     if comm is not None and comm.Get_rank() != 0:
-        directory, mode, rank = settings(probe=False)
+        # Every rank enters the broadcast whatever its mode, so ranks whose modes
+        # differ (one off) cannot leave another waiting in it.
+        directory, mode, rank = settings(probe=False)     # the active cache's, if any
+        data, sent = comm.bcast(None, root=0)
+        if mode is None:
+            mode = sent
         if mode == "off":
             return 0
-        data, sent = comm.bcast(None, root=0)
         with _lock:
             if _state is None:
-                _state = _Cache(directory, mode or sent, rank, max_size=size_limit())
+                _state = _Cache(directory, mode, rank, max_size=size_limit())
             cache = _state
-        if cache.mode == "off":
-            return 0
         entries = read_bundle(data) if data is not None else {}
     else:
         cache = _cache()
+        data = entries = None
+        if cache is not None:
+            path = Path(path) if path is not None else cache.bundle_path
+            data, entries = _read_bundle_file(path)
+        if comm is not None:
+            comm.bcast((data, cache.mode if cache is not None else "off"), root=0)
         if cache is None:
             return 0
-        path = Path(path) if path is not None else cache.bundle_path
-        data, entries = _read_bundle_file(path)
-        if comm is not None:
-            comm.bcast((data, cache.mode), root=0)
         if entries is None:
             entries = {}
     with _lock:

@@ -768,6 +768,46 @@ def test_describe_resolves_the_mode_for_its_directory(tmp_path, monkeypatch):
         disk_cache.configure()
 
 
+class _RecordingComm(_FakeComm):
+    """A ``_FakeComm`` that counts the broadcasts it is asked for."""
+
+    def __init__(self, rank, data=None):
+        super().__init__(rank, data)
+        self.bcasts = 0
+
+    def bcast(self, data, root=0):
+        self.bcasts += 1
+        return super().bcast(data, root)
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_every_rank_enters_the_broadcast_whatever_its_mode(tmp_path, rank):
+    """A rank whose cache is off still takes part in ``load_bundle(comm=...)``'s
+    broadcast: when rank 0 returned before broadcasting, a rank whose mode was not
+    off waited in it for good."""
+    cache_dir = _cache_dir(tmp_path)
+    comm = _RecordingComm(rank, (None, "off"))
+    try:
+        disk_cache.configure(directory=cache_dir, mode="off")
+        assert disk_cache.load_bundle(comm=comm) == 0
+    finally:
+        disk_cache.configure()
+    assert comm.bcasts == 1
+
+
+def test_load_bundle_after_the_cache_is_made_on_two_ranks(tmp_path, mpiexec):
+    """Two MPI ranks make their cache with ``TACK_CACHE=off``, then the variable
+    changes and they load a bundle collectively: each uses its active cache (off),
+    and neither waits for the other (rank 1 used to read the new value, ``write``,
+    and wait in the broadcast rank 0 never entered)."""
+    script = os.path.join(os.path.dirname(__file__), "_disk_cache_mpi.py")
+    run = mpiexec(2, script, str(_cache_dir(tmp_path)))
+    report = run.stdout + run.stderr
+    assert run.returncode == 0, report
+    for rank in (0, 1):
+        assert f"rank {rank}: off, 0 entries" in run.stdout, report
+
+
 @pytest.mark.parametrize("problem, says", [
     ("missing", "there is no bundle at .*`python -m tack.cache pack`"),
     ("shared", "belongs to another user or others can write to it"),

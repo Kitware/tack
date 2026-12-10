@@ -1266,23 +1266,35 @@ def test_one_stalled_worker_does_not_set_the_serial_floor(cpu, threads):
     kernel, which a second worker reaches on its own once in some hundreds
     of fan-outs; then two are slow and the floor is rightly set. So the
     per-call cost is raised until that span is half a millisecond, and
-    the stalled worker sleeps ten times as long: only it can cross."""
-    backend = CPUBackend(num_threads=threads)
-    n = 4096
-    compiled, args = _measured(backend, _scale, n)
-    prefix = compiled.bind(args)
-    settled = compiled.ns_per_elem
-    compiled.call_overhead_ns = 500_000.0 / (cpu_mod._RP_BOUND_SPAN_RATIO * threads)
-    _stall_one_worker(compiled, 0.005)
+    the stalled worker sleeps ten times as long: only it can cross.
 
-    backend._parallel_execute(compiled, prefix, 0, n)
+    On a loaded runner a second worker can still be taken off its core for
+    half a millisecond (CI, once in some dozens of runs, at 3 threads): then
+    two workers are slow and the floor is rightly set. So the scenario runs
+    up to three times, each on a fresh kernel, and one run in which the
+    stalled worker stood alone is enough; a floor set by one stalled worker
+    is set every time, so that still fails."""
+    failures = []
+    for _ in range(3):
+        backend = CPUBackend(num_threads=threads)
+        n = 4096
+        compiled, args = _measured(backend, _scale, n)
+        prefix = compiled.bind(args)
+        settled = compiled.ns_per_elem
+        compiled.call_overhead_ns = 500_000.0 / (cpu_mod._RP_BOUND_SPAN_RATIO * threads)
+        _stall_one_worker(compiled, 0.005)
 
-    assert compiled.serial_floor_ns == 0.0, (
-        f"one stalled worker of {threads} set a floor of "
-        f"{compiled.serial_floor_ns:.1f} ns/elem")
-    assert compiled.ns_per_elem == pytest.approx(settled), (
-        f"one stalled worker of {threads} moved the estimate "
-        f"{settled:.3f} -> {compiled.ns_per_elem:.3f} ns/elem")
+        backend._parallel_execute(compiled, prefix, 0, n)
+
+        if compiled.serial_floor_ns != 0.0:
+            failures.append(f"set a floor of {compiled.serial_floor_ns:.1f} ns/elem")
+        elif compiled.ns_per_elem != pytest.approx(settled):
+            failures.append(f"moved the estimate {settled:.3f} -> "
+                            f"{compiled.ns_per_elem:.3f} ns/elem")
+        else:
+            return
+    pytest.fail(f"one stalled worker of {threads}, in each of three runs: "
+                + "; ".join(failures))
 
 
 def test_two_slow_workers_still_set_the_serial_floor(cpu):
@@ -1381,17 +1393,31 @@ def test_a_stale_parallel_rate_gets_re_measured(cpu, monkeypatch):
     door. The fix fans out on the serial rechecks' back-off schedule when
     r_p alone is what keeps the range serial.
 
-    The re-measured r_p is real, so a single one can itself be a high
-    draw; what the fix guarantees is that the kernel keeps fanning out to
-    find out, so the best of them must get under the stale value. On any
-    machine with more than one core that holds by a wide margin: the
-    honest r_p is the serial rate over the effective parallelism.
+    What the fix guarantees is that the kernel fans out to find out, and that
+    what it finds replaces the stale value. Whether the new r_p is lower
+    depends on the host: on an oversubscribed runner a fan-out of this
+    kernel is no faster than a serial run (CI: every re-measured r_p a few
+    percent above the serial rate), so that half is
+    `test_timing_a_stale_parallel_rate_gets_beaten`, on an idle host.
     """
     backend = CPUBackend()
     if backend.num_threads < 2:
         pytest.skip("needs threads")
-    compiled, args, n, rate = _stale_parallel_rate_setup(backend, monkeypatch)
+    compiled, args, n, rate, fanned, seen = _re_measure_a_stale_parallel_rate(
+        backend, monkeypatch)
 
+    assert fanned, "a parallel rate that holds the range serial was never re-measured"
+    assert any(r != rate * 0.95 for r in seen), (
+        f"fanned out {len(fanned)} times, but r_p stayed the stale {rate * 0.95:.3f}")
+    x, out = args[0].numpy().astype(np.float64), args[1].numpy()
+    want = sum(np.sin(x + j) * np.cos(x - j) for j in range(24))
+    np.testing.assert_allclose(out, want, rtol=1e-4, atol=1e-4)
+
+
+def _re_measure_a_stale_parallel_rate(backend, monkeypatch):
+    """Eight dispatches of `_stale_parallel_rate_setup`'s kernel, counting the
+    fan-outs and recording r_p after each."""
+    compiled, args, n, rate = _stale_parallel_rate_setup(backend, monkeypatch)
     fanned = []
     real = backend._parallel_execute
     backend._parallel_execute = lambda c, p, a, b, **kw: (fanned.append((a, b)),
@@ -1400,13 +1426,24 @@ def test_a_stale_parallel_rate_gets_re_measured(cpu, monkeypatch):
     for _ in range(8):
         backend._dispatch(compiled, args, n)
         seen.append(compiled.ns_per_elem_parallel)
+    return compiled, args, n, rate, fanned, seen
 
-    assert fanned, "a parallel rate that holds the range serial was never re-measured"
+
+@pytest.mark.timing
+def test_timing_a_stale_parallel_rate_gets_beaten(cpu, monkeypatch, require_idle):
+    """The host's half of `test_a_stale_parallel_rate_gets_re_measured`: on an
+    idle host with more than one core, the honest r_p is the serial rate over
+    the effective parallelism, so the best re-measured one gets under the
+    stale value by a wide margin. Needs an idle host (`require_idle`)."""
+    backend = CPUBackend()
+    if backend.num_threads < 2:
+        pytest.skip("needs threads")
+    require_idle(backend.num_threads)
+    _, _, _, rate, fanned, seen = _re_measure_a_stale_parallel_rate(backend, monkeypatch)
+
+    assert fanned
     assert min(seen) < rate * 0.95, (
         f"re-measured r_p never got under the stale {rate * 0.95:.3f}: {seen}")
-    x, out = args[0].numpy().astype(np.float64), args[1].numpy()
-    want = sum(np.sin(x + j) * np.cos(x - j) for j in range(24))
-    np.testing.assert_allclose(out, want, rtol=1e-4, atol=1e-4)
 
 
 def test_negative_control_stale_rate_without_recovery_stays_serial(

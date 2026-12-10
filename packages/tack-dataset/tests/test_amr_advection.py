@@ -107,10 +107,16 @@ def test_a_hierarchy_of_one_box_gives_the_boxs_own_paths(on):
 @pytest.mark.parametrize("on", ["cells", "points"])
 def test_paths_across_levels_are_rk4_through_the_finest_box(on):
     """Each stage's velocity is the finest box's at that point: the paths are RK4's on
-    the host through ``probe``, through all three levels."""
+    the host through ``probe``, through all three levels. Advection and probe use the
+    one search the hierarchy keeps."""
+    from tack.dataset.algorithms._amr_probe import _search
+
     amr = _hierarchy(on)
     ours = _paths(td.streamlines(amr, "v", SEEDS, STEP, STEPS))
+    search = amr._lattice_search
     expected = _reference(amr, SEEDS)
+    assert _search(amr, [box for _, box in amr]) is search
+    assert [k for k in vars(amr) if "search" in k or "mesh" in k] == ["_lattice_search"]
     assert sorted(ours) == list(range(len(SEEDS)))
     for s, path in ours.items():
         assert len(path) == STEPS + 1

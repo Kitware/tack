@@ -25,7 +25,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.dataset import shapes
-from tack.dataset.algorithms._amr_probe import _HierarchySearch, _tables
+from tack.dataset.algorithms._amr_probe import _HierarchySearch, _search
 from tack.dataset.by_id import _as_vectors, _CellValues, _NoPolyhedra, _PointValues
 
 __all__ = ["hierarchy_mesh"]
@@ -168,17 +168,10 @@ def hierarchy_mesh(amr, field, locator=None):
     boxes = [box for _, box in amr]
     first = boxes[0]
     # The mesh depends on the boxes alone, which a hierarchy never changes: made once
-    # and kept on it, as probe keeps its search (57 ms a call on AMR-Wind's 15,598
+    # and kept on it, the search probe uses (57 ms a call on AMR-Wind's 15,598
     # boxes, of a call of about 100).
-    if "_advection_mesh" not in amr.__dict__:
-        tables = _tables(amr, boxes)
-        amr._advection_mesh = None
-        if tables is not None:
-            with first.device:
-                amr._advection_mesh = _HierarchyMesh(
-                    tables, amr.dimension, first.dtype, first.device,
-                    int(sum(b.num_cells for b in boxes)))
-    if amr._advection_mesh is None:
+    search = _search(amr, boxes)
+    if search is None:
         raise NotImplementedError(
             "advection through an AMR hierarchy takes image boxes on one device: advect "
             "other boxes as pieces (amr._as_pieces())")
@@ -191,7 +184,7 @@ def hierarchy_mesh(amr, field, locator=None):
             f"advection through an AMR hierarchy takes a velocity on points (linear) or "
             f"cells; {field!r} is in {type(space).__name__}")
     with first.device:
-        mesh = amr._advection_mesh.with_marks(arrays._joined([b.ghosts.cells for b in boxes]))
+        mesh = search.with_marks(arrays._joined([b.ghosts.cells for b in boxes]))
         values = arrays._joined([arrays.materialize(b.fields[field].values) for b in boxes])
         if arrays.width_of(values) != 3:
             raise TypeError("advection needs a field of 3-vectors")

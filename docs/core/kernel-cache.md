@@ -217,9 +217,10 @@ A small job needs none of this. Without a bundle, a launch of at most 64 ranks
 (`tack.runtime.disk_cache.SMALL_MPI_JOB`: a workstation, or a node or two)
 defaults to `write`: rank 0 stores the kernels it compiles and the other ranks
 look them up, so the second run starts warm on every rank. A larger launch, or
-one whose launcher does not tell its size (PMIx, ALPS), defaults to `bundle`
-and, without one, compiles in memory, keeping a parallel file system free of
-per-kernel lookups from every rank. `TACK_CACHE` set to any mode keeps it.
+one whose size no launcher tells (PMIx or ALPS alone; under `srun`, Slurm's
+step gives it), defaults to `bundle` without looking in the cache directory,
+and, without a bundle, compiles in memory, keeping a parallel file system free
+of lookups from every rank. `TACK_CACHE` set to any mode keeps it.
 
 Tack recognizes an MPI launch from the launcher's environment variables:
 Open MPI, MPICH, Intel MPI, MVAPICH2, Cray PALS and ALPS, and Slurm's `srun`.

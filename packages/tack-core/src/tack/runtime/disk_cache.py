@@ -146,31 +146,42 @@ def mpi_rank():
 
 def mpi_size():
     """The number of ranks of this process's parallel launch, or None outside one or
-    where the launcher does not say (PMIx, ALPS)."""
-    if mpi_rank() is None:
+    where no launcher says (PMIx and ALPS alone do not).
+
+    The first launcher that gives a size and the same rank: PMIx gives no size,
+    and under ``srun`` Slurm gives the step's (``SLURM_PROCID`` the PMIx rank,
+    ``SLURM_STEP_NUM_TASKS`` the size). A rank that differs is another launch's,
+    such as the batch step's around an ``mpirun``."""
+    rank = mpi_rank()
+    if rank is None:
         return None
     for rank_var, size_var in _LAUNCHERS:
-        if os.environ.get(rank_var, "") == "":
+        value = os.environ.get(rank_var, "")
+        size = os.environ.get(size_var, "") if size_var else ""
+        if value == "" or size == "":
             continue
         try:
-            return int(os.environ.get(size_var, "")) if size_var else None
+            if int(value) == rank:
+                return int(size)
         except ValueError:
-            return None
+            continue
     return None
 
 
 def _mpi_default(directory) -> str:
-    """The cache's default mode under MPI: ``bundle`` where this Tack's bundle is in
-    ``directory`` or the launch is larger than ``SMALL_MPI_JOB`` ranks (or of a size
-    the launcher does not tell), else ``write``."""
+    """The cache's default mode under MPI: ``bundle`` where the launch is larger than
+    ``SMALL_MPI_JOB`` ranks (or of a size no launcher tells) or this Tack's bundle is
+    in ``directory``, else ``write``. The size is decided first, so a rank of a large
+    launch never asks the file system: every rank would, at once, and those that
+    receive the bundle by broadcast (``load_bundle(comm=...)``) never need to."""
+    size = mpi_size()
+    if size is None or size > SMALL_MPI_JOB:
+        return "bundle"
     bundle = Path(directory) / f"bundle-{_version()}.tack"
     try:
-        if bundle.exists():
-            return "bundle"
+        return "bundle" if bundle.exists() else "write"
     except OSError:
         return "bundle"
-    size = mpi_size()
-    return "write" if size is not None and size <= SMALL_MPI_JOB else "bundle"
 
 
 def default_directory() -> Path:
@@ -231,12 +242,15 @@ def size_limit():
     return parse_size(size)
 
 
-def settings() -> tuple:
-    """``(directory, mode, rank)`` as they apply now."""
-    directory = _overrides.get("directory")
+def settings(directory=None) -> tuple:
+    """``(directory, mode, rank)`` as they apply now; with ``directory``, as they
+    would for that directory (the default mode under MPI depends on it)."""
+    if directory is None:
+        directory = _overrides.get("directory")
     if directory is None:
         env = os.environ.get("TACK_CACHE_DIR", "")
         directory = Path(env).expanduser() if env else default_directory()
+    directory = Path(directory)
     rank = mpi_rank()
     mode = _overrides.get("mode")
     if mode is None:
@@ -1024,8 +1038,7 @@ def clear(directory=None, all_versions=False) -> int:
 
 def describe(directory=None) -> dict:
     """The settings in effect and what the directory holds for this Tack."""
-    found_dir, mode, rank = settings()
-    directory = Path(directory) if directory is not None else found_dir
+    directory, mode, rank = settings(directory)
     cache = _Cache(directory, mode, rank)
     files = [p for p in cache.root.rglob("*") if p.is_file()] if cache.root.exists() else []
     every = ([p for v in _version_dirs(directory) for p in v.rglob("*") if p.is_file()]

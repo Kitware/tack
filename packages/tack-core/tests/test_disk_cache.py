@@ -19,6 +19,7 @@ import sys
 import textwrap
 import time
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -414,20 +415,24 @@ def test_read_mode_writes_nothing_and_off_touches_nothing(tmp_path):
     assert off["stats"] == {}
 
 
-_RANK_4_OF_8 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "8"}
-_RANK_4_OF_512 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "512"}
+# Ranks of a launch, with TACK_CACHE unset (``_run`` sets ``write``): the default.
+_RANK_4_OF_8 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "8", "TACK_CACHE": None}
+_RANK_4_OF_512 = {"OMPI_COMM_WORLD_RANK": "4", "OMPI_COMM_WORLD_SIZE": "512",
+                  "TACK_CACHE": None}
 
 
 def test_mpi_ranks_read_only_the_bundle(tmp_path):
     _cache_dir(tmp_path)
-    # Without a bundle, a rank of a large launch compiles and neither reads nor
-    # writes entries.
-    rank = _run(tmp_path, env=_RANK_4_OF_512)
-    assert _entries(tmp_path) == []
-    assert rank["stats"].get("ir_hit", 0) == 0
-    # A warm-up run, packed; then the per-kernel files are gone and a rank
-    # finds everything in the bundle.
+    # A warm-up run leaves loose entries. Without a bundle, a rank of a large
+    # launch compiles and neither reads them nor writes: a lookup of one would hit.
     first = _run(tmp_path)
+    loose = _entries(tmp_path)
+    assert loose
+    rank = _run(tmp_path, env=_RANK_4_OF_512)
+    assert _entries(tmp_path) == loose
+    assert rank["stats"].get("ir_hit", 0) == rank["stats"].get("variant_hit", 0) == 0
+    assert rank["stats"].get("variant_miss", 0) > 0
+    # Packed, the per-kernel files gone, a rank finds everything in the bundle.
     path, count = disk_cache.pack(tmp_path / "cache")
     assert count == len(_entries(tmp_path)) and path.exists()
     for entry in _entries(tmp_path):
@@ -681,6 +686,63 @@ def test_load_bundle_broadcasts_from_rank_zero(tmp_path):
         disk_cache.configure()
 
 
+def test_a_large_launch_receiving_the_bundle_never_asks_the_file_system(
+        tmp_path, monkeypatch):
+    """Rank 23 of 512, with the default mode, given the bundle by broadcast: its
+    mode is known from the launch's size, so no rank but the reader looks in the
+    cache directory (a metadata request on a shared file system, from every rank at
+    once)."""
+    cache_dir = _cache_dir(tmp_path)
+    _run(tmp_path)
+    path, count = disk_cache.pack(cache_dir)
+    data = path.read_bytes()
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TACK_CACHE", raising=False)
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "23")
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "512")
+    looked = []
+    for method in ("exists", "stat", "is_dir", "is_file", "iterdir", "mkdir",
+                   "open", "read_bytes"):
+        real = getattr(Path, method)
+
+        def watched(self, *args, _real=real, _method=method, **kwargs):
+            if str(self).startswith(str(cache_dir)):
+                looked.append((_method, str(self)))
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, watched)
+    try:
+        disk_cache.configure(directory=cache_dir)
+        assert disk_cache.load_bundle(comm=_FakeComm(23, data)) == count
+    finally:
+        disk_cache.configure()
+    assert looked == []
+
+
+def test_describe_resolves_the_mode_for_its_directory(tmp_path, monkeypatch):
+    """The default mode under MPI depends on the directory: ``describe(other)`` (and
+    ``python -m tack.cache --dir other info``) reports the mode for ``other``."""
+    for name in disk_cache._RANK_VARS + disk_cache._SIZE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TACK_CACHE", raising=False)
+    monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "0")
+    monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "8")
+    configured = tmp_path / "configured"
+    other = tmp_path / "other"
+    configured.mkdir(mode=0o700)
+    other.mkdir(mode=0o700)
+    (other / f"bundle-{disk_cache._version()}.tack").write_bytes(b"")
+    try:
+        disk_cache.configure(directory=configured)
+        assert disk_cache.describe()["mode"] == "write"
+        described = disk_cache.describe(other)
+        assert described["mode"] == "bundle"
+        assert described["bundle"] == str(other / f"bundle-{disk_cache._version()}.tack")
+    finally:
+        disk_cache.configure()
+
+
 @pytest.mark.parametrize("problem, says", [
     ("missing", "there is no bundle at .*`python -m tack.cache pack`"),
     ("shared", "belongs to another user or others can write to it"),
@@ -772,6 +834,17 @@ def test_settings_from_the_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("PMIX_RANK", "3")
     assert disk_cache.mpi_size() is None
     assert disk_cache.settings()[1:] == ("bundle", 3)
+    # PMIx under srun: Slurm's step gives the size, for the same rank.
+    monkeypatch.setenv("SLURM_PROCID", "3")
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "4")
+    assert disk_cache.mpi_size() == 4
+    assert disk_cache.settings()[1:] == ("write", 3)
+    # A Slurm rank that differs is another launch's (the batch step's).
+    monkeypatch.setenv("SLURM_PROCID", "0")
+    assert disk_cache.mpi_size() is None
+    assert disk_cache.settings()[1:] == ("bundle", 3)
+    monkeypatch.delenv("SLURM_PROCID")
+    monkeypatch.delenv("SLURM_STEP_NUM_TASKS")
     # With this Tack's bundle in the directory, a small launch reads it.
     monkeypatch.setenv("OMPI_COMM_WORLD_RANK", "3")
     monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "4")

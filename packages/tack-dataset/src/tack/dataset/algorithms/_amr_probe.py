@@ -194,7 +194,7 @@ class _HierarchySearch(_MeshSearch):
                                         and p[1] >= lo[1] - s and p[1] <= hi[1] + s
                                         and p[2] >= lo[2] - s and p[2] <= hi[2] + s):
                                     rank, pc = self._ranked_in(p, 0, self.kind, s, pts)
-                                    if rank < 2:
+                                    if rank <= self.ncells:   # held, or within the tolerance
                                         held = 1 if rank == 0 else 0
                                         if (lb < 0 or held > lheld or (held == lheld and (
                                                 b < lb or (b == lb and e < le)))):
@@ -339,23 +339,32 @@ def _tables(amr, boxes):
 
 
 def _search(amr, boxes):
-    """The hierarchy's ``_HierarchySearch``, made on first use and kept on it, or
-    ``None`` where it cannot serve.
+    """The hierarchy's search by its levels' lattices, made on first use and kept on
+    it, or ``None`` where it cannot serve (other boxes than images, boxes on more
+    than one device). One for probe and advection: a ``_HierarchyMesh``
+    (``_amr_advection``), the ``_HierarchySearch`` with its cells' numbering, which
+    probe's kernels read as the search it is.
 
     Kept for good, which is right because a hierarchy's boxes and their geometry
     are fixed once it is made: ``AMRDataSet`` has no way to replace a box or move
     one, and an image box's origin and spacing are numbers, not arrays a caller
     could write. What changes a hierarchy (``with_field``, ``ghost_cells``)
-    makes a new one, which makes its own search; fields are read
-    at each probe, never kept here."""
-    if "_probe_search" not in amr.__dict__:
+    makes a new one, which makes its own search; fields and marks are read at
+    each call, never kept here."""
+    if "_lattice_search" not in amr.__dict__:
+        from tack.dataset.algorithms._amr_advection import _HierarchyMesh
         from tack.dataset.amr import _box_device
 
         devices = {_box_device(box) for box in boxes}
         tables = _tables(amr, boxes) if len(devices) == 1 else None
-        amr._probe_search = None if tables is None else _HierarchySearch(
-            tables, amr.dimension, boxes[0].dtype, devices.pop())
-    return amr._probe_search
+        amr._lattice_search = None
+        if tables is not None:
+            device = devices.pop()
+            with device:
+                amr._lattice_search = _HierarchyMesh(
+                    tables, amr.dimension, boxes[0].dtype, device,
+                    int(sum(b.num_cells for b in boxes)))
+    return amr._lattice_search
 
 
 def _kind(box, name):

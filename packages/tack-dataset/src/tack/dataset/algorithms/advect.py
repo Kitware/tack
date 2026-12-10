@@ -54,6 +54,12 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     cells (not a ghost) holds it, steps until it leaves that piece, and is
     handed on, until none is in flight on any rank.
 
+    Of an ``AMRDataSet`` (``field`` by name; image boxes, one process, no ghost
+    layers), the particles go through every level at once, each step's velocity the
+    finest box's at that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it:
+    one launch, with no handoff from box to box (for a hierarchy across ranks or with
+    ghost layers, advect ``amr._as_pieces()``). ``locator`` does not apply.
+
     Each particle is one thread that takes all its steps, so on a GPU a few
     seeds use a few threads of a device built for thousands, each slower than
     a CPU core: below a few thousand seeds a CPU copy of the mesh is faster
@@ -69,6 +75,15 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
                              max_step=max_step, max_length=max_length,
                              terminal_speed=terminal_speed)
 
+    mesh = by_id = None
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        # Through every level at once, as streamlines goes: a box stands for the
+        # frame, the element type and the units.
+        from tack.dataset.algorithms._amr_advection import hierarchy_mesh
+
+        data, mesh, by_id = hierarchy_mesh(data, field, locator)
     step_size, tolerance, min_step, max_step, max_length, terminal_speed = _parameters(
         data, field, step_unit, "advect", step_size, tolerance, min_step, max_step, max_length,
         terminal_speed)
@@ -79,7 +94,8 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     xs, times, taken, status, _, _, _, _ = _run(data, field, seeds, step_size, steps,
                                                 integrator, locator, record=False,
                                                 resume=resume, unit=step_unit,
-                                                neighbors=neighbors, **adaptive)
+                                                neighbors=neighbors, mesh=mesh, by_id=by_id,
+                                                **adaptive)
     out = _vertices(xs, data)                  # the particles stay on the device
     points = Values(out, "points")
     for name, values, unit in (("steps", taken, None), ("time", times, _time_unit(data, field)),

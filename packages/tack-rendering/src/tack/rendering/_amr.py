@@ -172,8 +172,8 @@ class _Hierarchy:
 
     @tack.func
     def sample(self, p):
-        """The tents' value at ``p``, and the finest active cell's size there (level
-        0's where none holds ``p``)."""
+        """The tents' value at ``p``, the finest active cell's size there (level 0's
+        where none holds ``p``), and 1 where any tent reaches ``p`` (0 in empty space)."""
         num = 0.0
         den = 0.0
         size = min(self.spacing[0], self.spacing[1], self.spacing[2])
@@ -186,9 +186,11 @@ class _Hierarchy:
                 size = min(self.spacing[3 * level], self.spacing[3 * level + 1],
                            self.spacing[3 * level + 2])
         out = 0.0
+        reached = 0
         if den > 0.0:
             out = num / den
-        return out, size
+            reached = 1
+        return out, size, reached
 
     @tack.func
     def cell_info(self, n):
@@ -218,6 +220,16 @@ class _Hierarchy:
                 self.ox + (tack.f32(self.box_lo[3 * box] + i) + 0.5) * sx,
                 self.oy + (tack.f32(self.box_lo[3 * box + 1] + j) + 0.5) * sy,
                 self.oz + (tack.f32(self.box_lo[3 * box + 2] + k) + 0.5) * sz, sx, sy, sz, level)
+
+
+def _hidden(box, cells):
+    """Per cell of ``box`` (x fastest) whether its marks hide it (``HIDDENCELL``)."""
+    from tack.dataset.ghosts import Ghosts
+
+    marks = getattr(box.ghosts, "cells", None) if box.ghosts is not None else None
+    if marks is None:
+        return np.zeros(cells, bool)
+    return (np.asarray(marks.numpy()).reshape(-1) & int(Ghosts.HIDDENCELL)) != 0
 
 
 def _refined_by(lo, hi, children, ratio):
@@ -277,7 +289,7 @@ def _hierarchy(amr, field, keep=None):
         held.append(chosen)
     levels = len(held)
     box_lo, box_dims, box_values, box_refined, box_level = [], [], [], [], []
-    values, refined = [], []
+    values, refined, shown = [], [], []
     bin_origin, bin_size, bin_dims, bin_base, brick_box = [], [], [], [], []
     at_value = at_word = first = 0
     for level in range(levels):
@@ -305,7 +317,11 @@ def _hierarchy(amr, field, keep=None):
                                 "has components")
             values.append(np.asarray(arrays.materialize(data.values).numpy())
                           .reshape(-1).astype(np.float32))
-            bits = _refined_by(blo, bhi, finer, ratio).reshape(-1)
+            # Cells the input hides (HIDDENCELL) are left out as refined ones are: in
+            # the sampling, the macrocells' ranges and the value range.
+            hidden = _hidden(pieces[level][index], cells)
+            shown.append(values[-1][~hidden])
+            bits = _refined_by(blo, bhi, finer, ratio).reshape(-1) | hidden
             words = -(-cells // 32)
             packed = np.zeros(words * 32, bool)
             packed[:cells] = bits
@@ -346,7 +362,10 @@ def _hierarchy(amr, field, keep=None):
     bounds = np.empty(6)
     bounds[0::2] = origin + lo * spacings[0]
     bounds[1::2] = origin + hi * spacings[0]
-    host = {"cells": len(flat), "levels": levels, "range": (float(flat.min()), float(flat.max())),
+    seen = np.concatenate(shown) if shown else flat
+    if not len(seen):
+        seen = np.zeros(1, np.float32)          # every cell hidden: nothing to range
+    host = {"cells": len(flat), "levels": levels, "range": (float(seen.min()), float(seen.max())),
             "spacings": spacings[:levels], "bounds": tuple(float(v) for v in bounds)}
     return out, host
 
@@ -560,8 +579,10 @@ class Tents:
     @tack.func
     def sample(self, p, first, stop):
         """The value at ``p`` from levels ``first`` up to ``stop`` (the levels whose
-        tents reach ``p``'s macrocell), and the cell size of the finest level with an
-        active cell holding ``p`` (level 0's where none does)."""
+        tents reach ``p``'s macrocell), the cell size of the finest level with an
+        active cell holding ``p`` (level 0's where none does), and 1 where any tent
+        reaches ``p``, 0 in empty space (between boxes, or where every cell is hidden),
+        whose value of 0 is no sample."""
         num = 0.0
         den = 0.0
         size = self.coarse
@@ -573,9 +594,11 @@ class Tents:
             if holds == 1:
                 size = self.sizes[4 * level + 3]
         out = 0.0
+        reached = 0
         if den > 0.0:
             out = num / den
-        return out, size
+            reached = 1
+        return out, size, reached
 
 
 @tack.kernel
@@ -740,7 +763,7 @@ def amr_tents(amr, field, keep=None, bits=32):
 @tack.kernel
 def _tents_at(tents, ps, first, stop, values, sizes):
     for n in range(ps.shape[0]):
-        value, size = tents.sample(ps[n], first, stop)
+        value, size, _ = tents.sample(ps[n], first, stop)
         values[n] = value
         sizes[n] = size
 
@@ -748,6 +771,6 @@ def _tents_at(tents, ps, first, stop, values, sizes):
 @tack.kernel
 def _hierarchy_at(hierarchy, ps, values, sizes):
     for n in range(ps.shape[0]):
-        value, size = hierarchy.sample(ps[n])
+        value, size, _ = hierarchy.sample(ps[n])
         values[n] = value
         sizes[n] = size

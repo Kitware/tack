@@ -16,6 +16,7 @@ premultiplied RGBA, row 0 at the top, to blend over a frame drawn with the same 
 """
 
 import time
+import warnings
 
 import numpy as np
 
@@ -68,33 +69,44 @@ def vtk_table(color, opacity, lo, hi, size=256):
     return np.concatenate([rgb, a[:, None]], axis=1).astype(np.float32)
 
 
+def _frame_shape(name, array, size, channels=None):
+    """Refuse ``array`` unless it is ``(h, w)`` (or ``(h, w, channels)``) for ``size``
+    ``(w, h)``: the kernels take ``w * h`` pixels, and a transposed buffer of the right
+    length would be read as another picture."""
+    w, h = (int(v) for v in size)
+    want = (h, w) if channels is None else (h, w, channels)
+    if np.shape(array) != want:
+        raise ValueError(f"{name} must be {want} for a picture {w} wide and {h} high, "
+                         f"not {np.shape(array)}")
+
+
 def blend(frame, picture):
     """``picture`` (premultiplied f32 RGBA, ``render``'s) over ``frame`` (u8 RGBA, the
-    same rows, row 0 at the top): u8 RGBA, on the host."""
-    rgb = picture[..., :3] + (1.0 - picture[..., 3:]) * (frame[..., :3].astype(np.float32)
-                                                         / 255)
-    out = np.array(frame, np.uint8, copy=True)
-    out[..., :3] = np.round(np.clip(rgb, 0, 1) * 255).astype(np.uint8)
-    return out
+    same rows, row 0 at the top): u8 RGBA, on the host, alpha by source-over too."""
+    _frame_shape("the picture", picture, np.shape(frame)[1::-1], 4)
+    _frame_shape("the frame", frame, np.shape(picture)[1::-1], 4)
+    under = frame.astype(np.float32) / 255
+    rgba = picture + (1.0 - picture[..., 3:]) * under
+    return np.round(np.clip(rgba, 0, 1) * 255).astype(np.uint8)
 
 
 @tack.kernel
 def _blend(volume, frame, out):
-    """The volume (premultiplied RGBA) over the frame's 8-bit colour: 8-bit RGBA, as
-    ``blend`` gives it."""
+    """The volume (premultiplied RGBA) over the frame's 8-bit RGBA, source over in
+    all four channels: 8-bit RGBA, as ``blend`` gives it."""
     for k in range(volume.shape[0]):
         v = volume[k]
-        for c in range(3):
+        for c in range(4):
             x = v[c] + (1.0 - v[3]) * tack.f32(frame[4 * k + c]) * (1.0 / 255.0)
             out[4 * k + c] = tack.u8(min(max(x, 0.0), 1.0) * 255.0 + 0.5)
-        out[4 * k + 3] = tack.u8(255)
 
 
 class VolumeRenderer:
     """A volume as the march draws it.
 
-    - ``sampler``: a device class with ``sample(p, first, stop)``, the value at ``p``
-      and the size of the data there (the march's step is ``sample_distance`` of it);
+    - ``sampler``: a device class with ``sample(p, first, stop)``: the value at
+      ``p``, the size of the data there (the march's step is ``sample_distance`` of
+      it), and 1 where any data reaches ``p`` (0 in empty space, which shows nothing);
     - ``bounds``: the volume's box, ``(x0, x1, y0, y1, z0, z1)``;
     - ``cell``: the finest cell's size, the unit opacity is given per
       (``unit_distance`` of them);
@@ -148,6 +160,18 @@ class VolumeRenderer:
                 raise ValueError("give lo and hi: the renderer knows no value range")
             lo = self.range[0] if lo is None else lo
             hi = self.range[1] if hi is None else hi
+        if depth is not None:
+            _frame_shape("depth", depth, (w, h))
+        box = self.bounds
+        if region is not None:
+            box = tuple(max(a, b) if i % 2 == 0 else min(a, b)
+                        for i, (a, b) in enumerate(zip(self.bounds, region)))
+        if any(box[2 * a] > box[2 * a + 1] for a in range(3)):
+            # The region misses the volume on some axis: nothing to march.
+            with self.device:
+                out = tack.zeros((count,), tack.vec4(tack.f32))
+            self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
+            return out
         with self.device:
             inverse = tack.array(np.linalg.inv(np.asarray(view, np.float64))
                                  .astype(f32).reshape(-1))
@@ -159,10 +183,6 @@ class VolumeRenderer:
             dirs = tack.empty((count,), tack.vec3(tack.f32))
             tmins = tack.empty((count,), tack.f32)
             tmaxs = tack.empty((count,), tack.f32)
-            box = self.bounds
-            if region is not None:
-                box = tuple(max(a, b) if i % 2 == 0 else min(a, b)
-                            for i, (a, b) in enumerate(zip(self.bounds, region)))
             _rays(inverse, depths, ends, w, h, *box, starts, dirs, tmins, tmaxs)
             sub = self.divided(divide) if divide >= 0 else None
             key = (table.tobytes(), float(lo), float(hi), divide)
@@ -183,16 +203,42 @@ class VolumeRenderer:
                 asked = -1
             out = tack.empty((count,), tack.vec4(tack.f32))
             tf = tack.array(table, tack.vec4())
+            truncated = tack.zeros((1,), tack.i32)
+            most = self._most_steps(box, sample_distance, min_step, asked)
             t1 = time.perf_counter()
             march(self.sampler, starts, dirs, tmins, tmaxs, tf, words, float(lo), float(hi),
                   float(sample_distance), float(min_step), float(unit_distance * self.cell),
                   *self.grid["dims"], *self.grid["origin"], *self.grid["size"],
-                  float(0.01 * self.cell), float(jitter), w, near, int(asked), out)
+                  float(0.01 * self.cell), float(jitter), w, near, int(asked), most,
+                  truncated, out)
             # The march timed by waiting for its picture alone.
             out._buffer.synchronize()
             t2 = time.perf_counter()
+            stopped = int(truncated[0])
         self.timings = {"rays_ms": 1000 * (t1 - t0), "march_ms": 1000 * (t2 - t1)}
+        #: Rays the last render stopped short of their end (``_most_steps``); 0 when
+        #: every ray was integrated whole.
+        self.truncated = stopped
+        if stopped:
+            warnings.warn(f"{stopped} rays stopped after {most} steps, short of the "
+                          "volume's far side: their pictures are partial integrals",
+                          RuntimeWarning, stacklevel=3)
         return out
+
+    def _most_steps(self, box, sample_distance, min_step, shift):
+        """A bound on a ray's steps, skips included: the samples the box's diagonal
+        takes at the smallest step (``sample_distance`` finest cells, at least
+        ``min_step``), and for every macrocell a ray can cross (along the grid's
+        axes) a skip into it and out of it, and within it out of each divided cell
+        (``1 << shift`` along each axis), each re-entry possibly a short first step."""
+        diagonal = float(np.linalg.norm(np.subtract(box[1::2], box[0::2])))
+        smallest = max(float(sample_distance) * self.cell, float(min_step))
+        if smallest <= 0.0:
+            raise ValueError("sample_distance (or min_step) must be positive")
+        samples = int(np.ceil(diagonal / smallest)) + 2
+        across = 1 << shift if shift >= 0 else 1
+        skips = (sum(self.grid["dims"]) + 3) * (2 + 3 * across)
+        return samples + 2 * skips
 
     def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
                unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None):
@@ -219,7 +265,9 @@ class VolumeRenderer:
 
     def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None, **options):
         """The volume blended over ``frame`` (``(h, w, 4)`` u8, row 0 at the top, drawn
-        with ``view``) on the device: ``(h, w, 4)`` u8. ``options`` are ``render``'s."""
+        with ``view``) on the device: ``(h, w, 4)`` u8, alpha by source-over too.
+        ``options`` are ``render``'s."""
+        _frame_shape("the frame", frame, size, 4)
         out = self._march(view, size, table, lo, hi, depth,
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
                           options.pop("min_step", 0.0), options.pop("jitter", 0.0),

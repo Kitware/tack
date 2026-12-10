@@ -217,14 +217,141 @@ def test_keeping_boxes_lets_a_coarse_cell_stand_in():
 
 
 def test_render_over_blends_as_blend_does():
+    """Both paths composite the volume over the frame by source-over, all four
+    channels: alpha too (``a_v + (1 - a_v) a_f``)."""
     renderer = tr.AMRRenderer(hierarchy(), "f")
     frame = np.random.default_rng(4).integers(0, 256, (SIZE[1], SIZE[0], 4), np.uint8)
     table = _ramp_table()
     picture = renderer.render(VIEW, SIZE, table)
     over = renderer.render_over(frame, VIEW, SIZE, table)
     host = tr.blend(frame, picture)
-    assert np.abs(over[..., :3].astype(int) - host[..., :3]).max() <= 1
+    assert np.abs(over.astype(int) - host).max() <= 1
+    want = picture + (1 - picture[..., 3:]) * frame.astype(np.float32) / 255
+    assert np.abs(host.astype(int) - np.round(want * 255)).max() <= 1
     assert set(renderer.timings) == {"rays_ms", "march_ms", "blend_ms"}
+
+
+def test_a_volume_over_a_transparent_frame_keeps_its_opacity():
+    """A volume of opacity ``a`` over a transparent frame is ``a`` opaque, on the host
+    and on the device (it was 0 on one and 255 on the other)."""
+    renderer = tr.AMRRenderer(hierarchy(_constant), "f")
+    table = _flat_table(0.05)
+    picture = renderer.render(VIEW, SIZE, table, 0.0, 1.0)
+    clear = np.zeros((SIZE[1], SIZE[0], 4), np.uint8)
+    want = np.round(picture[..., 3] * 255)
+    assert want.max() > 20
+    for got in (tr.blend(clear, picture), renderer.render_over(clear, VIEW, SIZE, table,
+                                                               0.0, 1.0)):
+        assert np.abs(got[..., 3].astype(int) - want).max() <= 1
+
+
+def test_buffers_of_another_shape_are_refused():
+    """The depth buffer is ``(h, w)`` and frames ``(h, w, 4)``, checked before upload: a
+    flattened or transposed buffer of the right length too."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    table = _flat_table(0.05)
+    w, h = SIZE
+    for depth in (np.ones(w * h, np.float32), np.ones((w, h), np.float32),
+                  np.ones((h, w + 1), np.float32)):
+        with pytest.raises(ValueError, match="depth must be"):
+            renderer.render(VIEW, SIZE, table, 0.0, 1.0, depth=depth)
+    for frame in (np.zeros((w, h, 4), np.uint8), np.zeros((h, w, 3), np.uint8),
+                  np.zeros(w * h * 4, np.uint8)):
+        with pytest.raises(ValueError, match="frame must be"):
+            renderer.render_over(frame, VIEW, SIZE, table, 0.0, 1.0)
+    picture = renderer.render(VIEW, SIZE, table, 0.0, 1.0)
+    with pytest.raises(ValueError, match="must be"):
+        tr.blend(np.zeros((w, h, 4), np.uint8), picture)
+
+
+def test_rays_end_at_the_far_plane():
+    """With no depth buffer a ray still ends at the camera's far plane: a volume
+    entirely beyond it shows nothing (it showed 0.0975 at the centre)."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    near_only = tr.perspective((1.7, 1.3, 2.4), (0.5, 0.5, 0.5), (0, 1, 0), 35, 4 / 3,
+                               0.2, 1.0)
+    picture = renderer.render(near_only, SIZE, _flat_table(0.05), 0.0, 1.0)
+    assert picture[..., 3].max() == 0.0
+    # The far plane past the volume changes nothing.
+    assert renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0)[..., 3].max() > 0.5
+
+
+def test_a_region_missing_the_volume_shows_nothing():
+    """A region whose intersection with the volume is empty on an axis (the unit cube
+    clipped to z in [1.5, 2]) gives a transparent picture: its reversed bounds are
+    not sorted into an interval to march."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    picture = renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0,
+                              region=(0, 1, 0, 1, 1.5, 2))
+    assert picture.max() == 0.0
+
+
+def test_space_between_boxes_shows_nothing_at_any_macrocell_size():
+    """A ray through the gap between two level-0 boxes samples no tent there: empty
+    space, not a value of 0 for the transfer function, whatever the macrocells (with
+    one, it showed 0.0975; with sixteen, nothing)."""
+    boxes = [_box((0, 0, 0), (6, 16, 16), 1 / 16, _constant),
+             _box((10, 0, 0), (16, 16, 16), 1 / 16, _constant)]
+    amr = td.AMRDataSet([boxes])
+    down = tr.perspective((0.5, 0.5, 3.0), (0.5, 0.5, 0.5), (0, 1, 0), 2, 1.0, 0.2, 10.0)
+    table = _flat_table(0.05)                     # a value of 0 would show
+    for macrocells in (1, 16):
+        renderer = tr.AMRRenderer(amr, "f", macrocells=macrocells)
+        picture = renderer.render(down, (8, 8), table, 0.0, 1.0, divide=-1)
+        assert picture[..., 3].max() == 0.0, macrocells
+        # Through a box, the same view shows the volume.
+        side = tr.perspective((0.2, 0.5, 3.0), (0.2, 0.5, 0.5), (0, 1, 0), 2, 1.0, 0.2, 10.0)
+        assert renderer.render(side, (8, 8), table, 0.0, 1.0)[..., 3].min() > 0.0
+
+
+def test_hidden_cells_contribute_nothing():
+    """Cells the input marks ``HIDDENCELL`` are left out of the sampling and the value
+    range, as refined cells are: a hierarchy hidden whole shows nothing (its centre
+    showed 0.0975), and a hidden box's values are not in the range."""
+    from tack.dataset.ghosts import Ghosts
+
+    def hidden(box):
+        box.ghosts = Ghosts(cells=tack.full((box.num_cells,), int(Ghosts.HIDDENCELL),
+                                            tack.u8),
+                            points=tack.zeros((box.num_points,), tack.u8))
+        return box
+
+    whole = td.AMRDataSet([[hidden(_box(lo, hi, 1 / 16, _constant)) for lo, hi in BOXES[0]]])
+    renderer = tr.AMRRenderer(whole, "f")
+    assert renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0)[..., 3].max() == 0.0
+    loud = hidden(_box(*BOXES[0][0], 1 / 16, lambda p: np.full(p.shape[:-1], 100.0)))
+    half = td.AMRDataSet([[loud, _box(*BOXES[0][1], 1 / 16, _constant)]])
+    assert tr.AMRRenderer(half, "f").range == (0.5, 0.5)
+
+
+def test_a_fine_step_integrates_the_whole_ray():
+    """A step a thousandth of a cell takes tens of thousands of steps a ray; the bound
+    follows the step, so a constant field still gives its analytic opacity (a fixed
+    8,192 stopped it halfway: 0.0514 for 0.0975), and nothing is reported cut short."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    size = (16, 12)
+    unit = 4.0
+    picture = renderer.render(VIEW, size, _flat_table(0.05), 0.0, 1.0, unit_distance=unit,
+                              sample_distance=0.001, divide=-1)
+    _, _, t0, t1 = _rays(VIEW, size, renderer.bounds)
+    length = np.maximum(t1 - t0, 0).reshape(size[1], size[0])
+    expected = 1 - (1 - 0.05) ** (length / (unit * renderer.cell))
+    np.testing.assert_allclose(picture[..., 3], expected, atol=2e-3)
+    assert renderer.truncated == 0
+
+
+def test_a_macrocell_word_refuses_more_levels_than_it_holds():
+    """A word's level fields are 4 bits: 15 levels' first and stop fit, a 16th level's
+    stop (16) would spill into the divided macrocell's place."""
+    from tack.rendering._march import macro_words
+
+    seen = tack.ones((2,), tack.i32)
+    firsts = tack.zeros((2,), tack.i32)
+    divided = np.full(2, -1, np.int32)
+    macro_words(seen, firsts, tack.array(np.array([0, 14], np.int32)), (2, 1, 1), divided)
+    with pytest.raises(ValueError, match="at most 15 levels"):
+        macro_words(seen, firsts, tack.array(np.array([0, 15], np.int32)), (2, 1, 1),
+                    divided)
 
 
 def test_perspective_is_vtks_camera():

@@ -4,9 +4,11 @@
 """The march every volume renderer shares, and the empty space it skips.
 
 A *sampler* is a device class with ``sample(p, first, stop)``: the field's value
-at ``p`` and the size of the data there, which sets the step; ``first`` and
-``stop`` are the levels whose data reaches ``p``'s macrocell (from its word), which
-a sampler may use to sum fewer levels or ignore. ``march`` takes any sampler.
+at ``p``, the size of the data there, which sets the step, and 1 where any data
+reaches ``p`` (0 in empty space, which shows nothing, whatever a value of 0 would);
+``first`` and ``stop`` are the levels whose data reaches ``p``'s macrocell (from its
+word), which a sampler may use to sum fewer levels or ignore. ``march`` takes any
+sampler.
 
 Empty space is skipped at two scales:
 
@@ -23,7 +25,8 @@ Empty space is skipped at two scales:
 
 The rays (``_rays``) start on the near plane of a view (a 4 x 4 world-to-clip
 matrix, depth 0 at the near plane and 1 at the far) and end where they leave the
-volume's box or, given a frame's depth buffer, at the surface drawn there.
+volume's box or the far plane or, given a frame's depth buffer, at the surface
+drawn there.
 """
 
 import numpy as np
@@ -32,12 +35,14 @@ import tack
 
 __all__ = ["macro_words", "march", "sub_away", "visible"]
 
-#: The most steps a ray takes, skips included.
-MAX_STEPS = tack.constant(8192)
 #: A ray stops once its opacity reaches this.
 OPAQUE = tack.constant(0.99)
 #: The farthest a macrocell's distance to a visible one is counted (6 bits).
 FAR = tack.constant(60)
+#: A word's level fields are 4 bits: the first level and one past the last, so at
+#: most ``LEVELS`` levels; and its divided macrocell's place fills the bits above 14.
+LEVELS = 15
+DIVIDED = (1 << 17) - 1
 
 
 @tack.func
@@ -82,7 +87,8 @@ def _leave(q, d, inv, lo, hi, m):
 
 @tack.kernel
 def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_step, unit, gx,
-          gy, gz, ox, oy, oz, mx, my, mz, skip, jitter, width, near, shift, out):
+          gy, gz, ox, oy, oz, mx, my, mz, skip, jitter, width, near, shift, most, truncated,
+          out):
     """Each ray's premultiplied colour and opacity (``out``, RGBA).
 
     - Steps of ``factor`` times the size ``sampler.sample`` gives, at least
@@ -94,7 +100,10 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
     - Within a divided macrocell, ``near`` (``sub_away``) skips blocks of its cells;
       ``shift`` -1 does not ask.
     - ``jitter`` (0 to 1) shortens each ray's first step by its pixel's hash, the
-      pixel ``k`` being ``(k % width, k // width)``."""
+      pixel ``k`` being ``(k % width, k // width)``.
+    - At most ``most`` steps a ray, skips included (enough for the whole volume at
+      the smallest step, which the renderer works out); a ray stopped by it before
+      its end, still not opaque, counts one in ``truncated[0]``."""
     for k in range(starts.shape[0]):
         p0 = starts[k]
         d = dirs[k]
@@ -117,12 +126,12 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
         scale = 1.0 / (hi - lo)
         first = 0
         stop = 0
-        while t < t1 and steps < MAX_STEPS:
+        while t < t1 and steps < most:
             # On to the next point that can show. A loop of its own: the threads of a
             # GPU's group run in step, and this way they sample together, where one
             # skipping while another samples would make each wait for the other.
             seeking = 1
-            while seeking == 1 and t < t1 and steps < MAX_STEPS:
+            while seeking == 1 and t < t1 and steps < most:
                 steps += 1
                 mi = min(max(int(floor((qx + d[0] * t) / mx)), 0), gx - 1)
                 mj = min(max(int(floor((qy + d[1] * t) / my)), 0), gy - 1)
@@ -164,7 +173,7 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                             fresh = 1
                             seeking = 1
             if seeking == 0:
-                value, size = sampler.sample(p0 + d * t, first, stop)
+                value, size, data = sampler.sample(p0 + d * t, first, stop)
                 h = max(factor * size, min_step)
                 step = h
                 if fresh == 1:
@@ -175,7 +184,7 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                     fresh = 0
                     step = (1.0 - offset) * h
                 c = _transfer(tf, (value - lo) * scale)
-                if c[3] > 0.0:
+                if data == 1 and c[3] > 0.0:
                     # The last step ends at the ray's end (the frame's depth, a
                     # region's wall): its stretch is no longer.
                     alpha = 1.0 - pow(1.0 - c[3], max(min(step, t1 - t), 0.0) / unit)
@@ -187,6 +196,8 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                     if a >= OPAQUE:
                         break
                 t += step
+        if t < t1 and a < OPAQUE and steps >= most:
+            tack.atomic_add(truncated, 0, 1)
         out[k] = tack.vec4(r, g, b, a)
 
 
@@ -217,19 +228,22 @@ def _slab(p, d, lo, hi):
 @tack.kernel
 def _rays(inverse, depth, ends, w, h, x0, x1, y0, y1, z0, z1, starts, dirs, tmins, tmaxs):
     """Each pixel's ray (row 0 at the top): its start on the near plane, its unit
-    direction, and where it enters and leaves the box, leaving no later than the
-    frame's ``depth`` there (``ends`` 1; depth 0 is the near plane, 1 the far)."""
+    direction, and where it enters and leaves the box, leaving no later than the far
+    plane, nor than the frame's ``depth`` there (``ends`` 1; depth 0 is the near
+    plane, 1 the far)."""
     for k in range(starts.shape[0]):
         x = (tack.f32(k % w) + 0.5) / tack.f32(w) * 2.0 - 1.0
         y = 1.0 - (tack.f32(k // w) + 0.5) / tack.f32(h) * 2.0
         near = _unproject(inverse, x, y, 0.0)
         far = _unproject(inverse, x, y, 1.0)
         d = far - near
-        d = d / sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        reach = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])    # the far plane's distance
+        d = d / reach
         ax, bx = _slab(near[0], d[0], x0, x1)
         ay, by = _slab(near[1], d[1], y0, y1)
         az, bz = _slab(near[2], d[2], z0, z1)
-        t1 = min(bx, by, bz)
+        # No farther than the far plane, nor than the frame's surface where given.
+        t1 = min(bx, by, bz, reach)
         if ends == 1:
             e = _unproject(inverse, x, y, depth[k]) - near
             t1 = min(t1, sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]))
@@ -315,6 +329,14 @@ def macro_words(seen, firsts, lasts, dims, divided):
     are (``divided``, -1 where not divided)."""
     gx, gy, gz = dims
     count = len(seen)
+    stop = int(lasts.max()) + 1 if len(lasts) else 0
+    if stop > LEVELS:
+        raise ValueError(f"the volume renderer packs at most {LEVELS} levels into a "
+                         f"macrocell's word; this volume has {stop}")
+    divided = np.asarray(divided, np.int32)
+    if len(divided) and int(divided.max()) >= DIVIDED:
+        raise ValueError(f"the volume renderer packs at most {DIVIDED} divided "
+                         f"macrocells; this volume has {int(divided.max()) + 1}")
     distance = tack.empty((count,), tack.i32)
     _start(seen, int(FAR), distance)
     a = tack.empty((count,), tack.i32)

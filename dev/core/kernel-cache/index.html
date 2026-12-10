@@ -5715,7 +5715,7 @@ kernel compiles:</p>
 </tr>
 <tr>
 <td><code>TACK_CACHE</code></td>
-<td><code>write</code> looks entries up and stores new ones, the default. <code>read</code> looks up but never stores. <code>bundle</code> reads only the directory's bundle file, the default under MPI. <code>off</code> turns the cache off.</td>
+<td><code>write</code> looks entries up and stores new ones, the default. <code>read</code> looks up but never stores. <code>bundle</code> reads only the directory's bundle file. <code>off</code> turns the cache off. Under MPI the default is <code>bundle</code> where the directory holds this Tack's bundle or the launch has more than 64 ranks (<code>SMALL_MPI_JOB</code>), else <code>write</code>.</td>
 </tr>
 <tr>
 <td><code>TACK_CACHE_SIZE</code></td>
@@ -5825,10 +5825,21 @@ holds every entry, which each rank reads once.</p>
 </code></pre></div>
 <ol>
 <li><strong>Run the job</strong> with the same <code>TACK_CACHE_DIR</code>. Under MPI the default
-   mode is <code>bundle</code>. Each rank reads the bundle once, and never looks up or
-   writes a file per kernel. A kernel the bundle lacks compiles in memory,
-   as it would without a cache.</li>
+   mode is <code>bundle</code> once the directory holds this Tack's bundle. Each rank
+   reads the bundle once, and never looks up or writes a file per kernel. A
+   kernel the bundle lacks compiles in memory, as it would without a cache.</li>
 </ol>
+<p>A small job needs none of this. Without a bundle, a launch of at most 64 ranks
+(<code>tack.runtime.disk_cache.SMALL_MPI_JOB</code>: a workstation, or a node or two)
+defaults to <code>write</code>: rank 0 stores the kernels it compiles and the other ranks
+look them up, so the second run starts warm on every rank. A larger launch, or
+one whose size no launcher tells (PMIx or ALPS alone; under <code>srun --mpi=pmix</code>
+Slurm's step tells it, its PMIx namespace being the step's), defaults to
+<code>bundle</code> without looking in the cache directory, and, without a bundle,
+compiles in memory, keeping a parallel file system free of lookups from every
+rank. <code>load_bundle(comm=...)</code> sends the reader's mode with the bundle, so the
+other ranks of a small launch do not look either. <code>TACK_CACHE</code> set to any mode
+keeps it.</p>
 <p>Tack recognizes an MPI launch from the launcher's environment variables:
 Open MPI, MPICH, Intel MPI, MVAPICH2, Cray PALS and ALPS, and Slurm's <code>srun</code>.
 A launch of one task counts as no MPI. So does a Slurm batch script itself,

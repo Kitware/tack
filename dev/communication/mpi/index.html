@@ -5741,10 +5741,11 @@ compete. Then set the number of threads per rank yourself:</p>
 </code></pre></div>
 <h2 id="keep-compiled-kernels-for-a-large-job">Keep compiled kernels for a large job<a class="headerlink" href="#keep-compiled-kernels-for-a-large-job" title="Permanent link">&para;</a></h2>
 <p>Each rank compiles the kernels it calls, the first time it calls them. Tack
-keeps compiled kernels on disk, so a later run starts warm. With thousands of
-ranks on a shared file system, looking up one file per kernel per rank is
-slow. A <em>bundle</em> avoids it: one file that holds every compiled kernel, which
-each rank reads once.</p>
+keeps compiled kernels on disk, so a later run starts warm. A job of up to 64
+ranks does that by itself: rank 0 stores the kernels and the other ranks look
+them up. With thousands of ranks on a shared file system, looking up one file
+per kernel per rank is slow. A <em>bundle</em> avoids it: one file that holds every
+compiled kernel, which each rank reads once.</p>
 <ol>
 <li>Warm the cache with a small run, on one rank or a few, with
    <code>TACK_CACHE=write</code> and <code>TACK_CACHE_DIR</code> set to a directory of your own on

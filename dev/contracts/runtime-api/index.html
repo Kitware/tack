@@ -7266,7 +7266,7 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
 <tr>
 <td><code>TACK_CACHE</code></td>
 <td>The disk cache, at the first kernel compiled</td>
-<td><code>write</code> (default), <code>read</code>, <code>bundle</code> (default under MPI) or <code>off</code>; also <code>0</code>, <code>false</code>, <code>no</code>, <code>none</code> for off. Any other value raises <code>ValueError</code>. See <a href="../../core/kernel-cache/">The Kernel Cache</a></td>
+<td><code>write</code> (default), <code>read</code>, <code>bundle</code> (default under MPI where a bundle exists or the launch has more than 64 ranks; <code>write</code> under a smaller one) or <code>off</code>; also <code>0</code>, <code>false</code>, <code>no</code>, <code>none</code> for off. Any other value raises <code>ValueError</code>. See <a href="../../core/kernel-cache/">The Kernel Cache</a></td>
 </tr>
 <tr>
 <td><code>TACK_CACHE_SIZE</code></td>

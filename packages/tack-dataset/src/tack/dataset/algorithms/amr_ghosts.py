@@ -730,8 +730,8 @@ def _coarse_corners(coarse, q0, q1, q2, r0, r1, r2, scale, big, write, at, group
 _MOST_FINE = tack.constant(64)
 
 
-#: ``Ghosts.REFINEDCELL``, as the kernels test it.
-_REFINED = tack.constant(8, tack.i32)
+#: ``Ghosts.REFINEDCELL`` as the kernels test it.
+_REFINED = tack.constant(int(Ghosts.REFINEDCELL), tack.i32)
 
 
 @tack.kernel

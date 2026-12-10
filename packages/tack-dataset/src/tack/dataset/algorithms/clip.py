@@ -85,6 +85,8 @@ def _cell_case(cells, c, values, value, invert, remap):
     corner = tack.local_array_like(values, 8)
     below = 1
     over = 1
+    span = abs(values[cells.point_id(c, remap[0])] - value) * 0
+    least = span
     for k in range(cells.NUM_POINTS):
         v = values[cells.point_id(c, remap[k])]
         corner[k] = v
@@ -92,18 +94,32 @@ def _cell_case(cells, c, values, value, invert, remap):
             below = 0
         if not v > value:
             over = 0
+        a = abs(v - value)
+        if a - a == 0:
+            span = max(span, a)
+        least = a if k == 0 else min(least, a)
     case = 0
     at = 0
-    if below == 1 or over == 1:
-        # Every corner strictly on one side (no NaN): no corner can be at the value,
-        # which would take all of them within _AT_VALUE of their span of it, so the
-        # case is all or nothing on either side of the clip, as the full test below
-        # gives it.
+    if (below == 1 or over == 1) and least > _near(span):
+        # Every corner strictly on one side (no NaN), none within _AT_VALUE of the
+        # span: the case is all or nothing on either side of the clip, as the full
+        # test below gives it. (A corner strictly on one side but that close to the
+        # value is at it, which the full test cases.)
         if over == 1:
             case = full
     else:
         case, at = _span_case(cells, corner, value, invert, full)
     return case, at
+
+
+@tack.func
+def _near(span):
+    """How close to the value a corner is at it, for a cell whose finite corners are
+    at most ``span`` from it: ``_AT_VALUE`` of the span, ``_AT_VALUE_F64`` in f64."""
+    # f64 values tell 1 + 1e-10 from 1 (the literal takes the values' precision);
+    # f32 and integer values do not.
+    one = span * 0 + 1
+    return span * (_AT_VALUE_F64 if one + 1e-10 != one else _AT_VALUE)
 
 
 @tack.func
@@ -117,10 +133,7 @@ def _span_case(cells, corner, value, invert, full):
         a = abs(corner[k] - value)
         if a - a == 0:
             span = max(span, a)
-    # f64 values tell 1 + 1e-10 from 1 (the literal takes the values' precision);
-    # f32 and integer values do not.
-    one = span * 0 + 1
-    near = span * (_AT_VALUE_F64 if one + 1e-10 != one else _AT_VALUE)
+    near = _near(span)
     case = 0
     at = 0
     kept = 0

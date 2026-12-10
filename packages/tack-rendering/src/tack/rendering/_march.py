@@ -261,14 +261,18 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 
 def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     """What ``_rays`` needs of ``view`` (a world-to-clip matrix) to find each pixel's
-    ray in f32 without losing it, worked out once a view in f64: 57 f32 values, and
-    ``cut_to`` (``box`` by default) less O, the box the rays are cut to.
+    ray in f32 without losing it, worked out once a view in f64: 75 f32 values, and
+    the box the rays are cut to (``cut_to``, ``box`` by default) less O.
 
-    O is ``box``'s centre whatever ``cut_to`` is: two regions of one volume, rendered
-    each with ``cut_to`` its own, then find every ray alike and agree on which owns a
-    ray on the face they share (about their own centres they did not, off the middle).
+    O is the centre of the box the rays are cut to: the lengths are differences of
+    points near it, so a region keeps its length however far the volume's empty
+    extent reaches (centred on a volume reaching z = 2^20, a slice 0.05 deep read
+    0.293 for 0.426). Whether a ray parallel to a face runs inside it is not decided
+    about O, which differs between two regions sharing that face, but by the face's
+    own plane equation (57-74), worked out here in f64 and the same for both regions:
+    so they agree on which draws a ray on it.
 
-    The rays are measured from O, the centre of ``box``. A pixel's ray meets the plane
+    The rays are measured from O. A pixel's ray meets the plane
     of O's depth at Q, and Q - O, the ray's direction, and its points on the near and
     far planes and at a depth are each a ratio of two functions linear in the pixel's
     normalized coordinates (x, y), whose coefficients come from the inverse view here,
@@ -289,16 +293,21 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
       to f32 first, numerator (less O) and denominator; 56: ``zr``. A depth from the
       frame is unprojected relative to it: the depth buffer's f32 values differ from
       it by little, where from 0 the cancellation lost the surface (with the camera
-      at 1000, 0.337 opacity for 0.263)."""
+      at 1000, 0.337 opacity for 0.263);
+    - 57-74: per axis and face (lower, then upper; x, then y, then z), the face's plane
+      at the depth of 0-11, ``N_a - F W`` (constant, x and y): its sign is the
+      ray's side of the face, where the ray is parallel to it (``W`` is 0-11's
+      denominator, positive in front of the camera)."""
     m = np.linalg.inv(np.asarray(view, np.float64))
     n, w = m[:3], m[3]
-    o = (np.asarray(box[0::2], np.float64) + np.asarray(box[1::2], np.float64)) / 2
+    cut = np.asarray(box if cut_to is None else cut_to, np.float64)
+    o = (cut[0::2] + cut[1::2]) / 2
     clip = np.asarray(view, np.float64) @ np.append(o, 1.0)
     z = clip[2] / clip[3] if clip[3] > 0.0 else 0.5
     z = float(np.clip(z, 0.0, 1.0)) if np.isfinite(z) else 0.5
     num0 = n[:, 2] * z + n[:, 3]                 # the numerator's constant at depth z
     den0 = w[2] * z + w[3]
-    out = np.zeros(57, np.float64)
+    out = np.zeros(75, np.float64)
     out[0:3] = num0 - o * den0
     out[3:6] = n[:, 0] - o * w[0]
     out[6:9] = n[:, 1] - o * w[1]
@@ -322,9 +331,15 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     out[47:53] = out[3:9]
     out[53:56] = (wr, w[0], w[1])
     out[56] = zr
-    cut = box if cut_to is None else cut_to
+    for axis in range(3):
+        for side in range(2):
+            face = cut[2 * axis + side]
+            at = 57 + 6 * axis + 3 * side
+            out[at] = num0[axis] - face * den0
+            out[at + 1] = n[axis, 0] - face * w[0]
+            out[at + 2] = n[axis, 1] - face * w[1]
     return out.astype(np.float32), tuple(float(v) for v in
-                                         np.ravel(np.subtract(np.reshape(cut, (3, 2)),
+                                         np.ravel(np.subtract(cut.reshape(3, 2),
                                                               o[:, None])))
 
 
@@ -337,17 +352,19 @@ def _linear3(c, at, x, y):
 
 
 @tack.func
-def _slab(p, d, lo, hi, open_upper):
+def _slab(p, d, lo, hi, open_upper, past_lo, past_hi):
     """Where the ray ``p + t d`` crosses the planes ``lo`` and ``hi`` of one axis: the
     nearer and the farther ``t``. A ray parallel to them is not limited on this axis
     where it runs between them or on one (an orthographic ray along a face), and
     misses where it runs outside, or on ``hi`` where ``open_upper`` is not 0: a
     region's upper face inside the volume belongs to the region beyond it, so a ray on
-    a face two regions share is drawn once."""
+    a face two regions share is drawn once. Its side of each face is the sign of
+    ``past_lo`` and ``past_hi`` (the faces' plane equations at the ray, from
+    ``ray_coefficients``), the same in every region sharing the face."""
     enter = -3.0e38
     leave = 3.0e38
     if d == 0.0:
-        if p < lo or p > hi or (open_upper != 0 and p == hi):
+        if past_lo < 0.0 or past_hi > 0.0 or (open_upper != 0 and past_hi == 0.0):
             enter = 3.0e38
             leave = -3.0e38
     else:
@@ -356,6 +373,12 @@ def _slab(p, d, lo, hi, open_upper):
         enter = min(a, b)
         leave = max(a, b)
     return enter, leave
+
+
+@tack.func
+def _face(c, at, x, y):
+    """A face's plane equation at the pixel ``(x, y)``: ``c[at] + x c[at+1] + y c[at+2]``."""
+    return c[at] + x * c[at + 1] + y * c[at + 2]
 
 
 @tack.kernel
@@ -390,9 +413,14 @@ def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs
                 surface = (_linear3(c, 44, x, y) + tack.vec3(c[37], c[38], c[39]) * dz) / (
                     c[53] + x * c[54] + y * c[55] + c[40] * dz)
                 t_out = min(t_out, (surface - q).dot(d))
-        ax, bx = _slab(q[0], d[0], x0, x1, open_upper & 1)
-        ay, by = _slab(q[1], d[1], y0, y1, open_upper & 2)
-        az, bz = _slab(q[2], d[2], z0, z1, open_upper & 4)
+        # The faces' plane equations at this ray, over the positive denominator.
+        side = 1.0 if c[9] + x * c[10] + y * c[11] > 0.0 else -1.0
+        ax, bx = _slab(q[0], d[0], x0, x1, open_upper & 1, side * _face(c, 57, x, y),
+                       side * _face(c, 60, x, y))
+        ay, by = _slab(q[1], d[1], y0, y1, open_upper & 2, side * _face(c, 63, x, y),
+                       side * _face(c, 66, x, y))
+        az, bz = _slab(q[2], d[2], z0, z1, open_upper & 4, side * _face(c, 69, x, y),
+                       side * _face(c, 72, x, y))
         t_in = max(t_in, ax, ay, az)
         t_out = min(t_out, bx, by, bz)
         run = 0.0

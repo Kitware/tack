@@ -788,3 +788,39 @@ def test_two_regions_split_anywhere_composite_to_the_whole(split):
     right = render((split, 1.0, 0.0, 1.0, 0.0, 1.0))
     assert whole[2, 3, 3] > 0.5
     np.testing.assert_allclose(left + (1 - left[..., 3:]) * right, whole, atol=1e-6)
+
+
+def test_levels_far_along_their_indices_are_on_their_lattice():
+    """Cells of 1/8 refined by 3 (1/24 in f32), the logical x indices 16,000 coarse and
+    48,000 fine cells on, the boxes and field unchanged: the same picture. The lattices
+    are compared where the domain starts: extrapolated to index 0, the fine spacing's
+    rounding times 48,000 put the fine box off level 0's lattice."""
+    fine = float(np.float32(1 / 24))
+
+    def made(start):
+        coarse = [_box((0, 0, 0), (8, 8, 8), 1 / 8, _blobs, index_shift=(start, 0, 0))]
+        finer = [_box((6, 6, 6), (18, 18, 18), fine, _blobs, index_shift=(3 * start, 0, 0))]
+        return td.AMRDataSet([coarse, finer], ratios=[3])
+
+    pictures = [tr.AMRRenderer(made(start), "f").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+                for start in (0, 16_000)]
+    assert pictures[0][..., 3].max() > 0.05
+    np.testing.assert_array_equal(pictures[1], pictures[0])
+
+
+def test_a_region_keeps_its_depth_in_a_volume_reaching_far():
+    """A region 0.05 deep (z from 0.30 to 0.35) of a constant field, opacity 0.5 a cell:
+    1 - 0.5^0.8, also where the volume's empty extent reaches z = 2^20. The rays are
+    measured from the region's centre, not the volume's (0.293 for 0.426)."""
+    want = 1 - 0.5 ** 0.8
+    view = _orthographic((0.5, 0.5, 3.0), (0.5, 0.5, 0.5), (0, 1, 0), -0.25, 0.25, -0.25,
+                         0.25, 1.0, 5.0)
+    for top in (16, 16 * 2 ** 20):
+        boxes = [_box(lo, hi, 1 / 16, _constant) for lo, hi in BOXES[0]]
+        renderer = tr.AMRRenderer(td.AMRDataSet([boxes], domain=((0, 0, 0), (16, 16, top))),
+                                  "f")
+        # Without divided macrocells: dividing these (2^14 a side) walks every finest
+        # cell they cover.
+        picture = renderer.render(view, (1, 1), _flat_table(0.5), 0.0, 1.0, unit_distance=1.0,
+                                  region=(0.0, 1.0, 0.0, 1.0, 0.30, 0.35), divide=-1)
+        assert picture[0, 0, 3] == pytest.approx(want, rel=1e-4), top

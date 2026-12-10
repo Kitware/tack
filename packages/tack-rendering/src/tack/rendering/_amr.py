@@ -272,12 +272,16 @@ def _lattices(amr, held):
             elif not np.allclose(spacing, size, rtol=1e-6, atol=0.0):
                 raise ValueError(f"box {index} of level {level} has cells of "
                                  f"{tuple(spacing)}, its level {tuple(size)}")
+            # Compared where the domain starts, not at index 0: extrapolated there,
+            # a fine spacing's rounding (f32 1/24) times an offset of 48,000 cells
+            # moved a box on the lattice off it.
+            at = corner + np.asarray(amr.level_domain(level)[0], np.float64) * spacing
             if origin is None:
-                origin = corner
-            elif (np.abs(corner - origin) > 1e-3 * spacing).any():
+                origin, start = corner, at
+            elif (np.abs(at - start) > 1e-3 * spacing).any():
                 raise ValueError(f"box {index} of level {level} is off the hierarchy's "
-                                 f"lattice: its index 0 is at {tuple(corner)}, level 0's "
-                                 f"at {tuple(origin)}")
+                                 f"lattice: the domain's corner is at {tuple(at)} on it, "
+                                 f"at {tuple(start)} on level 0's")
         if spacings:
             ratio = np.asarray(amr.ratios[level - 1], np.float64)
             if not np.allclose(size * ratio, spacings[-1], rtol=1e-6, atol=0.0):

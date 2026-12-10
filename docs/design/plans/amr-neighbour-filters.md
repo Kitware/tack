@@ -59,7 +59,15 @@ any region.**
 
 **Recommendation: `connected_components(amr, ...)` labels the hierarchy's cells, as
 on one mesh: a `region` field on the box set's cells and one on its points, which
-`with_field` puts on the boxes; and `min_size` as on one mesh, counting cells.**
+`with_field` puts on the boxes; and `min_size` counting a region's finest-level
+cells.**
+
+A region's size is the number of finest-level cells it covers: a level-k cell
+counts as the product of the ratios from level k to the finest (8 at one level
+below the finest, ratio 2 in 3D). That is the region's volume over the finest
+cell's, so the same region has the same size whichever levels it lies on, and it
+stays an integer. Counting cells as on one mesh would make 10 coarse cells smaller
+than 80 fine ones of the same volume. On one mesh it is the cell count, as now.
 
 The common use is a threshold's regions (vortex cores, flames). Two ways to get
 there:
@@ -114,7 +122,8 @@ turned off for comparison with box by box.**
 
 A coarse face covered by a fine box is r² fine faces (r in 2D), found by
 `find_scaled`. Without the reflux, mass leaving the fine region does not equal mass
-entering the coarse cell, and a divergence-free field shows divergence along every
+entering the coarse cell, and a divergence-free field whose fine faces' fluxes do
+not add up to the coarse face's (any nonlinear one) shows divergence along every
 coarse-fine boundary.
 
 ### D8. `perot`
@@ -134,9 +143,15 @@ coarse face shared with the finer level, as D7 sums fluxes.**
 - **D1, D3:** a hierarchy against its cells extracted into one unstructured mesh
   with coarse-fine contacts made explicit; regions equal, the same numbers.
 - **D4:** over 2 and 3 MPI ranks, labels equal to one process.
-- **D5 to D8:** a divergence-free field's divergence is zero to rounding everywhere,
-  coarse-fine boundaries included, only with the reflux. A uniform field's `perot`
-  is the field. The net outflow over the whole hierarchy is the boundary's flux.
+- **D5 to D8:** a linear divergence-free field's divergence is zero to rounding
+  everywhere, coarse-fine boundaries included (its midpoint fluxes are exact, so the
+  fine faces' already add up to the coarse face's, with or without the reflux). A
+  nonlinear divergence-free field (a Taylor-Green vortex) is where the reflux
+  shows: with it, the net outflow over the whole hierarchy is the boundary's flux
+  to rounding and each coarse-fine face's coarse flux is the sum of its fine faces';
+  without it, both differ. Its cells' divergence is then not zero to rounding (the
+  midpoint rule's error, which shrinks with the spacing), so that is not the test.
+  A uniform field's `perot` is the field.
 
 ## Order
 

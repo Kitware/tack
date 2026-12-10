@@ -258,9 +258,9 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 # -- the rays ---------------------------------------------------------------------------
 
 
-def ray_coefficients(view, box):
+def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0)):
     """What ``_rays`` needs of ``view`` (a world-to-clip matrix) to find each pixel's
-    ray in f32 without losing it, worked out once a view in f64: 44 f32 values.
+    ray in f32 without losing it, worked out once a view in f64: 57 f32 values.
 
     The rays are measured from O, the centre of ``box``. A pixel's ray meets the plane
     of O's depth at Q, and Q - O, the ray's direction, and its points on the near and
@@ -276,7 +276,14 @@ def ray_coefficients(view, box):
     - 33-35, 36: the far-plane point's constants (its x and y terms are the near's);
     - 37-39, 40: what a depth z adds to the near-plane point's numerator and
       denominator, per unit z;
-    - 41-43: O."""
+    - 41-43: O less ``sample_origin``, the frame the march samples in (a renderer's
+      lattice origin: the starts are then small however far the volume is
+      translated);
+    - 44-52, 53-55: the near-plane terms again for a reference depth ``zr``, rounded
+      to f32 first, numerator (less O) and denominator; 56: ``zr``. A depth from the
+      frame is unprojected relative to it: the depth buffer's f32 values differ from
+      it by little, where from 0 the cancellation lost the surface (with the camera
+      at 1000, 0.337 opacity for 0.263)."""
     m = np.linalg.inv(np.asarray(view, np.float64))
     n, w = m[:3], m[3]
     o = (np.asarray(box[0::2], np.float64) + np.asarray(box[1::2], np.float64)) / 2
@@ -285,7 +292,7 @@ def ray_coefficients(view, box):
     z = float(np.clip(z, 0.0, 1.0)) if np.isfinite(z) else 0.5
     num0 = n[:, 2] * z + n[:, 3]                 # the numerator's constant at depth z
     den0 = w[2] * z + w[3]
-    out = np.zeros(44, np.float64)
+    out = np.zeros(57, np.float64)
     out[0:3] = num0 - o * den0
     out[3:6] = n[:, 0] - o * w[0]
     out[6:9] = n[:, 1] - o * w[1]
@@ -302,7 +309,13 @@ def ray_coefficients(view, box):
     out[36] = w[2] + w[3]
     out[37:40] = n[:, 2] - o * w[2]
     out[40] = w[2]
-    out[41:44] = o
+    out[41:44] = o - np.asarray(sample_origin, np.float64)
+    zr = float(np.float32(z))
+    wr = w[3] + zr * w[2]
+    out[44:47] = n[:, 3] + zr * n[:, 2] - o * wr
+    out[47:53] = out[3:9]
+    out[53:56] = (wr, w[0], w[1])
+    out[56] = zr
     return out.astype(np.float32), tuple(float(v) for v in
                                          np.ravel(np.subtract(np.reshape(box, (3, 2)),
                                                               o[:, None])))
@@ -319,11 +332,21 @@ def _linear3(c, at, x, y):
 @tack.func
 def _slab(p, d, lo, hi):
     """Where the ray ``p + t d`` crosses the planes ``lo`` and ``hi`` of one axis: the
-    nearer and the farther ``t`` (finite: a ray along the planes gets +-1e20)."""
-    inv = _safe_inverse(d)
-    a = (lo - p) * inv
-    b = (hi - p) * inv
-    return min(a, b), max(a, b)
+    nearer and the farther ``t``. A ray parallel to them is not limited on this axis
+    where it runs between them or on one (an orthographic ray along a face), and
+    misses where it runs outside."""
+    enter = -3.0e38
+    leave = 3.0e38
+    if d == 0.0:
+        if p < lo or p > hi:
+            enter = 3.0e38
+            leave = -3.0e38
+    else:
+        a = (lo - p) / d
+        b = (hi - p) / d
+        enter = min(a, b)
+        leave = max(a, b)
+    return enter, leave
 
 
 @tack.kernel
@@ -351,9 +374,11 @@ def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, starts, dirs, lengths):
             t_out = (far_point - q).dot(d)
         if ends == 1:
             z = depth[k]
-            surface = (_linear3(c, 21, x, y) + tack.vec3(c[37], c[38], c[39]) * z) / (
-                nw + c[40] * z)
-            t_out = min(t_out, (surface - q).dot(d))
+            if z < 1.0:                 # at 1 the far plane is the limit already
+                dz = z - c[56]
+                surface = (_linear3(c, 44, x, y) + tack.vec3(c[37], c[38], c[39]) * dz) / (
+                    c[53] + x * c[54] + y * c[55] + c[40] * dz)
+                t_out = min(t_out, (surface - q).dot(d))
         ax, bx = _slab(q[0], d[0], x0, x1)
         ay, by = _slab(q[1], d[1], y0, y1)
         az, bz = _slab(q[2], d[2], z0, z1)

@@ -32,10 +32,14 @@ def _blobs(p):
             + 0.6 * np.exp(-np.sum((p - (0.25, 0.7, 0.3)) ** 2, axis=-1) / 0.01))
 
 
-def _box(lo, hi, h, field):
+def _box(lo, hi, h, field, shift=(0.0, 0.0, 0.0)):
+    """A box of cells ``lo`` to ``hi`` of size ``h``, its values ``field`` at the cell
+    centres; placed ``shift`` away, its values those of the unshifted box."""
     cells = tuple(int(b - a) for a, b in zip(lo, hi))
     corner = tuple(a * h for a in lo)
-    grid = td.uniform_grid(tuple(n + 1 for n in cells), origin=corner, spacing=(h,) * 3)
+    grid = td.uniform_grid(tuple(n + 1 for n in cells),
+                           origin=tuple(c + s for c, s in zip(corner, shift)),
+                           spacing=(h,) * 3)
     box = td.DataSet(td.StructuredTopology(tuple(n + 1 for n in cells), offset=tuple(lo)),
                      grid.geometry.values)
     k, j, i = np.meshgrid(*(np.arange(n) for n in cells[::-1]), indexing="ij")
@@ -586,4 +590,60 @@ def test_a_step_opacity_stays_within_zero_and_one():
     assert ((got >= 0.0) & (got <= 1.0)).all()
     assert got[0] == got[1] == 1.0
     np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-12)
+
+
+def test_a_depth_buffer_is_unprojected_where_it_is_exact():
+    """The surface a depth buffer draws is where its stored f32 depth unprojects in
+    f64: with the camera 1000 away, unprojected from the near plane in f32 it read
+    0.337 opacity for 0.263 on the CPU and 0.394 on Metal."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    unit = 4.0
+    view = tr.perspective((0.5, 0.5, 1000.5), (0.5, 0.5, 0.5), (0, 1, 0), 1.0, 1.0, 0.2,
+                          2000.0)
+    clip = view @ np.array([0.5, 0.5, 0.5, 1.0])
+    stored = np.float32(clip[2] / clip[3])           # the surface half through the cube
+    point = np.linalg.inv(view) @ np.array([0.0, 0.0, float(stored), 1.0])
+    length = 1.0 - point[2] / point[3]                # from the face at z = 1
+    want = 1 - (1 - 0.05) ** (length / (unit * renderer.cell))
+    picture = renderer.render(view, (1, 1), _flat_table(0.05), 0.0, 1.0, unit_distance=unit,
+                              depth=np.array([[stored]], np.float32))
+    assert picture[0, 0, 3] == pytest.approx(want, rel=1e-4)
+
+
+def test_a_volume_far_from_the_origin_renders_as_near_it():
+    """Moved 10^7 along x with its camera, a ramp renders the same pictures: the march
+    samples relative to the hierarchy's lattice origin (in world coordinates the
+    five pixels of a ramp, 0.12 to 0.70, were five copies of 0.039)."""
+    def ramp(p):
+        return p[..., 0]
+
+    def amr(shift):
+        return td.AMRDataSet([[_box(lo, hi, 1 / 16, ramp, shift) for lo, hi in BOXES[0]]])
+
+    table = np.array([[1.0, 1.0, 1.0, 0.0], [1.0, 1.0, 1.0, 0.02]], np.float32)
+    pictures = []
+    for x in (0.0, 1.0e7):
+        # Five pixels across the cube, from x = 0.15 to 0.85 at its near face.
+        view = tr.perspective((0.5 + x, 0.5, 3.0), (0.5 + x, 0.5, 0.5), (0, 1, 0), 4.0, 5.0,
+                              0.2, 10.0)
+        renderer = tr.AMRRenderer(amr((x, 0.0, 0.0)), "f")
+        pictures.append(renderer.render(view, (5, 1), table, 0.0, 1.0))
+        np.testing.assert_allclose(renderer.bounds[:2], (x, x + 1.0))
+    alpha = pictures[0][0, :, 3]
+    assert alpha[-1] > 4 * alpha[0] > 0.0                  # a ramp across the pixels
+    np.testing.assert_allclose(pictures[1], pictures[0], atol=1e-4)
+
+
+def test_an_orthographic_ray_along_a_face_runs_its_length():
+    """A ray parallel to a box's face, on it, is not cut short there: at x = 0 on the
+    unit cube it read 0.337, against the 0.560 just inside."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    unit = 4.0
+    want = 1 - (1 - 0.05) ** (1.0 / (unit * renderer.cell))
+    for x in (0.0, 1e-5, 0.5, 1.0):
+        view = _orthographic((x, 0.5, 3.0), (x, 0.5, 0.5), (0, 1, 0), -0.25, 0.25, -0.25,
+                             0.25, 1.0, 5.0)
+        picture = renderer.render(view, (1, 1), _flat_table(0.05), 0.0, 1.0,
+                                  unit_distance=unit)
+        assert picture[0, 0, 3] == pytest.approx(want, rel=2e-3), x
 

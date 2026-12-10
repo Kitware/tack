@@ -3,10 +3,11 @@
 
 """Volume rendering in Tack: rays marched by a Tack kernel on Tack's device.
 
-Any sampler -- a device class whose ``sample(p, first, stop)`` gives the field's
-value at ``p`` and the size of the data there -- is drawn by one march (``march``),
-which skips what the transfer function cannot show by macrocells and, finer, by
-divided macrocells. ``VolumeRenderer`` holds a sampler and its macrocells;
+A sampler is a device class whose ``sample(p, first, stop)`` returns ``(value, size,
+valid)``: the field's value at ``p``, the size of the data there, which sets the
+sampling step, and 1 where data contributes at ``p``, 0 in empty space. One march
+(``march``) draws any sampler, skipping what the transfer function cannot show by
+macrocells and, finer, by divided macrocells. ``VolumeRenderer`` holds a sampler and its macrocells;
 ``AMRRenderer`` makes them from an ``AMRDataSet``'s cell field, sampled by tent
 basis functions across levels (``Tents``), continuous where levels meet.
 

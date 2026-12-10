@@ -15,6 +15,7 @@ premultiplied RGBA, row 0 at the top, to blend over a frame drawn with the same 
 (``blend``; ``render_over`` blends on the device).
 """
 
+import copy
 import time
 import warnings
 
@@ -138,13 +139,20 @@ class VolumeRenderer:
       ``sample`` as ``first`` and ``stop = last + 1``; None gives every macrocell 0
       and 0;
     - ``value_range``: the field's, the default ``[lo, hi]`` of a table;
-    - ``device``: the device of the sampler's arrays (the default device if None).
+    - ``device``: the device of the sampler's arrays (the default device if None);
+    - ``sample_origin``: the point the sampler and ``grid`` measure from (their
+      coordinates are the world's less it), so that a volume far from the world's
+      origin is marched in small numbers; ``bounds`` and a render's region stay the
+      world's.
 
     A subclass may divide macrocells again (``divided``), for finer skipping."""
 
     def __init__(self, sampler, bounds, cell, grid, lows, highs, firsts=None, lasts=None,
-                 value_range=None, device=None):
+                 value_range=None, device=None, sample_origin=(0.0, 0.0, 0.0)):
         self.sampler = sampler
+        #: What the march samples, in coordinates less ``sample_origin`` as ``grid`` is.
+        self._marched = sampler
+        self.sample_origin = tuple(float(v) for v in sample_origin)
         self.bounds = tuple(float(v) for v in bounds)
         self.cell = float(cell)
         self.grid = grid
@@ -197,7 +205,7 @@ class VolumeRenderer:
             self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
             self.truncated = 0
             return out
-        coefficients, relative = ray_coefficients(view, box)
+        coefficients, relative = ray_coefficients(view, box, self.sample_origin)
         with self.device:
             if depth is None:
                 depths, ends = tack.empty((1,), tack.f32), 0
@@ -231,7 +239,7 @@ class VolumeRenderer:
             truncated = tack.zeros((1,), tack.i32)
             most = self._most_steps(box, sample_distance, min_step, asked)
             t1 = time.perf_counter()
-            march(self.sampler, starts, dirs, tmins, tmaxs, tf, words, float(lo), float(hi),
+            march(self._marched, starts, dirs, tmins, tmaxs, tf, words, float(lo), float(hi),
                   float(sample_distance), float(min_step), float(unit_distance * self.cell),
                   *self.grid["dims"], *self.grid["origin"], *self.grid["size"],
                   float(0.01 * self.cell), float(jitter), w, near, int(asked), most,
@@ -319,15 +327,30 @@ class AMRRenderer(VolumeRenderer):
         with first.device:
             tents, hierarchy, host = amr_tents(amr, field, keep, bits)
             spacings = host["spacings"]
+            # The march samples relative to level 0's lattice origin: a hierarchy far
+            # from the world's origin (10^7) lost its differences in f32 world
+            # positions. Its copies of the samplers and its macrocells are in that
+            # frame; ``sampler`` and ``hierarchy`` stay in the world's.
+            origin = (hierarchy.ox, hierarchy.oy, hierarchy.oz)
+            local = copy.copy(hierarchy)
+            marched = copy.copy(tents)
+            for sampler in (local, marched):
+                sampler.ox, sampler.oy, sampler.oz = 0.0, 0.0, 0.0
+            bounds = np.asarray(host["bounds"], np.float64) - np.repeat(origin, 2)
             grid, lows, highs, firsts, lasts = _macro_grid(
-                hierarchy, host["cells"], host["bounds"], spacings[0], macrocells)
+                local, host["cells"], bounds, spacings[0], macrocells)
+            hierarchy.attach_levels(
+                {**grid, "origin": tuple(g + o for g, o in zip(grid["origin"], origin))},
+                firsts, lasts)
             if bits == 16:
                 # The sampler decodes within half a step of each value: the bounds the
                 # skipping trusts must hold the decoded values too.
                 lows, highs = _widened(lows, highs, tents.qstep)
-        super().__init__(tents, host["bounds"], spacings[-1].min(), grid, lows, highs,
-                         firsts, lasts, host["range"], first.device)
-        #: The reference the march's sampler was made from (``_Hierarchy``).
+        super().__init__(marched, host["bounds"], spacings[-1].min(), grid, lows, highs,
+                         firsts, lasts, host["range"], first.device, origin)
+        #: The sampler (``Tents``) and the reference it was made from (``_Hierarchy``),
+        #: in world coordinates, for queries; the march uses copies in its own frame.
+        self.sampler = tents
         self.hierarchy = hierarchy
         self.levels = host["levels"]
         self._divided = {}
@@ -335,7 +358,7 @@ class AMRRenderer(VolumeRenderer):
     def divided(self, shift):
         if shift not in self._divided:
             with self.device:
-                self._divided[shift] = _sub_grids(self.sampler, self.grid, self.firsts,
+                self._divided[shift] = _sub_grids(self._marched, self.grid, self.firsts,
                                                   self.lasts, shift)
         return self._divided[shift]
 

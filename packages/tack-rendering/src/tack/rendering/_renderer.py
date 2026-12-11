@@ -448,7 +448,7 @@ class AMRRenderer(VolumeRenderer):
 
     def _over_ranks(self, amr, field, macrocells, bits, keep, balance=None, weights=None):
         from tack.rendering._amr import CodedTents, Tents, _cell_values, _hierarchy_of
-        from tack.rendering._ranks import lattices, region_boxes, visible_weights
+        from tack.rendering._ranks import lattices, region_boxes, sampled_range, visible_weights
 
         if keep is not None:
             raise NotImplementedError("keep is for a hierarchy in one process")
@@ -467,15 +467,10 @@ class AMRRenderer(VolumeRenderer):
         region, regions, tree, levels = region_boxes(amr, field, _cell_values, weights)
         mine = next(iter(amr), None)
         device = mine[1].device if mine is not None else tack.device("cpu")
-        ranges = amr.world._allgather(
-            None if not levels else (float(min(min(v.min() for v in lv[2]) for lv in levels)),
-                                     float(max(max(v.max() for v in lv[2]) for lv in levels))))
-        found = [r for r in ranges if r is not None]
-        value_range = (min(r[0] for r in found), max(r[1] for r in found))
+        # The whole hierarchy's range of what can be sampled, as in one process.
+        value_range = sampled_range(amr, field, _cell_values)
         with device:
-            # Each box as given, none of its cells hidden.
-            given = [(lo, hi, held, [None] * len(held)) for lo, hi, held in levels]
-            hierarchy, host = _hierarchy_of(given, amr.ratios, spacings, origin, region)
+            hierarchy, host = _hierarchy_of(levels, amr.ratios, spacings, origin, region)
             tents = Tents(hierarchy) if bits == 32 else CodedTents(hierarchy, value_range)
         self._made_from(tents, hierarchy, host, value_range, device, macrocells, bits)
         #: This rank's region (level 0's cells), every rank's, and the tree that cut them.

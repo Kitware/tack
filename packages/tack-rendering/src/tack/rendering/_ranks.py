@@ -30,10 +30,11 @@ import numpy as np
 import tack
 from tack import communication as tc
 from tack.dataset.by_id import _MASKED
+from tack.rendering._amr import _hidden, _refined_by
 from tack.rendering._march import _transfer
 
 __all__ = ["box_extents", "composite", "front_to_back", "kd_regions", "measured_weights",
-           "region_boxes", "screen_rect", "visible_weights"]
+           "region_boxes", "sampled_range", "screen_rect", "visible_weights"]
 
 #: How far a region reaches for the cells whose tents meet it, in cells of each level.
 _REACH = 2
@@ -321,9 +322,10 @@ def region_boxes(amr, field, read, weights=None):
     regions, tree, levels)``, the region ``(lo, hi)`` in level 0's cells (``kd_regions``
     over every level's boxes, each weighing its cells or ``weights``, a weight a box in
     ``amr.boxes(level)``'s order level by level), every rank's, the tree, and per
-    level the boxes it holds as ``(lo, hi, values)`` in ``amr.boxes(level)``'s order:
-    each box meeting the region grown by ``_REACH`` cells of its level, its values
-    (``read(box, field)``, f32 cells x fastest) received from the rank holding it."""
+    level the boxes it holds as ``(lo, hi, values, hidden)`` in ``amr.boxes(level)``'s
+    order: each box meeting the region grown by ``_REACH`` cells of its level, its
+    values (``read(box, field)``, f32 cells x fastest) and which of its cells the input
+    hides (``HIDDENCELL``; None for none), received from the rank holding it."""
     world = amr.world
     me = world.rank
     nlevels = amr.num_levels
@@ -351,7 +353,7 @@ def region_boxes(amr, field, read, weights=None):
     outgoing = {me: {}}
     with cpu:
         for rank in range(world.size):
-            ids, values = [], []
+            ids, values, hidden = [], [], []
             for level in range(nlevels):
                 wanted = needed(rank, level)
                 wanted = wanted[owner[level][wanted] == me]
@@ -359,19 +361,26 @@ def region_boxes(amr, field, read, weights=None):
                     k = int(np.searchsorted(mine[level], g))
                     ids.append((level, int(g)))
                     values.append(read(local[level][k], field))
+                    hidden.append(_hidden(local[level][k], len(values[-1])))
             if ids:
                 outgoing[me][rank] = {
                     "ids": tack.array(np.asarray(ids, np.int64).reshape(-1), tack.i64),
                     "values": tack.array(np.concatenate(values).astype(np.float32))}
+                if any(h.any() for h in hidden):
+                    # The marks go only where a cell is hidden.
+                    outgoing[me][rank]["hidden"] = tack.array(
+                        np.concatenate(hidden).astype(np.uint8), tack.u8)
     received = blocks.exchange(outgoing)[me]
     held = {}
     for source, message in received.items():
         ids = message["ids"].numpy().reshape(-1, 2)
         values = message["values"].numpy()
+        marks = message["hidden"].numpy() != 0 if "hidden" in message else None
         at = 0
         for level, g in ids:
             n = int(np.prod(every[level][g, 1] - every[level][g, 0]))
-            held[(int(level), int(g))] = values[at:at + n]
+            held[(int(level), int(g))] = (values[at:at + n],
+                                          None if marks is None else marks[at:at + n])
             at += n
     levels = []
     for level in range(nlevels):
@@ -379,8 +388,35 @@ def region_boxes(amr, field, read, weights=None):
         if not len(ids):
             break
         levels.append((every[level][ids, 0], every[level][ids, 1],
-                       [held[(level, int(g))] for g in ids]))
+                       [held[(level, int(g))][0] for g in ids],
+                       [held[(level, int(g))][1] for g in ids]))
     return regions[me], regions, tree, levels
+
+
+def sampled_range(amr, field, read):
+    """The whole hierarchy's value range over the cells a sample can reach, as one
+    process's ``_hierarchy`` finds it (collective): each rank's boxes' cells that no
+    finer box covers and the input does not hide (``read(box, field)``, the values),
+    ``(0.0, 0.0)`` without any. A rank's held boxes cannot tell it: a coarse box
+    reaching its region is covered in part by finer boxes that do not."""
+    every = [amr.boxes(level) for level in range(amr.num_levels)]
+    _, mine = _owners(amr)
+    lo, hi = np.inf, -np.inf
+    for level, boxes in enumerate(amr.levels):
+        ratio = np.asarray(amr.ratios[level] if level < len(amr.ratios) else 1, np.int64)
+        finer = every[level + 1] if level + 1 < amr.num_levels else np.zeros((0, 2, 3),
+                                                                             np.int64)
+        for g, box in zip(mine[level], boxes, strict=True):
+            values = read(box, field)
+            blo, bhi = every[level][g]
+            shown = values[~(_refined_by(blo, bhi, finer, ratio).reshape(-1)
+                             | _hidden(box, len(values)))]
+            if len(shown):
+                lo, hi = min(lo, float(shown.min())), max(hi, float(shown.max()))
+    found = [r for r in amr.world._allgather((lo, hi)) if r[0] <= r[1]]
+    if not found:
+        return 0.0, 0.0
+    return min(r[0] for r in found), max(r[1] for r in found)
 
 
 def lattices(amr):

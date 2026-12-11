@@ -841,10 +841,11 @@ jobs:
           cache-dependency-glob: "**/uv.lock"
           python-version: "3.13"
 
-      - name: Build both wheels and both sdists
+      - name: Build the wheels and sdists
         run: |
           uv build --out-dir dist packages/tack-core
           uv build --out-dir dist packages/tack-dataset
+          uv build --out-dir dist packages/tack-rendering
           uvx twine check --strict dist/*
           python3 - <<'EOF'
           import glob, zipfile
@@ -853,13 +854,17 @@ jobs:
           for package in ("tack/dataset/", "tack/interop/", "tack/expr/", "tack_expr/"):
               assert any(n.startswith(package) for n in names), f"no {package} in tack-dataset"
           print("OK: tack-dataset's wheel is a namespace portion of tack")
+          names = zipfile.ZipFile(glob.glob("dist/tack_rendering-*.whl")[0]).namelist()
+          assert "tack/__init__.py" not in names, "tack-rendering's wheel ships tack/__init__.py"
+          assert any(n.startswith("tack/rendering/") for n in names), "no tack/rendering/"
+          print("OK: tack-rendering's wheel is a namespace portion of tack")
           EOF
 
       - name: Install the wheels in a fresh environment
         run: |
           uv venv /tmp/wheelenv --python 3.13
           VIRTUAL_ENV=/tmp/wheelenv uv pip install "$(ls dist/tack_core-*.whl)[cpu]" \
-            dist/tack_dataset-*.whl pytest
+            dist/tack_dataset-*.whl dist/tack_rendering-*.whl pytest
 
       - name: Import and run tests from the installed wheels
         run: |
@@ -869,7 +874,8 @@ jobs:
             print(fx.evaluate('2*RTData', td.wavelet(4)).values.numpy().max(), 'at most')")
           /tmp/wheelenv/bin/python -m pytest -q \
             packages/tack-dataset/tests/test_namespace.py \
-            packages/tack-dataset/tests/test_algorithm_contracts.py
+            packages/tack-dataset/tests/test_algorithm_contracts.py \
+            packages/tack-rendering/tests
 
       - name: tack-core alone, from its wheel and from its sdist
         run: |

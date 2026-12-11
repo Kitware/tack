@@ -4,16 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Monorepo Structure
 
-Tack is split into 2 packages under `packages/`:
+Tack is split into 3 packages under `packages/`:
 
 | Package | Path | Contents |
 |---------|------|----------|
 | `tack-core` | `packages/tack-core/` | Kernels, arrays (and `tack.arrays`' implicit arrays), types, IR, codegen, backends, scan/sort/copy |
 | `tack-dataset` | `packages/tack-dataset/` | `tack.dataset` (data model and algorithms), VTK/MFEM interop (`tack.interop`), `tack.expr` (VTK calculator expressions over `tack.dataset` fields, compiled to kernels) |
+| `tack-rendering` | `packages/tack-rendering/` | `tack.rendering`: volume rendering by a Tack kernel (one march over any sampler with `sample(p, first, stop)`, empty space skipped by macrocells; `AMRRenderer`, tents across levels as bricks with a border), depending on tack-dataset; no VTK import |
 
-The path tracer that was `tack-rendering` is archived in `archive/tack-rendering/`
-(outside the workspace, CI and docs; its design notes are in its `NOTES.md`)
-until the dataset API settles. Ruff excludes `archive/`.
+The archived path tracer in `archive/tack-rendering/` (outside the workspace, CI
+and docs; its design notes are in its `NOTES.md`) is not the package of that
+name: if it returns it joins `tack.rendering`, since only one package may ship
+`tack/rendering/`. Ruff excludes `archive/`.
 
 `tack.dataset` and the interop have their own notes in `packages/tack-dataset/CLAUDE.md` (the data model, units, time, AMR, higher orders, point clouds, advection, polyhedra, pieces and ghosts), which Claude Code reads when working in that package. `tack.expr`'s are `packages/tack-dataset/expr/GUIDE.md` (usage) and `README.md` (design, checks and status). It was the `tack-expr` package before 0.8; `tack_expr` (`src/tack_expr`, shipped by tack-dataset) is a deprecated alias that warns and replaces itself with `tack.expr` in `sys.modules`, removed in 0.9 (`_deprecations.TACK_EXPR`). Both packages are on PyPI from 0.8, released together at one version (`RELEASING.md`).
 

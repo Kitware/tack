@@ -731,7 +731,9 @@ def _sub_ranges(tents, sub_macro, firsts, lasts, gx, gy, ox, oy, oz, mx, my, mz,
     """Per cell of each divided macrocell (``sub_macro`` its macrocell, ``1 << shift``
     cells along each axis, x fastest) the least and greatest value of the tents that
     reach it: the active cells, of the levels reaching the macrocell, within a cell
-    of it (and a hundredth, for rounding)."""
+    of it (and a hundredth, for rounding). Only the cells within a level's bricks are
+    read, which are all a level holds: a volume whose empty extent reached 2^20 had
+    divided cells 2048 wide, and read every one of their 10^13 finest cells."""
     for n in range(lows.shape[0]):
         local = tack.i32(n)
         across = 1 << shift
@@ -754,6 +756,15 @@ def _sub_ranges(tents, sub_macro, firsts, lasts, gx, gy, ox, oy, oz, mx, my, mz,
             j1 = int(ceil((y0 + wy) * tents.sizes[4 * c + 1] + 0.51))
             k0 = int(floor(z0 * tents.sizes[4 * c + 2] - 1.51)) + 1
             k1 = int(ceil((z0 + wz) * tents.sizes[4 * c + 2] + 0.51))
+            # Within the level's bricks (``levels``: the first cell, the bricks along
+            # each axis); beyond them no box holds a cell.
+            r = 8 * c
+            i0 = max(i0, tents.levels[r])
+            i1 = min(i1, tents.levels[r] + (tents.levels[r + 3] << BRICK))
+            j0 = max(j0, tents.levels[r + 1])
+            j1 = min(j1, tents.levels[r + 1] + (tents.levels[r + 4] << BRICK))
+            k0 = max(k0, tents.levels[r + 2])
+            k1 = min(k1, tents.levels[r + 2] + (tents.levels[r + 5] << BRICK))
             for k in range(k0, k1):
                 for j in range(j0, j1):
                     for i in range(i0, i1):

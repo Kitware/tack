@@ -6,6 +6,7 @@ from the boxes, pictures against what a constant field must give, and the parts 
 render (skipping, depth, regions, blending) against each other."""
 
 import itertools
+import time
 import warnings
 
 import numpy as np
@@ -820,10 +821,8 @@ def test_a_region_keeps_its_depth_in_a_volume_reaching_far():
         boxes = [_box(lo, hi, 1 / 16, _constant) for lo, hi in BOXES[0]]
         renderer = tr.AMRRenderer(td.AMRDataSet([boxes], domain=((0, 0, 0), (16, 16, top))),
                                   "f")
-        # Without divided macrocells: dividing these (2^14 a side) walks every finest
-        # cell they cover.
         picture = renderer.render(view, (1, 1), _flat_table(0.5), 0.0, 1.0, unit_distance=1.0,
-                                  region=(0.0, 1.0, 0.0, 1.0, 0.30, 0.35), divide=-1)
+                                  region=(0.0, 1.0, 0.0, 1.0, 0.30, 0.35))
         assert picture[0, 0, 3] == pytest.approx(want, rel=1e-4), top
 
 
@@ -852,3 +851,21 @@ def test_regions_of_a_perspective_view_composite_to_the_whole(split, tilt, parts
         composite = composite + (1 - composite[..., 3:]) * part
     assert whole[2, 2, 3] > 0.5
     np.testing.assert_allclose(composite, whole, atol=2e-6)
+
+
+def test_divided_macrocells_of_a_far_reaching_volume_read_only_its_data():
+    """A volume whose empty extent reaches z = 2^20 has macrocells 16,384 wide, divided
+    into cells 2,048 wide: their ranges read only the cells the levels' bricks hold
+    (every finest cell they covered was read, 10^13 of them, and never finished). The
+    picture is the one without divided macrocells."""
+    view = _orthographic((0.5, 0.5, 3.0), (0.5, 0.5, 0.5), (0, 1, 0), -0.25, 0.25, -0.25,
+                         0.25, 1.0, 5.0)
+    boxes = [_box(lo, hi, 1 / 16, _blobs) for lo, hi in BOXES[0]]
+    renderer = tr.AMRRenderer(td.AMRDataSet([boxes], domain=((0, 0, 0), (16, 16, 16 * 2 ** 20))),
+                              "f")
+    start = time.perf_counter()
+    divided = renderer.render(view, (4, 4), _ramp_table(), 0.0, 1.0)
+    assert time.perf_counter() - start < 60.0
+    whole = renderer.render(view, (4, 4), _ramp_table(), 0.0, 1.0, divide=-1)
+    assert whole[..., 3].max() > 0.05
+    np.testing.assert_allclose(divided, whole, atol=1e-5)

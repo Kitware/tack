@@ -35,18 +35,30 @@ class Routing:
         blocks._every_local(positions, "Routing's positions")
         blocks._every_local(boxes, "Routing's boxes")
         self._positions = {g: _points(positions[g]) for g in blocks.local}
+        # The points' width, for a block that receives none (``send``): found once,
+        # not by a pass over every block's points for each block that received none,
+        # which made a round of 15,598 blocks' particles 17 s.
+        widths = [x.shape[1] for x in self._positions.values() if x.ndim == 2]
+        self._dimension = widths[0] if widths else 3
         every = blocks.all_gather({g: None if boxes[g] is None else
                                    tuple(np.asarray(c, np.float64) for c in boxes[g])
                                    for g in blocks.local})
 
-        # 1. Each point to every block whose box holds it.
+        # 1. Each point to every block whose box holds it. The boxes are binned
+        # once, when a block first asks, and every block's points are tested
+        # against them: testing a block's points against every box, a Python loop
+        # over the boxes for each block that asked, made a round of AMR-Wind's
+        # streamlines over its 15,598 boxes about 0.5 s a block that asked.
         asked = {}
+        index = None
         for g in blocks.local:
             x = self._positions[g]
             asked[g] = {}
             if not len(x):              # most of an AMR hierarchy's boxes ask nothing
                 continue
-            for d, rows in _in_boxes(x, every).items():
+            if index is None:
+                index = _BoxIndex(every)
+            for d, rows in index.query(x).items():
                 if len(rows):
                     message = _bits(x[rows], blocks.device(g))
                     message["slot"] = tack.array(rows.astype(np.int64), tack.i64,
@@ -157,8 +169,7 @@ class Routing:
         return out
 
     def _width(self):
-        widths = [x.shape[1] for x in self._positions.values() if x.ndim == 2]
-        return widths[0] if widths else 3
+        return self._dimension
 
 
 def _by_destination(destination):
@@ -201,79 +212,168 @@ _DIRECT_BOXES = 4
 #: cut, which it also tests, about (1 + 1 / 16 ** (1 / 3)) ** 3 = 2 of its own
 #: (8 with 2 cells a box).
 _CELLS_PER_BOX = 16
+#: Point-box pairs tested at once, at most (a chunk's index arrays, 2**22 of each).
+_PAIRS = 1 << 22
+#: Cells a box is listed in, on average, at most (boxes that tile are listed in a
+#: few), and 2**22 listings in all; past either the grid is coarsened. 256
+#: coincident boxes were a million listings (56 MiB) on the grid sized for them.
+_REGISTRATIONS = 64
+
+
+class _BoxIndex:
+    """Boxes (``(lower, upper)``, or ``None`` for a block holding nothing), widened by
+    their slack (``_widened``), made ready to test points against: ``query``.
+
+    Few boxes are tested against every point. More are binned on a grid over
+    their union, about ``_CELLS_PER_BOX`` cells a box (at most 2**16 cells, and
+    coarser where boxes overlap so much that their listings would pass
+    ``_REGISTRATIONS`` a box): each box is listed in every cell its range of cells
+    covers, the cells' lists end to end (``cell_boxes``, from ``offsets``), and a
+    point is tested only against the boxes of its cell, every point's pairs at
+    once, at most ``_PAIRS`` at a time. A point and a box's corners
+    are placed by the same arithmetic, which rounding keeps in order, so no point
+    in a box falls outside its cells. Testing every point against every box was
+    2.6 s of a probe of 2M points over 64 pieces; a Python loop over the boxes
+    for each query, 0.5 s a query over 15,598 boxes."""
+
+    def __init__(self, boxes):
+        ids, lows, highs = [], [], []
+        for d, box in enumerate(boxes):
+            if box is not None:
+                lower, upper = _widened(box)
+                ids.append(d)
+                lows.append(lower)
+                highs.append(upper)
+        self.ids = np.array(ids, np.int64)
+        self.cell_boxes = None
+        if not ids:
+            return
+        self.lows = np.array(lows, np.float64).reshape(len(ids), -1)
+        self.highs = np.array(highs, np.float64).reshape(len(ids), -1)
+        if len(ids) <= _DIRECT_BOXES:
+            return
+        origin = self.lows.min(axis=0)
+        # The grid's upper corner kept as it is: origin + extent can round below it.
+        self.upper = self.highs.max(axis=0)
+        extent = self.upper - origin
+        live = extent > 0
+        side = (np.prod(extent[live]) / (_CELLS_PER_BOX * len(ids))) ** (
+            1.0 / max(int(live.sum()), 1)) if live.any() else 1.0
+        dims = np.where(live, np.clip(np.ceil(extent / max(side, 1e-300)), 1, 2 ** 16), 1)
+        while np.prod(dims) > 2 ** 16 - 1:
+            dims = np.maximum(np.ceil(dims / 2), 1)
+        self.origin = origin
+        # Each box in every cell of its range. Boxes that overlap (coincident, say)
+        # each cover many cells of a grid sized for boxes that tile, so the grid is
+        # coarsened until the registrations fit the budget.
+        budget = max(len(ids), min(_REGISTRATIONS * len(ids), 1 << 22))
+        while True:
+            self.dims = dims.astype(np.int64)
+            self.inverse = np.where(live, self.dims / np.where(live, extent, 1.0), 0.0)
+            first, last = self._cells(self.lows), self._cells(self.highs)
+            span = last - first + 1
+            per_box = np.prod(span, axis=1)
+            if int(per_box.sum()) <= budget or not (dims > 1).any():
+                break
+            dims = np.maximum(np.ceil(dims / 2), 1)
+        self.count = int(np.prod(self.dims))
+        # Each box in every cell of its range, axis 0 fastest; then by cell, each
+        # cell's boxes in order.
+        box = np.repeat(np.arange(len(ids), dtype=np.int64), per_box)
+        rest = np.arange(len(box), dtype=np.int64) - np.repeat(np.cumsum(per_box) - per_box,
+                                                               per_box)
+        cell = np.zeros(len(box), np.int64)
+        stride = 1
+        for axis in range(self.lows.shape[1]):
+            along = span[box, axis]
+            cell += (first[box, axis] + rest % along) * stride
+            rest //= along
+            stride *= int(self.dims[axis])
+        order = np.argsort(cell, kind="stable")
+        self.cell_boxes = box[order]
+        # One cell past the grid, holding no box: where points outside it go.
+        self.offsets = np.searchsorted(cell[order], np.arange(self.count + 2))
+
+    def _cells(self, values):
+        """The grid cell along each axis of each row of ``values`` (``(n, d)``)."""
+        with np.errstate(invalid="ignore"):            # NaNs: outside, keyed apart
+            return np.clip(np.floor((values - self.origin) * self.inverse), 0,
+                           self.dims - 1).astype(np.int64)
+
+    def query(self, x):
+        """``{d: rows}``: the points of ``x`` (an ``(n, d)`` float64 array) in each box
+        ``d`` (its place in the boxes given), the rows ascending, in order of ``d``;
+        boxes holding none of them left out."""
+        n = len(x)
+        if not n or not len(self.ids):
+            return {}
+        columns = np.ascontiguousarray(x.T)
+        every = np.arange(n, dtype=np.int64)
+        if self.cell_boxes is None:
+            found = {int(d): _inside(columns, every, lower, upper)
+                     for d, lower, upper in zip(self.ids, self.lows, self.highs)}
+            return {d: rows for d, rows in found.items() if len(rows)}
+        # Each point's cell (outside the grid: the cell past it, holding no box).
+        within = np.ones(n, bool)
+        key = np.zeros(n, np.int64)
+        stride = 1
+        for axis in range(len(self.dims)):
+            values = columns[axis]
+            within &= (values >= self.origin[axis]) & (values <= self.upper[axis])
+            with np.errstate(invalid="ignore"):
+                key += np.clip(np.floor((values - self.origin[axis]) * self.inverse[axis]),
+                               0, self.dims[axis] - 1).astype(np.int64) * stride
+            stride *= int(self.dims[axis])
+        key = np.where(within, key, self.count)
+        begin = self.offsets[key]
+        counts = self.offsets[key + 1] - begin
+        # Every point against its cell's boxes, in chunks of at most _PAIRS pairs:
+        # slices of the pairs end to end, a point's split between chunks where its
+        # pairs alone are more (pair g of point p is slot begin[p] + g - starts[p]).
+        ends = np.cumsum(counts)
+        starts = ends - counts
+        total = int(ends[-1])
+        points, boxes = [], []
+        for start in range(0, total, _PAIRS):
+            stop = min(start + _PAIRS, total)
+            lo, hi = np.searchsorted(ends, [start, stop - 1], side="right")
+            held = np.minimum(ends[lo:hi + 1], stop) - np.maximum(starts[lo:hi + 1], start)
+            point = np.repeat(every[lo:hi + 1], held)
+            slot = begin[point] + np.arange(start, stop) - starts[point]
+            box = self.cell_boxes[slot]
+            keep = np.ones(len(point), bool)
+            for axis in range(len(self.dims)):
+                values = columns[axis][point]
+                keep &= (values >= self.lows[box, axis]) & (values <= self.highs[box, axis])
+            points.append(point[keep])
+            boxes.append(box[keep])
+        point = np.concatenate(points) if points else np.zeros(0, np.int64)
+        if not len(point):              # in the boxes' cells, in none of the boxes
+            return {}
+        box = np.concatenate(boxes)
+        order = _stable_order(box)                         # rows ascending within a box
+        box, point = box[order], point[order]
+        cuts = np.flatnonzero(np.diff(box)) + 1
+        return {int(self.ids[box[a]]): point[a:b]
+                for a, b in zip(np.concatenate(([0], cuts)), np.concatenate((cuts, [len(box)])))}
+
+
+def _stable_order(keys):
+    """A stable sort of ``keys`` (non-negative, below 2**32) by 16-bit radix passes:
+    a million box numbers sort in 4 ms this way, 115 as 64-bit keys."""
+    if not len(keys) or keys.max() < 2 ** 16:
+        return np.argsort(keys.astype(np.uint16), kind="stable")
+    order = np.argsort((keys & 0xFFFF).astype(np.uint16), kind="stable")
+    return order[np.argsort((keys[order] >> 16).astype(np.uint16), kind="stable")]
 
 
 def _in_boxes(x, boxes):
     """``{d: rows}``: the points of ``x`` (an ``(n, d)`` float64 array) in each box of
-    ``boxes`` (``(lower, upper)``, or ``None`` for a block holding nothing),
-    widened by its slack (``_widened``), the rows in no particular order (a
-    point's rank is its own); boxes holding none of them left out.
-
-    Few boxes are tested against every point. More are binned on a grid over
-    their union, about ``_CELLS_PER_BOX`` cells a box (at most 2**16 cells, so
-    the points sort by cell as 16-bit keys): each point is tested only against
-    the boxes of its cell. A point and a box's corners are placed by the same arithmetic,
-    which rounding keeps in order, so no point in a box falls outside its
-    cells. Testing every point against every box was 2.6 s of a probe of 2M
-    points over 64 pieces."""
-    n = len(x)
-    if not n:                       # before the boxes: a block asking nothing costs nothing
+    ``boxes`` (``_BoxIndex``'s), the rows ascending; boxes holding none of them left
+    out. A block asking nothing bins no box."""
+    if not len(x):
         return {}
-    widened = {d: _widened(box) for d, box in enumerate(boxes) if box is not None}
-    if not widened:
-        return {}
-    columns = np.ascontiguousarray(x.T)
-    every = np.arange(n, dtype=np.int64)
-    if len(widened) <= _DIRECT_BOXES:
-        found = {d: _inside(columns, every, *box) for d, box in widened.items()}
-        return {d: rows for d, rows in found.items() if len(rows)}
-    lows = np.array([box[0] for box in widened.values()])
-    highs = np.array([box[1] for box in widened.values()])
-    origin, extent = lows.min(axis=0), highs.max(axis=0) - lows.min(axis=0)
-    dims_ = x.shape[1]
-    live = extent > 0
-    side = (np.prod(extent[live]) / (_CELLS_PER_BOX * len(widened))) ** (
-        1.0 / max(int(live.sum()), 1)) if live.any() else 1.0
-    dims = np.where(live, np.clip(np.ceil(extent / max(side, 1e-300)), 1, 2 ** 16), 1)
-    while np.prod(dims) > 2 ** 16 - 1:
-        dims = np.maximum(np.ceil(dims / 2), 1)
-    dims = dims.astype(np.int64)
-    inverse = np.where(live, dims / np.where(live, extent, 1.0), 0.0)
-
-    def cells(values, axis):
-        with np.errstate(invalid="ignore"):            # NaNs: outside, keyed apart
-            return np.clip(np.floor((values - origin[axis]) * inverse[axis]), 0,
-                           dims[axis] - 1).astype(np.int64)
-
-    # Each point's cell (outside the union: in no box), then the points by cell.
-    within = np.ones(n, bool)
-    key = np.zeros(n, np.int64)
-    stride = 1
-    for axis in range(dims_):
-        within &= (columns[axis] >= origin[axis]) & (columns[axis] <= origin[axis]
-                                                     + extent[axis])
-        key += cells(columns[axis], axis) * stride
-        stride *= int(dims[axis])
-    key = np.where(within, key, stride).astype(np.uint16 if stride < 2 ** 16 else np.int64)
-    order = np.argsort(key, kind="stable")
-    starts = np.searchsorted(key[order], np.arange(stride + 1))
-    found = {}
-    for d, (lower, upper) in widened.items():
-        first = [int(cells(np.array([lower[a]]), a)[0]) for a in range(dims_)]
-        last = [int(cells(np.array([upper[a]]), a)[0]) for a in range(dims_)]
-        ranges = [np.arange(first[a], last[a] + 1) for a in range(dims_)]
-        grid = np.zeros(1, np.int64)
-        stride = 1
-        for a in range(dims_):
-            grid = (grid[:, None] + ranges[a][None, :] * stride).reshape(-1)
-            stride *= int(dims[a])
-        if not len(grid):
-            continue
-        candidates = np.concatenate([order[starts[c]:starts[c + 1]] for c in grid])
-        rows = _inside(columns, candidates, lower, upper)
-        if len(rows):
-            found[d] = rows
-    return found
+    return _BoxIndex(boxes).query(x)
 
 
 def _points(points):

@@ -214,6 +214,10 @@ _DIRECT_BOXES = 4
 _CELLS_PER_BOX = 16
 #: Point-box pairs tested at once, at most (a chunk's index arrays, 2**22 of each).
 _PAIRS = 1 << 22
+#: Cells a box is listed in, on average, at most (boxes that tile are listed in a
+#: few), and 2**22 listings in all; past either the grid is coarsened. 256
+#: coincident boxes were a million listings (56 MiB) on the grid sized for them.
+_REGISTRATIONS = 64
 
 
 class _BoxIndex:
@@ -221,10 +225,12 @@ class _BoxIndex:
     their slack (``_widened``), made ready to test points against: ``query``.
 
     Few boxes are tested against every point. More are binned on a grid over
-    their union, about ``_CELLS_PER_BOX`` cells a box (at most 2**16 cells): each
-    box is listed in every cell its range of cells covers, the cells' lists end to
-    end (``cell_boxes``, from ``offsets``), and a point is tested only against the
-    boxes of its cell, every point's pairs at once. A point and a box's corners
+    their union, about ``_CELLS_PER_BOX`` cells a box (at most 2**16 cells, and
+    coarser where boxes overlap so much that their listings would pass
+    ``_REGISTRATIONS`` a box): each box is listed in every cell its range of cells
+    covers, the cells' lists end to end (``cell_boxes``, from ``offsets``), and a
+    point is tested only against the boxes of its cell, every point's pairs at
+    once, at most ``_PAIRS`` at a time. A point and a box's corners
     are placed by the same arithmetic, which rounding keeps in order, so no point
     in a box falls outside its cells. Testing every point against every box was
     2.6 s of a probe of 2M points over 64 pieces; a Python loop over the boxes
@@ -247,22 +253,32 @@ class _BoxIndex:
         if len(ids) <= _DIRECT_BOXES:
             return
         origin = self.lows.min(axis=0)
-        extent = self.highs.max(axis=0) - origin
+        # The grid's upper corner kept as it is: origin + extent can round below it.
+        self.upper = self.highs.max(axis=0)
+        extent = self.upper - origin
         live = extent > 0
         side = (np.prod(extent[live]) / (_CELLS_PER_BOX * len(ids))) ** (
             1.0 / max(int(live.sum()), 1)) if live.any() else 1.0
         dims = np.where(live, np.clip(np.ceil(extent / max(side, 1e-300)), 1, 2 ** 16), 1)
         while np.prod(dims) > 2 ** 16 - 1:
             dims = np.maximum(np.ceil(dims / 2), 1)
-        self.origin, self.extent = origin, extent
-        self.dims = dims.astype(np.int64)
-        self.inverse = np.where(live, self.dims / np.where(live, extent, 1.0), 0.0)
+        self.origin = origin
+        # Each box in every cell of its range. Boxes that overlap (coincident, say)
+        # each cover many cells of a grid sized for boxes that tile, so the grid is
+        # coarsened until the registrations fit the budget.
+        budget = max(len(ids), min(_REGISTRATIONS * len(ids), 1 << 22))
+        while True:
+            self.dims = dims.astype(np.int64)
+            self.inverse = np.where(live, self.dims / np.where(live, extent, 1.0), 0.0)
+            first, last = self._cells(self.lows), self._cells(self.highs)
+            span = last - first + 1
+            per_box = np.prod(span, axis=1)
+            if int(per_box.sum()) <= budget or not (dims > 1).any():
+                break
+            dims = np.maximum(np.ceil(dims / 2), 1)
         self.count = int(np.prod(self.dims))
         # Each box in every cell of its range, axis 0 fastest; then by cell, each
         # cell's boxes in order.
-        first, last = self._cells(self.lows), self._cells(self.highs)
-        span = last - first + 1
-        per_box = np.prod(span, axis=1)
         box = np.repeat(np.arange(len(ids), dtype=np.int64), per_box)
         rest = np.arange(len(box), dtype=np.int64) - np.repeat(np.cumsum(per_box) - per_box,
                                                                per_box)
@@ -303,8 +319,7 @@ class _BoxIndex:
         stride = 1
         for axis in range(len(self.dims)):
             values = columns[axis]
-            within &= (values >= self.origin[axis]) & (values <= self.origin[axis]
-                                                       + self.extent[axis])
+            within &= (values >= self.origin[axis]) & (values <= self.upper[axis])
             with np.errstate(invalid="ignore"):
                 key += np.clip(np.floor((values - self.origin[axis]) * self.inverse[axis]),
                                0, self.dims[axis] - 1).astype(np.int64) * stride
@@ -312,16 +327,19 @@ class _BoxIndex:
         key = np.where(within, key, self.count)
         begin = self.offsets[key]
         counts = self.offsets[key + 1] - begin
-        # Every point against its cell's boxes, in chunks of at most _PAIRS pairs.
+        # Every point against its cell's boxes, in chunks of at most _PAIRS pairs:
+        # slices of the pairs end to end, a point's split between chunks where its
+        # pairs alone are more (pair g of point p is slot begin[p] + g - starts[p]).
         ends = np.cumsum(counts)
-        cuts = np.searchsorted(ends, np.arange(_PAIRS, int(ends[-1]), _PAIRS), side="right")
+        starts = ends - counts
+        total = int(ends[-1])
         points, boxes = [], []
-        for lo, hi in zip(np.concatenate(([0], cuts)), np.concatenate((cuts, [n]))):
-            c = counts[lo:hi]
-            if not c.sum():
-                continue
-            point = np.repeat(every[lo:hi], c)
-            slot = np.repeat(begin[lo:hi] - (np.cumsum(c) - c), c) + np.arange(len(point))
+        for start in range(0, total, _PAIRS):
+            stop = min(start + _PAIRS, total)
+            lo, hi = np.searchsorted(ends, [start, stop - 1], side="right")
+            held = np.minimum(ends[lo:hi + 1], stop) - np.maximum(starts[lo:hi + 1], start)
+            point = np.repeat(every[lo:hi + 1], held)
+            slot = begin[point] + np.arange(start, stop) - starts[point]
             box = self.cell_boxes[slot]
             keep = np.ones(len(point), bool)
             for axis in range(len(self.dims)):

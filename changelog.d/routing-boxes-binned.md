@@ -13,3 +13,6 @@
 - `advect` and `streamlines` over pieces skip the pieces holding no particles in
   a round: no messages, no empty particle states. AMR-Wind's 1000 streamlines of
   200 steps over its boxes as pieces: 63.6 s, where they ran past 40 minutes.
+- `Routing` no longer drops a point on the upper face of the blocks' boxes when
+  they reach far below it (from -1e12, say): the grid's upper corner, found as
+  its origin plus its extent, rounded below the face.

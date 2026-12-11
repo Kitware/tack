@@ -464,6 +464,87 @@ def test_binned_box_tests_in_small_chunks(monkeypatch):
         assert np.array_equal(whole[d], brute[d])
 
 
+def test_overlapping_boxes_coarsen_the_grid():
+    """Boxes that overlap are listed in their cells within a budget of
+    ``_route._REGISTRATIONS`` a box, the grid coarsened until they fit: 256
+    coincident cubes on the grid sized for them were a million listings, and
+    would have been 3.8 GiB at the 15,598 boxes Routing is used on. Boxes that
+    tile keep the grid sized for them."""
+    from tack.communication import _route
+
+    cube = (np.zeros(3), np.ones(3))
+    index = _route._BoxIndex([cube] * 256)
+    assert len(index.cell_boxes) <= 64 * 256
+    x = np.array([[0.5, 0.5, 0.5], [2.0, 0.5, 0.5]])
+    found = index.query(x)
+    assert sorted(found) == list(range(256))
+    assert all(found[d].tolist() == [0] for d in found)
+
+    rng = np.random.default_rng(4)
+    corners = np.stack(np.meshgrid(*[np.arange(10.0)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    tiled = [(c, c + 1.0) for c in corners]
+    index = _route._BoxIndex(tiled)
+    unbounded = _route._BoxIndex.__new__(_route._BoxIndex)
+    saved = _route._REGISTRATIONS
+    try:
+        _route._REGISTRATIONS = 1 << 40
+        unbounded.__init__(tiled)
+    finally:
+        _route._REGISTRATIONS = saved
+    assert index.dims.tolist() == unbounded.dims.tolist()
+    x = rng.uniform(-1.0, 11.0, (20_000, 3))
+    found, brute = index.query(x), _brute_in_boxes(x, tiled)
+    assert list(found) == sorted(brute)
+    for d in brute:
+        assert np.array_equal(found[d], brute[d])
+
+
+def test_a_points_pairs_split_between_chunks(monkeypatch):
+    """No chunk tests more than ``_route._PAIRS`` point-box pairs, even where one
+    point's pairs alone are more (six coincident boxes, every point in all six,
+    seven pairs a chunk: a chunk cut at points held twelve), the rows still
+    ascending in each box."""
+    from tack.communication import _route
+
+    sizes = []
+
+    class Recording(np.ndarray):
+        """The box list, recording how many slots each chunk reads."""
+
+        def __getitem__(self, key):
+            if isinstance(key, np.ndarray):
+                sizes.append(len(key))
+            return np.asarray(self)[key]
+
+    monkeypatch.setattr(_route, "_PAIRS", 7)
+    rng = np.random.default_rng(5)
+    for n_boxes in (5, 6, 13, 40):
+        for n_points in (1, 8, 50):
+            boxes = [(np.zeros(3), np.ones(3))] * n_boxes
+            x = np.full((n_points, 3), 0.5)
+            x[::3] = rng.uniform(-0.5, 1.5, (len(x[::3]), 3))
+            index = _route._BoxIndex(boxes)
+            sizes.clear()
+            index.cell_boxes = index.cell_boxes.view(Recording)
+            found, brute = index.query(x), _brute_in_boxes(x, boxes)
+            assert max(sizes, default=0) <= 7, (n_boxes, n_points, sizes)
+            assert list(found) == sorted(brute)
+            for d in brute:
+                assert np.array_equal(found[d], brute[d]), (n_boxes, n_points, d)
+
+
+def test_a_point_on_the_grids_upper_face():
+    """A point on the boxes' upper face is in its box when the grid's origin is
+    far away: the grid's upper corner is kept, not found again as origin plus
+    extent, which rounded below it and left the point outside the grid."""
+    from tack.communication._route import _in_boxes
+
+    boxes = [(np.array([lo]), np.array([lo + 1.0]))
+             for lo in (-1e12, -100.0, -30.0, -10.0, 0.00004)]
+    found = _in_boxes(np.array([[1.00004]]), boxes)
+    assert {d: rows.tolist() for d, rows in found.items()} == {4: [0]}
+
+
 def test_points_in_the_boxes_cells_but_in_no_box():
     """Points that fall in grid cells listing boxes, inside none of them, are in no
     box (the cells of two boxes far apart reach the space between)."""

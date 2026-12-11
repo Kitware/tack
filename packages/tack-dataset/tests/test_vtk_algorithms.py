@@ -560,6 +560,17 @@ def _boolean(operation):
                                                   td.Plane((1, 0, 0), (1, 0, 0)))),
     (lambda: _boolean(2), lambda: td.Difference(td.Sphere((0, 0, 0), 6.0),
                                                 td.Plane((1, 0, 0), (1, 0, 0)))),
+    (lambda: _turned(vtk.vtkCylinder(center=(0, 0, 0), axis=(0, 0, 1), radius=4.0)),
+     lambda: td.Transformed(td.Cylinder((0, 0, 0), (0, 0, 1), 4.0), _TURN)),
+    (lambda: _turned(_boolean(1)), lambda: td.Transformed(td.Intersection(
+        td.Sphere((0, 0, 0), 6.0), td.Plane((1, 0, 0), (1, 0, 0))), _TURN)),
+    (lambda: _turned(_planes()), lambda: td.Transformed(
+        td.Planes([(0, 0, 3), (0, 0, -3)], [(0, 0, 1), (0, 0, -1)]), _TURN)),
+    (lambda: _loop(), lambda: td.SelectionLoop(_LOOP)),
+    (lambda: _turned(_loop()), lambda: td.Transformed(td.SelectionLoop(_LOOP), _TURN)),
+    (lambda: _turned_operand(), lambda: td.Intersection(
+        td.Transformed(td.Sphere((0, 0, 0), 6.0), _TURN), td.Plane((1, 0, 0), (1, 0, 0)))),
+    (lambda: _loop((0, 0.6, 0.8)), lambda: td.SelectionLoop(_LOOP, (0, 0.6, 0.8))),
 ])
 def test_vtks_implicit_functions_clip_as_tacks(vtk_function, tack_function):
     by_vtk = ta.Clip(by=vtk_function(), inside=True)(_wavelet()())
@@ -580,6 +591,62 @@ def _planes():
     planes.SetPoints(vtk.vtkPoints(data=np.array([[0, 0, 3], [0, 0, -3]], np.float64)))
     planes.SetNormals(vtk.vtkDoubleArray(np.array([[0, 0, 1], [0, 0, -1]], np.float64)))
     return planes
+
+
+#: Turned 30 degrees about x and moved: positions into a frame about (1, -2, 0.5).
+_TURN = np.hstack([
+    [[1, 0, 0], [0, np.cos(np.pi / 6), -np.sin(np.pi / 6)],
+     [0, np.sin(np.pi / 6), np.cos(np.pi / 6)]],
+    [[-1.0], [2.0], [-0.5]]])
+
+#: An L in the plane z = 0.5, its corners exact in binary, so VTK's normal and
+#: Tack's are both (0, 0, 1) to the bit.
+_LOOP = [(-5.5, -4.25, 0.5), (5.25, -4.25, 0.5), (5.25, 0.75, 0.5), (0.5, 0.75, 0.5),
+         (0.5, 5.75, 0.5), (-5.5, 5.75, 0.5)]
+
+
+def _turned(function):
+    transform = vtk.vtkTransform()
+    transform.SetMatrix(list(np.vstack([_TURN, [0, 0, 0, 1]]).flat))
+    function.SetTransform(transform)
+    function.transform = transform                      # kept alive with it
+    return function
+
+
+def _loop(normal=None):
+    loop = vtk.vtkImplicitSelectionLoop()
+    loop.SetLoop(vtk.vtkPoints(data=np.array(_LOOP, np.float64)))
+    if normal is not None:
+        loop.AutomaticNormalGenerationOff()
+        loop.SetNormal(*normal)
+    return loop
+
+
+def _turned_operand():
+    """An intersection whose sphere alone has the transform."""
+    b = vtk.vtkImplicitBoolean()
+    b.SetOperationType(1)
+    b.AddFunction(_turned(vtk.vtkSphere(center=(0, 0, 0), radius=6.0)))
+    b.AddFunction(vtk.vtkPlane(origin=(1, 0, 0), normal=(1, 0, 0)))
+    return b
+
+
+def test_a_loops_normal_not_of_unit_length_is_refused():
+    source = _wavelet()
+    clip = ta.Clip(by=_loop((0, 0, 2)))
+    clip.SetInputConnection(source.GetOutputPort())
+    clip.Update()
+    assert "not of unit length" in str(clip.error)
+
+
+def test_a_transform_that_is_not_linear_is_named():
+    function = vtk.vtkSphere(center=(0, 0, 0), radius=6.0)
+    function.SetTransform(vtk.vtkGeneralTransform())
+    source = _wavelet()
+    clip = ta.Clip(by=function)
+    clip.SetInputConnection(source.GetOutputPort())
+    clip.Update()
+    assert "vtkGeneralTransform" in str(clip.error)
 
 
 def test_an_implicit_function_tack_has_none_of_is_named():

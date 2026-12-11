@@ -143,17 +143,20 @@ class VolumeRenderer:
     - ``sample_origin``: the point the sampler and ``grid`` measure from (their
       coordinates are the world's less it), so that a volume far from the world's
       origin is marched in small numbers; ``bounds`` and a render's region stay the
-      world's.
+      world's;
+    - ``extent``: the box the march covers, within ``bounds`` (``bounds`` if None):
+      where the data is, when ``bounds`` reaches far into empty space.
 
     A subclass may divide macrocells again (``divided``), for finer skipping."""
 
     def __init__(self, sampler, bounds, cell, grid, lows, highs, firsts=None, lasts=None,
-                 value_range=None, device=None, sample_origin=(0.0, 0.0, 0.0)):
+                 value_range=None, device=None, sample_origin=(0.0, 0.0, 0.0), extent=None):
         self.sampler = sampler
         #: What the march samples, in coordinates less ``sample_origin`` as ``grid`` is.
         self._marched = sampler
         self.sample_origin = tuple(float(v) for v in sample_origin)
         self.bounds = tuple(float(v) for v in bounds)
+        self.extent = self.bounds if extent is None else tuple(float(v) for v in extent)
         self.cell = float(cell)
         self.grid = grid
         self.lows, self.highs = lows, highs
@@ -194,10 +197,10 @@ class VolumeRenderer:
         lo, hi = _table_range(lo, hi)
         if depth is not None:
             _frame_shape("depth", depth, (w, h))
-        box = self.bounds
+        box = self.extent
         if region is not None:
             box = tuple(max(a, b) if i % 2 == 0 else min(a, b)
-                        for i, (a, b) in enumerate(zip(self.bounds, region)))
+                        for i, (a, b) in enumerate(zip(self.extent, region)))
         if any(box[2 * a] >= box[2 * a + 1] for a in range(3)):
             # The region misses the volume on some axis: nothing to march.
             with self.device:
@@ -205,7 +208,7 @@ class VolumeRenderer:
             self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
             self.truncated = 0
             return out
-        coefficients, relative = ray_coefficients(view, self.bounds, self.sample_origin,
+        coefficients, relative = ray_coefficients(view, self.extent, self.sample_origin,
                                                   box)
         with self.device:
             if depth is None:
@@ -216,7 +219,7 @@ class VolumeRenderer:
             dirs = tack.empty((count,), tack.vec3(tack.f32))
             tmaxs = tack.empty((count,), tack.f32)
             open_upper = sum(1 << axis for axis in range(3)
-                             if box[2 * axis + 1] < self.bounds[2 * axis + 1])
+                             if box[2 * axis + 1] < self.extent[2 * axis + 1])
             _rays(tack.array(coefficients), depths, ends, w, h, *relative, open_upper,
                   starts, dirs, tmaxs)
             # Each ray starts at its entry and runs its length from there.
@@ -340,9 +343,9 @@ class AMRRenderer(VolumeRenderer):
             marched = copy.copy(tents)
             for sampler in (local, marched):
                 sampler.ox, sampler.oy, sampler.oz = 0.0, 0.0, 0.0
-            bounds = np.asarray(host["bounds"], np.float64) - np.repeat(origin, 2)
+            extent = np.asarray(host["extent"], np.float64) - np.repeat(origin, 2)
             grid, lows, highs, firsts, lasts = _macro_grid(
-                local, host["cells"], bounds, spacings[0], macrocells)
+                local, host["cells"], extent, spacings[0], macrocells)
             hierarchy.attach_levels(
                 {**grid, "origin": tuple(g + o for g, o in zip(grid["origin"], origin))},
                 firsts, lasts)
@@ -351,7 +354,7 @@ class AMRRenderer(VolumeRenderer):
                 # skipping trusts must hold the decoded values too.
                 lows, highs = _widened(lows, highs, tents.qstep)
         super().__init__(marched, host["bounds"], spacings[-1].min(), grid, lows, highs,
-                         firsts, lasts, host["range"], first.device, origin)
+                         firsts, lasts, host["range"], first.device, origin, host["extent"])
         #: The sampler (``Tents``) and the reference it was made from (``_Hierarchy``),
         #: in world coordinates, for queries; the march uses copies in its own frame.
         self.sampler = tents

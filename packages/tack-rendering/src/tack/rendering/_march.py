@@ -112,6 +112,17 @@ def _jitter(px, py):
 
 
 @tack.func
+def _cell(x, d, m):
+    """The cell (``m`` wide) at ``x`` a ray of direction ``d`` is in: at a face, the one
+    it enters (where a skip left it, on a face, after a rebase)."""
+    u = x / m
+    i = int(floor(u))
+    if d < 0.0 and tack.f32(i) == u:
+        i -= 1
+    return i
+
+
+@tack.func
 def _leave(q, d, inv, lo, hi, m):
     """Where the ray ``q + t d`` leaves cells ``lo`` up to ``hi`` (``m`` wide) on one
     axis; never, for a ray parallel to the axis's faces (on one, it would leave at 0
@@ -170,9 +181,9 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
             seeking = 1
             while seeking == 1 and t < t1 and steps < most:
                 steps += 1
-                mi = min(max(int(floor((qx + d[0] * t) / mx)), 0), gx - 1)
-                mj = min(max(int(floor((qy + d[1] * t) / my)), 0), gy - 1)
-                mk = min(max(int(floor((qz + d[2] * t) / mz)), 0), gz - 1)
+                mi = min(max(_cell(qx + d[0] * t, d[0], mx), 0), gx - 1)
+                mj = min(max(_cell(qy + d[1] * t, d[1], my), 0), gy - 1)
+                mk = min(max(_cell(qz + d[2] * t, d[2], mz), 0), gz - 1)
                 word = macro[mi + gx * (mj + gy * mk)]
                 away = word & 63
                 if away > 0:
@@ -180,7 +191,18 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                     ex = _leave(qx, d[0], ix, mi - reach, mi + reach + 1, mx)
                     ey = _leave(qy, d[1], iy, mj - reach, mj + reach + 1, my)
                     ez = _leave(qz, d[2], iz, mk - reach, mk + reach + 1, mz)
-                    t = max(min(ex, ey, ez), t) + skip
+                    out_at = max(min(ex, ey, ez), t)
+                    if out_at + skip <= out_at:
+                        # Far along the ray the skip rounds away (a clear block 2^20
+                        # cells long ran the step limit out): start again from the
+                        # face, the distance left from there.
+                        p0 = p0 + d * out_at
+                        qx = p0[0] - ox
+                        qy = p0[1] - oy
+                        qz = p0[2] - oz
+                        t1 = t1 - out_at
+                        out_at = 0.0
+                    t = out_at + skip
                     fresh = 1
                 else:
                     first = (word >> 6) & 15
@@ -196,9 +218,9 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                         cx = qx - tack.f32(mi) * mx
                         cy = qy - tack.f32(mj) * my
                         cz = qz - tack.f32(mk) * mz
-                        si = min(max(int(floor((cx + d[0] * t) / wx)), 0), across - 1)
-                        sj = min(max(int(floor((cy + d[1] * t) / wy)), 0), across - 1)
-                        sk = min(max(int(floor((cz + d[2] * t) / wz)), 0), across - 1)
+                        si = min(max(_cell(cx + d[0] * t, d[0], wx), 0), across - 1)
+                        sj = min(max(_cell(cy + d[1] * t, d[1], wy), 0), across - 1)
+                        sk = min(max(_cell(cz + d[2] * t, d[2], wz), 0), across - 1)
                         hides = near[(sub << (3 * shift)) + si + (sj << shift)
                                      + (sk << (2 * shift))]
                         if hides > 0:
@@ -206,12 +228,28 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                             ex = _leave(cx, d[0], ix, si - reach, si + reach + 1, wx)
                             ey = _leave(cy, d[1], iy, sj - reach, sj + reach + 1, wy)
                             ez = _leave(cz, d[2], iz, sk - reach, sk + reach + 1, wz)
-                            t = max(min(ex, ey, ez), t) + skip
+                            out_at = max(min(ex, ey, ez), t)
+                            if out_at + skip <= out_at:
+                                p0 = p0 + d * out_at
+                                qx = p0[0] - ox
+                                qy = p0[1] - oy
+                                qz = p0[2] - oz
+                                t1 = t1 - out_at
+                                out_at = 0.0
+                            t = out_at + skip
                             fresh = 1
                             seeking = 1
             if seeking == 0:
                 value, size, data = sampler.sample(p0 + d * t, first, stop)
                 h = max(factor * size, min_step)
+                if t + h <= t:
+                    # A step that would not advance: on from here, as after a skip.
+                    p0 = p0 + d * t
+                    qx = p0[0] - ox
+                    qy = p0[1] - oy
+                    qz = p0[2] - oz
+                    t1 = t1 - t
+                    t = 0.0
                 step = h
                 if fresh == 1:
                     # Jitter shortens a ray's first step (from where it starts or
@@ -246,18 +284,6 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 # -- the rays ---------------------------------------------------------------------------
 
 
-def _inverse(view):
-    """The inverse of ``view`` in f64, refined twice (``X + X (I - A X)``) so that each
-    entry is right to its own rounding, not to the matrix's condition times it: a
-    translation far from the origin inflates the condition without making the
-    planes worked out from the inverse any less exact."""
-    a = np.asarray(view, np.float64)
-    x = np.linalg.inv(a)
-    for _ in range(2):
-        x = x + x @ (np.identity(4) - a @ x)
-    return x
-
-
 def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     """What ``_rays`` needs of ``view`` (a world-to-clip matrix) to find each pixel's
     ray in f32 without losing it, worked out once a view in f64: 81 f32 values, and
@@ -270,8 +296,9 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     runs along, or one through a perspective camera) is not decided about O, which
     differs between two regions sharing it, nor by a slab division a ray found
     parallel picks a tiny slope for, but by the sign of the face's own plane at the
-    near plane (57-80): worked out here in f64 from the inverse view alone, the same
-    for every region, so two regions agree on which draws a ray on their face.
+    near plane or the ray's direction (57-80): worked out here in f64 from the view
+    alone, the same for every region, so two regions agree on which draws a ray on
+    their face.
 
     The rays are measured from O. A pixel's ray meets the plane
     of O's depth at Q, and Q - O, the ray's direction, and its points on the near and
@@ -295,14 +322,13 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
       frame is unprojected relative to it: the depth buffer's f32 values differ from
       it by little, where from 0 the cancellation lost the surface (with the camera
       at 1000, 0.337 opacity for 0.263);
-    - 57-80: per axis and face (lower, then upper; x, then y, then z), the face's plane
-      ``N_a - F W`` at the near plane (constant, x and y; over 30-32's denominator,
-      positive in front of the camera, its sign is the pixel's side of the face), and 1
-      where it does not change with depth: no ray of the view crosses that face, and
-      its side is the whole ray's. Coefficients within their rounding (bounded from the
-      operands' magnitudes, the inverse refined to its entries' own rounding) are 0, so
-      a ray on a face is on it."""
-    m = _inverse(view)
+    - 57-80: per axis and face (lower, then upper; x, then y, then z), for a face no
+      ray of the view crosses, what decides the side of it each whole ray is on, and a
+      flag (``_faces``): the ray direction's component across a face through a
+      perspective eye (2), or an orthographic view's face plane at the near plane
+      (1; over 30-32's denominator, positive in front of the camera); 0 where rays
+      cross the face."""
+    m = np.linalg.inv(np.asarray(view, np.float64))
     n, w = m[:3], m[3]
     cut = np.asarray(box if cut_to is None else cut_to, np.float64)
     o = (cut[0::2] + cut[1::2]) / 2
@@ -335,24 +361,68 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     out[47:53] = out[3:9]
     out[53:56] = (wr, w[0], w[1])
     out[56] = zr
-    # What a face's plane coefficient can be off by: the refined inverse's rounding
-    # and the subtraction's, relative to the operands' magnitudes, not the result's,
-    # which cancellation shrinks.
-    relative = 64 * np.finfo(np.float64).eps
-    for axis in range(3):
-        for side in range(2):
-            face = cut[2 * axis + side]
-            plane = n[axis] - face * w               # over (x, y, z, 1), in f64
-            # Zero within that bound: a ray on a face moved 10 from the origin kept a
-            # constant of -1.4e-14 and was outside it, and at 100.3 a depth
-            # coefficient survived to make two regions both draw a shared ray.
-            plane[np.abs(plane) <= relative * (np.abs(n[axis]) + abs(face) * np.abs(w))] = 0.0
-            at = 57 + 8 * axis + 4 * side
-            out[at:at + 3] = (plane[3], plane[0], plane[1])
-            out[at + 3] = 1.0 if plane[2] == 0.0 else 0.0
+    out[57:81] = _faces(view, cut, n, w, out[12:15])
     return out.astype(np.float32), tuple(float(v) for v in
                                          np.ravel(np.subtract(cut.reshape(3, 2),
                                                               o[:, None])))
+
+
+def _cross_exact(u, v):
+    """``u x v`` with each component within its rounding (``|u_j v_k| + |u_k v_j|``)
+    of 0 made 0."""
+    out = np.cross(u, v)
+    au, av = np.abs(u), np.abs(v)
+    bound = au[[1, 2, 0]] * av[[2, 0, 1]] + au[[2, 0, 1]] * av[[1, 2, 0]]
+    out[np.abs(out) <= 8 * np.finfo(np.float64).eps * bound] = 0.0
+    return out
+
+
+def _faces(view, cut, n, w, centre):
+    """``ray_coefficients``' 57-80: per face of ``cut`` three coefficients over the
+    pixel's (1, x, y) and a flag.
+
+    - 2: a perspective view's eye is on the face (``eye`` from the view's x, y and w
+      rows, without the inverse): every ray runs on one side of it or along it, and
+      the coefficients are the ray direction's component across it, from those rows
+      too: a pixel's ray is where ``(A_x - x A_w) . p`` and ``(A_y - y A_w) . p`` are 0,
+      along ``(A_x - x A_w) x (A_y - y A_w)``, linear in x and y and free of the
+      view's translation (a camera moved 1000 and tilted lost it to the inverse's
+      rounding, and two regions both drew a ray on their face).
+    - 1: an orthographic view runs along the face (its direction's component across
+      it is 0): the coefficients are the face's plane ``N_a - F W`` at the near plane,
+      each within its operands' rounding of 0 made 0 (a ray on a face moved 10 from
+      the origin kept a constant of -1.4e-14).
+    - 0: rays cross the face; the slab division decides."""
+    a = np.asarray(view, np.float64)
+    rx, ry, rw = a[0, :3], a[1, :3], a[3, :3]
+    eps = np.finfo(np.float64).eps
+    out = np.zeros(24, np.float64)
+    perspective = bool(np.any(rw != 0.0))
+    if perspective:
+        eye = np.linalg.solve(a[[0, 1, 3], :3], -a[[0, 1, 3], 3])
+        across = np.array([_cross_exact(rx, ry), _cross_exact(ry, rw), _cross_exact(rw, rx)])
+        if float(across[0] @ centre) < 0.0:      # along increasing depth
+            across = -across
+        reach = float(np.abs(eye).max())
+    else:
+        along = _cross_exact(rx, ry)
+    for axis in range(3):
+        for side in range(2):
+            face = cut[2 * axis + side]
+            at = 8 * axis + 4 * side
+            if perspective:
+                # The eye's own rounding is far below this; a face this near it is on
+                # it to anything f32 resolves.
+                if abs(eye[axis] - face) <= 2.0 ** -40 * (reach + abs(face)):
+                    out[at:at + 3] = across[:, axis]
+                    out[at + 3] = 2.0
+            elif along[axis] == 0.0:
+                plane = n[axis] - face * w           # over (x, y, z, 1), in f64
+                bound = 64 * eps * (np.abs(n[axis]) + abs(face) * np.abs(w))
+                plane[np.abs(plane) <= bound] = 0.0
+                out[at:at + 3] = (plane[3], plane[0], plane[1])
+                out[at + 3] = 1.0
+    return out
 
 
 @tack.func
@@ -403,9 +473,12 @@ def _slab(p, d, lo, hi, open_upper, lo_whole, past_lo, hi_whole, past_hi):
 
 
 @tack.func
-def _face(c, at, x, y):
-    """A face's plane equation at the pixel ``(x, y)``: ``c[at] + x c[at+1] + y c[at+2]``."""
-    return c[at] + x * c[at + 1] + y * c[at + 2]
+def _face(c, at, x, y, side):
+    """Which side of a face no ray crosses the pixel ``(x, y)``'s ray is on (positive
+    past it): ``c[at] + x c[at+1] + y c[at+2]``, a plane's value times ``side``, the sign
+    of its denominator (``_faces``' flag 1), or a direction's component as it is (2)."""
+    v = c[at] + x * c[at + 1] + y * c[at + 2]
+    return v * side if c[at + 3] == 1.0 else v
 
 
 @tack.kernel
@@ -440,15 +513,15 @@ def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs
                 surface = (_linear3(c, 44, x, y) + tack.vec3(c[37], c[38], c[39]) * dz) / (
                     c[53] + x * c[54] + y * c[55] + c[40] * dz)
                 t_out = min(t_out, (surface - q).dot(d))
-        # The faces' planes at this pixel, at the near plane, over its positive
-        # denominator: the same numbers in every region sharing a face.
+        # The side of each face no ray crosses this pixel's ray is on: the same numbers
+        # in every region sharing a face.
         side = 1.0 if nw > 0.0 else -1.0
-        ax, bx = _slab(q[0], d[0], x0, x1, open_upper & 1, c[60], side * _face(c, 57, x, y),
-                       c[64], side * _face(c, 61, x, y))
-        ay, by = _slab(q[1], d[1], y0, y1, open_upper & 2, c[68], side * _face(c, 65, x, y),
-                       c[72], side * _face(c, 69, x, y))
-        az, bz = _slab(q[2], d[2], z0, z1, open_upper & 4, c[76], side * _face(c, 73, x, y),
-                       c[80], side * _face(c, 77, x, y))
+        ax, bx = _slab(q[0], d[0], x0, x1, open_upper & 1, c[60], _face(c, 57, x, y, side),
+                       c[64], _face(c, 61, x, y, side))
+        ay, by = _slab(q[1], d[1], y0, y1, open_upper & 2, c[68], _face(c, 65, x, y, side),
+                       c[72], _face(c, 69, x, y, side))
+        az, bz = _slab(q[2], d[2], z0, z1, open_upper & 4, c[76], _face(c, 73, x, y, side),
+                       c[80], _face(c, 77, x, y, side))
         t_in = max(t_in, ax, ay, az)
         t_out = min(t_out, bx, by, bz)
         run = 0.0

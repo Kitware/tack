@@ -531,7 +531,9 @@ def test_a_distant_camera_sees_what_a_near_one_does():
     table = _flat_table(0.05)
     unit = 4.0
     want = 1 - (1 - 0.05) ** (1.0 / (unit * renderer.cell))     # through z in [0, 1]
-    for distance in (3.0, 2000.0, 1.0e8):
+    # 2.1e7 and the sweep: the inverse refined twice put the far end of the ray before
+    # the cube on macOS at 21 million (19 of 100 distances drew nothing).
+    for distance in (3.0, 2000.0, 2.1e7, 1.0e8, *np.geomspace(1e6, 1e8, 13)):
         # The near plane where a camera keeps it, the volume far beyond.
         view = tr.perspective((0.5, 0.5, 0.5 + distance), (0.5, 0.5, 0.5), (0, 1, 0), 1.0,
                               1.0, 0.2, 2.0 * distance)
@@ -915,3 +917,97 @@ def test_a_ray_on_a_translated_shared_face_is_drawn_once():
     assert left[2, 2, 3] == 0.0
     assert right[2, 2, 3] == pytest.approx(whole[2, 2, 3], rel=1e-6)
     np.testing.assert_allclose(left + (1 - left[..., 3:]) * right, whole, atol=2e-6)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_a_ray_on_a_face_through_a_moved_tilted_camera_is_drawn_once(axis):
+    """The cube and a camera moved 1000 along z, the camera tilted up and its eye on the
+    plane the cube is split at (x or y 0.5): every ray runs on one side of that plane
+    or on it, and the halves composite to the whole. Pixel (4, 7)'s ray runs straight
+    down that plane through the cube's 16 cells; a depth coefficient's residue sent
+    it through the slab division, and the halves of one beside it composited to 0.699
+    for 0.563."""
+    renderer = tr.AMRRenderer(td.AMRDataSet([[_box(lo, hi, 1 / 16, _constant,
+                                                   shift=(0.0, 0.0, 1000.0))
+                                              for lo, hi in BOXES[0]]]), "f")
+    # Tilted so that straight down is row 7's centre, -6/9 in normalized y.
+    rise = 6 / 9 * np.tan(np.radians(17.5))
+    view = tr.perspective((0.5, 0.5, 1003.0), (0.5, 0.5 + 2.5 * rise, 1000.5), (0, 1, 0), 35.0,
+                          1.0, 0.1, 10.0)
+    table = _flat_table(0.05)
+    whole = renderer.render(view, (9, 9), table, 0.0, 1.0)
+    region = [0.0, 1.0, 0.0, 1.0, 1000.0, 1001.0]
+    below, above = list(region), list(region)
+    below[2 * axis + 1] = above[2 * axis] = 0.5
+    first = renderer.render(view, (9, 9), table, 0.0, 1.0, region=tuple(below))
+    second = renderer.render(view, (9, 9), table, 0.0, 1.0, region=tuple(above))
+    assert whole[7, 4, 3] == pytest.approx(1 - 0.95 ** 16, rel=1e-4)
+    # Each pixel's ray is the one region's or the other's; neither draws it twice.
+    assert (np.minimum(first[..., 3], second[..., 3]) == 0.0).all()
+    np.testing.assert_allclose(first + (1 - first[..., 3:]) * second, whole, atol=2e-6)
+    np.testing.assert_allclose(second + (1 - second[..., 3:]) * first, whole, atol=2e-6)
+
+
+def _stripes(p):
+    """1 in every other cell along x (cells 1/16 wide), else 0."""
+    return (np.floor(p[..., 0] * 16 + 1e-6) % 2 == 0).astype(np.float64)
+
+
+def test_data_far_into_its_domain_samples_as_near_its_corner():
+    """A block 16 cells wide, its stripes one cell, 2^23 empty cells into its domain:
+    the sampling is measured from the data, not the domain's corner, where f32 lost
+    the half-cell positions (all eight bright pixels drew nothing, with a tight
+    region too), and the march covers the data, not the domain; ``bounds`` is still
+    the domain's."""
+    far = 2 ** 23
+    table = np.array([[0, 0, 0, 0], [1, 1, 1, 0.05]], np.float32)
+
+    def render(start):
+        box = _box((start, 0, 0), (start + 16, 16, 16), 1 / 16, _stripes)
+        renderer = tr.AMRRenderer(td.AMRDataSet([[box]], domain=((0, 0, 0),
+                                                                  (start + 16, 16, 16))), "f")
+        x = (start + 8) / 16
+        view = _orthographic((x, 0.5, 3.0), (x, 0.5, 0.5), (0, 1, 0), -0.5, 0.5, -1 / 32,
+                             1 / 32, 1.0, 5.0)
+        region = (start / 16, start / 16 + 1, 0.0, 1.0, 0.0, 1.0)
+        return (renderer, renderer.render(view, (16, 1), table, 0.0, 1.0),
+                renderer.render(view, (16, 1), table, 0.0, 1.0, region=region))
+
+    _, near, near_region = render(0)
+    renderer, whole, tight = render(far)
+    assert renderer.bounds[0] == 0.0 and renderer.bounds[1] == (far + 16) / 16
+    bright = near[0, :, 3] > 0.5
+    assert bright.sum() == 8
+    assert near[0, bright, 3] == pytest.approx(1 - 0.95 ** 16, rel=1e-3)
+    np.testing.assert_allclose(whole, near, atol=1e-5)
+    np.testing.assert_allclose(tight, near_region, atol=1e-5)
+
+
+def test_a_ray_goes_on_after_a_long_clear_stretch():
+    """A visible block and a clear one at the two ends of 2^20 cells, seen through the
+    clear one, looking down x: the ray crosses the empty stretch and the visible block.
+    Far along it the skip past a face rounded away in f32, the cell at the face was the
+    one it had left, and the ray ran out its 2 million steps drawing nothing."""
+    span = 2 ** 20
+
+    def visible(p):
+        return (p[..., 0] < 1.0).astype(np.float64)
+
+    table = np.array([[0, 0, 0, 0], [1, 1, 1, 0.05]], np.float32)
+
+    def render(length):
+        boxes = [_box((0, 0, 0), (16, 16, 16), 1 / 16, visible),
+                 _box((length - 16, 0, 0), (length, 16, 16), 1 / 16, visible)]
+        renderer = tr.AMRRenderer(td.AMRDataSet([boxes], domain=((0, 0, 0), (length, 16, 16))),
+                                  "f")
+        end = length / 16
+        view = _orthographic((end + 1.0, 0.5, 0.5), (end, 0.5, 0.5), (0, 0, 1), -0.25, 0.25,
+                             -0.25, 0.25, 0.5, end + 2.0)
+        return renderer, renderer.render(view, (1, 1), table, 0.0, 1.0)[0, 0, 3]
+
+    renderer, far = render(span)
+    assert renderer.truncated == 0
+    # The same blocks 32 cells apart.
+    _, want = render(64)
+    assert want > 0.5
+    assert far == pytest.approx(want, rel=1e-3)

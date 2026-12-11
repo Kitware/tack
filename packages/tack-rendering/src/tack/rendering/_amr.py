@@ -316,11 +316,6 @@ def _hierarchy(amr, field, keep=None):
         raise NotImplementedError("the AMR volume renderer takes a hierarchy in one process")
     if amr.layers:
         raise ValueError("the AMR volume renderer takes boxes without ghost layers")
-    # The tables measure the boxes from the domain's first cell, each level's from that
-    # cell refined: from logical index 0, a hierarchy whose indices start at 16
-    # million sampled coordinates far from its data, and lost them in f32.
-    base = np.asarray(amr.domain[0], np.int64)
-    shift = base
     pieces = [list(level) for level in amr.levels]
     held = []
     for level in range(amr.num_levels):
@@ -330,6 +325,13 @@ def _hierarchy(amr, field, keep=None):
             break
         held.append(chosen)
     levels = len(held)
+    # The tables measure the boxes from the first cell of the level-0 boxes held, each
+    # level's from that cell refined: from logical index 0, a hierarchy whose indices
+    # start at 16 million sampled coordinates far from its data, and from the domain's
+    # corner one 2^23 empty cells before its data did, and lost them in f32.
+    roots = amr.boxes(0)[held[0]] if levels else np.zeros((1, 2, 3), np.int64)
+    base = roots[:, 0].min(axis=0).astype(np.int64)
+    shift = base
     spacings, origin = _lattices(amr, held)
     box_lo, box_dims, box_values, box_refined, box_level = [], [], [], [], []
     values, refined, shown = [], [], []
@@ -412,11 +414,18 @@ def _hierarchy(amr, field, keep=None):
     bounds = np.empty(6)
     bounds[0::2] = origin + lo * spacings[0]
     bounds[1::2] = origin + hi * spacings[0]
+    # What the march covers: the level-0 boxes held and a cell around them (their
+    # outer tents reach half a cell beyond), within the domain; its empty rest shows
+    # nothing.
+    extent = np.empty(6)
+    extent[0::2] = np.maximum(origin + (roots[:, 0].min(axis=0) - 1) * spacings[0], bounds[0::2])
+    extent[1::2] = np.minimum(origin + (roots[:, 1].max(axis=0) + 1) * spacings[0], bounds[1::2])
     seen = np.concatenate(shown) if shown else flat
     if not len(seen):
         seen = np.zeros(1, np.float32)          # no cell sampled: nothing to range
     host = {"cells": len(flat), "levels": levels, "range": (float(seen.min()), float(seen.max())),
-            "spacings": spacings[:levels], "bounds": tuple(float(v) for v in bounds)}
+            "spacings": spacings[:levels], "bounds": tuple(float(v) for v in bounds),
+            "extent": tuple(float(v) for v in extent)}
     return out, host
 
 

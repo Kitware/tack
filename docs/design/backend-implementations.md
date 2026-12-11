@@ -198,7 +198,10 @@ at the next host access, rather than at the launch's call. Each launch
 owns what it reads: a fresh argument buffer, its packed scalars in a buffer
 of their own (`_Uniforms`), and references to its arrays' `MTLBuffer`s until
 it completes. An array from the backend's own pool, not shared, may die
-meanwhile: its `MTLBuffer` goes back to the pool at once, and the next array
+meanwhile: its `MTLBuffer` goes back to the pool at the next Tack call (an
+allocation, launch, host access or synchronize: the finalizer only queues it,
+`_bury`, since a collection may run it inside a section holding the locks
+the pool and the tracking take), and the next array
 given it is used by later launches, which the queue runs after (a compute
 pass each, hazards tracked), and by the host only after a wait, as a
 stream-ordered pool hands memory out again on CUDA and HIP
@@ -553,14 +556,28 @@ a hundred small launches went from 8.7 to 2.6 ms.
 - **Order.** Launches, fills and host-to-device copies on one backend run
   in the order they were made. On CUDA, HIP and Level Zero `from_numpy`
   and `fill` are queued with the launches; Metal's `MetalBuffer` methods
-  wait for every live Metal backend's launches (`_synchronize_all`)
-  before touching the shared memory.
+  wait for the queued launches that use their MTLBuffer (`_wait_for`: each
+  launch notes the command buffer it went into, by MTLBuffer and queue)
+  before touching the shared memory, so one thread's host access does not
+  wait for another thread's launches on other arrays; wrapped buffers and
+  texture uploads wait for every live Metal backend's (`_synchronize_all`).
+  Each thread launches on a Metal command queue of its own, so its launches
+  run beside another thread's; a launch that uses a buffer another queue's
+  launches use waits for them first, holding no lock (it checks again under
+  the lock before encoding), so a third thread's launches go meanwhile. A
+  wait drops the command buffers it covered, and each commit the finished
+  ones, so a loop that launches and reads keeps a bounded queue. A read
+  raises the error of any failed launch that used its buffer, though a later
+  one using it succeeded. A reduction is submitted as a launch is, on the
+  calling thread's queue: it waits for other queues' launches on its array,
+  and a later launch on another queue that writes the array waits for it.
 - **Waits.** The host waits where it reads an array (`to_numpy`,
   `read_range` and so host indexing, reductions), where memory leaves
   Tack (`share()`, below), after each launch in debug mode (its check
   reads the errors array), at `Device.synchronize()`, and at `tack.sync()`,
   which calls every live backend's `synchronize()`. A launch's error surfaces at the next wait
-  rather than at its call.
+  rather than at its call (on Metal, the next wait for a buffer it used, or
+  `tack.sync()`).
 - **Lifetimes.** An array Python drops while a queued launch still uses it
   outlives that launch: CUDA and HIP allocate and free in stream order,
   Level Zero frees with the driver's deferred policy, and a Metal launch

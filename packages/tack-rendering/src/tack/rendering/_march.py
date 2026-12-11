@@ -66,17 +66,6 @@ def _transfer(tf, t):
 
 
 @tack.func
-def _log1p(x):
-    """``log(1 + x)``, accurate where ``x`` is small (Kahan: the rounding of ``1 + x``
-    divided back out), for ``x`` above -1."""
-    u = 1.0 + x
-    out = x
-    if u != 1.0:
-        out = log(u) * x / (u - 1.0)
-    return out
-
-
-@tack.func
 def _step_opacity(a, length):
     """The opacity of ``length`` units of a medium ``a`` opaque per unit,
     ``1 - (1 - a)^length``, without the cancellation that rounds a small step's to 0
@@ -86,7 +75,12 @@ def _step_opacity(a, length):
     out = 0.0
     if length > 0.0:
         out = 1.0
-        depth = length * _log1p(-a) if a < 1.0 else -100.0
+        # log(1 - a): by its series for a small a, where 1 - a rounds (to a^5,
+        # within 2e-11); beyond, the log itself (no division, as log1p's would take).
+        log_clear = -a * (1.0 + a * (0.5 + a * (1.0 / 3.0 + a * 0.25)))
+        if a >= 0.01:
+            log_clear = log(1.0 - a) if a < 1.0 else -1.0e30
+        depth = max(length * log_clear, -100.0)
         if depth > -0.03:
             # -expm1 by its series where 1 - exp would cancel: to x^4, within 2e-10.
             out = -depth * (1.0 + depth * (0.5 + depth * (1.0 / 6.0 + depth * (1.0 / 24.0))))

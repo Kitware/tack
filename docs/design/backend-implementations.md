@@ -198,7 +198,10 @@ at the next host access, rather than at the launch's call. Each launch
 owns what it reads: a fresh argument buffer, its packed scalars in a buffer
 of their own (`_Uniforms`), and references to its arrays' `MTLBuffer`s until
 it completes. An array from the backend's own pool, not shared, may die
-meanwhile: its `MTLBuffer` goes back to the pool at once, and the next array
+meanwhile: its `MTLBuffer` goes back to the pool at the next Tack call (an
+allocation, launch, host access or synchronize: the finalizer only queues it,
+`_bury`, since a collection may run it inside a section holding the locks
+the pool and the tracking take), and the next array
 given it is used by later launches, which the queue runs after (a compute
 pass each, hazards tracked), and by the host only after a wait, as a
 stream-ordered pool hands memory out again on CUDA and HIP
@@ -565,7 +568,9 @@ a hundred small launches went from 8.7 to 2.6 ms.
   wait drops the command buffers it covered, and each commit the finished
   ones, so a loop that launches and reads keeps a bounded queue. A read
   raises the error of any failed launch that used its buffer, though a later
-  one using it succeeded.
+  one using it succeeded. A reduction is submitted as a launch is, on the
+  calling thread's queue: it waits for other queues' launches on its array,
+  and a later launch on another queue that writes the array waits for it.
 - **Waits.** The host waits where it reads an array (`to_numpy`,
   `read_range` and so host indexing, reductions), where memory leaves
   Tack (`share()`, below), after each launch in debug mode (its check

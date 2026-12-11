@@ -7,7 +7,8 @@
   host access of any array it used (though a later launch using the array
   succeeded), or at `tack.sync()` and `tack.sync_async()`; not at a host access
   of a later array given the same memory from the pool. A reduction waits for
-  the launches using its array, whichever device queued them.
+  the launches using its array, whichever device queued them, and a launch on
+  another thread that writes the array afterwards waits for the reduction.
 - On Metal, each thread launches on a command queue of its own, so one thread's
   launches run beside another's instead of in line behind them; a launch that
   uses an array another thread's queued launches use waits for them first,

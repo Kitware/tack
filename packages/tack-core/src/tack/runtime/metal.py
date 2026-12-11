@@ -23,7 +23,8 @@ cost about 0.3 ms each, most of a small filter's time. Each queued launch
 therefore owns what it reads: its own argument buffer and its own copy of
 its packed scalars, and references to its arrays' MTLBuffers until it
 completes. An array of the backend's pool may be dropped meanwhile: its
-MTLBuffer goes back to the pool at once and a later array may take it, as a
+MTLBuffer goes back to the pool at the next Tack call (`_bury`) and a later
+array may take it, as a
 stream-ordered pool hands memory out again on CUDA and HIP
 (`_reusable_while_queued`).
 """
@@ -186,6 +187,29 @@ def _forget_generation(generation):
             del _failed[key]
 
 
+# Arrays that have died, for `_bury` to clean up after. A finalizer
+# (`MetalBuffer.__del__`) runs wherever the collector does, so also inside a
+# section holding ``_uses_lock`` or a pool's lock: a cycle of arrays collected in
+# `_used_elsewhere` took ``_uses_lock`` again on the same thread, and hung. So a
+# finalizer only appends here, which takes neither.
+_dead = deque()
+
+
+def _bury():
+    """Clean up after the arrays that have died (``_dead``): forget their
+    generations (`_forget_generation`) and give their MTLBuffers back to their
+    pools. Called holding neither ``_uses_lock`` nor a pool's lock: at an
+    allocation, a launch, a host access and a synchronize."""
+    while True:
+        try:
+            generation, pool, metal_buffer, capacity = _dead.popleft()
+        except IndexError:
+            return
+        _forget_generation(generation)
+        if pool is not None:
+            pool.give(metal_buffer, capacity)
+
+
 def _generation_of(buffer):
     """The generation of the array ``buffer`` belongs to (a view's is its root's)."""
     return getattr(getattr(buffer, "_root", buffer), "_generation", 0)
@@ -333,6 +357,7 @@ def _wait_for(metal_buffer, but=None, report=True, generation=0):
     that used it for the array of ``generation`` (`_report`). Called holding no
     backend's ``_batch_lock``: it takes each queue's in turn, and waits holding
     none."""
+    _bury()
     with _uses_lock:
         entry = dict(_uses.get(id(metal_buffer), ()))
     for queue, command_buffer in entry.items():
@@ -371,8 +396,9 @@ class _BufferPool:
     first touch, about 13 GB/s on an M1 Max -- 50 ms for a filter's 640 MB
     temporary, three times its kernels -- where a reused one is written at the
     kernel's speed. Only buffers of ``MIN`` bytes or more, up to ``limit``
-    bytes held, and never memory handed outside Tack. A buffer goes back when
-    its array dies, though a queued launch may still use it: the next array
+    bytes held, and never memory handed outside Tack. A buffer goes back once
+    its array dies (at the next Tack call, `_bury`), though a queued launch may
+    still use it: the next array
     given it is used by later launches, which the queue runs after (one compute
     pass each, hazards tracked), and by the host only after waiting
     (`_reusable_while_queued`)."""
@@ -524,6 +550,7 @@ class MetalBuffer(DeviceBuffer):
     _offset = 0
 
     def __init__(self, device, numpy_dtype, shape, sync=None, pool=None):
+        _bury()
         self._generation = _new_generation()
         nbytes = int(math.prod(shape)) * np.dtype(numpy_dtype).itemsize
         if pool is not None and nbytes >= pool.MIN:
@@ -569,11 +596,15 @@ class MetalBuffer(DeviceBuffer):
         try:
             # A failure of this array's launches no longer concerns a host
             # access (the next array the pool gives the buffer to least of all);
-            # its backend's synchronize still raises one not yet raised.
-            _forget_generation(self._generation)
-            pool = self._pool
-            if pool is not None and not self._shared:
-                pool.give(self._metal_buffer, self._capacity)
+            # its backend's synchronize still raises one not yet raised. Done by
+            # `_bury`, at the next allocation, launch, host access or
+            # synchronize: this may run inside a section holding the locks it
+            # takes.
+            pool = self._pool if not self._shared else None
+            if pool is not None or self._generation:
+                _dead.append((self._generation, pool,
+                              self._metal_buffer if pool is not None else None,
+                              self._capacity))
         except Exception:           # interpreter shutdown
             pass
 
@@ -736,6 +767,7 @@ class CompiledMetalKernel:
         if self._requires_full_workgroups:
             check_workgroup_launch(self._func_name, loop_end, backend_label='Metal',
                                    workgroup_size=self._workgroup_size)
+        _bury()
         launch = self._prepare(kernel_args, loop_end, extents)
         arrays = [value for kind, _, value in launch[0] if kind == "array"]
         backend = self._backend
@@ -914,23 +946,30 @@ class _CommandBufferMarker:
     them and among the failures of the backend's launches not yet raised then:
     waiting for each queue's last alone took a failed one before it for done (the
     latest use of its buffers was the last's). Then drops what has finished from
-    the backend's queues (`MetalBackend._reap`)."""
+    the backend's queues (`MetalBackend._reap`).
+
+    It holds the failed command buffers, not their ids: another wait may raise
+    one of them and let it go, and a later failure of another backend's given its
+    id was raised here and lost to that backend's own `synchronize`."""
 
     __slots__ = ("_backend", "_command_buffers", "_failed")
 
     def __init__(self, backend, command_buffers, failed):
         self._backend = backend
         self._command_buffers = list(command_buffers)
-        self._failed = set(failed)
+        self._failed = list(failed)
 
     def wait(self):
         for command_buffer in self._command_buffers:
             command_buffer.waitUntilCompleted()
             _waited(command_buffer)
-        covered = self._failed | {id(command_buffer) for command_buffer in self._command_buffers}
+        # By id, which is the command buffer's identity while this holds it.
+        covered = {id(command_buffer): command_buffer
+                   for command_buffer in self._failed + self._command_buffers}
         with self._backend._batch_lock:
             self._backend._reap()
-        _report_unreported(lambda command_buffer, _queue: id(command_buffer) in covered)
+        _report_unreported(
+            lambda command_buffer, _queue: covered.get(id(command_buffer)) is command_buffer)
 
 
 class MetalBackend(GPUBackend):
@@ -1096,6 +1135,7 @@ class MetalBackend(GPUBackend):
         of this backend's launches no host access has raised yet, including
         those of command buffers dropped earlier without a wait.
         """
+        _bury()
         with self._batch_lock:
             self._reap()
             queues = list(self._queues)
@@ -1118,6 +1158,7 @@ class MetalBackend(GPUBackend):
         batches, and this backend's failures not yet raised, for `tack.sync_async`
         to wait on in a worker thread (`_CommandBufferMarker`); what is launched
         after it is not waited for."""
+        _bury()
         with self._batch_lock:
             self._reap()
             pending = []
@@ -1126,7 +1167,7 @@ class MetalBackend(GPUBackend):
                     self._commit_open(queue)
                 pending += [command_buffer for command_buffer, _keep in queue.committed]
             with _uses_lock:
-                failed = [id_ for id_, (_cb, queue) in _unreported.items()
+                failed = [command_buffer for command_buffer, queue in _unreported.values()
                           if queue.backend is self]
         return _CommandBufferMarker(self, pending, failed)
 
@@ -1135,7 +1176,9 @@ class MetalBackend(GPUBackend):
         return MetalBuffer(self._device, dtype.numpy_dtype, shape, pool=self._pool)
 
     def release_memory(self):
-        """Let Metal free the buffers the pool keeps."""
+        """Let Metal free the buffers the pool keeps (and those of arrays that have
+        died since the last Tack call, `_bury`)."""
+        _bury()
         self._pool.clear()
 
     def texture_in_hardware(self, shape_3d) -> bool:
@@ -1173,7 +1216,13 @@ class MetalBackend(GPUBackend):
                 f"{type(ptr).__name__}. An address cannot be turned back "
                 f"into an MTLBuffer; allocate with tack.empty() and copy "
                 f"into it with tack.copyto().")
+        _bury()
         buf = MetalBuffer.__new__(MetalBuffer)
+        # Failures are recorded for its own generation, which goes with it
+        # (generation 0 never dies: what a failure left in an imported buffer was
+        # kept after the wrapper had gone). Its backend's synchronize still
+        # raises a failure no host access raised.
+        buf._generation = _new_generation()
         buf._owner = owner       # what keeps the memory under it alive
         buf._sync = _synchronize_all
         buf._shared = True       # another library's buffer, read without Tack
@@ -1257,18 +1306,23 @@ class MetalBackend(GPUBackend):
         return pipeline
 
     def reduce_array(self, array, op: str) -> float:
-        """GPU-side reduction: sum, min, or max, after the launches that use the
-        array, whichever backend queued them (this one's alone left another
-        backend's write into it unread: a sum of 0 for 32)."""
+        """GPU-side reduction: sum, min, or max. Submitted as a launch is
+        (`CompiledMetalKernel.__call__`), on this thread's queue after its
+        launches: it waits first for other queues' launches that use the array,
+        whichever backend queued them (this backend's alone left another
+        backend's write into it unread: a sum of 0 for 32), and its use of the
+        array is registered under the same lock, so a launch on another queue
+        that writes the array afterwards waits for the reduction (one encoded on
+        the backend's own queue, unregistered, read what the write left)."""
         from tack.lang.types import f32
-        array._buffer.synchronize()
-        if array.size == 0:
-            return empty_reduction(op)
-        if array.dtype is not f32:
-            # Fall back to numpy for non-f32
-            return reduce_numpy(array.numpy(), op)
+        _bury()
         n = int(math.prod(array.shape))
-        if n >= _MAX_LAUNCH:
+        if n == 0 or array.dtype is not f32 or n >= _MAX_LAUNCH:
+            array._buffer.synchronize()
+            if n == 0:
+                return empty_reduction(op)
+            if array.dtype is not f32:
+                return reduce_numpy(array.numpy(), op)
             # The kernel holds the count and its thread position in 32 bits.
             # Reduce the shared buffer in place rather than copy 16 GB.
             return reduce_numpy(array._buffer._view, op)
@@ -1284,21 +1338,33 @@ class MetalBackend(GPUBackend):
         out_buf = self._device.newBufferWithBytes_length_options_(
             out_data.tobytes(), out_data.nbytes, 0)
 
-        command_buffer = self._command_queue.commandBuffer()
-        encoder = command_buffer.computeCommandEncoderWithDescriptor_(
-            Metal.MTLComputePassDescriptor.computePassDescriptor())
-        encoder.setComputePipelineState_(pipeline)
-        encoder.setBuffer_offset_atIndex_(array._buffer.metal_buffer, array._buffer._offset, 0)
-        encoder.setBuffer_offset_atIndex_(out_buf, 0, 1)
-
-        block_dim = 256
-        num_groups = (n + block_dim - 1) // block_dim
-        grid_size = Metal.MTLSizeMake(num_groups, 1, 1)
-        group_size = Metal.MTLSizeMake(block_dim, 1, 1)
-        encoder.dispatchThreadgroups_threadsPerThreadgroup_(grid_size, group_size)
-        encoder.endEncoding()
-        command_buffer.commit()
-        command_buffer.waitUntilCompleted()
+        buffer = array._buffer
+        metal_buffer = buffer.metal_buffer
+        generation = _generation_of(buffer)
+        queue = self._queue()
+        while True:
+            with self._batch_lock, _submit_lock:
+                elsewhere = _used_elsewhere([metal_buffer], queue)
+                if not elsewhere:
+                    command_buffer, keep = self._open_batch()
+                    keep += [out_buf, buffer]
+                    encoder = command_buffer.computeCommandEncoderWithDescriptor_(
+                        Metal.MTLComputePassDescriptor.computePassDescriptor())
+                    encoder.setComputePipelineState_(pipeline)
+                    encoder.setBuffer_offset_atIndex_(metal_buffer, buffer._offset, 0)
+                    encoder.setBuffer_offset_atIndex_(out_buf, 0, 1)
+                    block_dim = 256
+                    num_groups = (n + block_dim - 1) // block_dim
+                    encoder.dispatchThreadgroups_threadsPerThreadgroup_(
+                        Metal.MTLSizeMake(num_groups, 1, 1), Metal.MTLSizeMake(block_dim, 1, 1))
+                    encoder.endEncoding()
+                    _used(metal_buffer, queue, command_buffer, generation)
+                    self._commit_open(queue)
+                    break
+            for other in elsewhere:
+                _wait_for(other, but=queue, report=False)
+        _retire_through(queue, command_buffer)
+        _report(metal_buffer, generation)
 
         # Read result
         raw = out_buf.contents().as_buffer(8)

@@ -5,6 +5,7 @@
 from the boxes, pictures against what a constant field must give, and the parts of a
 render (skipping, depth, regions, blending) against each other."""
 
+import itertools
 import warnings
 
 import numpy as np
@@ -824,3 +825,30 @@ def test_a_region_keeps_its_depth_in_a_volume_reaching_far():
         picture = renderer.render(view, (1, 1), _flat_table(0.5), 0.0, 1.0, unit_distance=1.0,
                                   region=(0.0, 1.0, 0.0, 1.0, 0.30, 0.35), divide=-1)
         assert picture[0, 0, 3] == pytest.approx(want, rel=1e-4), top
+
+
+@pytest.mark.parametrize("split", [0.3, 0.45, 0.5])
+@pytest.mark.parametrize("tilt", [0.0, 0.2])
+@pytest.mark.parametrize("parts", [2, 3])
+def test_regions_of_a_perspective_view_composite_to_the_whole(split, tilt, parts):
+    """A perspective camera over the split, looking down (or tilted): the regions' fragments
+    composite to the whole picture, the centre ray on the split included. Its face holds
+    the camera, so no ray of the view crosses it; the regions decide it by the face's
+    plane at the near plane, the same for each (by planes at their own depths, the two
+    halves gave 0.708 at 0.3 and 0.337 at 0.45, for 0.560)."""
+    renderer = tr.AMRRenderer(hierarchy(_constant, levels=1), "f")
+    view = tr.perspective((split + tilt, 0.5, 3.0), (split, 0.5, 0.5), (0, 1, 0), 35.0, 1.0,
+                          0.1, 10.0)
+    cuts = [0.0, split, 1.0] if parts == 2 else [0.0, split, (split + 1.0) / 2, 1.0]
+
+    def render(region=None):
+        return renderer.render(view, (5, 5), _flat_table(0.05), 0.0, 1.0, region=region)
+
+    whole = render()
+    composite = np.zeros_like(whole)
+    # A constant field of one colour composites alike in either order.
+    for lo, hi in itertools.pairwise(cuts):
+        part = render((lo, hi, 0.0, 1.0, 0.0, 1.0))
+        composite = composite + (1 - composite[..., 3:]) * part
+    assert whole[2, 2, 3] > 0.5
+    np.testing.assert_allclose(composite, whole, atol=2e-6)

@@ -91,3 +91,28 @@ token.
      uses the CPU device.
    - For a minute or so after the upload, an installer may not see the new
      version yet ("unsatisfiable" from uv): wait and try again.
+
+## Snapshots
+
+To let someone try a feature before it is released, build a snapshot:
+Actions > Snapshot > Run workflow (`.github/workflows/snapshot.yml`), or
+
+```bash
+gh workflow run snapshot.yml -R Kitware/tack -f source=584              # a pull request
+gh workflow run snapshot.yml -R Kitware/tack -f source=main             # a branch, tag or commit here
+gh workflow run snapshot.yml -R Kitware/tack -f source=owner/repo:branch -f name=octree-demo
+```
+
+It gives every package one development version (`0.9.0.dev202612111356`
+after 0.8.0: the next minor and the time of the build), pins the packages'
+requirements on each other to it, builds and checks the wheels as the
+publish workflow does, and attaches them to a GitHub pre-release tagged
+`snapshot-<name>` (`pr-584` by default for a pull request, else the
+branch). The release's notes give the `pip install` command, by URL; no
+GitHub login is needed, and nothing goes to PyPI. `tack.__version__` names the
+version and the tag the commit. Running it again under a name replaces that
+snapshot. Delete a snapshot once its work has merged:
+
+```bash
+gh release delete snapshot-<name> --cleanup-tag --yes -R Kitware/tack
+```

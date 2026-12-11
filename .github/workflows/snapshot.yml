@@ -1,0 +1,219 @@
+# Snapshot wheels: a build of a branch or pull request for someone to try,
+# without a release.
+#
+# Run it by hand (Actions > Snapshot > Run workflow) with:
+#   source  a pull request number (584 or #584), a branch, tag or commit of
+#           this repository, or a fork's branch as owner/repo:branch;
+#   name    optional; the snapshot's name, by default pr-584 or the branch.
+#
+# It stamps every package with one development version,
+# X.(Y+1).0.devYYYYMMDDHHMM after the packages' X.Y.Z, pins each package's
+# requirement on the others to exactly that version, builds the wheels,
+# installs them in clean environments, and attaches them to a GitHub
+# pre-release tagged snapshot-<name> on the built commit. A run under a name
+# already used replaces that snapshot. Nothing goes to PyPI. The release's
+# notes give the pip command, which needs no GitHub login:
+#
+#   pip install "tack-core[cpu] @ https://github.com/Kitware/tack/releases/download/snapshot-<name>/tack_core-....whl" ...
+#
+# `tack.__version__` names the version; the tag names the commit. Delete a
+# snapshot when its work has merged:
+#
+#   gh release delete snapshot-<name> --cleanup-tag --yes -R Kitware/tack
+#
+# The build runs the source's code (its build backend and the install checks),
+# which may be a fork's, so it runs with a read-only token; only the release
+# job, which runs nothing from the source, can write.
+
+name: Snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Pull request number, branch/tag/commit, or owner/repo:branch"
+        required: true
+      name:
+        description: "Snapshot name (default: pr-N or the branch)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapshot-${{ inputs.name || inputs.source }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check the snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      name: ${{ steps.source.outputs.name }}
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.stamp.outputs.version }}
+      described: ${{ steps.source.outputs.described }}
+    steps:
+      - name: What to build
+        id: source
+        env:
+          SOURCE: ${{ inputs.source }}
+          NAME: ${{ inputs.name }}
+          REPO: ${{ github.repository }}
+        run: |
+          source=$(echo "$SOURCE" | tr -d '[:space:]')
+          if [[ "$source" =~ ^#?([0-9]+)$ ]]; then
+            n=${BASH_REMATCH[1]}
+            repo=$REPO; ref=refs/pull/$n/head; default=pr-$n
+            described="pull request #$n"
+          elif [[ "$source" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+):(.+)$ ]]; then
+            repo=${BASH_REMATCH[1]}; ref=${BASH_REMATCH[2]}; default=$ref
+            described="$repo branch $ref"
+          else
+            repo=$REPO; ref=$source; default=$source
+            described="$ref"
+          fi
+          name=${NAME:-$default}
+          # A tag name: letters, digits, '.', '_' and '-'.
+          name=$(echo "$name" | tr -c 'A-Za-z0-9._-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')
+          test -n "$name" || { echo "::error::no snapshot name from '$SOURCE'"; exit 1; }
+          { echo "repo=$repo"; echo "ref=$ref"; echo "name=$name"; echo "described=$described"; } >> "$GITHUB_OUTPUT"
+          echo "Building $described ($repo $ref) as snapshot-$name"
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.source.outputs.repo }}
+          ref: ${{ steps.source.outputs.ref }}
+          persist-credentials: false
+
+      - name: The commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+
+      - name: One development version for every package
+        id: stamp
+        run: |
+          python3 - <<'EOF'
+          import os, re, time, tomllib
+          members = tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["workspace"]["members"]
+          projects = {m: tomllib.load(open(f"{m}/pyproject.toml", "rb"))["project"] for m in members}
+          names = [p["name"] for p in projects.values()]
+          released = {p["version"] for p in projects.values()}
+          assert len(released) == 1, f"the packages' versions differ: {released}"
+          major, minor = (int(x) for x in released.pop().split(".")[:2])
+          version = f"{major}.{minor + 1}.0.dev{time.strftime('%Y%m%d%H%M', time.gmtime())}"
+          for member in members:
+              path = f"{member}/pyproject.toml"
+              text = open(path).read()
+              text, n = re.subn(r'(?m)^version = "[^"]*"', f'version = "{version}"', text, count=1)
+              assert n == 1, path
+              # A requirement on another package, extras kept, pinned to this build.
+              for other in names:
+                  text = re.sub(rf'"{re.escape(other)}(\[[^\]]*\])?\s*(>=|==|~=)[^"]*"',
+                                rf'"{other}\g<1>=={version}"', text)
+              open(path, "w").write(text)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+              print(f"packages={' '.join(members)}", file=out)
+          print(version, members)
+          EOF
+          git diff --stat
+
+      - name: Build the wheels
+        env:
+          PACKAGES: ${{ steps.stamp.outputs.packages }}
+        run: |
+          for p in $PACKAGES; do uv build --wheel --out-dir dist "$p"; done
+          uvx twine check --strict dist/*
+          ls -l dist
+
+      - name: tack-core alone, from its wheel
+        run: |
+          uv venv -q /tmp/coreenv --python 3.13
+          VIRTUAL_ENV=/tmp/coreenv uv pip install -q "$(ls dist/tack_core-*.whl)[cpu]"
+          (cd /tmp && /tmp/coreenv/bin/python "$GITHUB_WORKSPACE/tools/check_core_install.py")
+
+      - name: Every package, from the wheels
+        env:
+          VERSION: ${{ steps.stamp.outputs.version }}
+        run: |
+          uv venv -q /tmp/allenv --python 3.13
+          others=$(ls dist/*.whl | grep -v /tack_core-)
+          VIRTUAL_ENV=/tmp/allenv uv pip install -q "$(ls dist/tack_core-*.whl)[cpu]" $others
+          (cd /tmp && /tmp/allenv/bin/python -c "import tack, tack.dataset as td; \
+            assert 'site-packages' in tack.__file__, tack.__file__; \
+            assert tack.__version__ == '$VERSION', tack.__version__; \
+            print(tack.__version__, td.contour(td.wavelet(4), 'RTData', 150.0).num_cells, 'triangles')")
+
+      - name: The release notes
+        env:
+          REPO: ${{ github.repository }}
+          NAME: ${{ steps.source.outputs.name }}
+          VERSION: ${{ steps.stamp.outputs.version }}
+          SHA: ${{ steps.commit.outputs.sha }}
+          DESCRIBED: ${{ steps.source.outputs.described }}
+          SOURCE_REPO: ${{ steps.source.outputs.repo }}
+        run: |
+          base=https://github.com/$REPO/releases/download/snapshot-$NAME
+          {
+            echo "A snapshot of $DESCRIBED for trying out, not a release: version \`$VERSION\`, built from $SOURCE_REPO@\`${SHA:0:12}\`."
+            echo
+            echo "Install in a fresh environment (Python 3.11 or later):"
+            echo
+            echo '```bash'
+            printf 'pip install'
+            for w in dist/*.whl; do
+              f=$(basename "$w"); pkg=$(echo "$f" | cut -d- -f1 | tr _ -)
+              extra=""; [ "$pkg" = tack-core ] && extra="[cpu]"
+              printf ' \\\n  "%s%s @ %s/%s"' "$pkg" "$extra" "$base" "$f"
+            done
+            echo
+            echo '```'
+            echo
+            echo "For a GPU, use \`tack-core[cpu,cuda]\` (or \`hip\`, \`level_zero\`, \`metal\`) in place of \`tack-core[cpu]\`. \`python -c \"import tack; print(tack.__version__)\"\` should print \`$VERSION\`."
+          } > dist/NOTES.md
+          cat dist/NOTES.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot
+          path: dist/
+
+  release:
+    name: Publish the snapshot as a pre-release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: snapshot
+          path: dist/
+
+      - name: Replace snapshot-${{ needs.build.outputs.name }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: snapshot-${{ needs.build.outputs.name }}
+          SHA: ${{ needs.build.outputs.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DESCRIBED: ${{ needs.build.outputs.described }}
+        run: |
+          gh release delete "$TAG" --cleanup-tag --yes -R "$REPO" 2>/dev/null || true
+          # A pull request's commits are in this repository (refs/pull/N/head);
+          # a fork branch's may not be, and then the tag goes on this
+          # workflow's own commit, the notes still naming the one built.
+          gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null ||
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+          gh release create "$TAG" -R "$REPO" --verify-tag --prerelease --latest=false \
+            --title "Snapshot $TAG ($VERSION): $DESCRIBED" --notes-file dist/NOTES.md dist/*.whl
+          echo "### [$TAG](https://github.com/$REPO/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
+          cat dist/NOTES.md >> "$GITHUB_STEP_SUMMARY"

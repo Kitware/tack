@@ -1331,3 +1331,129 @@ def test_an_imported_buffers_failures_go_with_it():
     finally:
         with backend._batch_lock:
             backend._queues.remove(queue)
+
+
+class _ReportsAnError:
+    """A real command buffer whose completion reports ``error``: a launch's
+    failure on real queues, without making the GPU fail."""
+
+    def __init__(self, real, error):
+        self._real, self._error = real, error
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def error(self):
+        return self._error
+
+
+class _QueueOfFailures:
+    """A real command queue whose command buffers report ``error`` (`_ReportsAnError`)."""
+
+    def __init__(self, real, error):
+        self._real, self._error = real, error
+
+    def commandBuffer(self):
+        return _ReportsAnError(self._real.commandBuffer(), self._error)
+
+
+def _failing_here(monkeypatch, error):
+    """Make this thread's launches report ``error`` when they complete."""
+    from tack.runtime.dispatch import get_backend
+
+    backend = get_backend()
+    backend.synchronize()
+    queue = backend._queue()
+    monkeypatch.setattr(queue, "command_queue", _QueueOfFailures(queue.command_queue, error))
+    return backend
+
+
+def test_a_reduction_raises_a_finished_unretired_failure_on_another_queue():
+    """A launch on another queue that wrote the array failed and finished, but was
+    not yet retired: the sum raises its error (it skipped launches that had
+    finished, returned a value, and the next read raised the error instead)."""
+    import threading
+
+    from tack.runtime import dispatch, metal
+
+    backend = dispatch.get_backend()
+    values = tack.zeros((32,), tack.f32)
+    values.numpy()
+    theirs = metal._Queue(backend, None, threading.current_thread())
+    with backend._batch_lock:
+        backend._queues.append(theirs)
+    try:
+        failed = _FakeCommandBuffer("the producer failed")
+        metal._opened(failed, theirs)
+        metal._used(values._buffer.metal_buffer, theirs, failed, values._buffer._generation)
+        theirs.committed.append((failed, []))
+        with pytest.raises(RuntimeError, match="the producer failed"):
+            values.sum()
+        values.numpy()                            # raised once
+    finally:
+        with backend._batch_lock:
+            backend._queues.remove(theirs)
+
+
+def test_a_reduction_raises_its_own_failure(monkeypatch):
+    """The reduction's command buffer failed, and a read of the array on another
+    thread took the failure recorded for it before the reduction reported: the
+    reduction raises its own error rather than return what the failed command
+    left."""
+    from tack.runtime import metal
+
+    values = tack.ones((32,), tack.f32)
+    values.numpy()
+    backend = _failing_here(monkeypatch, "the reduction failed")
+    real = metal._report
+
+    def taken_meanwhile(metal_buffer, generation=0):
+        try:
+            real(metal_buffer, generation)        # another thread's read raises it
+        except RuntimeError:
+            pass
+
+    monkeypatch.setattr(metal, "_report", taken_meanwhile)
+    with pytest.raises(RuntimeError, match="the reduction failed"):
+        values.sum()
+    monkeypatch.undo()
+    backend.synchronize()                         # raised: nothing left to raise
+
+
+def test_failed_launches_do_not_keep_their_scalars():
+    """A launch's packed scalars (`_Uniforms`) are not tracked as an array's: four
+    failed launches with scalars kept their command buffers, through generation 0,
+    after their arrays were dropped and the backend synchronized."""
+    import gc
+    import weakref
+
+    from tack.runtime import metal
+
+    acc = tack.zeros((1024,), tack.i32)
+    _add_into(acc, 1)                             # compiled
+    acc.numpy()
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        backend = _failing_here(monkeypatch, "a launch with scalars failed")
+        made = []
+        real = metal._opened
+
+        def noted(command_buffer, queue):
+            made.append(weakref.ref(command_buffer))
+            return real(command_buffer, queue)
+
+        monkeypatch.setattr(metal, "_opened", noted)
+        for k in range(4):
+            _add_into(acc, k)
+            with backend._batch_lock:
+                backend._commit_open(backend._queue())
+        with pytest.raises(RuntimeError, match="a launch with scalars failed"):
+            backend.synchronize()
+    finally:
+        monkeypatch.undo()
+    del acc
+    backend.synchronize()
+    backend.release_memory()
+    gc.collect()
+    assert len(made) == 4
+    assert not [ref for ref in made if ref() is not None], "failed command buffers kept"

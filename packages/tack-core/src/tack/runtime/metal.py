@@ -306,14 +306,18 @@ def _in_use(metal_buffer):
     return user if any(command_buffer.status() < _FINISHED for command_buffer in entry) else None
 
 
-def _used_elsewhere(metal_buffers, queue):
+def _used_elsewhere(metal_buffers, queue, *, include_finished=False):
     """Those of ``metal_buffers`` that a launch on a queue other than ``queue``
-    uses and that has not finished (in an open command buffer, or committed)."""
+    uses and that has not finished (in an open command buffer, or committed);
+    with ``include_finished``, also one that has finished but has not been
+    retired, so that its failure is recorded (`_waited`) before a reduction
+    reports the array's."""
     found = []
     with _uses_lock:
         for metal_buffer in metal_buffers:
             entry = _uses.get(id(metal_buffer))
-            if entry and any(owner is not queue and command_buffer.status() < _FINISHED
+            if entry and any(owner is not queue
+                             and (include_finished or command_buffer.status() < _FINISHED)
                              for owner, command_buffer in entry.items()):
                 found.append(metal_buffer)
     return found
@@ -867,7 +871,12 @@ class CompiledMetalKernel:
                     encoder.useResource_usage_(
                         value, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
                     keep.append(value if _reusable_while_queued(owner, backend) else owner)
-                    _used(value, queue, command_buffer, _generation_of(owner))
+                    # A launch's packed scalars are its own, kept above until it
+                    # completes: no other launch or host access waits for them,
+                    # and a failure recorded for them (generation 0, which never
+                    # dies) kept the command buffer for good.
+                    if not isinstance(owner, _Uniforms):
+                        _used(value, queue, command_buffer, _generation_of(owner))
                 else:
                     # Scalar: copied into the command buffer with the launch
                     encoder.setBytes_length_atIndex_(value, len(value), buf_idx)
@@ -1310,7 +1319,9 @@ class MetalBackend(GPUBackend):
         (`CompiledMetalKernel.__call__`), on this thread's queue after its
         launches: it waits first for other queues' launches that use the array,
         whichever backend queued them (this backend's alone left another
-        backend's write into it unread: a sum of 0 for 32), and its use of the
+        backend's write into it unread: a sum of 0 for 32), including those that
+        have finished but have not been retired, so that their failures are
+        raised here rather than a value returned; and its use of the
         array is registered under the same lock, so a launch on another queue
         that writes the array afterwards waits for the reduction (one encoded on
         the backend's own queue, unregistered, read what the write left)."""
@@ -1344,7 +1355,9 @@ class MetalBackend(GPUBackend):
         queue = self._queue()
         while True:
             with self._batch_lock, _submit_lock:
-                elsewhere = _used_elsewhere([metal_buffer], queue)
+                # Finished but unretired launches too: their failures are the
+                # array's, which a sum must raise rather than return a value.
+                elsewhere = _used_elsewhere([metal_buffer], queue, include_finished=True)
                 if not elsewhere:
                     command_buffer, keep = self._open_batch()
                     keep += [out_buf, buffer]
@@ -1365,6 +1378,10 @@ class MetalBackend(GPUBackend):
                 _wait_for(other, but=queue, report=False)
         _retire_through(queue, command_buffer)
         _report(metal_buffer, generation)
+        # Its own failure too, which a host access of the array on another
+        # thread may have raised (and taken) since it was recorded.
+        if command_buffer.error() is not None:
+            _raise_failure(command_buffer)
 
         # Read result
         raw = out_buf.contents().as_buffer(8)

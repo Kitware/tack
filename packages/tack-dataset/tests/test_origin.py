@@ -66,6 +66,25 @@ def w(data, p):
     return tuple(np.add(p, data.origin))
 
 
+def _into(data, centre):
+    """A quarter turn about z and a scale by a half about ``centre`` (relative to
+    ``data``): world positions into a frame centred there, exact at any origin."""
+    turn = np.array([[0.0, -0.5, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.5]])
+    return np.hstack([turn, -(turn @ w(data, centre))[:, None]])
+
+
+#: In eighths: exact relative to the data, not in f32 beside the far origin.
+_FAR_CENTRE = (1.125, 1.375, 0.625)
+
+
+def _about(data, centre):
+    """A quarter turn about z through ``centre`` (relative to ``data``), in world
+    positions: the function it moves stays where the data is."""
+    turn = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    c = np.asarray(w(data, centre))
+    return np.hstack([turn, (c - turn @ c)[:, None]])
+
+
 #: Each algorithm with its absolute arguments given in world coordinates.
 SHIFTED = {
     "slice": lambda d: td.slice(d, td.Plane(w(d, (0.5, 0, 0)), (1, 0, 0))),
@@ -82,8 +101,15 @@ SHIFTED = {
     "planes": lambda d: td.implicit_values(d, td.Planes([w(d, (1, 0, 0))], [(1, 1, 0)])),
     "clip_boolean": lambda d: td.clip(d, td.Difference(
         td.Sphere(w(d, (1, 1, 1)), 1.2), td.Planes([w(d, (1.5, 0, 0))], [(-1, 0.2, 0)]))),
+    "selection_loop": lambda d: td.implicit_values(d, td.SelectionLoop(
+        [w(d, p) for p in [(0.25, 0.125, 0), (1.75, 0.25, 0), (1.125, 1.5, 0)]])),
+    "transformed": lambda d: td.implicit_values(d, td.Transformed(
+        td.Sphere((0, 0, 0), 1.0), _into(d, (1, 1, 1)))),
+    "transformed_far": lambda d: td.implicit_values(d, td.Transformed(
+        td.Sphere(w(d, _FAR_CENTRE), 0.75), _about(d, _FAR_CENTRE))),
     "connected_components": td.connected_components,
 }
+
 #: What depends on absolute position, compared with ``_world``'s.
 ABSOLUTE = {"cylindrical", "spherical", "interpolate", "interpolate of order 4"}
 #: Absolute calls compared to f32's rounding, not bit for bit: Gauss-Lobatto nodes

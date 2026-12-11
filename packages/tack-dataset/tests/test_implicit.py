@@ -61,7 +61,55 @@ FUNCTIONS = {
                              vtk.vtkSphere(center=(3.1, 2.9, 3.05), radius=1.4),
                              _vtk_planes([(2.07, 0, 0), (4.13, 0, 0)],
                                          [(-1, 0.1, 0), (1, 0, 0.2)]))),
+    # A transform on the function (VTK's SetTransform), on one holding arrays too.
+    "transformed": (lambda: td.Transformed(td.Cylinder((0, 0, 0), (0, 0, 1), 1.9), _TURN),
+                    lambda: _vtk_turned(vtk.vtkCylinder(center=(0, 0, 0), axis=(0, 0, 1),
+                                                        radius=1.9))),
+    "transformed planes": (
+        lambda: td.Transformed(td.Planes([(-1.03, 0, 0), (1.07, 0, 0)],
+                                         [(-1, 0.1, 0), (1, 0, 0.2)]), _TURN),
+        lambda: _vtk_turned(_vtk_planes([(-1.03, 0, 0), (1.07, 0, 0)],
+                                        [(-1, 0.1, 0), (1, 0, 0.2)]))),
+    # vtkImplicitSelectionLoop: a loop not in one plane, not convex, projected
+    # along a normal given; and one finding its own.
+    "selection loop": (lambda: td.SelectionLoop(_LOOP, _LOOP_NORMAL),
+                       lambda: _vtk_loop(_LOOP, _LOOP_NORMAL)),
+    "selection loop's normal": (lambda: td.SelectionLoop(_FLAT_LOOP),
+                                lambda: _vtk_loop(_FLAT_LOOP)),
 }
+
+#: Turned 25 degrees about x, then 40 about z, about (3.05, 3.1, 3.0): world
+#: positions into the frame of a function placed there.
+_TURN = np.hstack([
+    np.array([[np.cos(0.7), -np.sin(0.7), 0], [np.sin(0.7), np.cos(0.7), 0], [0, 0, 1]])
+    @ np.array([[1, 0, 0], [0, np.cos(0.44), -np.sin(0.44)],
+                [0, np.sin(0.44), np.cos(0.44)]]), np.zeros((3, 1))])
+_TURN[:, 3] = -_TURN[:, :3] @ (3.05, 3.1, 3.0)
+
+_LOOP = [(1.13, 1.07, 2.9), (4.91, 1.21, 3.2), (4.83, 2.93, 3.1), (2.87, 3.05, 2.8),
+         (2.79, 4.97, 3.3), (1.21, 4.89, 3.0)]
+_LOOP_NORMAL = tuple(np.array([0.2, -0.1, 1.0]) / np.linalg.norm([0.2, -0.1, 1.0]))
+#: In the plane z = 3.25, its corners exact in binary, so VTK's normal and
+#: Tack's are both along z to the bit.
+_FLAT_LOOP = [(1.125, 1.0625, 3.25), (4.875, 1.1875, 3.25), (4.8125, 2.9375, 3.25),
+              (2.875, 3.0625, 3.25), (2.8125, 4.9375, 3.25), (1.1875, 4.875, 3.25)]
+
+
+def _vtk_turned(function):
+    transform = vtk.vtkTransform()
+    transform.SetMatrix(list(np.vstack([_TURN, [0, 0, 0, 1]]).flat))
+    function.SetTransform(transform)
+    function.transform = transform                      # kept alive with it
+    return function
+
+
+def _vtk_loop(points, normal=None):
+    loop = vtk.vtkImplicitSelectionLoop()
+    loop.SetLoop(vtk.vtkPoints(data=np.array(points, np.float64)))
+    if normal is not None:
+        loop.SetAutomaticNormalGeneration(False)
+        loop.SetNormal(normal)
+    return loop
 
 
 def _vtk_boolean(operation, *functions):
@@ -104,7 +152,8 @@ def test_values_are_vtks(backend, name):
     data = vtk_to_dataset(_grid("hexahedron"))
     values = td.algorithms.implicit_values(data, ours()).values.numpy()
     reference = theirs()
-    expected = [reference.EvaluateFunction(*p) for p in data.positions()]
+    # FunctionValue, not EvaluateFunction: only the first applies a transform.
+    expected = [reference.FunctionValue(p) for p in data.positions()]
     np.testing.assert_allclose(values, expected, rtol=1e-5, atol=1e-5)
 
 
@@ -228,6 +277,14 @@ def test_bad_functions_are_refused():
         td.Box((1, 0, 0), (0, 1, 1))
     with pytest.raises(ValueError):
         td.Planes([], [])
+    with pytest.raises(ValueError):
+        td.SelectionLoop([(0, 0, 0), (1, 0, 0)])
+    with pytest.raises(ValueError):
+        td.SelectionLoop([(0, 0, 0), (1, 0, 0), (2, 0, 0)])     # no normal of its own
+    with pytest.raises(ValueError):
+        td.Transformed(td.Sphere((0, 0, 0), 1), np.ones((4, 4)))
+    with pytest.raises(TypeError):
+        td.Transformed(object(), np.eye(4))
 
 
 def test_planes_follow_the_datas_precision(f64_backend):
@@ -286,6 +343,82 @@ def test_moving_a_function_compiles_nothing_new(backend):
     assert len(get_backend()._cache[kernel]) == variants
 
 
+def test_loops_and_transforms_follow_the_datas_precision(f64_backend):
+    """A selection loop holds its points in an array, as Planes does, and a
+    transform passes the data's precision on to the function it holds."""
+    data = td.uniform_grid((5, 2, 2), spacing=(0.1, 1, 1), dtype=tack.f64)
+    x = data.positions()[:, 0]
+    # A square about x = 0.1 to 0.3, y = -1 to 3: its value at x <= 0.2 is x - 0.1.
+    loop = td.SelectionLoop([(0.1, -1, 0), (0.3, -1, 0), (0.3, 3, 0), (0.1, 3, 0)])
+    got = td.implicit_values(data, loop).values.numpy()
+    np.testing.assert_allclose(got[x <= 0.2], -(x[x <= 0.2] - 0.1), rtol=0, atol=1e-12)
+    assert loop._matching(tack.f64, data.device) is loop._matching(tack.f64, data.device)
+    assert loop.loop.dtype is tack.f32
+    planes = td.Planes([(0.1, 0, 0)], [(1, 0, 0)])
+    moved = td.Transformed(planes, [[1, 0, 0, 0.05], [0, 1, 0, 0], [0, 0, 1, 0]])
+    got = td.implicit_values(data, moved).values.numpy()
+    np.testing.assert_allclose(got, x + 0.05 - 0.1, rtol=0, atol=1e-12)
+    assert moved._matching(tack.f64, data.device).function.planes.dtype is tack.f64
+
+
+def _inside_by_numpy(x, y, loop):
+    """Crossing count of a ray along +x: inside a simple loop (no point on a side)."""
+    inside = np.zeros(len(x), bool)
+    for (ax, ay), (bx, by) in zip(loop, np.roll(loop, -1, axis=0)):
+        crosses = (ay > y) != (by > y)
+        at = ax + (y - ay) * (bx - ax) / np.where(by != ay, by - ay, 1.0)
+        inside ^= crosses & (x < at)
+    return inside
+
+
+def test_a_loop_in_a_plane_off_the_grid_is_inside_where_it_is(backend):
+    """A loop in the plane z = 0.3, not exact in binary: projecting a position onto
+    it does not land on z = 0.3 exactly, so nothing may ask that it does (VTK's
+    test of the loop's box did, and found every position outside). Alone, and
+    turned by a transform into a plane no axis is normal to."""
+    data = td.uniform_grid((13, 13, 5), origin=(-3.05, -3.1, -1.0), spacing=(0.5, 0.5, 0.5))
+    x = data.positions().astype(np.float64)
+    corners = np.array([(-2.1, -2.3), (2.2, -1.9), (0.3, 0.4), (2.4, 2.1), (-1.8, 2.6)])
+    loop = np.hstack([corners, np.full((5, 1), 0.3)])
+    values = td.implicit_values(data, td.SelectionLoop(loop)).values.numpy()
+    expected = _inside_by_numpy(x[:, 0], x[:, 1], corners)
+    np.testing.assert_array_equal(values < 0, expected)
+    # Turned 30 degrees about x: positions into the loop's frame by the inverse.
+    c, s = np.cos(np.pi / 6), np.sin(np.pi / 6)
+    turn = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    world = loop @ turn.T
+    moved = td.Transformed(td.SelectionLoop(loop), np.hstack([turn.T, np.zeros((3, 1))]))
+    values = td.implicit_values(data, moved).values.numpy()
+    frame = x @ turn                                     # turn.T applied to each row
+    np.testing.assert_array_equal(values < 0, _inside_by_numpy(frame[:, 0], frame[:, 1],
+                                                               corners))
+    # The same loop given in the world, along its own normal.
+    values = td.implicit_values(data, td.SelectionLoop(world)).values.numpy()
+    np.testing.assert_array_equal(values < 0, _inside_by_numpy(frame[:, 0], frame[:, 1],
+                                                               corners))
+
+
+def test_other_loops_and_transforms_compile_nothing_new(backend):
+    """A loop's length and a transform's matrix are runtime values."""
+    from tack.runtime.dispatch import get_backend
+
+    data = _two_hexes_and_a_pyramid()
+    kernel = _implicit_values
+    sphere = td.Sphere((0, 0, 0), 1.0)
+    td.algorithms.implicit_values(data, td.SelectionLoop([(0, 0, 0), (1, 0, 0), (0, 1, 0)]))
+    td.algorithms.implicit_values(data, td.Transformed(sphere, np.eye(4)))
+    variants = len(get_backend()._cache[kernel])
+    for n in (4, 5, 7):
+        angles = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        loop = np.stack([np.cos(angles), np.sin(angles), np.zeros(n)], axis=1)
+        td.algorithms.implicit_values(data, td.SelectionLoop(loop))
+        moved = np.hstack([np.eye(3) * n, np.full((3, 1), 0.5 * n)])
+        values = td.algorithms.implicit_values(data, td.Transformed(sphere, moved))
+        expected = ((data.positions() * n + 0.5 * n) ** 2).sum(1) - 1.0
+        np.testing.assert_allclose(values.values.numpy(), expected, rtol=1e-5, atol=1e-4)
+    assert len(get_backend()._cache[kernel]) == variants
+
+
 @needs_vtk
 @pytest.mark.parametrize("kind", KINDS)
 def test_no_point_is_near_a_zero(kind):
@@ -293,7 +426,7 @@ def test_no_point_is_near_a_zero(kind):
     points = np.asarray(_grid(kind).points.data)
     for name, (_, theirs) in FUNCTIONS.items():
         f = theirs()
-        nearest = min(abs(f.EvaluateFunction(*p)) for p in points)
+        nearest = min(abs(f.FunctionValue(p)) for p in points)
         assert nearest > 1e-3, f"{name} is {nearest} from a point of the {kind} grid"
 
 

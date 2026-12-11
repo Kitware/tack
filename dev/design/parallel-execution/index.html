@@ -6102,8 +6102,8 @@ new array length reuses the compiled variant; see
 </tbody>
 </table>
 <p>A queued GPU launch is waited for where the host next touches array memory
-(<code>numpy()</code>, indexing, reductions) or calls <code>tack.sync()</code>, and its error
-surfaces there. A launch that uses memory handed outside Tack (a wrapped
+(<code>numpy()</code>, indexing, reductions; on Metal, memory the launch uses) or calls
+<code>tack.sync()</code>, and its error surfaces there. A launch that uses memory handed outside Tack (a wrapped
 pointer, a DLPack export) completes before its call returns, and so, on
 CUDA, HIP and Level Zero, does a launch that samples a hardware texture; see
 <a href="../backend-implementations/#launches-are-queued">Backend Implementations</a>.</p>

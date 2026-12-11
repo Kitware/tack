@@ -869,3 +869,49 @@ def test_divided_macrocells_of_a_far_reaching_volume_read_only_its_data():
     whole = renderer.render(view, (4, 4), _ramp_table(), 0.0, 1.0, divide=-1)
     assert whole[..., 3].max() > 0.05
     np.testing.assert_allclose(divided, whole, atol=1e-5)
+
+
+def _translated(dx):
+    """``hierarchy(_constant, levels=1)`` moved ``dx`` along x: the unit cube at dx."""
+    return td.AMRDataSet([[_box(lo, hi, 1 / 16, _constant, shift=(dx, 0.0, 0.0))
+                           for lo, hi in BOXES[0]]])
+
+
+def _down_at(x):
+    """A perspective camera over x (y 0.5), looking down -z: its centre ray runs on x."""
+    return tr.perspective((x, 0.5, 3.0), (x, 0.5, 0.5), (0, 1, 0), 35.0, 1.0, 0.1, 10.0)
+
+
+def test_a_ray_on_a_translated_face_is_on_it():
+    """The cube and camera moved 10 along x: the centre ray on the lower x face runs its
+    16 cells (``1 - 0.95^16``). Its plane's constant kept a residue of -1.4e-14 and the
+    ray was outside the face (0 opacity). A ray 1e-4 inside is the same; one 1e-4
+    outside sees nothing."""
+    renderer = tr.AMRRenderer(_translated(10.0), "f")
+    want = 1 - 0.95 ** 16
+
+    def centre(x):
+        return renderer.render(_down_at(x), (5, 5), _flat_table(0.05), 0.0, 1.0)[2, 2, 3]
+
+    assert centre(10.0) == pytest.approx(want, rel=1e-4)
+    assert centre(10.0 + 1e-4) == pytest.approx(want, rel=1e-4)
+    assert centre(10.0 - 1e-4) == 0.0
+
+
+def test_a_ray_on_a_translated_shared_face_is_drawn_once():
+    """Moved 100 along x and split at x = 100.3: the region beyond the face draws the
+    centre ray on it, the region before does not, and they composite to the whole (a
+    depth coefficient's residue had both draw it: 0.708 for 0.560)."""
+    renderer = tr.AMRRenderer(_translated(100.0), "f")
+    view = _down_at(100.3)
+
+    def render(region=None):
+        return renderer.render(view, (5, 5), _flat_table(0.05), 0.0, 1.0, region=region)
+
+    whole = render()
+    left = render((100.0, 100.3, 0.0, 1.0, 0.0, 1.0))
+    right = render((100.3, 101.0, 0.0, 1.0, 0.0, 1.0))
+    assert whole[2, 2, 3] == pytest.approx(1 - 0.95 ** 16, rel=1e-4)
+    assert left[2, 2, 3] == 0.0
+    assert right[2, 2, 3] == pytest.approx(whole[2, 2, 3], rel=1e-6)
+    np.testing.assert_allclose(left + (1 - left[..., 3:]) * right, whole, atol=2e-6)

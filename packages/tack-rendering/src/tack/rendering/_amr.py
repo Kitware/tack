@@ -254,34 +254,43 @@ def _lattices(amr, held):
     the coarser level's over the ratio."""
     from tack.dataset.amr import _lattice
 
-    spacings, origin = [], None
+    spacings, origin, start = [], None, None
     for level, chosen in enumerate(held):
         boxes = list(amr.levels[level])
-        size = None
+        lattices = []
         for index in chosen:
             lattice = _lattice(boxes[index], 3)
             if lattice is None:
                 raise TypeError(f"the AMR volume renderer takes image boxes; box {index} "
                                 f"of level {level} is not one")
-            spacing, corner = lattice
-            if not (np.isfinite(spacing).all() and (spacing > 0).all()):
-                raise ValueError(f"box {index} of level {level} has a cell size of "
-                                 f"{tuple(spacing)}")
-            if size is None:
-                size = spacing
-            elif not np.allclose(spacing, size, rtol=1e-6, atol=0.0):
-                raise ValueError(f"box {index} of level {level} has cells of "
-                                 f"{tuple(spacing)}, its level {tuple(size)}")
-            # Compared where the domain starts, not at index 0: extrapolated there,
-            # a fine spacing's rounding (f32 1/24) times an offset of 48,000 cells
-            # moved a box on the lattice off it.
-            at = corner + np.asarray(amr.level_domain(level)[0], np.float64) * spacing
-            if origin is None:
-                origin, start = corner, at
-            elif (np.abs(at - start) > 1e-3 * spacing).any():
-                raise ValueError(f"box {index} of level {level} is off the hierarchy's "
-                                 f"lattice: the domain's corner is at {tuple(at)} on it, "
-                                 f"at {tuple(start)} on level 0's")
+            lattices.append(lattice)
+        # One array a level: per box its cell size and its lattice's index 0.
+        spacing = np.array([s for s, _ in lattices], np.float64)
+        corner = np.array([c for _, c in lattices], np.float64)
+        bad = ~(np.isfinite(spacing).all(axis=1) & (spacing > 0).all(axis=1))
+        if bad.any():
+            index = chosen[int(np.argmax(bad))]
+            raise ValueError(f"box {index} of level {level} has a cell size of "
+                             f"{tuple(spacing[int(np.argmax(bad))])}")
+        size = spacing[0]
+        off = ~np.isclose(spacing, size, rtol=1e-6, atol=0.0).all(axis=1)
+        if off.any():
+            index = chosen[int(np.argmax(off))]
+            raise ValueError(f"box {index} of level {level} has cells of "
+                             f"{tuple(spacing[int(np.argmax(off))])}, its level "
+                             f"{tuple(size)}")
+        # Compared where the domain starts, not at index 0: extrapolated there, a fine
+        # spacing's rounding (f32 1/24) times an offset of 48,000 cells moved a box on
+        # the lattice off it.
+        at = corner + np.asarray(amr.level_domain(level)[0], np.float64) * spacing
+        if origin is None:
+            origin, start = corner[0], at[0]
+        moved = (np.abs(at - start) > 1e-3 * spacing).any(axis=1)
+        if moved.any():
+            k = int(np.argmax(moved))
+            raise ValueError(f"box {chosen[k]} of level {level} is off the hierarchy's "
+                             f"lattice: the domain's corner is at {tuple(at[k])} on it, "
+                             f"at {tuple(start)} on level 0's")
         if spacings:
             ratio = np.asarray(amr.ratios[level - 1], np.float64)
             if not np.allclose(size * ratio, spacings[-1], rtol=1e-6, atol=0.0):

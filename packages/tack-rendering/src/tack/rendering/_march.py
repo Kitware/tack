@@ -77,30 +77,23 @@ def _log1p(x):
 
 
 @tack.func
-def _expm1(x):
-    """``exp(x) - 1``, accurate where ``x`` is small (Kahan's), for ``x`` at most 0."""
-    u = exp(x)
-    out = x
-    if u != 1.0:
-        out = -1.0
-        if u > 0.0:
-            out = (u - 1.0) * x / log(u)
-    return out
-
-
-@tack.func
 def _step_opacity(a, length):
     """The opacity of ``length`` units of a medium ``a`` opaque per unit,
     ``1 - (1 - a)^length``, without the cancellation that rounds a small step's to 0
-    in f32 (``-expm1(length log1p(-a))``), and 1 for an optically thick one."""
+    in f32: ``-expm1(length log1p(-a))``, the series where the optical depth is small
+    and ``1 - exp`` beyond (one log and at most one exp a step), and 1 for an
+    optically thick one."""
     out = 0.0
     if length > 0.0:
         out = 1.0
         depth = length * _log1p(-a) if a < 1.0 else -100.0
-        # Beyond an optical depth of 40 the transmittance (below 1e-17) is lost in an
-        # f32 opacity; deeper, exp underflows to a subnormal whose log is too coarse.
-        if depth > -40.0:
-            out = min(max(-_expm1(depth), 0.0), 1.0)
+        if depth > -0.03:
+            # -expm1 by its series where 1 - exp would cancel: to x^4, within 2e-10.
+            out = -depth * (1.0 + depth * (0.5 + depth * (1.0 / 6.0 + depth * (1.0 / 24.0))))
+        elif depth > -40.0:
+            # Beyond an optical depth of 40 the transmittance (below 1e-17) is lost in
+            # an f32 opacity.
+            out = min(1.0 - exp(depth), 1.0)
     return out
 
 
@@ -259,6 +252,18 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
 # -- the rays ---------------------------------------------------------------------------
 
 
+def _inverse(view):
+    """The inverse of ``view`` in f64, refined twice (``X + X (I - A X)``) so that each
+    entry is right to its own rounding, not to the matrix's condition times it: a
+    translation far from the origin inflates the condition without making the
+    planes worked out from the inverse any less exact."""
+    a = np.asarray(view, np.float64)
+    x = np.linalg.inv(a)
+    for _ in range(2):
+        x = x + x @ (np.identity(4) - a @ x)
+    return x
+
+
 def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     """What ``_rays`` needs of ``view`` (a world-to-clip matrix) to find each pixel's
     ray in f32 without losing it, worked out once a view in f64: 81 f32 values, and
@@ -299,9 +304,11 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     - 57-80: per axis and face (lower, then upper; x, then y, then z), the face's plane
       ``N_a - F W`` at the near plane (constant, x and y; over 30-32's denominator,
       positive in front of the camera, its sign is the pixel's side of the face), and 1
-      where it does not change with depth, within the inverse's rounding: no ray of
-      the view crosses that face, and its side is the whole ray's."""
-    m = np.linalg.inv(np.asarray(view, np.float64))
+      where it does not change with depth: no ray of the view crosses that face, and
+      its side is the whole ray's. Coefficients within their rounding (bounded from the
+      operands' magnitudes, the inverse refined to its entries' own rounding) are 0, so
+      a ray on a face is on it."""
+    m = _inverse(view)
     n, w = m[:3], m[3]
     cut = np.asarray(box if cut_to is None else cut_to, np.float64)
     o = (cut[0::2] + cut[1::2]) / 2
@@ -334,14 +341,21 @@ def ray_coefficients(view, box, sample_origin=(0.0, 0.0, 0.0), cut_to=None):
     out[47:53] = out[3:9]
     out[53:56] = (wr, w[0], w[1])
     out[56] = zr
+    # What a face's plane coefficient can be off by: the refined inverse's rounding
+    # and the subtraction's, relative to the operands' magnitudes, not the result's,
+    # which cancellation shrinks.
+    relative = 64 * np.finfo(np.float64).eps
     for axis in range(3):
         for side in range(2):
             face = cut[2 * axis + side]
             plane = n[axis] - face * w               # over (x, y, z, 1), in f64
+            # Zero within that bound: a ray on a face moved 10 from the origin kept a
+            # constant of -1.4e-14 and was outside it, and at 100.3 a depth
+            # coefficient survived to make two regions both draw a shared ray.
+            plane[np.abs(plane) <= relative * (np.abs(n[axis]) + abs(face) * np.abs(w))] = 0.0
             at = 57 + 8 * axis + 4 * side
             out[at:at + 3] = (plane[3], plane[0], plane[1])
-            rounding = 64 * np.finfo(np.float64).eps * np.abs(plane).sum()
-            out[at + 3] = 1.0 if abs(plane[2]) <= rounding else 0.0
+            out[at + 3] = 1.0 if plane[2] == 0.0 else 0.0
     return out.astype(np.float32), tuple(float(v) for v in
                                          np.ravel(np.subtract(cut.reshape(3, 2),
                                                               o[:, None])))

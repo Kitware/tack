@@ -382,7 +382,8 @@ def _faces(view, cut, n, w, centre):
     pixel's (1, x, y) and a flag.
 
     - 2: a perspective view's eye is on the face (``eye`` from the view's x, y and w
-      rows, without the inverse): every ray runs on one side of it or along it, and
+      rows, without the inverse, within that coordinate's rounding): every ray runs
+      on one side of it or along it, and
       the coefficients are the ray direction's component across it, from those rows
       too: a pixel's ray is where ``(A_x - x A_w) . p`` and ``(A_y - y A_w) . p`` are 0,
       along ``(A_x - x A_w) x (A_y - y A_w)``, linear in x and y and free of the
@@ -399,11 +400,16 @@ def _faces(view, cut, n, w, centre):
     out = np.zeros(24, np.float64)
     perspective = bool(np.any(rw != 0.0))
     if perspective:
-        eye = np.linalg.solve(a[[0, 1, 3], :3], -a[[0, 1, 3], 3])
+        rows, shift = a[[0, 1, 3], :3], -a[[0, 1, 3], 3]
+        eye = np.linalg.solve(rows, shift)
+        # Each coordinate's own rounding, propagated through the solve: one bound for
+        # every axis let a translation of 10^6 along y take eyes half a 1e-6 cell
+        # either side of an x face for on it.
+        error = 16 * eps * (np.abs(np.linalg.inv(rows)) @ (np.abs(rows) @ np.abs(eye)
+                                                          + np.abs(shift)))
         across = np.array([_cross_exact(rx, ry), _cross_exact(ry, rw), _cross_exact(rw, rx)])
         if float(across[0] @ centre) < 0.0:      # along increasing depth
             across = -across
-        reach = float(np.abs(eye).max())
     else:
         along = _cross_exact(rx, ry)
     for axis in range(3):
@@ -411,9 +417,7 @@ def _faces(view, cut, n, w, centre):
             face = cut[2 * axis + side]
             at = 8 * axis + 4 * side
             if perspective:
-                # The eye's own rounding is far below this; a face this near it is on
-                # it to anything f32 resolves.
-                if abs(eye[axis] - face) <= 2.0 ** -40 * (reach + abs(face)):
+                if abs(eye[axis] - face) <= error[axis] + 4 * eps * abs(face):
                     out[at:at + 3] = across[:, axis]
                     out[at + 3] = 2.0
             elif along[axis] == 0.0:

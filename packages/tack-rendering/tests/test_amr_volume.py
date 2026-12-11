@@ -1011,3 +1011,49 @@ def test_a_ray_goes_on_after_a_long_clear_stretch():
     _, want = render(64)
     assert want > 0.5
     assert far == pytest.approx(want, rel=1e-3)
+
+
+@pytest.mark.parametrize("side", [-0.5, 0.5])
+def test_an_eye_beside_a_face_far_along_another_axis_is_beside_it(side):
+    """A cube 16 cells of 1e-6 wide, the eye half a cell outside or inside its lower x
+    face, the ray crossing that face halfway down: 8 cells of it, near the origin and
+    moved 10^6 along y. One rounding bound for every coordinate of the eye took both
+    eyes for on the face there (0.560 and 0)."""
+    h = 1e-6
+    table = _flat_table(0.05)
+
+    def render(dy):
+        renderer = tr.AMRRenderer(td.AMRDataSet([[_box((0, 0, 0), (16, 16, 16), h, _constant,
+                                                       shift=(0.0, dy, 0.0))]]), "f")
+        x, height = side * h, 64 * h
+        # Aimed at the bottom where the line from the eye crosses x = 0 at z = 8h.
+        target = -x * 8 * h / (height - 8 * h)
+        view = tr.perspective((x, dy + 8 * h, height), (target, dy + 8 * h, 0.0), (0, 1, 0),
+                              35.0, 1.0, 1e-7, 1e-3)
+        return renderer.render(view, (1, 1), table, 0.0, 1.0)[0, 0, 3]
+
+    near = render(0.0)
+    assert near == pytest.approx(1 - 0.95 ** 8, rel=2e-2)
+    assert render(1e6) == pytest.approx(near, rel=1e-4)
+
+
+def test_levels_are_compared_where_the_data_starts():
+    """Coarse cells of 1/8, a ratio of 3 and fine cells of f32 1/24: 16,000 empty coarse
+    cells before the data took the level comparison to the domain's corner, where the
+    fine spacing's rounding put the fine level 6e-8 off (-2000.0000596 for -2000), and
+    construction refused it. Padded, it renders as padded by one cell (the march's
+    margin past the data, which moves its samples by rounding), and as unpadded to
+    1e-6."""
+    fine = float(np.float32(1 / 24))
+    boxes = [[_box((0, 0, 0), (8, 8, 8), 1 / 8, _blobs)],
+             [_box((6, 6, 6), (18, 18, 18), fine, _blobs)]]
+
+    def render(pad):
+        amr = td.AMRDataSet(boxes, ratios=[3], domain=((-pad, 0, 0), (8, 8, 8)))
+        return tr.AMRRenderer(amr, "f").render(VIEW, (24, 18), _ramp_table(), 0.0, 1.0)
+
+    plain = render(0)
+    assert plain[..., 3].max() > 0.05
+    padded = render(16000)
+    np.testing.assert_array_equal(padded, render(1))
+    np.testing.assert_allclose(padded, plain, atol=1e-6)

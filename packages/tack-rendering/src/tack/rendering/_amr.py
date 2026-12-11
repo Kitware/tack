@@ -246,12 +246,13 @@ def _refined_by(lo, hi, children, ratio):
     return out
 
 
-def _lattices(amr, held):
+def _lattices(amr, held, base):
     """Each held level's cell size (three per level) and the origin of level 0's index
     0, from the boxes ``held`` (per level their indices), each checked: an image, of
     finite positive cell size, its level's cell size, its lattice where level 0's is
     (a box moved off it sampled its data at the wrong place), and each level's cells
-    the coarser level's over the ratio."""
+    the coarser level's over the ratio. Levels are compared at ``base``, the first
+    cell of the level-0 boxes held, refined level by level."""
     from tack.dataset.amr import _lattice
 
     spacings, origin, start = [], None, None
@@ -279,17 +280,20 @@ def _lattices(amr, held):
             raise ValueError(f"box {index} of level {level} has cells of "
                              f"{tuple(spacing[int(np.argmax(off))])}, its level "
                              f"{tuple(size)}")
-        # Compared where the domain starts, not at index 0: extrapolated there, a fine
-        # spacing's rounding (f32 1/24) times an offset of 48,000 cells moved a box on
-        # the lattice off it.
-        at = corner + np.asarray(amr.level_domain(level)[0], np.float64) * spacing
+        # Compared where the data starts, not at index 0 or the domain's corner:
+        # extrapolated there, a fine spacing's rounding (f32 1/24) times an offset of
+        # 48,000 cells, or of 16,000 empty coarse cells padding the domain, moved a box
+        # on the lattice off it.
+        if level:
+            base = base * np.asarray(amr.ratios[level - 1], np.int64)
+        at = corner + np.asarray(base, np.float64) * spacing
         if origin is None:
             origin, start = corner[0], at[0]
         moved = (np.abs(at - start) > 1e-3 * spacing).any(axis=1)
         if moved.any():
             k = int(np.argmax(moved))
             raise ValueError(f"box {chosen[k]} of level {level} is off the hierarchy's "
-                             f"lattice: the domain's corner is at {tuple(at[k])} on it, "
+                             f"lattice: the data's first cell is at {tuple(at[k])} on it, "
                              f"at {tuple(start)} on level 0's")
         if spacings:
             ratio = np.asarray(amr.ratios[level - 1], np.float64)
@@ -332,7 +336,7 @@ def _hierarchy(amr, field, keep=None):
     roots = amr.boxes(0)[held[0]] if levels else np.zeros((1, 2, 3), np.int64)
     base = roots[:, 0].min(axis=0).astype(np.int64)
     shift = base
-    spacings, origin = _lattices(amr, held)
+    spacings, origin = _lattices(amr, held, base)
     box_lo, box_dims, box_values, box_refined, box_level = [], [], [], [], []
     values, refined, shown = [], [], []
     bin_origin, bin_size, bin_dims, bin_base, brick_box = [], [], [], [], []

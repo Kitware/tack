@@ -263,6 +263,7 @@ nav:
           - Mutation rules, stage 1: design/plans/mutation-rules.md
           - Field quantities: design/plans/field-quantities.md
           - Filters over an AMR hierarchy at once: design/plans/amr-box-sets.md
+          - Clip and isovolume of structured grids by their edges: design/plans/structured-clip.md
           - Device memory: design/plans/device-memory.md
           - Finite-difference data: design/plans/finite-difference-data.md
           - Public quadrature: design/plans/public-quadrature.md

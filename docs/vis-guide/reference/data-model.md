@@ -131,11 +131,15 @@ algorithms that work on them are in [Algorithms](algorithms.md).
 
 ::: tack.dataset.Planes
 
+::: tack.dataset.SelectionLoop
+
 ::: tack.dataset.Union
 
 ::: tack.dataset.Intersection
 
 ::: tack.dataset.Difference
+
+::: tack.dataset.Transformed
 
 ## Locating points
 

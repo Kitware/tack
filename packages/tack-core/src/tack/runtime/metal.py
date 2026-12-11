@@ -29,6 +29,7 @@ stream-ordered pool hands memory out again on CUDA and HIP
 """
 
 import atexit
+import itertools
 import math
 import mmap
 import threading
@@ -143,12 +144,51 @@ atexit.register(_synchronize_all)
 # failed command buffers no host access has raised for yet, which the next
 # `synchronize` of their backend raises; a failure is never lost when its command
 # buffer is dropped from its queue unwaited (`_retire_completed`).
+#
+# Dependencies are kept by MTLBuffer, so a pooled buffer's next array waits for its
+# last one's launches; failures by allocation too, the *generation* of the array
+# whose launch used it (`MetalBuffer._generation`, its views sharing it): a failure
+# of a dead array's launch is raised by its backend's `synchronize`, never by a
+# host access of the next array given its buffer (``_live`` holds the generations
+# of the arrays alive; 0 is a buffer no array is known to hold, which never dies).
 _uses = {}           # id(MTLBuffer) -> {queue: command buffer}
 _users = {}          # id(MTLBuffer) -> the thread (ident) that encoded its latest launch
-_uses_of = {}        # id(command buffer) -> (queue, {id(MTLBuffer): MTLBuffer})
-_failed = {}         # id(MTLBuffer) -> (MTLBuffer, the failed command buffer)
+_uses_of = {}        # id(command buffer) -> (queue, {id(MTLBuffer): (MTLBuffer, generation)})
+_failed = {}         # (id(MTLBuffer), generation) -> (MTLBuffer, the failed command buffer)
 _unreported = {}     # id(command buffer) -> (command buffer, queue), failed
+_live = {0}          # generations of the arrays alive
+_generations = itertools.count(1)
 _uses_lock = threading.Lock()
+
+# Held from a launch's check for other queues' launches on its buffers through
+# their registration (`CompiledMetalKernel.__call__`), by every backend (there is
+# one Metal device): two backends' launches writing one buffer each saw the other
+# not yet registered, and both encoded on their own queues, unordered.
+_submit_lock = threading.Lock()
+
+
+def _new_generation():
+    """A generation for a new array (`MetalBuffer`), alive until `_forget_generation`."""
+    with _uses_lock:
+        generation = next(_generations)
+        _live.add(generation)
+    return generation
+
+
+def _forget_generation(generation):
+    """The array of ``generation`` has died: failures recorded for it go, and later
+    ones are not recorded for it (its backend's `synchronize` still raises them)."""
+    if generation == 0:
+        return
+    with _uses_lock:
+        _live.discard(generation)
+        for key in [key for key in _failed if key[1] == generation]:
+            del _failed[key]
+
+
+def _generation_of(buffer):
+    """The generation of the array ``buffer`` belongs to (a view's is its root's)."""
+    return getattr(getattr(buffer, "_root", buffer), "_generation", 0)
 
 # MTLCommandBufferStatusCompleted (4) and MTLCommandBufferStatusError (5): a
 # command buffer whose status is at least this has finished.
@@ -162,12 +202,13 @@ def _opened(command_buffer, queue):
         _uses_of[id(command_buffer)] = (queue, {})
 
 
-def _used(metal_buffer, queue, command_buffer):
+def _used(metal_buffer, queue, command_buffer, generation=0):
     """Note that a launch encoded into ``command_buffer`` (of ``queue``) uses
-    ``metal_buffer``."""
+    ``metal_buffer``, for the array of ``generation``."""
     key = id(metal_buffer)
     with _uses_lock:
-        _uses_of.setdefault(id(command_buffer), (queue, {}))[1][key] = metal_buffer
+        _uses_of.setdefault(id(command_buffer), (queue, {}))[1][key] = (metal_buffer,
+                                                                      generation)
         _uses.setdefault(key, {})[queue] = command_buffer
         _users[key] = threading.get_ident()
 
@@ -192,8 +233,9 @@ def _waited(command_buffer):
                 del _uses[key]
                 _users.pop(key, None)
         if command_buffer.error() is not None:
-            for key, metal_buffer in used.items():
-                _failed[key] = (metal_buffer, command_buffer)
+            for key, (metal_buffer, generation) in used.items():
+                if generation in _live:
+                    _failed[(key, generation)] = (metal_buffer, command_buffer)
             _unreported[id(command_buffer)] = (command_buffer, queue)
 
 
@@ -201,10 +243,11 @@ def _raise_failure(command_buffer):
     raise RuntimeError(f"Metal compute error: {command_buffer.error()}")
 
 
-def _report(metal_buffer):
-    """Raise the error of a failed launch that used ``metal_buffer``, once."""
+def _report(metal_buffer, generation=0):
+    """Raise the error of a failed launch that used ``metal_buffer`` for the array
+    of ``generation``, once."""
     with _uses_lock:
-        failed = _failed.pop(id(metal_buffer), None)
+        failed = _failed.pop((id(metal_buffer), generation), None)
         if failed is not None:
             _unreported.pop(id(failed[1]), None)
     if failed is not None:
@@ -223,10 +266,10 @@ def _report_unreported(which):
 
 
 def _forget_failure(metal_buffer):
-    """The array that held ``metal_buffer`` has died: a failure recorded for it
-    no longer concerns anyone (a pooled buffer's next array least of all)."""
+    """Forget the failures recorded for ``metal_buffer``, whichever array's."""
     with _uses_lock:
-        _failed.pop(id(metal_buffer), None)
+        for key in [key for key in _failed if key[0] == id(metal_buffer)]:
+            del _failed[key]
 
 
 def _in_use(metal_buffer):
@@ -283,12 +326,13 @@ def _retire_through(queue, command_buffer):
         _retire_completed(queue)
 
 
-def _wait_for(metal_buffer, but=None, report=True):
+def _wait_for(metal_buffer, but=None, report=True, generation=0):
     """Wait for the queued launches that use ``metal_buffer`` (committing an open
     batch that holds one), but those of queue ``but``, and drop their command
     buffers from their queues. With ``report``, raise the error of a failed launch
-    that used it (`_report`). Called holding no backend's ``_batch_lock``: it takes
-    each queue's in turn, and waits holding none."""
+    that used it for the array of ``generation`` (`_report`). Called holding no
+    backend's ``_batch_lock``: it takes each queue's in turn, and waits holding
+    none."""
     with _uses_lock:
         entry = dict(_uses.get(id(metal_buffer), ()))
     for queue, command_buffer in entry.items():
@@ -299,7 +343,7 @@ def _wait_for(metal_buffer, but=None, report=True):
                 queue.backend._commit_open(queue)
         _retire_through(queue, command_buffer)
     if report:
-        _report(metal_buffer)
+        _report(metal_buffer, generation)
 
 
 class _Queue:
@@ -456,8 +500,9 @@ class MetalBuffer(DeviceBuffer):
     backend_name = "metal"
 
     def _sync(self):
-        """Wait for the queued launches that use this memory (`_wait_for`)."""
-        _wait_for(self._metal_buffer)
+        """Wait for the queued launches that use this memory (`_wait_for`), and
+        raise a failure of one of this array's."""
+        _wait_for(self._metal_buffer, generation=_generation_of(self))
 
     # Memory handed outside Tack -- exported (DLPack, export_memory) or wrapped
     # from another library's MTLBuffer -- may be read with no Tack call between:
@@ -470,12 +515,16 @@ class MetalBuffer(DeviceBuffer):
 
     _pool = None             # where the MTLBuffer goes back when the array dies
     _capacity = 0
+    #: The allocation failures are recorded for (`_new_generation`); 0 for a buffer
+    #: made without ``__init__``.
+    _generation = 0
     #: Where the array's memory starts in the MTLBuffer, in bytes: nonzero for a
     #: view (``array[i:j]``, `_view_fields`), which every binding passes as the
     #: buffer's offset.
     _offset = 0
 
     def __init__(self, device, numpy_dtype, shape, sync=None, pool=None):
+        self._generation = _new_generation()
         nbytes = int(math.prod(shape)) * np.dtype(numpy_dtype).itemsize
         if pool is not None and nbytes >= pool.MIN:
             capacity = pool.capacity(nbytes)
@@ -518,9 +567,10 @@ class MetalBuffer(DeviceBuffer):
         if "_root" in self.__dict__:          # a view: the memory is its root's
             return
         try:
-            # Before the pool gives the buffer to another array, whose host
-            # accesses a failure of this one's launches does not concern.
-            _forget_failure(self._metal_buffer)
+            # A failure of this array's launches no longer concerns a host
+            # access (the next array the pool gives the buffer to least of all);
+            # its backend's synchronize still raises one not yet raised.
+            _forget_generation(self._generation)
             pool = self._pool
             if pool is not None and not self._shared:
                 pool.give(self._metal_buffer, self._capacity)
@@ -696,9 +746,11 @@ class CompiledMetalKernel:
         # waiting on each other's queues cannot deadlock). The check is made
         # again under the lock, where the launch is encoded: a launch another
         # queue encoded since then is waited for too, so this one runs after
-        # every launch encoded before it that uses its buffers.
+        # every launch encoded before it that uses its buffers. The check and the
+        # encoding that registers this launch's buffers are one step for every
+        # backend (`_submit_lock`), so no other backend's launch checks in between.
         while True:
-            with backend._batch_lock:
+            with backend._batch_lock, _submit_lock:
                 elsewhere = _used_elsewhere(arrays, queue)
                 if not elsewhere:
                     full = self._encode(queue, *launch)
@@ -783,7 +835,7 @@ class CompiledMetalKernel:
                     encoder.useResource_usage_(
                         value, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
                     keep.append(value if _reusable_while_queued(owner, backend) else owner)
-                    _used(value, queue, command_buffer)
+                    _used(value, queue, command_buffer, _generation_of(owner))
                 else:
                     # Scalar: copied into the command buffer with the launch
                     encoder.setBytes_length_atIndex_(value, len(value), buf_idx)
@@ -857,21 +909,28 @@ _REDUCE_MSL_MAX = array_reduction_source('metal', 'max')
 
 
 class _CommandBufferMarker:
-    """Waits for committed command buffers (each queue's last), from any thread
-    (`Backend.async_marker`); the backend's queues still drop them, and the
-    arguments they keep alive, at a later commit or synchronize."""
+    """Waits for the command buffers committed when it was taken, every queue's,
+    from any thread (`Backend.async_marker`), and raises the first failure among
+    them and among the failures of the backend's launches not yet raised then:
+    waiting for each queue's last alone took a failed one before it for done (the
+    latest use of its buffers was the last's). Then drops what has finished from
+    the backend's queues (`MetalBackend._reap`)."""
 
-    __slots__ = ("_command_buffers",)
+    __slots__ = ("_backend", "_command_buffers", "_failed")
 
-    def __init__(self, command_buffers):
+    def __init__(self, backend, command_buffers, failed):
+        self._backend = backend
         self._command_buffers = list(command_buffers)
+        self._failed = set(failed)
 
     def wait(self):
         for command_buffer in self._command_buffers:
             command_buffer.waitUntilCompleted()
             _waited(command_buffer)
-        waited = {id(command_buffer) for command_buffer in self._command_buffers}
-        _report_unreported(lambda command_buffer, _queue: id(command_buffer) in waited)
+        covered = self._failed | {id(command_buffer) for command_buffer in self._command_buffers}
+        with self._backend._batch_lock:
+            self._backend._reap()
+        _report_unreported(lambda command_buffer, _queue: id(command_buffer) in covered)
 
 
 class MetalBackend(GPUBackend):
@@ -944,11 +1003,30 @@ class MetalBackend(GPUBackend):
         if queue is None:
             queue = _Queue(self, self._device.newCommandQueue(), threading.current_thread())
             with self._batch_lock:
-                # A thread that has ended and left nothing queued is let go.
-                self._queues = [q for q in self._queues if q.thread() is not None
-                                or q.open is not None or q.committed] + [queue]
+                self._reap()
+                self._queues.append(queue)
             self._local.queue = queue
         return queue
+
+    def _reap(self):
+        """The queues of threads that have ended (their `Thread` collected or no
+        longer alive), under ``_batch_lock``: an open batch is committed, finished
+        command buffers dropped, and a queue with none left let go. Each thread's
+        open batch was committed only by that thread, so a worker that launched
+        and ended held its command buffer, open, and what it kept alive, for
+        good. Run when a queue opens a batch or is made, and by synchronize and
+        `tack.sync_async`."""
+        kept = []
+        for queue in self._queues:
+            thread = queue.thread()
+            if thread is None or not thread.is_alive():
+                if queue.open is not None:
+                    self._commit_open(queue)
+                _retire_completed(queue)
+                if not queue.committed:
+                    continue
+            kept.append(queue)
+        self._queues = kept
 
     # This thread's batches, as one queue's were the backend's.
     @property
@@ -964,6 +1042,7 @@ class MetalBackend(GPUBackend):
         ``_batch_lock``)."""
         queue = self._queue()
         if queue.open is None:
+            self._reap()
             queue.open = [queue.command_queue.commandBuffer(), [], 0]
             _opened(queue.open[0], queue)
         return queue.open[0], queue.open[1]
@@ -1018,6 +1097,7 @@ class MetalBackend(GPUBackend):
         those of command buffers dropped earlier without a wait.
         """
         with self._batch_lock:
+            self._reap()
             queues = list(self._queues)
             pending = []
             for queue in queues:
@@ -1030,20 +1110,25 @@ class MetalBackend(GPUBackend):
         with self._batch_lock:
             for queue in queues:
                 _retire_completed(queue)
+            self._reap()
         _report_unreported(lambda _command_buffer, queue: queue.backend is self)
 
     def async_marker(self):
-        """Each queue's last command buffer committed, after committing the open
-        batches, for `tack.sync_async` to wait on in a worker thread: one queue
-        runs its command buffers in the order they were committed."""
+        """Every queue's committed command buffers, after committing the open
+        batches, and this backend's failures not yet raised, for `tack.sync_async`
+        to wait on in a worker thread (`_CommandBufferMarker`); what is launched
+        after it is not waited for."""
         with self._batch_lock:
-            lasts = []
+            self._reap()
+            pending = []
             for queue in self._queues:
                 if queue.open is not None:
                     self._commit_open(queue)
-                if queue.committed:
-                    lasts.append(queue.committed[-1][0])
-        return _CommandBufferMarker(lasts)
+                pending += [command_buffer for command_buffer, _keep in queue.committed]
+            with _uses_lock:
+                failed = [id_ for id_, (_cb, queue) in _unreported.items()
+                          if queue.backend is self]
+        return _CommandBufferMarker(self, pending, failed)
 
     def allocate_array(self, dtype: ScalarType, shape: tuple[int, ...],
                         exportable: bool = False) -> MetalBuffer:
@@ -1172,9 +1257,11 @@ class MetalBackend(GPUBackend):
         return pipeline
 
     def reduce_array(self, array, op: str) -> float:
-        """GPU-side reduction: sum, min, or max."""
+        """GPU-side reduction: sum, min, or max, after the launches that use the
+        array, whichever backend queued them (this one's alone left another
+        backend's write into it unread: a sum of 0 for 32)."""
         from tack.lang.types import f32
-        self.synchronize()
+        array._buffer.synchronize()
         if array.size == 0:
             return empty_reduction(op)
         if array.dtype is not f32:

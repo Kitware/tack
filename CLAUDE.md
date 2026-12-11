@@ -330,12 +330,22 @@ uploads no longer wait for another's long launches
 (`test_another_threads_arrays_do_not_wait_for_this_ones_launch`). A launch's error
 surfaces at a host access of any buffer it used, though a later command buffer
 using the buffer succeeded (`_failed`, by every MTLBuffer a failed command buffer
-used, raised once, forgotten when the array dies), or else at `tack.sync()`
-(`_unreported`), never lost when its command buffer is dropped unwaited. A launch
+used and the *generation* of the array whose launch used it, `MetalBuffer._generation`,
+raised once, forgotten when that array dies, so a pooled buffer's next array never
+sees it), or else at `tack.sync()` or `tack.sync_async()` (`_unreported`; the
+marker covers every command buffer committed when taken), never lost when its
+command buffer is dropped unwaited. A launch
 that uses a buffer another queue's unfinished launches use waits for them holding
 no lock, and checks again under `_batch_lock` before encoding (`_used_elsewhere`),
 so other threads keep launching meanwhile and two backends waiting on each
-other's queues cannot deadlock; a full batch's in-flight bound (`_throttle`) also
+other's queues cannot deadlock; the check and the encoding that registers the
+launch's buffers hold `_submit_lock`, one for every backend, so two backends'
+launches on one buffer cannot both pass the check
+(`test_two_backends_cannot_both_take_a_buffer`). A thread that has ended leaves
+its queue to the backend: its open batch is committed and its finished command
+buffers dropped when a queue opens a batch, at `tack.sync()` and at
+`sync_async` (`_reap`). Reductions wait for their array's launches, every
+backend's; a full batch's in-flight bound (`_throttle`) also
 waits outside the lock (`test_a_launch_waiting_for_another_queue_holds_no_lock`,
 `test_two_backends_launching_on_each_others_buffers_do_not_deadlock`). Wrapped
 buffers and texture uploads still wait for every backend (`_synchronize_all`). Memory

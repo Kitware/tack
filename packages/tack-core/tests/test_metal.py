@@ -647,7 +647,9 @@ def test_another_threads_arrays_do_not_wait_for_this_ones_launch():
     whole = time.perf_counter() - t
     own, values = took["own"]
     np.testing.assert_array_equal(values, np.full(4096, 3.0, np.float32))
-    assert own < whole / 3, f"{own * 1e3:.0f} ms against {whole * 1e3:.0f} ms"
+    # The GPU runs the second thread's small command buffer beside the long launch in
+    # slices of 50-100 ms (with one queue, it waited for all of it): half is the line.
+    assert own < whole / 2, f"{own * 1e3:.0f} ms against {whole * 1e3:.0f} ms"
 
 
 def test_a_launch_on_another_thread_waits_for_the_launches_writing_its_input():
@@ -868,7 +870,9 @@ def test_a_launch_waiting_for_another_queue_holds_no_lock():
     np.testing.assert_array_equal(values, np.full(4096, 2))
     np.testing.assert_array_equal(got["copy"], out.numpy())
     assert whole > 0.05, f"the launch took {whole * 1e3:.0f} ms: too short to tell"
-    assert took < whole / 3, f"{took * 1e3:.0f} ms against {whole * 1e3:.0f} ms"
+    # The GPU runs the third thread's small command buffer beside the long launch in
+    # slices of 50-100 ms, whatever the locks (100 ms of 230 on the base revision too).
+    assert took < whole / 2, f"{took * 1e3:.0f} ms against {whole * 1e3:.0f} ms"
 
 
 def test_two_backends_launching_on_each_others_buffers_do_not_deadlock():
@@ -908,4 +912,179 @@ def test_two_backends_launching_on_each_others_buffers_do_not_deadlock():
         assert not any(thread.is_alive() for thread in threads), "deadlocked"
         np.testing.assert_array_equal(got["x"], x.numpy())
         np.testing.assert_array_equal(got["y"], y.numpy())
+    b.synchronize()
+
+
+@tack.kernel
+def _add_one(x):
+    for i in range(x.shape[0]):
+        x[i] = x[i] + 1
+
+
+def test_two_backends_cannot_both_take_a_buffer(monkeypatch):
+    """A launch on backend A and one on backend B writing one buffer: A's checks for
+    other queues' launches on it and pauses before encoding; B's check comes after
+    A's launch is registered, and finds it (each saw the other not yet registered,
+    and both encoded on their own queues, unordered), so the two adds both land."""
+    import threading
+    import time
+
+    from tack.runtime import dispatch, metal
+
+    a = dispatch.as_device(dispatch.get_backend())
+    b = dispatch.as_device(metal.MetalBackend())
+    shared = tack.zeros((4096,), tack.i32, device=a)
+    shared.numpy()
+    checked, go = threading.Event(), threading.Event()
+    seen = {}
+    real = metal._used_elsewhere
+
+    def paused(buffers, queue):
+        found = real(buffers, queue)
+        name = threading.current_thread().name
+        if name == "first" and "first" not in seen:
+            seen["first"] = found
+            checked.set()
+            go.wait(5)
+        elif name == "second":
+            seen.setdefault("second", found)
+        return found
+
+    monkeypatch.setattr(metal, "_used_elsewhere", paused)
+
+    def launch(device):
+        with device:
+            _add_one(shared)
+
+    first = threading.Thread(target=launch, args=(a,), name="first")
+    second = threading.Thread(target=launch, args=(b,), name="second")
+    first.start()
+    assert checked.wait(5)
+    second.start()
+    time.sleep(0.3)                    # the second launches while the first is paused
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert seen["first"] == []
+    assert len(seen["second"]) == 1, "the second backend's launch saw the buffer free"
+    np.testing.assert_array_equal(shared.numpy(), np.full(4096, 2))
+    b.synchronize()
+
+
+def test_sync_async_raises_an_earlier_failure():
+    """A failed command buffer, then a successful one using the same buffer, on one
+    queue: ``sync_async``'s marker raises the first's error (it waited for each
+    queue's last alone, which took the failure for done)."""
+    import threading
+
+    from tack.runtime import dispatch, metal
+
+    backend = dispatch.get_backend()
+    queue = metal._Queue(backend, None, threading.current_thread())
+    buffer = bytearray(1)
+    with backend._batch_lock:
+        backend._queues.append(queue)
+    try:
+        _queue_use(queue, buffer, _FakeCommandBuffer("the first failed"))
+        _queue_use(queue, buffer, _FakeCommandBuffer())
+        marker = backend.async_marker()
+        with pytest.raises(RuntimeError, match="the first failed"):
+            marker.wait()
+    finally:
+        with backend._batch_lock:
+            backend._queues.remove(queue)
+        metal._forget_failure(buffer)
+
+
+def test_a_pooled_buffers_next_array_does_not_raise_the_last_ones_failure():
+    """An array's launch failed, the array died and its 4 MiB buffer went back to
+    the pool before the failure was found: ``tack.sync()`` raises it, and the next
+    array the pool gives that buffer does not (its first fill raised it again)."""
+    import threading
+
+    from tack.runtime import dispatch, metal
+
+    backend = dispatch.get_backend()
+    backend.synchronize()
+    old = tack.empty((1 << 20,), tack.f32)
+    metal_buffer = old._buffer.metal_buffer
+    queue = metal._Queue(backend, None, threading.current_thread())
+    with backend._batch_lock:
+        backend._queues.append(queue)
+    try:
+        failed = _FakeCommandBuffer("the old array's launch failed")
+        metal._opened(failed, queue)
+        metal._used(metal_buffer, queue, failed, old._buffer._generation)
+        queue.committed.append((failed, []))
+        del old                                   # back to the pool, unwaited
+        with pytest.raises(RuntimeError, match="old array's launch failed"):
+            backend.synchronize()
+        new = tack.empty((1 << 20,), tack.f32)
+        assert new._buffer.metal_buffer is metal_buffer
+        new.fill(1.0)
+        assert new.numpy()[0] == 1.0
+    finally:
+        with backend._batch_lock:
+            backend._queues.remove(queue)
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("waited", [False, True])
+def test_threads_that_end_leave_nothing_queued(retained, waited):
+    """Sixteen threads each launch once and end, their `Thread` objects dropped or
+    kept, ``sync_async`` awaited after each or not: their queues' batches are
+    committed once another thread opens a batch, and dropped with their queues once
+    done (each stayed open for good, with what it kept alive)."""
+    import asyncio
+    import threading
+
+    from tack.runtime import dispatch
+
+    backend = dispatch.get_backend()
+    backend.synchronize()
+    kept = []
+
+    def work():
+        a = tack.array(np.arange(1024, dtype=np.int32))
+        b = tack.empty((1024,), tack.i32)
+        _copy_kernel(a, b)
+
+    for _ in range(16):
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+        if waited:
+            asyncio.run(tack.sync_async())
+        if retained:
+            kept.append(thread)
+    x = tack.array(np.arange(16, dtype=np.int32))
+    y = tack.empty((16,), tack.i32)
+    _copy_kernel(x, y)
+    y.numpy()                                     # commits this thread's batch
+    _copy_kernel(x, y)                            # and opens another
+
+    def ended():
+        with backend._batch_lock:
+            return [queue for queue in backend._queues
+                    if queue.thread() is None or not queue.thread().is_alive()]
+
+    # Committed: the GPU may still be running the last, which stays queued till done.
+    assert not [queue for queue in ended() if queue.open is not None]
+    backend.synchronize()
+    assert not ended(), f"{len(ended())} queues of ended threads kept"
+    np.testing.assert_array_equal(y.numpy(), np.arange(16))
+
+
+def test_a_reduction_waits_for_another_backends_write_into_its_array():
+    """Backend B queues a write of 32 ones into backend A's array: A's sum waits for
+    it (it waited for A's launches alone, and gave 0)."""
+    from tack.runtime import dispatch, metal
+
+    a = dispatch.as_device(dispatch.get_backend())
+    b = dispatch.as_device(metal.MetalBackend())
+    values = tack.zeros((32,), tack.f32, device=a)
+    values.numpy()
+    with b:
+        _add_one(values)
+    assert values.sum() == 32.0
     b.synchronize()

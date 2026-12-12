@@ -98,6 +98,20 @@ def main():
             for part in comm.allgather(mine_points):
                 every.update(part)
             assert every == by_box(alone), (d, deal)
+            # Gradients at the points, across box faces (siblings' points or corner
+            # gradients on other ranks through the halo): one process's, box for box.
+            def at_points(hierarchy):
+                values = td.gradients(hierarchy, "p", at="points").values.numpy()
+                out, at = {}, 0
+                for level, b in hierarchy:
+                    out[(level, tuple(b.topology.offset))] = values[
+                        at:at + b.num_points].tolist()
+                    at += b.num_points
+                return out
+            every = {}
+            for part in comm.allgather(at_points(amr)):
+                every.update(part)
+            assert every == at_points(alone), (d, deal)
             # Gradients at the points of a 3D hierarchy, across box faces (siblings'
             # points on other ranks through the halo): one process's, box for box.
             if d == 3:
@@ -113,6 +127,21 @@ def main():
                 for part in comm.allgather(at_points(amr)):
                     every.update(part)
                 assert every == at_points(alone), (d, deal)
+            # The grown box set: every rank's together one process's (each point's
+            # position and values, and each cell's marks and value, sorted).
+            def grown_rows(hierarchy, gather):
+                g = hierarchy.box_set(layers=1)
+                points = np.column_stack([g.positions(), g.fields["p"].values.numpy(),
+                                          g.ghosts.points.numpy()])
+                cells = np.column_stack([g.fields["c"].values.numpy(),
+                                         g.ghosts.cells.numpy()])
+                if gather:
+                    points = np.concatenate(comm.allgather(points))
+                    cells = np.concatenate(comm.allgather(cells))
+                return (points[np.lexsort(points.T[::-1])], cells[np.lexsort(cells.T[::-1])])
+            ours, theirs = grown_rows(amr, True), grown_rows(alone, False)
+            for a, b in zip(ours, theirs):
+                np.testing.assert_array_equal(a, b)
             # Gradients at the cells: each rank's boxes' own.
             grads = td.gradients(amr, "p").values.numpy()
             mine_boxes = [b for _, b in amr]
@@ -130,6 +159,31 @@ def main():
                 piece = cut(amr)
                 piece = piece if hasattr(piece, "num_cells") else next(iter(piece))
                 assert comm.allreduce(piece.num_cells) == cut(alone).num_cells, (d, deal)
+            # integrate: every rank's sums added, one process's; extract_geometry's
+            # cells, every rank's together.
+            ours, theirs = td.integrate(amr, ["c", "p"]), td.integrate(alone, ["c", "p"])
+            assert abs(ours.measure - theirs.measure) <= 1e-9 * theirs.measure, (d, deal)
+            for name in ("c", "p"):
+                assert np.allclose(ours.values[name], theirs.values[name], rtol=1e-5)
+            sphere = td.implicit.Sphere((2.0, 2.0, 0.5), 1.8)
+            piece = td.extract_geometry(amr, sphere, fields=[])
+            piece = piece if hasattr(piece, "num_cells") else next(iter(piece))
+            assert (comm.allreduce(piece.num_cells)
+                    == td.extract_geometry(alone, sphere, fields=[]).num_cells), (d, deal)
+            # finite_differences (order 4, two ghost layers from other ranks' boxes):
+            # each box's points one process's.
+            def differences(hierarchy):
+                values = td.finite_differences(hierarchy, "p", order=4).values.numpy()
+                out, at = {}, 0
+                for level, b in hierarchy:
+                    out[(level, tuple(b.topology.offset))] = values[
+                        at:at + b.num_points].tolist()
+                    at += b.num_points
+                return out
+            every = {}
+            for part in comm.allgather(differences(amr)):
+                every.update(part)
+            assert every == differences(alone), (d, deal)
             total = comm.allreduce(mine.num_cells)
             assert total == expected, (d, deal, total, expected)
             if comm.rank == 0:

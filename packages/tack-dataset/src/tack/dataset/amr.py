@@ -154,7 +154,8 @@ class AMRDataSet:
         counts = [len(self._boxes[level]) for level in range(self.num_levels)]
         return f"AMRDataSet({self.num_levels} levels, boxes {counts})"
 
-    def box_set(self, fields=None, level=None, level_field=False, refined=False):
+    def box_set(self, fields=None, level=None, level_field=False, refined=False,
+                layers=0):
         """This rank's boxes as one ``DataSet`` (``tack.dataset.box_set``): every box's
         cells and points end to end, the fields ``fields`` (all by default) and marks
         joined, refined and hidden cells masked; one ``level``'s boxes alone (with
@@ -165,6 +166,14 @@ class AMRDataSet:
         and ``with_field`` puts a field of it back on the boxes."""
         from tack.dataset.box_set import box_set
 
+        if layers:
+            # Prototype: the box set of ghost_cells(self, layers), made as one dataset.
+            if level is not None or level_field or refined:
+                raise NotImplementedError("a grown box set takes every level, no "
+                                          "level_field or refined")
+            from tack.dataset.algorithms.amr_ghosts import amr_ghost_box_set
+
+            return amr_ghost_box_set(self, int(layers), fields)
         return box_set(self, fields, level, level_field, refined)
 
     def with_field(self, name, field):
@@ -195,7 +204,13 @@ class AMRDataSet:
         if on not in ("cells", "points"):
             raise NotImplementedError(f"with_field takes a field on cells or points, not "
                                       f"on {on}")
-        starts = (topology.cell_start if on == "cells" else topology.point_start).numpy()
+        # From the boxes' sizes on the host: reading the set's starts from the device
+        # waits for every launch queued before (on a GPU, the filter that made the
+        # field), which is not with_field's to wait for.
+        live = np.arange(3) < self.dimension
+        sizes = (np.prod(topology.box_cells, axis=1) if on == "cells" else
+                 np.prod(np.where(live, topology.box_cells + 1, 1), axis=1))
+        starts = np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(np.int64)
         values = field.values
         levels = [[] for _ in range(self.num_levels)]
         for k, (level, box) in enumerate(self):

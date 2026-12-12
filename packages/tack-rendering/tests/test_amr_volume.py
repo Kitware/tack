@@ -1057,3 +1057,86 @@ def test_levels_are_compared_where_the_data_starts():
     padded = render(16000)
     np.testing.assert_array_equal(padded, render(1))
     np.testing.assert_allclose(padded, plain, atol=1e-6)
+
+
+def test_ranks_composite_to_one_processs_picture(mpiexec):
+    """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by direct
+    send, the picture is one process's within 0.01, from four sides, one inside the
+    volume (``_amr_volume_mpi.py``): balanced, with cells hidden (their marks sent
+    with the boxes, their values out of the range), and 2^23 cells into the domain."""
+    import os
+
+    script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script)
+        assert run.returncode == 0 and run.stdout.count("ok:") == 21, run.stdout + run.stderr
+
+
+def test_kd_regions_cut_the_domain_by_weight():
+    """``kd_regions`` cuts the domain into disjoint boxes that fill it, each with about
+    its share of the boxes' cells, and ``front_to_back`` lists each once."""
+    from tack.rendering._ranks import front_to_back, kd_regions
+
+    boxes = np.array([[(0, 0, 0), (16, 16, 16)], [(8, 8, 8), (12, 12, 12)]], np.float64)
+    weights = np.array([16.0 ** 3, 8 * 4.0 ** 3 * 8])      # the fine box's cells weigh more
+    for parts in (2, 3, 5):
+        regions, tree = kd_regions((0, 0, 0), (16, 16, 16), boxes, weights, parts)
+        assert len(regions) == parts
+        volume = sum(np.prod(hi - lo) for lo, hi in regions)
+        assert volume == 16 ** 3
+        for a in range(parts):
+            for b in range(a + 1, parts):
+                (alo, ahi), (blo, bhi) = regions[a], regions[b]
+                assert not np.all((alo < bhi) & (blo < ahi))
+        order = front_to_back(tree, VIEW, np.zeros(3), np.full(3, 1 / 16))
+        assert sorted(order) == list(range(parts))
+
+
+def test_measured_weights_follow_what_each_region_took():
+    """``measured_weights`` scales each box's weight in each region it meets by that
+    region's time over its weight: a box split evenly between a region that took twice
+    its weight and one that took its weight comes to one and a half of its weight."""
+    from tack.rendering._ranks import measured_weights
+
+    extents = np.array([[(0, 0, 0), (4, 4, 4)], [(4, 0, 0), (8, 4, 4)],
+                        [(2, 0, 0), (6, 4, 4)]], np.float64)
+    weights = np.array([1.0, 1.0, 2.0])
+    regions = [(np.array([0, 0, 0]), np.array([4, 4, 4])),
+               (np.array([4, 0, 0]), np.array([8, 4, 4]))]
+    # Each region holds weight 2 (a whole box and half of the third): times 4 and 2.
+    out = measured_weights(extents, weights, regions, [4.0, 2.0])
+    np.testing.assert_allclose(out, [2.0, 1.0, 2.0 * (0.5 * 2.0 + 0.5 * 1.0)])
+
+
+def test_balance_weights_need_no_f64():
+    """``visible_weights`` runs on a device without f64, as Metal is (a CPU posing as
+    one): the counts are integers and the weights are made on the host."""
+    from tack.rendering._ranks import visible_weights
+    from tack.runtime import dispatch
+    from tack.runtime.cpu import CPUBackend
+
+    class NoF64(CPUBackend):
+        display_name = "device without f64"
+
+        def __init__(self):
+            super().__init__()
+            self.supported_dtypes = frozenset(d for d in self.supported_dtypes
+                                              if d is not tack.f64)
+
+        @property
+        def memory_domain(self):
+            return ("cpu", 3)
+
+    device = dispatch.as_device(NoF64())
+    try:
+        tack.set_default_device(device)
+        amr = hierarchy()
+        table = _ramp_table()
+        weights = visible_weights(amr, "f", table, 0.0, 1.0)
+        # The table shows the blobs alone: some boxes weigh more than their floor.
+        cells = np.array([box.num_cells for _, box in amr], np.float64)
+        assert weights.shape == cells.shape and (weights > 0).all()
+        hidden = visible_weights(amr, "f", _flat_table(0.0), 0.0, 1.0)
+        assert (weights > hidden).any()
+    finally:
+        tack.set_default_device("cpu")

@@ -212,7 +212,9 @@ class AMRDataSet:
             else:
                 target = Constant(box) if on == "cells" else H1(box)
             share = Field._assembled(target, values[start:start + count], field.unit)
-            kept = [(n, f) for n, f in box.fields.items() if n != name]
+            # Every field of that name goes, whatever its space: the new one is the
+            # name's (a point field replaced by a cell field leaves none on points).
+            kept = [(n, f) for n, f in box.fields.entries() if n != name]
             made = DataSet._assembled(box.topology, box.geometry, [*kept, (name, share)],
                                       box.ghosts, box.global_ids, box.origin, box.time,
                                       box.time_unit)
@@ -227,9 +229,8 @@ class AMRDataSet:
         parts = _parts(self)
         entry = (name, on, arrays.dtype_of(values), arrays.width_of(values), field.unit,
                  on if isinstance(space, Values) else None)
-        # A field of that name in the same kind of space is replaced, as on the boxes.
-        schema = [e for e in parts[5] if not (e[0] == name and e[1] == on
-                                              and (e[5] is None) == (entry[5] is None))]
+        # Every field of that name is replaced, as on the boxes.
+        schema = [e for e in parts[5] if e[0] != name]
         out._box_set_parts = {None: (*parts[:5], [*schema, entry])}
         out.levels = tuple(PartitionedDataSet(pieces, self.world) for pieces in levels)
         return out

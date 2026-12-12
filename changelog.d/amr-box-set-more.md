@@ -28,6 +28,12 @@
   boxes have when it runs, not when their box set was first made.
 - A hierarchy whose boxes have a point field and a cell field of one name runs
   over MPI ranks: what a box set tells other ranks of its fields could not be sent.
+  A rank without boxes makes both of two such `Values` fields, and either may be
+  asked for.
+- A filter of a hierarchy asked for a field some rank's boxes lack raises on every
+  rank, where the others waited (gradients at points, in their halo exchange).
+- `AMRDataSet.with_field` replacing a field by name replaces every field of the
+  name, on a rank without boxes too.
 - A hierarchy's box set places a box with an origin of its own where it is, in
   the set's frame: filters over it (`mask`, `tetrahedralize`, the cuts) put such a
   box over the first's.

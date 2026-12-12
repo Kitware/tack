@@ -485,10 +485,11 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
     filters carry to what they make: read from each cell's box, nothing stored a
     cell. Collective over the hierarchy's ranks the first time for each ``level``,
     when the set's topology is made and kept on the hierarchy; after that, this rank's
-    alone. A filter of the hierarchy, collective anyway, passes ``_collective``: the
-    ranks then say what fields their boxes have now (a rank without boxes makes
-    those, not the ones kept from the first making) and refuse a ``level`` clash
-    alike, in one gather."""
+    alone. On the first call, and on a filter's (collective anyway, it passes
+    ``_collective``), the ranks agree on the call (``partitioned.agree``): a field
+    asked for that some rank's boxes lack, or a ``level`` clash, is raised on every
+    rank, and a rank without boxes makes the fields the boxes have now, not those
+    kept from the first making."""
     from tack.dataset.dataset import DataSet, Field
     from tack.dataset.ghosts import Ghosts
     from tack.dataset.spaces import H1, Constant, Values
@@ -496,15 +497,32 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
     if refined and level is None:
         raise ValueError("refined takes one level's boxes (level=): over every level, "
                          "the finer levels' cells would count each region again")
+    first = level not in amr.__dict__.get("_box_set_parts", {})     # collective, then
     topology, positions, frame, dtype, device, schema = _parts(amr, level)
     boxes = [box for lv, box in amr if level is None or lv == level]
-    clash = level_field and any("level" in b.fields for b in boxes)
-    if _collective and amr.world.size > 1:
-        # The boxes' fields now (the kept schema is of the set's first making), every
-        # rank's, so every rank refuses alike and one without boxes makes the others'.
-        said = amr.world._allgather((_schema(boxes[0]) if boxes else None, clash))
+
+    def describe():
+        # The fields asked for, on every box here, and whether one is the level
+        # level_field makes; what fields the boxes have now, for a rank without any.
+        for key in [] if fields is None else fields:
+            if level_field and key == "level":
+                continue
+            if not all(key in box.fields for box in boxes):
+                raise KeyError(f"field {key!r} is not in every box")
+        return (_schema(boxes[0]) if boxes else None,
+                level_field and any("level" in box.fields for box in boxes))
+
+    if (_collective or first) and amr.world.size > 1:
+        # Every rank's say, the kept schema being of the set's first making: a field
+        # missing on one rank's boxes, or a level clash, is raised on every rank, and
+        # one without boxes makes the fields the others' boxes have now.
+        from tack.dataset.partitioned import agree
+
+        said = agree(amr.world, describe)
         clash = any(c for _, c in said)
         schema = next((s for s, _ in said if s is not None), schema)
+    else:
+        _, clash = describe()
     if clash:
         raise ValueError("level_field adds a cell field 'level', which the boxes have "
                          "already: rename theirs, or leave level_field off")
@@ -512,12 +530,13 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
         data = DataSet(topology, positions, dtype=dtype, **frame)
         if not boxes:
             # A rank without boxes: the fields other ranks' boxes have, with no values.
-            asked = ([key for key, _ in _schema_keys(schema)] if fields is None
-                     else fields)
-            for name in asked:
+            if fields is None:
+                asked = _schema_keys(schema)    # each entry as it is: two may share a key
+            else:
+                asked = [(key, _schema_entry(schema, key)) for key in fields]
+            for name, entry in asked:
                 if level_field and name == "level":
                     continue                    # made below
-                entry = _schema_entry(schema, name)
                 if entry is None:
                     raise KeyError(f"field {name!r} is not in the hierarchy's boxes")
                 _, kind, element, width, unit, on = entry
@@ -1016,8 +1035,12 @@ def _schema_entry(schema, key):
         if selector is None:
             return entry
         kind = selector if isinstance(selector, type) else type(selector)
-        if issubclass(kind, _space_kind(entry)):
-            return entry
+        if not issubclass(kind, _space_kind(entry)):
+            continue
+        if not isinstance(selector, type) and getattr(selector, "on", None) not in (
+                None, entry[5]):
+            continue                            # a Values space of the other place
+        return entry
     return None
 
 

@@ -95,6 +95,56 @@ def main():
                          next(iter(run(both))).fields.items() if (k if isinstance(
                              k, str) else k[0]) == "p"}
                 assert kinds == {"Constant", "H1"}, kinds
+            # A field only rank 0's boxes have, asked of a filter that exchanges a halo:
+            # where another rank has boxes, every rank raises before the exchange.
+            lacking = shared(world, d, deal)
+            if world.rank == 0:
+                for _, box in lacking:
+                    box.fields["temperature"] = td.Field(td.H1(box), box.fields["p"].values)
+            if comm.allreduce(len(list(lacking)) if world.rank else 0):
+                try:
+                    td.gradients(lacking, "temperature", at="points")
+                except KeyError:
+                    pass
+                else:
+                    raise AssertionError("gradients of a field rank 0 alone has did not fail")
+            comm.Barrier()
+            # The first box set asked for with level_field, of boxes (rank 0's) that have
+            # a field level: refused on every rank.
+            tagged = shared(world, d, deal)
+            if world.rank == 0:
+                for _, box in tagged:
+                    box.fields["level"] = td.Field(td.Constant(box), box.fields["c"].values)
+            if comm.allreduce(len(list(tagged))):
+                try:
+                    tagged.box_set([], level_field=True)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("a level clash was not refused on every rank")
+            comm.Barrier()
+            # with_field replacing a point field by a cell field of its name: one p, on
+            # the cells, on every rank (a rank without boxes too).
+            replaced = shared(world, d, deal)
+            replaced = replaced.with_field("p", replaced.box_set(["c"]).fields["c"])
+            ps = [type(f.space).__name__ for k, f in
+                  replaced.box_set(["p"]).fields.items()
+                  if (k if isinstance(k, str) else k[0]) == "p"]
+            assert ps == ["Constant"], ps
+            # Two Values fields of one name, on points and on cells: a rank without boxes
+            # makes both, and either may be asked for.
+            placed = shared(world, d, deal)
+            for _, box in placed:
+                box.fields[("w", td.Values)] = td.Field(td.Values(box, "points"),
+                                                        box.fields["p"].values)
+                box.fields[("w", td.Values)] = td.Field(td.Values(box, "cells"),
+                                                        box.fields["c"].values)
+            on = sorted(f.space.on for k, f in next(iter(td.mask(placed, 1))).fields.items()
+                        if (k if isinstance(k, str) else k[0]) == "w")
+            assert on == ["cells", "points"], on
+            cells = td.Values(placed.box_set([]), "cells")
+            chosen = next(iter(td.mask(placed, 1, fields=[("w", cells)]))).fields
+            assert [f.space.on for f in (chosen[k] for k in chosen)] == ["cells"]
             amr = shared(world, d, deal)
             boxes = [box for _, box in amr]
             out = td.threshold(amr, "c", 1.0, 3.5)

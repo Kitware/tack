@@ -514,6 +514,36 @@ def test_average_down_sums_an_extensive_cell_field(kind):
                                    td.cell_geometry(box).measure.values.numpy(), rtol=1e-5)
 
 
+def test_average_down_sums_an_extensive_count_exactly():
+    """A count is extensive and integral: each refined coarse cell takes the count
+    of the leaf cells under it (each holding 1), in the count's own type, as the
+    same field in floats sums to, and an integer field that is not extensive is
+    refused, naming it."""
+    amr = hierarchy()
+    extensive = td.Kind(extent="extensive")
+    for _, box in amr:
+        refined = (box.ghosts.cells.numpy() & Ghosts.REFINEDCELL) != 0
+        counts = np.where(refined, -7, 1)
+        box.fields["n"] = td.Field(td.Constant(box), tack.array(counts.astype(np.int32)),
+                                   kind=extensive)
+        box.fields["f"] = td.Field(td.Constant(box), tack.array(counts.astype(np.float32)),
+                                   kind=extensive)
+        box.fields["i"] = td.Field(td.Constant(box), tack.full((box.num_cells,), 1, tack.i32))
+    td.average_down(amr, "n")
+    td.average_down(amr, "f")
+    summed = 0
+    for level, box in amr:
+        values = box.fields["n"].values
+        assert values.dtype == tack.i32
+        assert values.numpy().tolist() == box.fields["f"].values.numpy().astype(int).tolist()
+        refined = (box.ghosts.cells.numpy() & Ghosts.REFINEDCELL) != 0
+        assert (values.numpy()[refined] > 1).all() and (values.numpy()[~refined] == 1).all()
+        summed += int(refined.sum())
+    assert summed
+    with pytest.raises(TypeError, match="'i'"):
+        td.average_down(amr, "i")
+
+
 def test_average_down_refuses_an_extensive_point_field():
     amr = hierarchy()
     for _, box in amr:

@@ -1,0 +1,164 @@
+# AMR filters that need neighbours: connected components and finite volumes
+
+**Status: proposed.** Issue [#580](https://github.com/Kitware/tack/issues/580), 2026-12-09.
+
+## Summary
+
+The box set ([#549](https://github.com/Kitware/tack/pull/549) and its PRs) runs a
+filter over every box of an AMR hierarchy at once. Filters that work a cell or a
+point at a time need nothing more. Two kinds of filter need more, because their
+answer depends on cells in other boxes:
+
+- **`connected_components`**: a region continues from a box into its siblings and
+  into the coarser or finer level beside it.
+- **The finite-volume filters**: `net_flux`, `divergence`, `upwind_flux` and
+  `perot` work on faces. The box set has no faces yet, and at a coarse-fine face
+  the fine faces' fluxes must add up to the coarse face's, or the coarse cell's
+  balance is wrong (AMReX's reflux).
+
+`finite_differences` needed neighbours too; it reads a ghost layer, now one box set
+(`amr.box_set(layers=n)`), and needs no decisions here. This plan settles what a
+region is in a hierarchy (D1 to D3), how regions join over ranks (D4), what the box
+set's faces are (D5, D6), and how fluxes are made conservative between levels (D7,
+D8).
+
+## Where things stand
+
+- **`connected_components` over pieces** (on main) already joins regions that meet
+  at shared points, matched by position. A hierarchy's boxes as pieces join their
+  siblings that way. Across levels they join only where a fine cell has a corner on
+  a coarse point. At a refinement ratio of 2 every fine cell against a coarse face
+  has one; at 4 a fine cell spanning fine points 4m + 1 to 4m + 2 touches the coarse
+  face without sharing a point, so its region does not continue into the coarse one.
+- **The finite-volume filters** take a mesh's faces (`Values(data, "faces")`). A
+  box set has no faces: the face-numbering filters fail on it, as `subdivide` did
+  (#577 runs that one box by box instead).
+- **What the box set offers:** the hierarchy's box table
+  ([#569](https://github.com/Kitware/tack/pull/569)) finds the box of a level holding
+  any cell index, and `find_scaled` the coarse box under a fine index. The ghost
+  layer as one box set brings a sibling's or the coarser level's values next to
+  each box face, over MPI ranks too.
+
+## Decisions
+
+### D1. What connects cells in a hierarchy
+
+**Recommendation: two visible cells are connected where they touch, at a face, an
+edge or a corner, within a level or between levels; refined cells are not part of
+any region.**
+
+- **Within a level:** as on one mesh, cells sharing a point, across box faces as
+  inside a box (the siblings' points coincide).
+- **Between levels:** a coarse cell and the fine cells against its faces, edges or
+  corners at a coarse-fine boundary, whatever the ratio. Found by index (`find` and
+  `find_scaled` on the box table), not by coincident points.
+- **Refined cells** (`REFINEDCELL`) are hidden, as the box set masks them: a region
+  is in the finest data where the data is.
+
+### D2. What it takes and gives
+
+**Recommendation: `connected_components(amr, ...)` labels the hierarchy's cells, as
+on one mesh: a `region` field on the box set's cells and one on its points, which
+`with_field` puts on the boxes; and `min_size` counting a region's finest-level
+cells.**
+
+A region's size is the number of finest-level cells it covers: a level-k cell
+counts as the product of the ratios from level k to the finest (8 at one level
+below the finest, ratio 2 in 3D). That is the region's volume over the finest
+cell's, so the same region has the same size whichever levels it lies on, and it
+stays an integer. Counting cells as on one mesh would make 10 coarse cells smaller
+than 80 fine ones of the same volume. On one mesh it is the cell count, as now.
+
+The common use is a threshold's regions (vortex cores, flames). Two ways to get
+there:
+- **Label, then select:** `connected_components` of the hierarchy, then `threshold`
+  of `region` (and of the field). The regions follow the hierarchy's adjacency, D1.
+- **Select, then label:** `threshold` of the hierarchy gives one unstructured dataset
+  per rank with each box's points its own. `connected_components` of it with a small
+  `radius` joins coincident points, but not D1's coarse-fine contacts at ratio 4.
+
+The first is the right one for a hierarchy, so the filter labels the hierarchy
+itself. An optional mask (a field and a range, as `threshold` takes) labels only the
+cells in range, so the regions of a threshold come from one call.
+
+### D3. Region numbering
+
+**Recommendation: regions numbered in order of their lowest cell in the hierarchy's
+global order (levels in order, each level's boxes in their global order, each box's
+cells x fastest).** The same numbers on one rank and on many, as `statistics` sums
+in global order.
+
+### D4. Over MPI ranks
+
+**Recommendation: as over pieces. Each rank labels its own cells, sends the region
+pairs that meet across its boxes' faces with other ranks' boxes, and the region
+graph, small, is joined on every rank.** The links come from the same halo the
+faces' reads use (a cell layer of the siblings and the coarser boxes against this
+rank's).
+
+### D5. The box set's faces
+
+**Recommendation: each box's own faces, numbered by index (each box's x faces, then
+y, then z, x fastest), the boxes' end to end; a face that two sibling boxes share is
+in both, each box's own, as AMReX keeps fluxes per box.**
+
+- **Face geometry by index:** centers, areas and normals from the box's spacing, no
+  derived face table (a face table of 183M cells would be about 550M faces).
+- **Shared faces:** the two copies hold the same flux when each box computes it with
+  its neighbour's values in a ghost layer, as `upwind_flux` will (D6).
+
+### D6. Fluxes across box faces
+
+**Recommendation: `upwind_flux` over the box set grown by one ghost layer, so a face
+on a box's boundary reads its other side's value from the sibling, or the coarser
+level; the two copies of a shared face agree.**
+
+### D7. Conservation at coarse-fine faces
+
+**Recommendation: `net_flux` and `divergence` of a coarse cell against a finer level
+take the sum of the fine faces' fluxes over each coarse face it shares with the
+finer level, in place of its own (AMReX's reflux). It's on by default and can be
+turned off for comparison with box by box.**
+
+A coarse face covered by a fine box is r² fine faces (r in 2D), found by
+`find_scaled`. Without the reflux, mass leaving the fine region does not equal mass
+entering the coarse cell, and a divergence-free field whose fine faces' fluxes do
+not add up to the coarse face's (any nonlinear one) shows divergence along every
+coarse-fine boundary.
+
+### D8. `perot`
+
+**Recommendation: `perot` (a cell vector from its faces' normal components) of a
+coarse cell takes the fine faces' area-weighted mean normal component over each
+coarse face shared with the finer level, as D7 sums fluxes.**
+
+## Not in this plan
+
+- Faces of a box set for other face filters (`face_centers`, `face_geometry`,
+  `boundary_faces`, `extract_edges`): they follow from D5 if wanted.
+- Time stepping or solvers: these are analysis filters, not a finite-volume solver.
+
+## Validation
+
+- **D1, D3:** a hierarchy against its cells extracted into one unstructured mesh
+  with coarse-fine contacts made explicit; regions equal, the same numbers.
+- **D4:** over 2 and 3 MPI ranks, labels equal to one process.
+- **D5 to D8:** a linear divergence-free field's divergence is zero to rounding
+  everywhere, coarse-fine boundaries included (its midpoint fluxes are exact, so the
+  fine faces' already add up to the coarse face's, with or without the reflux). A
+  nonlinear divergence-free field (a Taylor-Green vortex) is where the reflux
+  shows: with it, the net outflow over the whole hierarchy is the boundary's flux
+  to rounding and each coarse-fine face's coarse flux is the sum of its fine faces';
+  without it, both differ. Its cells' divergence is then not zero to rounding (the
+  midpoint rule's error, which shrinks with the spacing), so that is not the test.
+  A uniform field's `perot` is the field.
+
+## Order
+
+Each step a pull request:
+
+1. **`connected_components` of a hierarchy on one rank** (D1 to D3).
+2. **Over MPI ranks** (D4).
+3. **The box set's faces and `net_flux`, `divergence`, `perot`** (D5, D8) without
+   the reflux, checked against box by box.
+4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7).

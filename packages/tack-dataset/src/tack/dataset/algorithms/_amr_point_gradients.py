@@ -386,9 +386,9 @@ def _quad_point_means(grid, cells, global_of, corners, halo, out, across):
                     v = corners[grid.cell_start[b] + ci + grid.cx * cj]
                     found = 1
                 elif across == 1:
-                    q0 = cells.table.lo[3 * g] + ci
-                    q1 = cells.table.lo[3 * g + 1] + cj
-                    q2 = cells.table.lo[3 * g + 2]
+                    q0 = cells.slo[3 * g] + ci
+                    q1 = cells.slo[3 * g + 1] + cj
+                    q2 = cells.slo[3 * g + 2]
                     j = tack.i64(-1)
                     if last >= 0 and cells.table.holds(last, q0, q1, q2, 0) == 1:
                         j = last
@@ -396,11 +396,8 @@ def _quad_point_means(grid, cells, global_of, corners, halo, out, across):
                         j = cells.find(level, q0, q1, q2)
                     if j >= 0:
                         last = j
-                        lo0 = cells.table.lo[3 * j]
-                        lo1 = cells.table.lo[3 * j + 1]
                         if cells.local[j] >= 0:
-                            nx = cells.table.hi[3 * j] - lo0
-                            v = corners[cells.cell_start[j] + (q0 - lo0) + nx * (q1 - lo1)]
+                            v = corners[cells.stored_cell(j, q0, q1, q2)]
                             found = 1
                         elif cells.holds_cell(j, q0, q1, q2) == 1:
                             w0 = cells.win_lo[3 * j]

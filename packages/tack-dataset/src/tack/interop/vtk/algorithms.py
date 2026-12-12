@@ -62,9 +62,13 @@ name (``field="p"``), or by name and where VTK keeps it, ``("p", "points")`` or
 take it, with ``SetInputArrayToProcess(index, 0, 0, association, name)``, the
 wrapper's field parameters numbered in order. Where an implicit function goes
 (``Clip``'s ``by``), VTK's own (``vtkPlane``, ``vtkSphere``, ``vtkBox``,
-``vtkCylinder``, ``vtkPlanes``, ``vtkImplicitBoolean``) work as Tack's: the same
-function, so the same zero set and values; a ``vtkPlane`` is normalized, its
-values those of the unit normal.
+``vtkCylinder``, ``vtkPlanes``, ``vtkImplicitSelectionLoop``,
+``vtkImplicitBoolean``, any of them with a linear transform) work as Tack's: the
+same function, so the same zero set and values; a ``vtkPlane`` is normalized, its
+values those of the unit normal. A selection loop in a plane of two axes differs
+where VTK's test against its bounds, of no thickness, misses the projection
+(``tack.dataset.SelectionLoop``); one given a normal not of unit length is
+refused, since VTK projects along it unnormalized.
 
 The temporal filters (``RunningStatistics``, ``TimeDerivative``, ``Advection``,
 ``Pathlines``, ``Streaklines``) run in situ, taking the step their input holds at
@@ -506,23 +510,12 @@ def _field_argument(value):
     return value
 
 
-def _implicit(function):
-    """``function`` as a Tack implicit function where it is one of VTK's: a ``vtkPlane``,
-    ``vtkSphere``, ``vtkBox``, ``vtkCylinder``, ``vtkPlanes`` or ``vtkImplicitBoolean``
-    (union, intersection, difference) of them; anything else as it is. Tack's are
-    VTK's functions, so a clip or slice at any value is the same; a ``vtkPlane``'s
-    normal is normalized."""
-    from vtkmodules.vtkCommonDataModel import vtkImplicitBoolean, vtkImplicitFunction
+def _untransformed(function, name):
+    """A VTK implicit function as Tack's, leaving out its transform (``_implicit``)."""
+    from vtkmodules.vtkCommonDataModel import vtkImplicitBoolean
 
     import tack.dataset as td
 
-    if not isinstance(function, vtkImplicitFunction):
-        return function
-    # By VTK's class name: the pythonic API makes some of these Python subclasses (VTK
-    # master's vtkPlane), and a C++ subclass may evaluate otherwise.
-    name = function.GetClassName()
-    if function.GetTransform() is not None:
-        raise ValueError(f"a {name} with a transform has no Tack implicit function")
     if name == "vtkPlane":
         return td.Plane(function.GetOrigin(), function.GetNormal())
     if name == "vtkSphere":
@@ -539,6 +532,21 @@ def _implicit(function):
         if points is None or normals is None:
             raise ValueError("a vtkPlanes without points and normals has no planes")
         return td.Planes(np.asarray(points.GetData()), np.asarray(normals))
+    if name == "vtkImplicitSelectionLoop":
+        import numpy as np
+
+        loop = function.GetLoop()
+        if loop is None or loop.GetNumberOfPoints() < 3:
+            raise ValueError("a vtkImplicitSelectionLoop needs a loop of three or more "
+                             "points")
+        # Evaluating once runs VTK's Initialize, which sets the normal it uses.
+        function.EvaluateFunction(0.0, 0.0, 0.0)
+        normal = np.asarray(function.GetNormal(), np.float64)
+        if abs(float(np.linalg.norm(normal)) - 1.0) > 1e-6:
+            raise ValueError(f"a vtkImplicitSelectionLoop's normal, {tuple(normal)}, is "
+                             "not of unit length; VTK projects along it unnormalized, "
+                             "Tack takes a unit normal")
+        return td.SelectionLoop(np.asarray(loop.GetData(), np.float64), normal)
     if name == "vtkImplicitBoolean":
         combine = {vtkImplicitBoolean.VTK_UNION: td.Union,
                    vtkImplicitBoolean.VTK_INTERSECTION: td.Intersection,
@@ -555,8 +563,38 @@ def _implicit(function):
                              "Tack implicit function; give it two or more")
         return combine(*operands)
     raise ValueError(f"a {name} has no Tack implicit function; use vtkPlane, vtkSphere, "
-                     "vtkBox, vtkCylinder, vtkPlanes or vtkImplicitBoolean, or a Tack "
-                     "implicit function")
+                     "vtkBox, vtkCylinder, vtkPlanes, vtkImplicitSelectionLoop or "
+                     "vtkImplicitBoolean, or a Tack implicit function")
+
+
+def _implicit(function):
+    """``function`` as a Tack implicit function where it is one of VTK's: a ``vtkPlane``,
+    ``vtkSphere``, ``vtkBox``, ``vtkCylinder``, ``vtkPlanes``,
+    ``vtkImplicitSelectionLoop`` or ``vtkImplicitBoolean`` (union, intersection,
+    difference) of them, each with or without a linear transform (``Transformed``);
+    anything else as it is. Tack's are VTK's functions, so a clip or slice at any
+    value is the same; a ``vtkPlane``'s normal is normalized."""
+    from vtkmodules.vtkCommonDataModel import vtkImplicitFunction
+    from vtkmodules.vtkCommonTransforms import vtkLinearTransform
+
+    import tack.dataset as td
+
+    if not isinstance(function, vtkImplicitFunction):
+        return function
+    # By VTK's class name: the pythonic API makes some of these Python subclasses (VTK
+    # master's vtkPlane), and a C++ subclass may evaluate otherwise.
+    name = function.GetClassName()
+    converted = _untransformed(function, name)
+    transform = function.GetTransform()
+    if transform is None:
+        return converted
+    if not isinstance(transform, vtkLinearTransform):
+        raise ValueError(f"a {name}'s transform, a {transform.GetClassName()}, is not "
+                         "linear; Tack takes a vtkLinearTransform (vtkTransform) only")
+    # vtkLinearTransform::TransformPoint reads the matrix's first three rows alone.
+    matrix = transform.GetMatrix()
+    return td.Transformed(converted, [[matrix.GetElement(i, j) for j in range(4)]
+                                      for i in range(3)])
 
 
 #: Worlds made of communicators given as ``world=``, by the communicator's id, each held

@@ -452,8 +452,9 @@ What takes or gives absolute positions converts on the host in double
 precision:
 
 - **Implicit functions** are given in world coordinates. `Plane`, `Sphere`,
-  `Cylinder`, `Box` and `Planes` move their parameters by the origin exactly
-  (`implicit.relative_to`); another object with a `value` is evaluated at the
+  `Cylinder`, `Box`, `Planes` and `SelectionLoop` move their parameters by the
+  origin exactly (`implicit.relative_to`), and `Transformed` moves the
+  function it holds by the origin's image; another object with a `value` is evaluated at the
   value plus the origin, added in the geometry's type.
 - **`probe` points and `advect`/`streamlines` seeds** given as host arrays are
   world positions; a dataset's points (a target, `advect`'s particles) are its
@@ -1188,6 +1189,16 @@ largest, and the first's or the rest's union's negated, whichever is larger.
 They hold their operands as nested device classes, so a kernel inlines the
 whole tree, and move them by an origin and match a `Planes` to the data as
 each operand would be.
+
+`SelectionLoop(points, normal=None)` is VTK's `vtkImplicitSelectionLoop`: the
+infinite prism over a closed loop, its value the distance from the position
+projected onto the loop's plane to the nearest side, negative inside (by
+winding number). `Transformed(function, matrix)` evaluates `function` at
+`A p + b`, the affine map of a 3x4 (or 4x4) matrix, as VTK's `SetTransform`
+does; it holds the function as the booleans hold theirs. The map takes world
+positions into the function's frame, the inverse of where it puts the
+function: a function that follows `transform(data, m)` is
+`Transformed(function, inv(m))`.
 
 Each is a `@tack.device_class` object whose parameters are instance values,
 so moving or resizing one compiles nothing anew; a kernel takes it as a

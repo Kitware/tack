@@ -278,9 +278,14 @@ A field is named as a string, or with where VTK keeps it when a point array and
 a cell array share the name: `field=("p", "cells")`. Or choose it as VTK's own
 filters do, with `SetInputArrayToProcess`, numbering the algorithm's field
 parameters in order. Where Tack takes an implicit function (`Clip`'s `by`),
-VTK's `vtkPlane`, `vtkSphere`, `vtkBox`, `vtkCylinder`, `vtkPlanes` and
-`vtkImplicitBoolean` work as Tack's. They are the same functions, so a clip
-at any value matches, except that a `vtkPlane`'s normal is made a unit vector.
+VTK's `vtkPlane`, `vtkSphere`, `vtkBox`, `vtkCylinder`, `vtkPlanes`,
+`vtkImplicitSelectionLoop` and `vtkImplicitBoolean`, any of them with a linear
+transform (`SetTransform`), work as Tack's. They are the same functions, so a
+clip at any value matches, with two exceptions. A `vtkPlane`'s normal is made
+a unit vector. A selection loop in a plane of two axes is inside where it
+should be, where VTK's test against the loop's bounds (of no thickness) can
+read every position as outside. A selection loop given a normal that is not
+of unit length is refused.
 
 An exception in a filter is VTK's error. It is printed, the output is left
 empty, and the algorithm's `error` attribute keeps the exception for Python

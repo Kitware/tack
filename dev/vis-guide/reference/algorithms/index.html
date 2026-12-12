@@ -21684,13 +21684,16 @@ takes the volume-weighted average of the fine cells over it, each refined
 coarse point (<code>REFINEDPOINT</code>) the value of the fine point at its location.
 <code>field</code> names a floating-point point or cell field every box has; finest
 level first, so a value reaches the coarsest level in one call.</p>
+<p>An extensive field (<code>Field.kind.extent</code>: a mass, a count) is summed onto each
+refined coarse cell instead, integers too (a count stays exact). On points it
+is refused: a coarse point taking the fine point's value there would lose the
+amounts of the fine points between, so give such a field as a density, or on
+cells. Every box's field must agree on whether it is extensive.</p>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/amr_ghosts.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1541</span>
-<span class="normal">1542</span>
-<span class="normal">1543</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1543</span>
 <span class="normal">1544</span>
 <span class="normal">1545</span>
 <span class="normal">1546</span>
@@ -21749,13 +21752,49 @@ level first, so a value reaches the coarsest level in one call.</p>
 <span class="normal">1599</span>
 <span class="normal">1600</span>
 <span class="normal">1601</span>
-<span class="normal">1602</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">average_down</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
+<span class="normal">1602</span>
+<span class="normal">1603</span>
+<span class="normal">1604</span>
+<span class="normal">1605</span>
+<span class="normal">1606</span>
+<span class="normal">1607</span>
+<span class="normal">1608</span>
+<span class="normal">1609</span>
+<span class="normal">1610</span>
+<span class="normal">1611</span>
+<span class="normal">1612</span>
+<span class="normal">1613</span>
+<span class="normal">1614</span>
+<span class="normal">1615</span>
+<span class="normal">1616</span>
+<span class="normal">1617</span>
+<span class="normal">1618</span>
+<span class="normal">1619</span>
+<span class="normal">1620</span>
+<span class="normal">1621</span>
+<span class="normal">1622</span>
+<span class="normal">1623</span>
+<span class="normal">1624</span>
+<span class="normal">1625</span>
+<span class="normal">1626</span>
+<span class="normal">1627</span>
+<span class="normal">1628</span>
+<span class="normal">1629</span>
+<span class="normal">1630</span>
+<span class="normal">1631</span>
+<span class="normal">1632</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">average_down</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Put the finer levels&#39; data into the coarse cells and points they cover, in</span>
 <span class="sd">    place, as AMReX&#39;s ``average_down``: each refined coarse cell (``REFINEDCELL``)</span>
 <span class="sd">    takes the volume-weighted average of the fine cells over it, each refined</span>
 <span class="sd">    coarse point (``REFINEDPOINT``) the value of the fine point at its location.</span>
 <span class="sd">    ``field`` names a floating-point point or cell field every box has; finest</span>
-<span class="sd">    level first, so a value reaches the coarsest level in one call.&quot;&quot;&quot;</span>
+<span class="sd">    level first, so a value reaches the coarsest level in one call.</span>
+
+<span class="sd">    An extensive field (``Field.kind.extent``: a mass, a count) is summed onto each</span>
+<span class="sd">    refined coarse cell instead, integers too (a count stays exact). On points it</span>
+<span class="sd">    is refused: a coarse point taking the fine point&#39;s value there would lose the</span>
+<span class="sd">    amounts of the fine points between, so give such a field as a density, or on</span>
+<span class="sd">    cells. Every box&#39;s field must agree on whether it is extensive.&quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.ghost_cells</span><span class="w"> </span><span class="kn">import</span> <span class="n">_kind</span>
 
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
@@ -21765,23 +21804,44 @@ level first, so a value reaches the coarsest level in one call.</p>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">_boxes</span><span class="p">[</span><span class="n">level</span> <span class="o">+</span> <span class="mi">1</span><span class="p">])</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">_boxes</span><span class="p">[</span><span class="n">level</span><span class="p">])</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="p">(</span><span class="n">level</span><span class="p">,</span> <span class="n">level</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)}</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">():</span>
-        <span class="n">found</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+        <span class="n">found</span><span class="p">,</span> <span class="n">extents</span><span class="p">,</span> <span class="n">integral</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(),</span> <span class="nb">set</span><span class="p">(),</span> <span class="kc">False</span>
         <span class="k">for</span> <span class="n">level</span><span class="p">,</span> <span class="n">box</span> <span class="ow">in</span> <span class="n">amr</span><span class="p">:</span>
             <span class="n">found</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">_kind</span><span class="p">(</span><span class="n">box</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="n">field</span><span class="p">]))</span>
+            <span class="n">given</span> <span class="o">=</span> <span class="n">box</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="n">field</span><span class="p">]</span><span class="o">.</span><span class="n">kind</span>
+            <span class="n">extents</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">given</span><span class="o">.</span><span class="n">extent</span> <span class="k">if</span> <span class="n">given</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
             <span class="n">array</span> <span class="o">=</span> <span class="n">box</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="n">field</span><span class="p">]</span><span class="o">.</span><span class="n">values</span>
+            <span class="k">if</span> <span class="n">level</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">used</span><span class="p">:</span>
+                <span class="k">continue</span>
             <span class="n">scalar</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="s2">&quot;scalar_dtype&quot;</span><span class="p">,</span> <span class="n">array</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">level</span> <span class="ow">in</span> <span class="n">used</span> <span class="ow">and</span> <span class="p">(</span><span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">array</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span>
-                                  <span class="ow">or</span> <span class="n">scalar</span><span class="o">.</span><span class="n">numpy_dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">!=</span> <span class="s2">&quot;f&quot;</span><span class="p">):</span>
+            <span class="n">code</span> <span class="o">=</span> <span class="n">scalar</span><span class="o">.</span><span class="n">numpy_dtype</span><span class="o">.</span><span class="n">kind</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">array</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">code</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;f&quot;</span><span class="p">,</span> <span class="s2">&quot;i&quot;</span><span class="p">,</span> <span class="s2">&quot;u&quot;</span><span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;average_down averages floating-point values of explicit &quot;</span>
                                 <span class="sa">f</span><span class="s2">&quot;arrays; </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2"> is not one&quot;</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">found</span>
+            <span class="n">integral</span> <span class="o">=</span> <span class="n">integral</span> <span class="ow">or</span> <span class="n">code</span> <span class="o">!=</span> <span class="s2">&quot;f&quot;</span>
+        <span class="k">return</span> <span class="n">found</span><span class="p">,</span> <span class="n">extents</span><span class="p">,</span> <span class="n">integral</span>
 
     <span class="c1"># Every rank&#39;s boxes&#39; say: a rank without boxes knows nothing of the field, and</span>
     <span class="c1"># one whose boxes fail the check fails on every rank.</span>
-    <span class="n">kinds</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="o">*</span><span class="n">agree</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">world</span><span class="p">,</span> <span class="n">check</span><span class="p">))</span>
+    <span class="n">said</span> <span class="o">=</span> <span class="n">agree</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">world</span><span class="p">,</span> <span class="n">check</span><span class="p">)</span>
+    <span class="n">kinds</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">found</span> <span class="k">for</span> <span class="n">found</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">said</span><span class="p">))</span>
+    <span class="n">extents</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">given</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">given</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">said</span><span class="p">))</span>
+    <span class="n">integral</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span><span class="n">integers</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">integers</span> <span class="ow">in</span> <span class="n">said</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">kinds</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span> <span class="ow">or</span> <span class="kc">None</span> <span class="ow">in</span> <span class="n">kinds</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;average_down averages a point or cell field; </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2"> is not one&quot;</span><span class="p">)</span>
     <span class="n">kind</span> <span class="o">=</span> <span class="n">kinds</span><span class="o">.</span><span class="n">pop</span><span class="p">()</span>
+    <span class="k">if</span> <span class="s2">&quot;extensive&quot;</span> <span class="ow">in</span> <span class="n">extents</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">extents</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;average_down sums an extensive field and averages any other; &quot;</span>
+                        <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2"> is extensive on some boxes and not on others&quot;</span><span class="p">)</span>
+    <span class="n">extensive</span> <span class="o">=</span> <span class="s2">&quot;extensive&quot;</span> <span class="ow">in</span> <span class="n">extents</span>
+    <span class="k">if</span> <span class="n">extensive</span> <span class="ow">and</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">&quot;points&quot;</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;average_down does not coarsen an extensive point field, as &quot;</span>
+                         <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2"> is: a coarse point takes the fine point&#39;s value there, &quot;</span>
+                         <span class="sa">f</span><span class="s2">&quot;losing the amounts of the fine points between; give it as a &quot;</span>
+                         <span class="sa">f</span><span class="s2">&quot;density, or on cells, where it is summed&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">integral</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">extensive</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;average_down averages floating-point values, and sums integers &quot;</span>
+                        <span class="sa">f</span><span class="s2">&quot;only of an extensive cell field; </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2"> is integers and not &quot;</span>
+                        <span class="sa">f</span><span class="s2">&quot;extensive&quot;</span><span class="p">)</span>
     <span class="n">measures</span> <span class="o">=</span> <span class="p">{}</span>                       <span class="c1"># (level, index): the box&#39;s cell measures</span>
     <span class="k">for</span> <span class="n">level</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">num_levels</span> <span class="o">-</span> <span class="mi">2</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">):</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">_boxes</span><span class="p">[</span><span class="n">level</span> <span class="o">+</span> <span class="mi">1</span><span class="p">])</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">amr</span><span class="o">.</span><span class="n">_boxes</span><span class="p">[</span><span class="n">level</span><span class="p">]):</span>
@@ -21791,8 +21851,9 @@ level first, so a value reaches the coarsest level in one call.</p>
         <span class="n">groups</span> <span class="o">=</span> <span class="n">_Groups</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">amr</span><span class="o">.</span><span class="n">_extents</span><span class="p">,</span> <span class="n">levels</span><span class="o">=</span><span class="p">(</span><span class="n">level</span><span class="p">,</span> <span class="n">level</span> <span class="o">+</span> <span class="mi">1</span><span class="p">))</span>
         <span class="n">fill</span> <span class="o">=</span> <span class="n">_Fill</span><span class="p">(</span><span class="n">groups</span><span class="p">,</span> <span class="n">kind</span><span class="p">,</span> <span class="n">_down_parts</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">kind</span><span class="p">))</span>
         <span class="n">values</span> <span class="o">=</span> <span class="p">[</span><span class="n">box</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="n">field</span><span class="p">]</span><span class="o">.</span><span class="n">values</span> <span class="k">for</span> <span class="n">box</span> <span class="ow">in</span> <span class="n">groups</span><span class="o">.</span><span class="n">pieces</span><span class="p">]</span>
-        <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">&quot;points&quot;</span><span class="p">:</span>
-            <span class="n">fill</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">&quot;points&quot;</span> <span class="ow">or</span> <span class="n">extensive</span><span class="p">:</span>
+            <span class="c1"># A point&#39;s value, or a cell&#39;s fine amounts summed (integers too).</span>
+            <span class="n">fill</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">integers</span><span class="o">=</span><span class="n">extensive</span><span class="p">)</span>
             <span class="k">continue</span>
         <span class="k">if</span> <span class="n">_average_cells_in_place</span><span class="p">(</span><span class="n">fill</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="n">values</span><span class="p">):</span>
             <span class="k">continue</span>

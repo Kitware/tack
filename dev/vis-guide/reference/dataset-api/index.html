@@ -7224,7 +7224,7 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 </tr>
 <tr>
 <td><code>average_down(amr, name)</code></td>
-<td>in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's <code>average_down</code>)</td>
+<td>in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's <code>average_down</code>); an extensive field (<code>kind.extent</code>) summed onto the cells, and refused on points</td>
 </tr>
 <tr>
 <td>storage</td>

@@ -867,6 +867,26 @@ def _revision(values):
     return id(values)
 
 
+def _outside(values):
+    """Whether any storage ``values`` reads may be written outside Tack
+    (`DeviceBuffer._external_writes`, or a GPU backend's ``_shared``: handed
+    out through DLPack, `export_memory` or Warp, or imported without a copy),
+    where writes change no `_revision`: something derived from such values
+    cannot be kept by their token."""
+    if isinstance(values, _DeviceArray):
+        components = getattr(values, "_components", None)
+        if components is not None:
+            return any(_outside(c) for c in components)
+        buffer = values._buffer
+        return bool(getattr(buffer, "_shared", False)
+                    or getattr(buffer, "_external_writes", False))
+    if isinstance(values, _Implicit):
+        return any(_outside(value) for value in vars(values).values())
+    if isinstance(values, (list, tuple)):
+        return any(_outside(v) for v in values)
+    return False
+
+
 def _with_room(array, extra):
     """``array``, new, with its last ``extra`` elements made as room for a caller to
     stage values in after the parts that come before them: `_joined_view` gives

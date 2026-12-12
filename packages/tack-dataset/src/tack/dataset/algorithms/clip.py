@@ -81,23 +81,65 @@ def _cell_case(cells, c, values, value, invert, remap):
     mesh points keeps the cells on one side whole and drops the others, with no
     pieces of no volume between them."""
     full = (1 << cells.NUM_POINTS) - 1
-    # The span of the finite distances: an infinite or NaN value is above or below
-    # by its sign (a NaN below, as the case index always had it), never at the value.
+    # The corners' values, read once for both passes below.
+    corner = tack.local_array_like(values, 8)
+    below = 1
+    over = 1
     span = abs(values[cells.point_id(c, remap[0])] - value) * 0
+    least = span
     for k in range(cells.NUM_POINTS):
-        a = abs(values[cells.point_id(c, remap[k])] - value)
+        v = values[cells.point_id(c, remap[k])]
+        corner[k] = v
+        if not v < value:
+            below = 0
+        if not v > value:
+            over = 0
+        a = abs(v - value)
         if a - a == 0:
             span = max(span, a)
+        least = a if k == 0 else min(least, a)
+    case = 0
+    at = 0
+    if (below == 1 or over == 1) and least > _near(span):
+        # Every corner strictly on one side (no NaN), none within _AT_VALUE of the
+        # span: the case is all or nothing on either side of the clip, as the full
+        # test below gives it. (A corner strictly on one side but that close to the
+        # value is at it, which the full test cases.)
+        if over == 1:
+            case = full
+    else:
+        case, at = _span_case(cells, corner, value, invert, full)
+    return case, at
+
+
+@tack.func
+def _near(span):
+    """How close to the value a corner is at it, for a cell whose finite corners are
+    at most ``span`` from it: ``_AT_VALUE`` of the span, ``_AT_VALUE_F64`` in f64."""
     # f64 values tell 1 + 1e-10 from 1 (the literal takes the values' precision);
     # f32 and integer values do not.
     one = span * 0 + 1
-    near = span * (_AT_VALUE_F64 if one + 1e-10 != one else _AT_VALUE)
+    return span * (_AT_VALUE_F64 if one + 1e-10 != one else _AT_VALUE)
+
+
+@tack.func
+def _span_case(cells, corner, value, invert, full):
+    """``_cell_case`` of a cell with corners on both sides of the value, or at it, or
+    NaN: its corners within ``_AT_VALUE`` of their span are at the value."""
+    # The span of the finite distances: an infinite or NaN value is above or below
+    # by its sign (a NaN below, as the case index always had it), never at the value.
+    span = abs(corner[0] - value) * 0
+    for k in range(cells.NUM_POINTS):
+        a = abs(corner[k] - value)
+        if a - a == 0:
+            span = max(span, a)
+    near = _near(span)
     case = 0
     at = 0
     kept = 0
     other = 0
     for k in range(cells.NUM_POINTS):
-        d = values[cells.point_id(c, remap[k])] - value
+        d = corner[k] - value
         above = 0
         if abs(d) <= near:
             above = 1

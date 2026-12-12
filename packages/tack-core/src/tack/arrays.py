@@ -868,15 +868,18 @@ def _revision(values):
 
 
 def _outside(values):
-    """Whether any storage ``values`` reads is shared outside Tack
-    (`DeviceBuffer._shared`: handed out through DLPack or `export_memory`, or
-    imported without a copy), where writes change no `_revision`: something
-    derived from such values cannot be kept by their token."""
+    """Whether any storage ``values`` reads may be written outside Tack
+    (`DeviceBuffer._external_writes`, or a GPU backend's ``_shared``: handed
+    out through DLPack, `export_memory` or Warp, or imported without a copy),
+    where writes change no `_revision`: something derived from such values
+    cannot be kept by their token."""
     if isinstance(values, _DeviceArray):
         components = getattr(values, "_components", None)
         if components is not None:
             return any(_outside(c) for c in components)
-        return bool(getattr(values._buffer, "_shared", False))
+        buffer = values._buffer
+        return bool(getattr(buffer, "_shared", False)
+                    or getattr(buffer, "_external_writes", False))
     if isinstance(values, _Implicit):
         return any(_outside(value) for value in vars(values).values())
     if isinstance(values, (list, tuple)):

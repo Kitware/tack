@@ -170,3 +170,17 @@ def test_imports_and_exports_are_flagged_as_shared():
     assert _outside(exported) and _outside(exported[2:5])
     host = np.zeros(8, np.uint8)
     assert _outside(tack.array_from_ptr(host.ctypes.data, (8,), tack.u8, device="cpu"))
+
+
+def test_a_dlpack_device_query_shares_nothing():
+    """Asking an array's DLPack device hands nothing out, so what is kept by its
+    token stays kept; a capsule that leaves Tack marks it written outside."""
+    from tack.arrays import _outside
+    from tack.dataset.ghosts import _has
+
+    marks = tack.zeros((1000,), tack.u8)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)
+    marks.__dlpack_device__()
+    assert not _outside(marks)
+    np.from_dlpack(marks)
+    assert _outside(marks)

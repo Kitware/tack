@@ -1154,7 +1154,7 @@ class CPUBackend(Backend):
                 (ctypes.c_char * (int(math.prod(shape)) * np.dtype(dtype.numpy_dtype).itemsize))
                 .from_address(int(ptr)))
             buf._data = np.frombuffer(ct, dtype=dtype.numpy_dtype).reshape(shape)
-        buf._shared = True              # someone else's memory, written without Tack
+        buf._external_writes = True     # someone else's memory, written without Tack
         return buf
 
     def execute(self, kernel, args, kwargs):

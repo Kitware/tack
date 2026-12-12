@@ -7,6 +7,8 @@ across three levels the paths are RK4's on the host whose velocity at each stage
 ``probe``'s of the hierarchy (the finest box's); ``advect`` ends where the paths do,
 and resumes. In f64, on every backend that has it."""
 
+import os
+
 import numpy as np
 import pytest
 from test_amr import amr_of, image
@@ -157,3 +159,181 @@ def test_what_advection_through_a_hierarchy_refuses():
     grown = td.ghost_cells(amr, 1)
     with pytest.raises(NotImplementedError, match="ghost layers"):
         td.streamlines(grown, "v", SEEDS, STEP, 5)
+
+
+# -- over MPI ranks (``_amr_advection_mpi.py``) ------------------------------------------
+
+
+def _cut(lo, cells, most=2):
+    """A box ``(lo, cells)`` cut into boxes of at most ``most`` cells a side."""
+    out = []
+    for k in range(0, cells[2], most):
+        for j in range(0, cells[1], most):
+            for i in range(0, cells[0], most):
+                out.append(((lo[0] + i, lo[1] + j, lo[2] + k),
+                            (min(most, cells[0] - i), min(most, cells[1] - j),
+                             min(most, cells[2] - k))))
+    return out
+
+
+def amr_across(world, on, deal="blocks"):
+    """Streamlines and advect through SPEC's hierarchy cut into boxes of two cells a
+    side, each level's boxes dealt to the ranks (``"blocks"``: in runs, so the global
+    order is one process's; ``"cards"``: in turn; ``"idle"``: in runs to every rank but
+    the last, which holds none; ``"wide"``: boxes of four cells a side, in runs, so a
+    halo holds parts of boxes), from this rank's share of SEEDS:
+    each seed's path (its stretches joined) and where advect leaves it, by seed."""
+    from tack.dataset.partitioned import PartitionedDataSet
+
+    levels = []
+    for level, h in zip(SPEC, SPACING):
+        boxes = [b for lo, cells in level for b in _cut(lo, cells, 4 if deal == "wide" else 2)]
+        if deal in ("blocks", "wide") or world.size == 1:
+            chosen = np.array_split(np.arange(len(boxes)), world.size)[world.rank]
+        elif deal == "idle":                # the last rank holds no box
+            chosen = (np.array_split(np.arange(len(boxes)), world.size - 1)[world.rank]
+                      if world.rank < world.size - 1 else np.zeros(0, np.int64))
+        else:
+            chosen = np.arange(len(boxes))[world.rank::world.size]
+        levels.append([_with_velocity(image(*boxes[i], h), on) for i in chosen])
+    amr = amr_of(levels, [2, 2], world=world)
+    seeds = np.array_split(SEEDS, world.size)[world.rank]
+    lines = td.streamlines(amr, "v", seeds, STEP, STEPS)
+    stretches = {}
+    for part in (lines if isinstance(lines, PartitionedDataSet) else [lines]):
+        x = part.geometry.values.numpy().reshape(-1, 3)
+        offsets = part.topology.line_offsets.numpy()
+        points = part.topology.line_points.numpy()
+        segment = (part.fields["segment"].values.numpy() if "segment" in part.fields
+                   else np.zeros(len(offsets) - 1, np.int64))
+        for c, s in enumerate(part.fields["seed"].values.numpy().tolist()):
+            stretches.setdefault(s, []).append(
+                (int(segment[c]), x[points[offsets[c]:offsets[c + 1]]].tolist()))
+    moved = td.advect(amr, "v", seeds, STEP, STEPS)
+    layout = next(iter(amr.__dict__.get("_advection_layouts", {}).values()), None)
+    if deal == "wide" and layout is not None and layout.receives:
+        # The halo is parts of boxes: fewer cells than the boxes they are parts of.
+        _, level_of, lo, hi = _finest_boxes(amr)
+        whole = sum(int(np.prod(np.maximum(hi[g] - lo[g], 1)))
+                    for ids in layout.receives.values() for g in ids)
+        assert layout.halo_cells < whole, (layout.halo_cells, whole)
+    ends = {}
+    for part in (moved if isinstance(moved, PartitionedDataSet) else [moved]):
+        x = part.geometry.values.numpy().reshape(-1, 3)
+        seed = (part.fields["seed"].values.numpy() if "seed" in part.fields
+                else np.arange(len(x)))
+        for k, s in enumerate(seed.tolist()):
+            ends[s] = (x[k].tolist(), int(part.fields["steps"].values.numpy()[k]),
+                       int(part.fields["status"].values.numpy()[k]))
+    return stretches, ends
+
+
+def _finest_boxes(amr):
+    """Each box's level and its corners in its own level's cells (global order)."""
+    from tack.dataset.algorithms._amr_advection import _finest
+
+    scale, level_of, lo, hi = _finest(amr)
+    return scale, level_of, lo // scale[level_of], hi // scale[level_of]
+
+
+def joined(stretches):
+    """Each seed's stretches (gathered from every rank) as one path: in order, each
+    after the first without the point it starts at, the one before's last."""
+    out = {}
+    for s, parts in stretches.items():
+        path = []
+        for k, (_, x) in enumerate(sorted(parts)):
+            path.extend(x if k == 0 else x[1:])
+        out[s] = path
+    return out
+
+
+def test_amr_advection_across_mpi_ranks(mpiexec):
+    """Over 2 and 3 MPI ranks, every rank on this test's device."""
+    from tack.runtime.dispatch import get_backend
+
+    script = os.path.join(os.path.dirname(__file__), "_amr_advection_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script, get_backend().name)
+        assert run.returncode == 0 and run.stdout.count("ok:") == 8, run.stdout + run.stderr
+
+
+def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():
+    """The halo by leaves (``_halo_pairs`` with the levels' bins): a coarse box held by
+    one rank, refined in its middle by boxes of four cells a side held by another,
+    needs the fine boxes within a coarse cell of its leaves (the refined region's
+    shell) and none deep inside, while the fine boxes' rank needs the coarse box."""
+    from tack.dataset.algorithms._amr_advection import _halo_pairs
+    from tack.dataset.algorithms._amr_probe import _HierarchySearch, _tables
+
+    fine = [((i, j, k), (4, 4, 4)) for k in range(8, 24, 4) for j in range(8, 24, 4)
+            for i in range(8, 24, 4)]
+    levels = [[_with_velocity(image((0, 0, 0), (16, 16, 16), 1.0), "cells")],
+              [_with_velocity(image(lo, cells, 0.5), "cells") for lo, cells in fine]]
+    amr = amr_of(levels, [2])
+    boxes = [box for _, box in amr]
+    search = _HierarchySearch(_tables(amr, boxes), 3, boxes[0].dtype, boxes[0].device)
+    owner = np.array([0] + [1] * len(fine))
+    every, _ = _halo_pairs(amr, owner, [1, 1])
+    first, second = _halo_pairs(amr, owner, [1, 1], search)
+    coarse_needs = sorted(int(b) for a, b in zip(first, second) if a == 0)
+    # A fine box is near a coarse leaf where it touches the shell of fine indices
+    # [8, 10) or [22, 24) along some axis: one coarse cell inside the refined region.
+    shell = [n + 1 for n, (lo, _) in enumerate(fine)
+             if any(c in (8, 20) for c in lo)]
+    assert coarse_needs == sorted(shell)
+    assert len(coarse_needs) < sum(1 for a in every if a == 0) == len(fine)
+    # Each fine box's rank needs the coarse box, whose leaves are around it.
+    assert {int(a) for a, b in zip(first, second) if b == 0} == set(range(1, len(fine) + 1))
+
+
+def test_the_halo_by_covered_volume_is_the_halo_by_cells():
+    """``_near_leaves`` decides by the volume the next level's boxes cover, or walks the
+    cells where a finer box is not on whole coarse cells: either way the pairs it keeps
+    are those a walk over the footprint's cells keeps (a cell a leaf where no box of
+    the next level holds its first or last child), here with fine boxes on whole coarse
+    cells and one off them, and two halo widths."""
+    from tack.dataset.algorithms._amr_advection import _finest, _halo_pairs
+    from tack.dataset.algorithms._amr_probe import _HierarchySearch, _tables
+
+    # A refined region of fine boxes on whole coarse cells, whose inner boxes are no
+    # neighbours of a coarse leaf, and one box off the coarse cells.
+    fine = [((i, j, k), (4, 4, 4)) for k in range(8, 24, 4) for j in range(8, 24, 4)
+            for i in range(8, 24, 4)] + [((1, 3, 25), (5, 5, 5))]
+    levels = [[_with_velocity(image((0, 0, 0), (8, 16, 16), 1.0), "cells"),
+               _with_velocity(image((8, 0, 0), (8, 16, 16), 1.0), "cells")],
+              [_with_velocity(image(lo, cells, 0.5), "cells") for lo, cells in fine]]
+    amr = amr_of(levels, [2])
+    boxes = [box for _, box in amr]
+    search = _HierarchySearch(_tables(amr, boxes), 3, boxes[0].dtype, boxes[0].device)
+    scale, level_of, lo, hi = _finest(amr)
+    every = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])
+    # Each box on its own rank, so every pair that meets is a candidate.
+    owner = np.arange(len(every))
+
+    def leaf(level, q):
+        if level + 1 >= amr.num_levels:
+            return True
+        r = scale[level] // scale[level + 1]
+        finer = every[level_of == level + 1]
+        for child in (q * r, q * r + r - 1):
+            if np.any(np.all((finer[:, 0] <= child) & (child < finer[:, 1]), axis=1)):
+                return False
+        return True
+
+    for width in (1, 3):
+        widths = [width, width]
+        candidates = _halo_pairs(amr, owner, widths)
+        kept = set(zip(*(a.tolist() for a in _halo_pairs(amr, owner, widths, search))))
+        expected = set()
+        for a, b in zip(*candidates):
+            la, lb = level_of[a], level_of[b]
+            sa, sb = scale[la], scale[lb]
+            f_lo = np.maximum(every[b, 0] * sb // sa - width, every[a, 0])
+            f_hi = np.minimum(-(-(every[b, 1] * sb) // sa) + width, every[a, 1])
+            cells = [np.array(q) for q in np.ndindex(*np.maximum(f_hi - f_lo, 0))]
+            if any(leaf(la, f_lo + q) for q in cells):
+                expected.add((int(a), int(b)))
+        assert kept == expected, (width, sorted(kept ^ expected))
+        if width == 1:
+            assert len(expected) < len(candidates[0])    # the inner boxes dropped

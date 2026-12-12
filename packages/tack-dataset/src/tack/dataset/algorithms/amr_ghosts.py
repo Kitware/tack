@@ -123,11 +123,12 @@ class _Fill:
                 out[i] = at[bounds[n]:bounds[n + 1]] - starts[n]
         return out
 
-    def run(self, values, combine=True):
+    def run(self, values, combine=True, integers=False):
         """Fill the targets of ``values`` (this rank's boxes' arrays of one kind, in
         the order the hierarchy holds them), in place. With ``combine`` false,
         integer arrays included, each target takes its weightiest source's
-        value."""
+        value; with ``integers``, integer arrays are summed by weight as floating
+        ones are (``average_down``'s extensive cells, whose weights are 1)."""
         groups, blocks = self.groups, self.groups.blocks
         combined, in_place = {}, set()
         for g in blocks.local:
@@ -149,7 +150,7 @@ class _Fill:
                     parts = [*parts, tack.zeros((box["m"],), dtype)]
                 combined[g] = tack.concat(parts) if len(parts) > 1 else parts[0].copy()
         self.plan.run(combined)
-        self.fill_groups(combined, combine)
+        self.fill_groups(combined, combine, integers)
         for g in blocks.local:
             if g in in_place or not self.boxes[g]["rows"]:
                 continue
@@ -157,9 +158,10 @@ class _Fill:
                 for i, start in zip(groups.members[g], groups.starts(g, self.kind)):
                     _copy_into(combined[g], int(start), values[i])
 
-    def fill_groups(self, combined, combine=True):
+    def fill_groups(self, combined, combine=True, integers=False):
         """The fill's kernel on each group's buffer (``combined[g]``: the group's
-        values, then its staged sources, exchanged already)."""
+        values, then its staged sources, exchanged already); ``combine`` and
+        ``integers`` as `run`'s."""
         blocks = self.groups.blocks
         for g in blocks.local:
             box, buffer = self.boxes[g], combined[g]
@@ -168,7 +170,7 @@ class _Fill:
             with blocks.device(g):
                 scalar = getattr(buffer.dtype, "scalar_dtype", buffer.dtype)
                 tables = self._tables(g, scalar)
-                if combine and scalar.numpy_dtype.kind == "f":
+                if combine and (integers or scalar.numpy_dtype.kind == "f"):
                     _apply(buffer, tables["offsets"], tables["entries"], tables["weights"],
                            tables["targets"], buffer)
                 else:
@@ -1544,7 +1546,13 @@ def average_down(amr, field):
     takes the volume-weighted average of the fine cells over it, each refined
     coarse point (``REFINEDPOINT``) the value of the fine point at its location.
     ``field`` names a floating-point point or cell field every box has; finest
-    level first, so a value reaches the coarsest level in one call."""
+    level first, so a value reaches the coarsest level in one call.
+
+    An extensive field (``Field.kind.extent``: a mass, a count) is summed onto each
+    refined coarse cell instead, integers too (a count stays exact). On points it
+    is refused: a coarse point taking the fine point's value there would lose the
+    amounts of the fine points between, so give such a field as a density, or on
+    cells. Every box's field must agree on whether it is extensive."""
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if not isinstance(amr, AMRDataSet):
@@ -1554,23 +1562,44 @@ def average_down(amr, field):
             if len(amr._boxes[level + 1]) and len(amr._boxes[level]) for k in (level, level + 1)}
 
     def check():
-        found = set()
+        found, extents, integral = set(), set(), False
         for level, box in amr:
             found.add(_kind(box.fields[field]))
+            given = box.fields[field].kind
+            extents.add(given.extent if given is not None else None)
             array = box.fields[field].values
+            if level not in used:
+                continue
             scalar = getattr(array.dtype, "scalar_dtype", array.dtype)
-            if level in used and (not isinstance(array, tack.Array)
-                                  or scalar.numpy_dtype.kind != "f"):
+            code = scalar.numpy_dtype.kind if isinstance(array, tack.Array) else None
+            if code not in ("f", "i", "u"):
                 raise TypeError(f"average_down averages floating-point values of explicit "
                                 f"arrays; {field!r} is not one")
-        return found
+            integral = integral or code != "f"
+        return found, extents, integral
 
     # Every rank's boxes' say: a rank without boxes knows nothing of the field, and
     # one whose boxes fail the check fails on every rank.
-    kinds = set().union(*agree(amr.world, check))
+    said = agree(amr.world, check)
+    kinds = set().union(*(found for found, _, _ in said))
+    extents = set().union(*(given for _, given, _ in said))
+    integral = any(integers for _, _, integers in said)
     if len(kinds) != 1 or None in kinds:
         raise TypeError(f"average_down averages a point or cell field; {field!r} is not one")
     kind = kinds.pop()
+    if "extensive" in extents and len(extents) > 1:
+        raise TypeError(f"average_down sums an extensive field and averages any other; "
+                        f"{field!r} is extensive on some boxes and not on others")
+    extensive = "extensive" in extents
+    if extensive and kind == "points":
+        raise ValueError(f"average_down does not coarsen an extensive point field, as "
+                         f"{field!r} is: a coarse point takes the fine point's value there, "
+                         f"losing the amounts of the fine points between; give it as a "
+                         f"density, or on cells, where it is summed")
+    if integral and not extensive:
+        raise TypeError(f"average_down averages floating-point values, and sums integers "
+                        f"only of an extensive cell field; {field!r} is integers and not "
+                        f"extensive")
     measures = {}                       # (level, index): the box's cell measures
     for level in range(amr.num_levels - 2, -1, -1):
         if not len(amr._boxes[level + 1]) or not len(amr._boxes[level]):
@@ -1580,8 +1609,9 @@ def average_down(amr, field):
         groups = _Groups(amr, amr._extents, levels=(level, level + 1))
         fill = _Fill(groups, kind, _down_parts(amr, groups, level, kind))
         values = [box.fields[field].values for box in groups.pieces]
-        if kind == "points":
-            fill.run(values)
+        if kind == "points" or extensive:
+            # A point's value, or a cell's fine amounts summed (integers too).
+            fill.run(values, integers=extensive)
             continue
         if _average_cells_in_place(fill, groups, values):
             continue

@@ -329,7 +329,8 @@ def _get_device_info(array):
     cls_name = type(getattr(buf, "_root", buf)).__name__
 
     if cls_name == "NumpyBuffer":
-        # CPU: numpy array data pointer
+        # CPU: numpy array data pointer, which the consumer may write.
+        buf.share()
         data_ptr = buf._data.ctypes.data
         return kDLCPU, 0, data_ptr
 

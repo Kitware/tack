@@ -351,7 +351,8 @@ def _any_bit(marks, bit, n, found):
 _ANY_CHUNK = tack.constant(4096, tack.i64)
 
 
-# _has's answers, by the marks (weakly) and the token of their contents then.
+# _has's answers, by the marks (weakly) and the token of their contents then;
+# never for marks in storage shared outside Tack, whose writes change no token.
 _HAS = weakref.WeakKeyDictionary()
 
 
@@ -360,14 +361,18 @@ def _has(marks, bit):
     marks, the few of them read on the host. The answer is kept with the marks
     while their contents' token (``arrays._revision``) stays the same: a box set
     keeps its joined marks, and every filter of it asks (AMR-Wind's 183M marks
-    were 59 ms a call on Metal)."""
+    were 59 ms a call on Metal). Marks in storage shared outside Tack (a VTK
+    import without a copy, a DLPack export) are scanned every call: another
+    library may have written them since (`arrays._outside`)."""
     if marks is None or marks.shape[0] == 0:
         return False
-    try:
-        token = arrays._revision(marks)
-        kept = _HAS.get(marks)
-    except TypeError:                       # not weakly referable: not kept
-        token, kept = None, None
+    token, kept = None, None                # shared, or not weakly referable: not kept
+    if not arrays._outside(marks):
+        try:
+            token = arrays._revision(marks)
+            kept = _HAS.get(marks)
+        except TypeError:
+            token = None
     if kept is not None and kept[0] == token and bit in kept[1]:
         return kept[1][bit]
     n = int(marks.shape[0])

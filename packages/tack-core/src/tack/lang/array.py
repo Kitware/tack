@@ -68,6 +68,13 @@ class DeviceBuffer:
     #: (DLPack, `export_memory`, `wrap_ptr`) -- are not counted.
     version: int = 0
 
+    #: Whether the storage is shared outside Tack: handed out (`share`, which
+    #: DLPack and `export_memory` call) or imported without a copy
+    #: (`wrap_ptr`). Others may write it unseen, so `version` does not tell
+    #: whether it changed (`tack.arrays._outside`). On the GPU backends a launch
+    #: using it also completes before returning. Views read their root's.
+    _shared: bool = False
+
     def from_numpy(self, arr: np.ndarray):
         raise NotImplementedError
 
@@ -118,6 +125,7 @@ class DeviceBuffer:
         have later launches that use it complete before returning. A
         backend that queues launches overrides it."""
         self.synchronize()
+        self._shared = True
 
     @property
     def address(self) -> int:

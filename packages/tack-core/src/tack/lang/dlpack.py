@@ -322,7 +322,8 @@ def _wrap_natively(thunks):
 
 
 def _get_device_info(array):
-    """Determine DLPack device type and data pointer for an array."""
+    """Determine DLPack device type and data pointer for an array. Asking shares
+    nothing: `array_to_dlpack` hands the storage out (`DeviceBuffer.share`)."""
     buf = array._buffer
     # A view's buffer (``array[i:j]``) is of a subclass of its root's class,
     # with the root's attributes over its own, shifted pointer.
@@ -335,38 +336,23 @@ def _get_device_info(array):
 
     if cls_name == "MetalBuffer":
         # Metal: shared memory — expose as CPU since it's unified memory
-        # and the numpy view points into the same physical memory. The consumer
-        # reads it at once, and may keep reading it after later launches.
-        buf.share()
+        # and the numpy view points into the same physical memory.
         data_ptr = buf._view.ctypes.data
         return kDLCPU, 0, data_ptr
 
     if cls_name == "CUDABuffer":
-        # The consumer reads it at once, on its own stream, and may keep
-        # reading it after later launches: complete the queued ones now and
-        # every later one that uses it.
-        buf.share()
         data_ptr = int(buf._device_ptr)
         return kDLCUDA, array._backend.ordinal, data_ptr
 
     if cls_name == "HIPBuffer":
-        # As for CUDA: complete the queued launches now, and every later
-        # one that uses it.
-        buf.share()
         data_ptr = int(buf._device_ptr)
         return kDLROCM, array._backend.ordinal, data_ptr
 
     if cls_name == "L0Buffer":
-        # As for CUDABuffer: the consumer reads it at once, on its own
-        # queue, and may keep reading it after later launches.
-        buf.share()
         data_ptr = buf._device_ptr.value if hasattr(buf._device_ptr, 'value') else int(buf._device_ptr)
         return kDLOneAPI, array._backend.ordinal, data_ptr
 
     if cls_name == "WarpBuffer":
-        # As for CUDABuffer: complete the queued launches now, and every
-        # later one that uses it.
-        buf.share()
         device = array._backend.wp_device
         if device.is_cuda:
             return kDLCUDA, device.ordinal, buf.address
@@ -385,6 +371,12 @@ def array_to_dlpack(array, versioned=False):
     writable -- the legacy protocol simply has no way to say otherwise.
     """
     device_type, device_id, data_ptr = _get_device_info(array)
+    # The consumer reads the storage at once, on its own stream or queue, may keep
+    # reading it after later launches, and may write it: complete the queued
+    # launches now and every later one that uses it (the GPU backends), and mark
+    # it written outside Tack. Only a capsule that leaves does this; a device
+    # query (`dlpack_device`) shares nothing.
+    array._buffer.share()
 
     dl_dtype = _DTYPE_TO_DLPACK.get(array.scalar_dtype)
     if dl_dtype is None:

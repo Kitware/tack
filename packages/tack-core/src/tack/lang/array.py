@@ -68,6 +68,15 @@ class DeviceBuffer:
     #: (DLPack, `export_memory`, `wrap_ptr`) -- are not counted.
     version: int = 0
 
+    #: Whether others may write the storage without Tack: set where it is handed
+    #: out (the default `share`, which a DLPack export calls; a CUDA handle
+    #: export; `tack.interop.warp`'s sharing) or imported without a copy (the
+    #: CPU's `wrap_ptr`, `from_warp`). Such writes change no `version`, so what
+    #: is kept by it cannot be (`tack.arrays._outside`, which also takes the GPU
+    #: backends' ``_shared``: memory handed out, whose launches complete before
+    #: returning). Views read their root's.
+    _external_writes: bool = False
+
     def from_numpy(self, arr: np.ndarray):
         raise NotImplementedError
 
@@ -118,6 +127,7 @@ class DeviceBuffer:
         have later launches that use it complete before returning. A
         backend that queues launches overrides it."""
         self.synchronize()
+        self._external_writes = True
 
     @property
     def address(self) -> int:
@@ -178,6 +188,14 @@ class _View:
     def _shared(self, value):
         self._root._shared = value
 
+    @property
+    def _external_writes(self):
+        return getattr(self._root, "_external_writes", False)
+
+    @_external_writes.setter
+    def _external_writes(self, value):
+        self._root._external_writes = value
+
     def export_memory(self):
         raise BufferError("a view has no allocation of its own to export; export the "
                           "array it views, or a copy of this one")
@@ -190,9 +208,9 @@ class _View:
 _VIEW_CLASSES: dict = {}
 
 #: A root's attributes a view does not take: what `_View` keeps with the root
-#: (the write count, being shared), what frees or recycles the allocation, and
+#: (the write count, being shared, written outside Tack), what frees or recycles the allocation, and
 #: values cached for the root's own pointer.
-_NOT_VIEWED = frozenset({"version", "_shared", "_owned", "_pool", "_capacity", "_export_buf",
+_NOT_VIEWED = frozenset({"version", "_shared", "_external_writes", "_owned", "_pool", "_capacity", "_export_buf",
                          "_address", "_span", "starts_zeroed"})
 
 

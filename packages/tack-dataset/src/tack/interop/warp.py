@@ -146,6 +146,7 @@ def from_warp(array, *, writable=True):
         flat = None                     # nothing to share; WarpBuffer makes its own
     buffer = WarpBuffer(backend, scalar, storage, flat)
     buffer._owner = array               # the memory lives as long as the Tack array
+    buffer._external_writes = True      # Warp writes it on the same stream, unseen
     return _array_view(dtype, shape, buffer, writable=writable, device=backend)
 
 
@@ -172,6 +173,7 @@ def to_warp(array):
     backend = array._device
     if backend.name == "warp":
         address, device = array._buffer.address, backend.wp_device
+        array._buffer._external_writes = True   # Warp may write it, unseen
     else:
         source = wp.from_dlpack(array)          # Tack's export completes its launches
         address, device = source.ptr, source.device

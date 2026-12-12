@@ -594,29 +594,63 @@ os.environ.setdefault("AMD_COMGR_CACHE", "0")
 _comgr_refused = []
 
 
-def _compile_code_object(hip_source: str, func_name: str, isa=None) -> bytes:
+def _compile_code_object(hip_source: str, func_name: str, isa=None, options=None) -> bytes:
     """Compile HIP C source to a code object: through comgr with Tack's own
     header (`hip_comgr`) for ``isa``, through hipRTC for a source that
     samples a texture, without an ``isa``, or where comgr is missing. Where
     comgr cannot find clang's headers, hip_comgr warns once and turns itself
-    off, and every kernel from then on compiles through hipRTC."""
+    off, and every kernel from then on compiles through hipRTC. ``options``
+    are the device's (`_compile_options`; `_HIPRTC_OPTIONS` if None), given
+    to either compiler."""
+    if options is None:
+        options = _HIPRTC_OPTIONS
     if isa is not None and not hip_comgr.needs_hiprtc(hip_source) \
             and hip_comgr.comgr() is not None:
         try:
-            return hip_comgr.compile_source(hip_source, func_name, isa, _HIPRTC_OPTIONS)
+            return hip_comgr.compile_source(hip_source, func_name, isa, options)
         except hip_comgr.HeadersNotFound:
             pass                             # not this source's fault: hipRTC below
         except hip_comgr.CompileError:
             # hipRTC's diagnostics are the ones to show for a source neither
             # accepts; one it accepts is a gap in the preamble.
-            code = _compile_with_hiprtc(hip_source, func_name)
+            code = _compile_with_hiprtc(hip_source, func_name, options)
             _comgr_refused.append(func_name)
             return code
-    return _compile_with_hiprtc(hip_source, func_name)
+    return _compile_with_hiprtc(hip_source, func_name, options)
 
 
-def _compile_with_hiprtc(hip_source: str, func_name: str) -> bytes:
-    """Compile HIP C source to a code object via hipRTC."""
+def _compile_with_hiprtc(hip_source: str, func_name: str, options=None) -> bytes:
+    """Compile HIP C source to a code object via hipRTC, with ``options``
+    (`_HIPRTC_OPTIONS` if None)."""
+    if options is None:
+        options = _HIPRTC_OPTIONS
+
+
+# ROCm 7.0 and 7.1's device compiler (AMD clang 20) miscompiles kernels for
+# gfx942 (MI300X) in SeparateConstOffsetFromGEP, a backend pass that splits
+# constant offsets out of address arithmetic: tack-dataset's order-3 wedge
+# kernels (_gradients, _values_from_points) read out of bounds and fault
+# with HIP error 700. The pass runs from -O2 up, which is why -O1 was right.
+# Bisected over llc's passes on an MI300X with ROCm 7.0.2 (2026-12-06);
+# 7.1.1's clang faults the same way, 7.2's (clang 22) does not, and gfx90a
+# (MI210) on 7.1.1 never did. Turning off that one pass fixes it on 7.0.2
+# and 7.1.1 with everything else at -O3.
+_GEP_SPLIT_OFF = [b"-mllvm", b"-disable-separate-const-offset-from-gep"]
+_GEP_SPLIT_FIXED = 70200000          # hipRuntimeGetVersion() of ROCm 7.2.0
+
+
+def _compile_options(arch: str, runtime_version: int) -> list:
+    """The compilers' options for a device (comgr's and hipRTC's alike):
+    `_HIPRTC_OPTIONS`, and on gfx942 with ROCm before 7.2 the pass that
+    miscompiles there turned off. ``arch`` is
+    the gcnArchName (``gfx942:sramecc+:xnack-``), ``runtime_version``
+    hipRuntimeGetVersion()'s (major * 10**7 + minor * 10**5 + patch)."""
+    options = list(_HIPRTC_OPTIONS)
+    if arch.split(":")[0] == "gfx942" and runtime_version < _GEP_SPLIT_FIXED:
+        options += _GEP_SPLIT_OFF
+    return options
+
+
     src = hip_source.encode("utf-8")
     err, prog = hiprtc.hiprtcCreateProgram(
         src, f"{func_name}.hip".encode(), 0, [], [],
@@ -624,8 +658,7 @@ def _compile_with_hiprtc(hip_source: str, func_name: str) -> bytes:
     _check_hiprtc(err)
 
     # Compile for the current device architecture
-    compile_result = hiprtc.hiprtcCompileProgram(prog, len(_HIPRTC_OPTIONS),
-                                                 _HIPRTC_OPTIONS)
+    compile_result = hiprtc.hiprtcCompileProgram(prog, len(options), options)
     compile_err = compile_result[0] if isinstance(compile_result, tuple) else compile_result
 
     if compile_err != hiprtc.hiprtcResult.HIPRTC_SUCCESS:
@@ -1083,7 +1116,7 @@ class HIPBackend(GPUBackend):
         """Compile Tack IR → HIP C → code object → hipFunction."""
         kernel_name = kernel_entry_name(ir_func.name)
         hip_source = generate_hip_source(ir_func)
-        code = _compile_code_object(hip_source, kernel_name, self._isa)
+        code = _compile_code_object(hip_source, kernel_name, self._isa, self._hiprtc_options)
         params = launch_params(ir_func)    # less the arrays an array table holds
         param_types = [p.type_annotation for p in params]
         param_is_array = [p._is_array for p in params]
@@ -1120,13 +1153,31 @@ class HIPBackend(GPUBackend):
     # covers the texture fallback, which changes the generated source: an
     # MI300X (gfx942, no texture hardware) and an MI210 have different targets.
 
+    def _runtime_version(self):
+        """hipRuntimeGetVersion(): major * 10**7 + minor * 10**5 + patch."""
+        err, runtime_version = hip.hipRuntimeGetVersion()
+        _check_hip(err)
+        return runtime_version
+
+    _options = None
+
+    @property
+    def _hiprtc_options(self):
+        """The compilers' options for this device (`_compile_options`), for
+        comgr and hipRTC alike; the defaults for a backend built without a
+        device (tests make one with ``__new__``)."""
+        if getattr(self, "_device", None) is None:
+            return _HIPRTC_OPTIONS
+        if self._options is None:
+            self._options = _compile_options(self._arch()[1], self._runtime_version())
+        return self._options
+
     _target = None
 
     def cache_target(self):
         if self._target is None:
             device_name, arch = self._arch()
-            err, runtime_version = hip.hipRuntimeGetVersion()
-            _check_hip(err)
+            runtime_version = self._runtime_version()
             err, driver_version = hip.hipDriverGetVersion()
             _check_hip(err)
             err, rtc_major, rtc_minor = hiprtc.hiprtcVersion()
@@ -1135,7 +1186,7 @@ class HIPBackend(GPUBackend):
             compiler = ("comgr none" if comgr is None else
                         f"comgr {comgr.version[0]}.{comgr.version[1]} "
                         f"header {hip_comgr.FINGERPRINT}")
-            options = " ".join(o.decode() for o in _HIPRTC_OPTIONS)
+            options = " ".join(o.decode() for o in self._hiprtc_options)
             self._target = (f"{device_name} {arch}; runtime {runtime_version}; "
                             f"driver {driver_version}; hiprtc {rtc_major}.{rtc_minor}; "
                             f"{compiler}; hip-python {_HIP_PYTHON_VERSION}; "
@@ -1221,7 +1272,7 @@ class HIPBackend(GPUBackend):
             "max": "reduce_max_f32",
         }
         src = _REDUCE_SRC[op]
-        code = _compile_code_object(src, func_names[op], self._isa)
+        code = _compile_code_object(src, func_names[op], self._isa, self._hiprtc_options)
         err, module = hip.hipModuleLoadData(code)
         _check_hip(err)
         err, func = hip.hipModuleGetFunction(module, func_names[op].encode())

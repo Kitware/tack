@@ -840,6 +840,8 @@ The HIP codegen (`hip_gen.py`) extends `CUDACodeGen` — HIP device code uses th
 
 Then: `tack.set_default_device("hip")`, or `device="hip"` per array.
 
+**gfx942 with ROCm before 7.2 compiles with one pass off.** AMD clang 20 (ROCm 7.0, 7.1) miscompiles gfx942 kernels in the backend's `SeparateConstOffsetFromGEP`: tack-dataset's order-3 wedge `_gradients`/`_values_from_points` faulted with HIP error 700, poisoning the context (about 1,000 cascade failures under `-n 16`). `_compile_options(arch, hipRuntimeGetVersion())` adds `-mllvm -disable-separate-const-offset-from-gep` there; `HIPBackend._hiprtc_options` passes it to every compile, comgr's and hipRTC's, and names it in `cache_target()`. Found by bisecting `llc`'s passes (opt-bisect over the whole pipeline misleads: the fault is in the backend); 7.2's clang 22 and gfx90a on 7.1.1 are unaffected. It does not fix the xfailed `[hip-31]` integer compare, a separate defect.
+
 `hiprtcDestroyProgram` is never called: it segfaults in hip-python (7.1 through 7.2.2 at least), and the leak is bounded by kernel caching. See `docs/design/vendor-workarounds.md`.
 
 hip-python 10 is a compatibility package over `rocm.bindings` that moved four things (`LONG_VERSION`, `hip.chip`, output structs returned rather than filled, `str` character arrays); `hip_backend.py` supports it and 7.x side by side (`_HIP_PYTHON_VERSION`, `_runtime_library`, `_call_with_output`, `_text`). Details: `docs/design/backend-implementations.md`.

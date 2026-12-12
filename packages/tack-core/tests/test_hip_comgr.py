@@ -240,6 +240,37 @@ def test_the_disk_cache_target_names_the_compiler(hip):
     assert "hiprtc" in target
 
 
+def test_the_devices_options_reach_either_compiler(monkeypatch):
+    """The options `_compile_options` gives a device (on gfx942 before ROCm 7.2, the
+    GEP splitting pass turned off) reach comgr, and hipRTC for a source comgr refuses
+    or a texture kernel: both compilers miscompile there."""
+    options = hip_backend._compile_options("gfx942:sramecc+:xnack-", 70002000)
+    assert options[-2:] == [b"-mllvm", b"-disable-separate-const-offset-from-gep"]
+    seen = []
+
+    def comgr_compile(source, name, isa, given):
+        seen.append(("comgr", list(given)))
+        if "refused" in name:
+            raise hip_comgr.CompileError("refused")
+        return b"comgr"
+
+    def hiprtc_compile(source, name, given=None):
+        seen.append(("hiprtc", list(given)))
+        return b"hiprtc"
+
+    monkeypatch.setattr(hip_comgr, "comgr", lambda: object())
+    monkeypatch.setattr(hip_comgr, "needs_hiprtc", lambda source: "tex3D" in source)
+    monkeypatch.setattr(hip_comgr, "compile_source", comgr_compile)
+    monkeypatch.setattr(hip_backend, "_compile_with_hiprtc", hiprtc_compile)
+    monkeypatch.setattr(hip_backend, "_comgr_refused", [])
+    isa = "amdgcn-amd-amdhsa--gfx942:sramecc+:xnack-"
+    assert hip_backend._compile_code_object(EMPTY, "plain", isa, options) == b"comgr"
+    assert hip_backend._compile_code_object(EMPTY, "refused", isa, options) == b"hiprtc"
+    assert hip_backend._compile_code_object("tex3D", "texture", isa, options) == b"hiprtc"
+    assert seen == [("comgr", options), ("comgr", options), ("hiprtc", options),
+                    ("hiprtc", options)]
+
+
 def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch):
     lib = hip_comgr.comgr() or hip_comgr._load()
     if lib is None:
@@ -251,9 +282,9 @@ def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch)
     through_hiprtc = []
     original = hip_backend._compile_with_hiprtc
 
-    def spy(source, name):
+    def spy(source, name, options=None):
         through_hiprtc.append(name)
-        return original(source, name)
+        return original(source, name, options)
 
     monkeypatch.setattr(hip_backend, "_compile_with_hiprtc", spy)
     refused = len(hip_backend._comgr_refused)

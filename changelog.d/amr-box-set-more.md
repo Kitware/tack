@@ -30,8 +30,10 @@
   over MPI ranks: what a box set tells other ranks of its fields could not be sent.
   A rank without boxes makes both of two such `Values` fields, and either may be
   asked for.
-- A filter of a hierarchy asked for a field some rank's boxes lack raises on every
-  rank, where the others waited (gradients at points, in their halo exchange).
+- AMR filters report missing or ambiguous field names and inconsistent field
+  layouts on every MPI rank before starting a halo exchange. Empty ranks honor
+  concrete field spaces, including `H1`, `Constant`, and point or cell `Values`.
+- `amr.box_set(fields=...)` accepts a single-pass iterator on first and cached calls.
 - `AMRDataSet.with_field` replacing a field by name replaces every field of the
   name, on a rank without boxes too.
 - A hierarchy's box set places a box with an origin of its own where it is, in

@@ -331,39 +331,18 @@ def _schema(box):
     """What a box set needs to make a field it has no values of (a rank without boxes),
     as plain data another rank can be sent (no space, whose key a field of a shared
     name would be keyed by): per field it carries, ``(name, place, element type, width,
-    unit, Values' place or None)``, in the box's order. `_schema_keys` gives the keys
-    back."""
+    unit, Values' place or None)``, in the box's order."""
     from tack.dataset.spaces import Values
 
     out = []
-    for field_key in box.fields:
-        field = box.fields[field_key]
+    for name, field in box.fields.entries():
         kind = _kind(field)
         if kind is not None:
-            name = field_key if isinstance(field_key, str) else field_key[0]
             values = field.values
             out.append((name, kind, arrays.dtype_of(values), arrays.width_of(values),
                         field.unit,
                         field.space.on if isinstance(field.space, Values) else None))
     return out
-
-
-def _space_kind(entry):
-    """The kind of space a schema entry's field is in (``Values``, ``Constant``,
-    ``H1``)."""
-    from tack.dataset.spaces import H1, Constant, Values
-
-    if entry[5] is not None:
-        return Values
-    return Constant if entry[1] == "cells" else H1
-
-
-def _schema_keys(schema):
-    """``(key, entry)`` for each of ``schema``'s fields: its name, or ``(name, kind
-    of space)`` where two share the name, as a dataset's fields are keyed."""
-    names = [entry[0] for entry in schema]
-    return [(entry[0] if names.count(entry[0]) == 1 else (entry[0], _space_kind(entry)),
-             entry) for entry in schema]
 
 
 def _parts(amr, level=None):
@@ -391,7 +370,7 @@ def _parts(amr, level=None):
             "a box set takes a hierarchy of axis-aligned image boxes, a rank's on one "
             "device: run the filter on each box instead (for level, box in amr)")
     dtype, frame, schema = ((every[0][1], every[0][2], every[0][3]) if every
-                            else (tack.get_default_float(), {}, {}))
+                            else (tack.get_default_float(), {}, []))
     rows, cells = found
     if boxes:
         # Each box's corner in the set's frame (the first rank's first box's origin),
@@ -488,64 +467,69 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
     alone. On the first call, and on a filter's (collective anyway, it passes
     ``_collective``), the ranks agree on the call (``partitioned.agree``): a field
     asked for that some rank's boxes lack, or a ``level`` clash, is raised on every
-    rank, and a rank without boxes makes the fields the boxes have now, not those
-    kept from the first making."""
-    from tack.dataset.dataset import DataSet, Field
-    from tack.dataset.ghosts import Ghosts
-    from tack.dataset.spaces import H1, Constant, Values
+    rank. The selected fields must have the same layouts across ranks. Empty ranks
+    reconstruct them from the populated ranks' results."""
+    from tack.dataset.partitioned import agree
 
     if refined and level is None:
         raise ValueError("refined takes one level's boxes (level=): over every level, "
                          "the finer levels' cells would count each region again")
-    first = level not in amr.__dict__.get("_box_set_parts", {})     # collective, then
-    topology, positions, frame, dtype, device, schema = _parts(amr, level)
+    first = level not in amr.__dict__.get("_box_set_parts", {})
+    parts = _parts(amr, level)
     boxes = [box for lv, box in amr if level is None or lv == level]
+    if amr.world.size == 1 or not (_collective or first):
+        return _local_box_set(amr, boxes, parts, field_keys(fields), level, level_field, refined)
 
-    def describe():
-        # The fields asked for, on every box here, and whether one is the level
-        # level_field makes; what fields the boxes have now, for a rank without any.
-        for key in [] if fields is None else fields:
-            if level_field and key == "level":
-                continue
-            if not all(key in box.fields for box in boxes):
-                raise KeyError(f"field {key!r} is not in every box")
-        return (_schema(boxes[0]) if boxes else None,
-                level_field and any("level" in box.fields for box in boxes))
+    # Resolve and join the fields once, inside the agreement. A rank must report any
+    # lookup or layout error before its peers go on to a filter's halo exchange.
+    local = None
 
-    if (_collective or first) and amr.world.size > 1:
-        # Every rank's say, the kept schema being of the set's first making: a field
-        # missing on one rank's boxes, or a level clash, is raised on every rank, and
-        # one without boxes makes the fields the others' boxes have now.
-        from tack.dataset.partitioned import agree
+    def build():
+        nonlocal local, fields
+        fields = field_keys(fields)
+        if boxes:
+            local = _local_box_set(amr, boxes, parts, fields, level, level_field, refined)
+            return _schema(local)
+        return None
 
-        said = agree(amr.world, describe)
-        clash = any(c for _, c in said)
-        schema = next((s for s, _ in said if s is not None), schema)
-    else:
-        _, clash = describe()
-    if clash:
+    schemas = [s for s in agree(amr.world, build) if s is not None]
+    if schemas:
+        expected = set(schemas[0])
+        for other in schemas[1:]:
+            difference = expected.symmetric_difference(other)
+            if difference:
+                names = sorted({entry[0] for entry in difference})
+                raise ValueError(f"box-set fields differ between MPI ranks: {names}; name "
+                                 f"the fields to carry (fields=[...]), or give every "
+                                 f"rank's boxes the same fields")
+        if local is not None:
+            return local
+        # Already selected, including any generated level. Empty ranks reproduce the
+        # actual output fields, independent of the order they were added on each rank.
+        parts = (*parts[:5], schemas[0])
+        fields = None
+    return _local_box_set(amr, boxes, parts, fields, level, level_field, refined)
+
+
+def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
+    """Build this rank's dataset using only local operations."""
+    from tack.dataset.dataset import DataSet, Field
+    from tack.dataset.ghosts import Ghosts
+    from tack.dataset.spaces import H1, Constant, Values
+
+    topology, positions, frame, dtype, device, schema = layout
+    if level_field and any("level" in box.fields for box in boxes):
         raise ValueError("level_field adds a cell field 'level', which the boxes have "
                          "already: rename theirs, or leave level_field off")
     with device:
         data = DataSet(topology, positions, dtype=dtype, **frame)
         if not boxes:
-            # A rank without boxes: the fields other ranks' boxes have, with no values.
-            if fields is None:
-                asked = _schema_keys(schema)    # each entry as it is: two may share a key
-            else:
-                asked = [(key, _schema_entry(schema, key)) for key in fields]
-            for name, entry in asked:
-                if level_field and name == "level":
-                    continue                    # made below
-                if entry is None:
-                    raise KeyError(f"field {name!r} is not in the hierarchy's boxes")
-                _, kind, element, width, unit, on = entry
-                values = tack.empty((0,), tack.vec(width, element) if width else element)
-                if on is not None:
-                    target = Values(data, on)
-                else:
-                    target = Constant(data) if kind == "cells" else H1(data)
-                data.fields[_stored_key(name, target)] = Field(target, values, unit)
+            if fields is not None:
+                schema = [_schema_entry(data, schema, key) for key in fields
+                          if not (level_field and key == "level")]
+            if level_field:
+                schema = [e for e in schema if e[0] != "level"]
+            _add_empty_fields(data, schema)
             data.ghosts = Ghosts(cells=tack.empty((0,), tack.u8),
                                  points=tack.empty((0,), tack.u8))
             if level_field:
@@ -557,10 +541,9 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
             names = [n for n in names if n != "level"]      # made below
         joined = amr.__dict__.setdefault("_box_set_joined", {})
         for name in names:
-            try:
-                parts = [box.fields[name] for box in boxes]
-            except KeyError:
-                raise KeyError(f"field {name!r} is not in every box") from None
+            if not all(name in box.fields for box in boxes):
+                raise KeyError(f"field {name!r} is not in every box")
+            parts = [box.fields[name] for box in boxes]     # a name two share: refused
             # A field joined before, while every box holds the same field and values,
             # and, where the join is a copy, none of them was written since (their
             # revisions; a view of the boxes' buffer sees their writes): checking
@@ -586,13 +569,14 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
                     f"a box set carries fields with values on cells or points; {name!r} "
                     f"is in {type(parts[0].space).__name__}")
             values = [arrays.materialize(f.values) for f in parts]
-            if any(_kind(f) != kind or str(f.unit) != str(parts[0].unit)
+            space = parts[0].space
+            if any(_kind(f) != kind or isinstance(f.space, Values) != isinstance(space, Values)
+                   or f.unit != parts[0].unit
                    or arrays.dtype_of(v) != arrays.dtype_of(values[0])
                    or arrays.width_of(v) != arrays.width_of(values[0])
                    for f, v in zip(parts, values)):
                 raise ValueError(f"field {name!r} differs between boxes (its values' "
-                                 "place, element type, width or unit)")
-            space = parts[0].space
+                                 "space, element type, width or unit)")
             if isinstance(space, Values):
                 target = Values(data, space.on)
             else:
@@ -1023,25 +1007,37 @@ def _stored_key(key, target):
     return key if isinstance(key, str) else (key[0], type(target))
 
 
-def _schema_entry(schema, key):
-    """``schema``'s entry for ``key`` (a name, or ``(name, space)``): the field of that
-    name, in a space of that kind where one is given; None if there is none."""
-    from tack.dataset.dataset import _split_key
+def _schema_space(data, entry):
+    """The field space described by a box-set schema entry on ``data``."""
+    from tack.dataset.spaces import H1, Constant, Values
+
+    if entry[5] is not None:
+        return Values(data, entry[5])
+    return Constant(data) if entry[1] == "cells" else H1(data)
+
+
+def _schema_entry(data, schema, key):
+    """Resolve a cached empty rank's selector with the same rules as DataSet.fields."""
+    from tack.dataset.dataset import _fits, _split_key
 
     name, selector = _split_key(key)
+    matches = [e for e in schema if e[0] == name and _fits(_schema_space(data, e), selector)]
+    if not matches:
+        raise KeyError(f"field {key!r} is not in the hierarchy's boxes")
+    if len(matches) > 1:
+        raise KeyError(f"{key!r} names {len(matches)} fields: give the field's space")
+    return matches[0]
+
+
+def _add_empty_fields(data, schema):
+    """Rebuild selected fields, including same-named fields in different spaces."""
+    from tack.dataset.dataset import Field
+
     for entry in schema:
-        if entry[0] != name:
-            continue
-        if selector is None:
-            return entry
-        kind = selector if isinstance(selector, type) else type(selector)
-        if not issubclass(kind, _space_kind(entry)):
-            continue
-        if not isinstance(selector, type) and getattr(selector, "on", None) not in (
-                None, entry[5]):
-            continue                            # a Values space of the other place
-        return entry
-    return None
+        name, _, element, width, unit, _ = entry
+        space = _schema_space(data, entry)
+        values = tack.empty((0,), tack.vec(width, element) if width else element)
+        data.fields[name, space] = Field(space, values, unit)
 
 
 def field_keys(fields):
@@ -1084,9 +1080,8 @@ def _empty_as(layout):
     """An empty unstructured dataset of ``layout`` (``layout_of``'s): no points, no cells
     of its shape, its fields and marks with no values, on the default device."""
     from tack.dataset import shapes
-    from tack.dataset.dataset import DataSet, Field
+    from tack.dataset.dataset import DataSet
     from tack.dataset.ghosts import Ghosts
-    from tack.dataset.spaces import H1, Constant, Values
     from tack.dataset.topology import UnstructuredTopology, uniform_cells
     from tack.runtime.dispatch import as_device, get_backend
 
@@ -1097,13 +1092,7 @@ def _empty_as(layout):
         topology = UnstructuredTopology(types, offsets, tack.empty((0,), tack.i32),
                                         num_points=0)
         out = DataSet(topology, tack.empty((0,), tack.vec(3, dtype)), dtype=dtype, **frame)
-        for key, (_, kind, element, width, unit, on) in _schema_keys(schema):
-            values = tack.empty((0,), tack.vec(width, element) if width else element)
-            if on is not None:
-                space = Values(out, on)
-            else:
-                space = Constant(out) if kind == "cells" else H1(out)
-            out.fields[key] = Field(space, values, unit)
+        _add_empty_fields(out, schema)
         if marks is not None:
             out.ghosts = Ghosts(cells=tack.empty((0,), tack.u8) if marks[0] else None,
                                 points=tack.empty((0,), tack.u8) if marks[1] else None)

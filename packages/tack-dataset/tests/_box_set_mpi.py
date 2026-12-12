@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
+import pytest
 import test_box_set as case
 from mpi4py import MPI
 from test_amr import amr_of, image
@@ -37,10 +38,69 @@ def shared(world, d, deal):
     return amr_of(levels, [2, 2], world=world)
 
 
+def check_field_selection(world):
+    """Resolve field keys on both owners and empty ranks, before entering any halo."""
+    comm = MPI.COMM_WORLD
+    boxes = [image((0, 0), (3, 3), 1.)] if world.rank == 0 else []
+    amr = td.AMRDataSet([boxes], [], world=world)
+    for _, box in amr:
+        box.fields["pressure", td.H1] = box.fields["p"]
+        box.fields["pressure", td.Constant] = box.fields["c"]
+    data = amr.box_set(iter(["p", "c"]))
+    assert list(data.fields) == ["p", "c"]
+    for kind in (td.H1, td.Constant):
+        for selector in (kind, kind(data)):
+            fields = [("pressure", selector)]
+            direct = amr.box_set(iter(fields))
+            part = next(iter(td.mask(amr, 1, fields=iter(fields))))
+            assert list(direct.fields) == list(part.fields) == ["pressure"]
+            assert isinstance(direct.fields["pressure"].space, kind)
+            assert isinstance(part.fields["pressure"].space, kind)
+    with pytest.raises(KeyError, match="pressure"):
+        amr.box_set(["pressure"])
+
+    def interrupted_selection():
+        yield "p"
+        if world.rank == 0:
+            raise ValueError("interrupted field selection")
+
+    # A fresh level is collective, including evaluation of a single-pass selector.
+    with pytest.raises(ValueError, match="interrupted field selection"):
+        amr.box_set(interrupted_selection(), level=0)
+
+    # A populated rank on either side of the interface; extra ranks are idle.
+    boxes = [image((3 * world.rank, 0), (3, 3), 1.)] if world.rank < 2 else []
+    amr = td.AMRDataSet([boxes], [], world=world)
+    for mismatch in ("ambiguous", "association", "width", "dtype", "unit"):
+        for _, box in amr:
+            source = box.fields["p"]
+            box.fields["temperature"] = source
+            if world.rank == 1:
+                if mismatch == "ambiguous":
+                    box.fields["temperature", td.Constant] = box.fields["c"]
+                elif mismatch == "association":
+                    box.fields["temperature"] = box.fields["c"]
+                elif mismatch == "width":
+                    box.fields["temperature"] = td.Field(source.space, tack.zeros(
+                        (box.num_points,), tack.vec3(tack.f32)))
+                elif mismatch == "dtype":
+                    box.fields["temperature"] = td.Field(source.space, tack.zeros(
+                        (box.num_points,), tack.i32))
+                else:
+                    box.fields["temperature"] = td.Field(source.space, source.values, "m")
+        # Unrelated mismatches must not affect a filter selecting only p.
+        assert list(amr.box_set(["p"]).fields) == ["p"]
+        with pytest.raises(KeyError if mismatch == "ambiguous" else ValueError) as exc:
+            td.gradients(amr, "temperature", at="points")
+        messages = comm.allgather(str(exc.value))
+        assert len(set(messages)) == 1 and "temperature" in messages[0], messages
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
     world = tc.World(comm)
+    check_field_selection(world)
     for d in (2, 3):
         alone = case.hierarchy(d)
         expected = td.threshold(alone, "c", 1.0, 3.5).num_cells

@@ -997,6 +997,18 @@ def test_box_sets_of_boxes_at_other_origins_keep_their_places(d):
             np.concatenate([run(b).world_positions() for b in (first, second)]), axis=0))
 
 
+def test_box_set_consumes_field_iterators_once():
+    """``fields`` given as an iterator is read once, on the first call (the set made)
+    and on a later one (the set kept): every field it names is joined."""
+    amr = hierarchy(2)
+    for _ in range(2):  # First build and cached topology.
+        fields = amr.box_set(iter(["p", "c"])).fields
+        assert list(fields) == ["p", "c"]
+        for key, field in fields.items():
+            np.testing.assert_array_equal(field.values.numpy(), np.concatenate(
+                [box.fields[key].values.numpy() for _, box in amr]))
+
+
 def test_hierarchy_field_keys_are_kept_whole_and_read_once():
     """A field asked for by ``(name, space)`` -- a point and a cell field both ``p`` --
     is the one of that space; an iterator of fields is read once, not emptied by a

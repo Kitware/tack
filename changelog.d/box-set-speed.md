@@ -10,4 +10,6 @@
   one pass (the same values, half the time).
 - An AMR hierarchy keeps its box set's joined fields and marks, so a filter of the
   hierarchy no longer joins them again (0.2 s a call on AMR-Wind) while its boxes
-  hold the same fields.
+  hold the same fields. A copied join is made again after any write Tack makes
+  to the boxes' values, and always where they are in storage shared outside Tack
+  (`vtk_to_dataset(copy=False)`, a DLPack export), whose writes it cannot see.

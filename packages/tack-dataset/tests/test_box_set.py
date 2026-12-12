@@ -742,6 +742,22 @@ def test_a_box_set_keeps_its_joined_fields_while_the_boxes_hold_them():
         np.concatenate([b.ghosts.cells.numpy() for b in _boxes(amr)]))
 
 
+def test_a_kept_join_sees_writes_through_shared_memory():
+    """A box's values in storage shared outside Tack (handed out through DLPack, as to a
+    solver that writes them itself) change no revision: a copied join of them is not
+    kept, so the next box set sees a write made through the shared memory."""
+    levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+              for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
+    amr = AMRDataSet(levels, [2, 2])
+    box = _boxes(amr)[1]
+    shared = np.from_dlpack(box.fields["c"].values)
+    td.threshold(amr, "c", -1e30, 1e30)
+    shared[:] = 7.0
+    whole = td.threshold(amr, "c", 6.5, 7.5)
+    alone = sum(td.threshold(b, "c", 6.5, 7.5).num_cells for b in _boxes(amr))
+    assert whole.num_cells == alone > 0
+
+
 @pytest.mark.parametrize("views", [True, False])
 def test_a_kept_join_sees_writes_into_the_boxes_values(views):
     """A write into a box's values in place (a solver updating its arrays each step) is

@@ -423,8 +423,14 @@ def _joined_and_stamp(values, given=None):
 
 
 def _unwritten(stamp, given):
-    """Whether a join stamped ``stamp`` (``_joined_and_stamp``) still holds ``given``."""
-    return stamp is None or stamp == tuple(arrays._revision(v) for v in given)
+    """Whether a join stamped ``stamp`` (``_joined_and_stamp``) still holds ``given``: a
+    view does; a copy while their revisions stand, and never where any of them is in
+    storage shared outside Tack (``arrays._outside``: a VTK import without a copy, a
+    DLPack export), whose writes change no revision."""
+    if stamp is None:
+        return True
+    return (not any(arrays._outside(v) for v in given)
+            and stamp == tuple(arrays._revision(v) for v in given))
 
 
 def box_set(amr, fields=None, level=None, level_field=False, refined=False):

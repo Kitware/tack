@@ -300,7 +300,7 @@ def test_particles_across_mpi_ranks(mpiexec):
     script = os.path.join(os.path.dirname(__file__), "_particles_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
-        assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 2, run.stdout + run.stderr
 
 
 def particles_across(world):
@@ -319,6 +319,137 @@ def particles_across(world):
                         piece.fields["segment"].values.numpy().tolist()):
             lines.setdefault(s, []).append(k)
     return particles, {s: sorted(v) for s, v in lines.items()}
+
+
+def unstructured_pieces(grid, ghosts):
+    """``grid`` split 2 x 2 x 2 as unstructured pieces, with a generated ghost layer or
+    none: what the piece set takes (``_piece_set``)."""
+    plain = [td.extract_cells(p, np.arange(p.num_cells)) for p in td.split(grid, (2, 2, 2))]
+    for p in plain:
+        p.ghosts = None
+    return td.ghost_cells(td.PartitionedDataSet(plain)) if ghosts else td.PartitionedDataSet(plain)
+
+
+def particles_across_unstructured(world):
+    """``particles_across`` over unstructured pieces with a ghost layer: this rank's
+    pieces are one piece set, and particles cross ranks by whole steps."""
+    grid = helix()
+    every = list(unstructured_pieces(grid, ghosts=True))
+    mine = np.array_split(np.arange(len(every)), world.size)[world.rank]
+    seeds = np.array_split(SEEDS, world.size)[world.rank]
+    pieces = td.PartitionedDataSet([every[i] for i in mine], world)
+    return {s: (x.tolist(), n, status, t) for s, (x, n, status, t)
+            in by_seed(td.advect(pieces, "v", seeds, 0.02, 200)).items()}
+
+
+@pytest.mark.quick
+@pytest.mark.parametrize("ghosts", [False, True])
+def test_a_ranks_unstructured_pieces_advect_as_one(ghosts):
+    """A rank's unstructured pieces are one mesh (``_piece_set``): without ghost cells
+    too, the particles and paths are the whole grid's up to rounding (by rounds they
+    were off by about a step), and a path through them is one stretch. Each particle
+    and stretch is on the piece holding it, every input piece with its output."""
+    grid = helix()
+    pieces = unstructured_pieces(grid, ghosts)
+    whole = td.advect(grid, "v", SEEDS, 0.02, 200)
+    out = td.advect(pieces, "v", SEEDS, 0.02, 200)
+    assert len(out) == len(pieces)
+    got = by_seed(out)
+    for q in range(len(SEEDS)):
+        x, n, status, _ = got[q]
+        assert n == whole.fields["steps"].values.numpy()[q]
+        assert status == whole.fields["status"].values.numpy()[q]
+        np.testing.assert_allclose(x, whole.positions()[q], atol=1e-5)
+    for piece, particles in zip(pieces, out):
+        lo, hi = piece.positions().min(axis=0), piece.positions().max(axis=0)
+        inside = np.all((particles.positions() >= lo - 1e-6)
+                        & (particles.positions() <= hi + 1e-6), axis=1)
+        status = particles.fields["status"].values.numpy()
+        assert inside[(status & ParticleStatus.SPATIAL_BOUNDS) == 0].all()
+    lines = td.streamlines(pieces, "v", SEEDS[:4], 0.02, 200)
+    assert len(lines) == len(pieces)
+    paths = td.streamlines(grid, "v", SEEDS[:4], 0.02, 200)
+    assert sum(p.num_cells for p in lines) == paths.num_cells          # one stretch each
+    assert sum(p.num_points for p in lines) == paths.num_points
+
+
+def test_the_piece_set_is_kept_until_a_piece_changes():
+    grid = helix()
+    pieces = unstructured_pieces(grid, ghosts=False)
+    td.advect(pieces, "v", SEEDS, 0.02, 10)
+    kept = pieces.__dict__["_piece_set"]
+    td.advect(pieces, "v", SEEDS, 0.02, 10)
+    assert pieces.__dict__["_piece_set"] is kept
+    first = next(iter(pieces))
+    v = first.fields["v"].values
+    tack.copyto(v, v.numpy() * 2)
+    td.advect(pieces, "v", SEEDS, 0.02, 10)
+    assert pieces.__dict__["_piece_set"] is not kept
+
+
+def _root(array):
+    buffer = array._buffer
+    return getattr(buffer, "_root", buffer)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
+    """``PartitionedDataSet.to_device`` makes a rank's unstructured pieces one set there,
+    each piece made of its views: positions, fields and marks a stretch of the set's,
+    connectivity the set's less where the piece's points start; types and offsets
+    implicit where the cells are of one shape (so the set's stored connectivity is its
+    rows, not gathered), else the set's too. The device holds the set's arrays alone; a
+    piece reads as before to a filter; and advection uses the set as it is, with the
+    same particles."""
+    from tack.arrays import ConstantArray
+    from tack.runtime import memory_stats
+
+    grid = helix()
+    pieces = unstructured_pieces(grid, ghosts=False)
+    if mixed:              # hexahedra beside tetrahedra
+        parts = list(pieces)
+        parts[1] = td.tetrahedralize(parts[1])
+        pieces = td.PartitionedDataSet(parts)
+    second = dispatch.as_device(_SecondCPU())
+    moved = pieces.to_device(second)
+    joined = moved._piece_mesh.joined
+    topology = joined.topology
+    assert [p.device for p in moved] == [second] * len(pieces)
+    stored = [topology.connectivity, joined.geometry.values, joined.fields["v"].values]
+    if mixed:
+        # The set's rows and ids by shape, gathered once; the pieces' groups stretches.
+        stored += [topology.types, topology.offsets]
+        stored += [a for g in topology.groups() for a in g.args[:2]]
+    else:
+        assert isinstance(topology.types, ConstantArray)
+    assert memory_stats.live(second) <= sum(a.nbytes for a in stored) + 4096   # small arrays
+    for p in moved:
+        assert _root(p.geometry.values) is _root(joined.geometry.values)
+        assert _root(p.fields["v"].values) is _root(joined.fields["v"].values)
+        assert _root(p.topology.connectivity.base.base.values) is _root(topology.connectivity)
+        if mixed:
+            assert _root(p.topology.types) is _root(topology.types)
+    # One shape: the set's rows are its connectivity, and a piece's the set's stretch
+    # read with its offset (_OffsetCells): neither gathered, only cell ids kept. Several:
+    # the set gathered its rows by shape in to_device, and a piece's groups are their
+    # stretches, so a filter on a piece gathers nothing.
+    for dataset in (joined, *moved):
+        before = memory_stats.live(second)
+        td.cell_centers(dataset)
+        kept = memory_stats.live(second) - before
+        ids = np.dtype(dataset.topology.id_dtype.numpy_dtype).itemsize   # 8 under --ids=i64
+        assert kept <= (1024 if mixed else ids * dataset.num_cells + 1024), kept
+    for before, after in zip(pieces, moved):
+        for name in ("types", "offsets", "connectivity"):
+            np.testing.assert_array_equal(tack.arrays.to_host(getattr(after.topology, name)),
+                                          tack.arrays.to_host(getattr(before.topology, name)))
+        np.testing.assert_array_equal(td.cell_centers(after).values.numpy(),
+                                      td.cell_centers(before).values.numpy())
+    expected = by_seed(td.advect(pieces, "v", SEEDS, 0.02, 200))
+    got = by_seed([p.to_device("cpu") for p in td.advect(moved, "v", SEEDS, 0.02, 200)])
+    for q in expected:
+        np.testing.assert_allclose(got[q][0], expected[q][0], atol=1e-6)
+        assert got[q][1:3] == expected[q][1:3]
 
 
 class _Velocity:

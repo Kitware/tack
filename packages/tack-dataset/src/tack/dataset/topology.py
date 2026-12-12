@@ -29,9 +29,10 @@ import math
 import numpy as np
 
 import tack
+from tack import arrays
 from tack.algorithms.scan import exclusive_scan
 from tack.algorithms.sort import argsort
-from tack.arrays import Cast, ConstantArray, CountingArray, _Implicit, size_of
+from tack.arrays import Cast, ConstantArray, CountingArray, _Implicit, _metadata, size_of
 from tack.dataset import ids, shapes
 from tack.dataset.buckets import (
     _CHUNK,
@@ -48,6 +49,7 @@ from tack.dataset.views import (
     _Edges,
     _Faces,
     _MixedPolyhedra,
+    _OffsetCells,
     _PolygonFaces,
     _StructuredHexahedra,
     _StructuredLines,
@@ -557,6 +559,38 @@ class _Topology:
         raise NotImplementedError
 
 
+@tack.device_class
+class _Shifted(_Implicit):
+    """``base[k] + shift``: ids offset from another array's, read in place: a piece set's
+    pieces' ids from the set's (``_piece_set``), and the set's from its pieces'."""
+
+    def __init__(self, base, shift):
+        self.base = arrays._operand(base)
+        self.shift = int(shift)
+        _metadata(self, arrays.size_of(self.base), None, arrays.dtype_of(self.base))
+
+    @tack.func
+    def get(self, k):
+        return self.base.get(k) + self.shift
+
+
+def _offset_stretch(connectivity, size):
+    """``(stretch, offset)`` where ``connectivity`` is ``size`` ids of a stored array
+    from some start, plus an offset (``_Shifted`` over a ``View`` of it): the stored
+    stretch, a view, and the offset. None for anything else."""
+    from tack.arrays import View, _Explicit
+
+    if not isinstance(connectivity, _Shifted) or not isinstance(connectivity.base, View):
+        return None
+    view = connectivity.base
+    if not isinstance(view.base, _Explicit) or type(view.base.values) is not Array:
+        return None
+    values = view.base.values
+    if values.ndim != 1 or view.size != size:
+        return None
+    return values[view.start:view.start + size], connectivity.shift
+
+
 class UnstructuredTopology(_Topology):
     """Cells of any of the linear shapes: a VTK type per cell (``u8``), and each
     cell's point ids at ``connectivity[offsets[c]:offsets[c + 1]]``, over
@@ -840,13 +874,23 @@ class UnstructuredTopology(_Topology):
         k = shape.NUM_POINTS
         if (isinstance(order, CountingArray) and start == 0 and count == self.num_cells
                 and isinstance(self.offsets, CountingArray) and self.offsets.start == 0
-                and self.offsets.step == k and type(self.connectivity) is Array):
-            # One shape, the cells in order, each k points from k * c: the stored
-            # connectivity is the rows, shared rather than gathered (an imported
-            # mesh's -- VTK's, warp-simdata's -- stays one copy through the filters).
-            rows = self.connectivity.reshape((count, k))
-            cell_ids = tack.arange(count, dtype=self.id_dtype)
-            return DomainGroup(_Cells, shape, (rows, cell_ids, count), count, start)
+                and self.offsets.step == k):
+            if type(self.connectivity) is Array:
+                # One shape, the cells in order, each k points from k * c: the stored
+                # connectivity is the rows, shared rather than gathered (an imported
+                # mesh's -- VTK's, warp-simdata's -- stays one copy through the filters).
+                rows = self.connectivity.reshape((count, k))
+                cell_ids = tack.arange(count, dtype=self.id_dtype)
+                return DomainGroup(_Cells, shape, (rows, cell_ids, count), count, start)
+            stored = _offset_stretch(self.connectivity, count * k)
+            if stored is not None:
+                # A stretch of a stored array, offset: a piece of a piece set's views.
+                # Its rows are the stretch, read with the offset (``_OffsetCells``).
+                stretch, offset = stored
+                cell_ids = tack.arange(count, dtype=self.id_dtype)
+                return DomainGroup(_OffsetCells, shape,
+                                   (stretch.reshape((count, k)), cell_ids, count, offset),
+                                   count, start)
         cell_ids = tack.empty((count,), self.id_dtype)
         rows = tack.empty((count, k), self.id_dtype)
         _gather_shape(order, start, self.offsets, self.connectivity, cell_ids, rows, bad)

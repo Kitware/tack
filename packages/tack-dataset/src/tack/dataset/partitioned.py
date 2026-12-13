@@ -121,18 +121,11 @@ def _in_one_allocation(pieces, device):
             field.values = view
 
     join([piece.geometry for piece in pieces])
-    entries = [piece.fields.entries() for piece in pieces]
-    for i, (name, first) in enumerate(entries[0]):
-        fields = []
-        for listed in entries:
-            if i >= len(listed):
-                break
-            other, field = listed[i]
-            if other != name or not _same_space(field.space, first.space):
-                break
-            fields.append(field)
-        if len(fields) == len(pieces):
-            join(fields)
+    for name, first in pieces[0].fields.entries():
+        matches = [[f for f in piece.fields.named(name) if _same_space(f.space, first.space)]
+                   for piece in pieces]
+        if all(len(fields) == 1 for fields in matches):
+            join([fields[0] for fields in matches])
 
 
 def fields_of(data, field, what):

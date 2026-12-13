@@ -527,8 +527,8 @@ def _advance(piece, field, particles, step_size, steps, integrator, record, trac
               particles.travelled.astype(dtype))
     with piece.device:
         xs, times, taken, status, (trace, trace_times), lengths, capacity, carried = _run(
-            piece, field, np.asarray(particles.x, dtype), step_size, steps, integrator,
-            None, record, resume=resume, handoff=True, unit=unit, neighbors=neighbors,
+            piece, field, particles.x, step_size, steps, integrator, None, record,
+            resume=resume, handoff=True, unit=unit, neighbors=neighbors, relative_seeds=True,
             **(adaptive or {}))
     out = _Particles(xs.numpy().reshape(-1, 3), time=times.numpy(), steps=taken.numpy(),
                      status=status.numpy(), seed=particles.seed,

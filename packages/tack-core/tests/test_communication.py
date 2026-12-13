@@ -662,3 +662,15 @@ def test_gpu_aware_sends_copy_what_mpi_cannot_take(cpu, second):
     assert _direct(sent) is sent                     # already MPI's memory
     other = tack.zeros(3, device=cpu)
     assert _direct(other) is other                   # the default: as it is
+
+
+def test_routing_moved_accepts_read_only_input():
+    """``moved`` leaves positions the caller gave read-only untouched."""
+    blocks = tc.Blocks(["cpu"])
+    points = np.array([[0.25], [0.5]])
+    points.setflags(write=False)
+    routing = tc.Routing(blocks, {0: points}, {0: ((0.,), (1.,))},
+                         lambda g, x: np.ones(len(x), np.int32))
+    routing.moved(0, [1], [[0.75]], [0])
+    np.testing.assert_array_equal(routing.send()[0][0], [[0.25], [0.75]])
+    np.testing.assert_array_equal(points, [[0.25], [0.5]])

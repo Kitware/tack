@@ -1089,3 +1089,63 @@ def test_extract_filters_of_a_hierarchy(d):
     assert ours.num_cells == theirs.num_cells > 0
     np.testing.assert_array_equal(ours.fields["c"].values.numpy(),
                                   theirs.fields["c"].values.numpy())
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("layers", [1, 2])
+def test_a_grown_box_set_is_ghost_cells_boxes_end_to_end(d, layers):
+    """``amr.box_set(layers=n)``, the box set of ``ghost_cells(amr, n)`` made as one
+    dataset: its boxes' cells and points, positions, fields and marks, end to end,
+    bit for bit."""
+    amr = hierarchy(d)
+    ours = amr.box_set(layers=layers)
+    grown = [box for _, box in td.ghost_cells(amr, layers)]
+    assert ours.num_cells == sum(b.num_cells for b in grown)
+    assert ours.num_points == sum(b.num_points for b in grown)
+    np.testing.assert_array_equal(ours.positions(),
+                                  np.concatenate([b.positions() for b in grown]))
+    for name in ("c", "p", "v"):
+        np.testing.assert_array_equal(
+            ours.fields[name].values.numpy(),
+            np.concatenate([b.fields[name].values.numpy() for b in grown]))
+    for kind in ("cells", "points"):
+        np.testing.assert_array_equal(
+            getattr(ours.ghosts, kind).numpy(),
+            np.concatenate([getattr(b.ghosts, kind).numpy() for b in grown]))
+
+
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("name", ["p", "c", "v"])
+@pytest.mark.parametrize("order, derivative", [(2, 1), (4, 1), (2, 2)])
+def test_finite_differences_of_a_hierarchy_are_its_grown_boxes(d, name, order, derivative):
+    """``finite_differences`` of a hierarchy: each box's own points (cells) as the box
+    grown by ``ghost_cells`` (as many layers as the stencils reach) gives them, bit
+    for bit, so stencils cross box faces instead of turning one-sided there; a field
+    on the box set, by its own entities' order."""
+    from tack.dataset.box_set import FILTERS
+
+    assert "finite_differences" in FILTERS
+    amr = hierarchy(d)
+    ours = td.finite_differences(amr, name, order=order, derivative=derivative)
+    points = name != "c"
+    layers = order // 2
+    grown = td.ghost_cells(amr, layers)
+    expected = []
+    for level in range(amr.num_levels):
+        boxes = amr.boxes(level)
+        for k, gbox in enumerate(grown.levels[level]):
+            lo, hi = boxes[k]
+            elo = grown._extents[level][k][0]
+            theirs = td.finite_differences(gbox, name, order=order,
+                                           derivative=derivative).values.numpy()
+            extra = 1 if points else 0
+            gdims = [n + extra if a < d else 1 for a, n in
+                     enumerate(grown._extents[level][k][1] - elo)]
+            odims = [n + extra if a < d else 1 for a, n in enumerate(hi - lo)]
+            shift = [int(lo[a] - elo[a]) if a < d else 0 for a in range(3)]
+            kk, jj, ii = np.meshgrid(*(np.arange(n) for n in odims[::-1]), indexing="ij")
+            at = ((ii.reshape(-1) + shift[0]) + gdims[0] * ((jj.reshape(-1) + shift[1])
+                                                            + gdims[1] * (kk.reshape(-1)
+                                                                          + shift[2])))
+            expected.append(theirs[at])
+    np.testing.assert_array_equal(ours.values.numpy(), np.concatenate(expected))
+    moved = amr.with_field("fd", ours)
+    assert moved.box_set(["fd"]).fields["fd"].values.numpy().shape == ours.values.numpy().shape

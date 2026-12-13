@@ -1,6 +1,8 @@
 # Clip and isovolume of structured grids by their edges
 
-**Status: proposed.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
+**Status: in progress.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
+
+Steps 2 and 3 are one pull request, by another route than D3 and D4 propose: each point owns four slots (itself, then its crossings along +x, +y and +z), the cells mark the slots they use as they write their pieces, and a scan numbers them. That gives the general path's output in its order, which D2 did not ask for, and takes a box set's boxes as they are, so D6 (`appended` of any shapes) is not needed. Isovolume's first clip takes it (D5); the ternary path is not done.
 
 ## Summary
 

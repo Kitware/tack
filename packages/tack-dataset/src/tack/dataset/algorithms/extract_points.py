@@ -5,7 +5,7 @@
 
 import numpy as np
 
-from tack.dataset.algorithms._extract import _complement, _keep_points, _point_flags
+from tack.dataset.algorithms._extract import _complement, _point_flags, _select_points
 from tack.dataset.algorithms.implicit_values import implicit_values
 from tack.dataset.carry import _point_values
 from tack.dataset.spaces import H1
@@ -40,8 +40,8 @@ def extract_points(data, function, inside=True, fields=None, level=None,
         Of an ``AMRDataSet``, one level's boxes alone; every level by
         default.
     level_field : bool, optional
-        Of an ``AMRDataSet``, whether to give each output point its level, a
-        point field ``level`` (default false).
+        Of an ``AMRDataSet``, whether to give each output vertex the level of
+        its source box, a cell field ``level`` (default false).
 
     Returns
     -------
@@ -57,15 +57,10 @@ def extract_points(data, function, inside=True, fields=None, level=None,
         If ``level`` or ``level_field`` is given for a dataset that is not an
         ``AMRDataSet``.
     """
-    from tack.dataset.amr import AMRDataSet
+    return _select_points(data, _inside, (function, inside), fields, level, level_field)
 
-    if isinstance(data, AMRDataSet):
-        from tack.dataset.algorithms.contour import _of_hierarchy
 
-        return _of_hierarchy(extract_points, data, None, (function, inside), fields, level, level_field)
-    if level is not None or level_field:
-        raise ValueError("level and level_field are for an AMRDataSet")
-
+def _inside(data, function, inside):
     if not isinstance(data.geometry.space, H1):
         raise TypeError("extract_points needs an H1 geometry: one position per point")
     values = _point_values(implicit_values(data, function).values, data.num_points)
@@ -75,4 +70,4 @@ def extract_points(data, function, inside=True, fields=None, level=None,
     flags = _point_flags(data, values, -np.inf, 0.0)
     if not inside:
         _complement(flags)
-    return _keep_points(data, flags, fields)
+    return flags

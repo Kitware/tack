@@ -11,11 +11,19 @@ import tack
 
 @pytest.fixture(autouse=True)
 def metal_backend():
-    """Initialize Metal backend for all tests in this module."""
+    """Make Metal the default device for each test in this module, then put back
+    the default it found. Left set, every later module in the shard ran on Metal:
+    test_gradients' f64 arrays failed once a new test file dealt it into this
+    module's shard (#606)."""
+    from tack.runtime import dispatch
+
+    was = dispatch._current_backend
     try:
         tack.set_default_device("metal")
     except (ImportError, RuntimeError) as e:
         pytest.skip(f"Metal not available: {e}")
+    yield
+    dispatch._current_backend = was
 
 
 # --- Basic correctness ---

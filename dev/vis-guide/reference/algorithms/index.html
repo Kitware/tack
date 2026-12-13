@@ -8213,7 +8213,9 @@ every box at once, refined cells left out, one dataset (over MPI ranks, a
 <span class="normal">107</span>
 <span class="normal">108</span>
 <span class="normal">109</span>
-<span class="normal">110</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">threshold</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span><span class="p">,</span> <span class="n">all_points</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">subdivision</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
               <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;The cells whose ``field`` lies in ``[lower, upper]``, with only the points they use.</span>
@@ -8255,12 +8257,14 @@ every box at once, refined cells left out, one dataset (over MPI ranks, a
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
 
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_set</span><span class="p">,</span> <span class="n">field_keys</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.partitioned</span><span class="w"> </span><span class="kn">import</span> <span class="n">PartitionedDataSet</span>
 
+        <span class="n">fields</span> <span class="o">=</span> <span class="n">field_keys</span><span class="p">(</span><span class="n">fields</span><span class="p">)</span>             <span class="c1"># one name is a field, not its letters</span>
         <span class="k">if</span> <span class="n">level_field</span> <span class="ow">and</span> <span class="n">fields</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="s2">&quot;level&quot;</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">fields</span><span class="p">:</span>
             <span class="n">fields</span> <span class="o">=</span> <span class="p">[</span><span class="o">*</span><span class="n">fields</span><span class="p">,</span> <span class="s2">&quot;level&quot;</span><span class="p">]</span>
-        <span class="n">out</span> <span class="o">=</span> <span class="n">threshold</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">box_set</span><span class="p">(</span><span class="n">level</span><span class="o">=</span><span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="n">level_field</span><span class="p">),</span> <span class="n">field</span><span class="p">,</span> <span class="n">lower</span><span class="p">,</span>
-                        <span class="n">upper</span><span class="p">,</span> <span class="n">all_points</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">subdivision</span><span class="p">,</span> <span class="n">tolerance</span><span class="p">)</span>
+        <span class="n">out</span> <span class="o">=</span> <span class="n">threshold</span><span class="p">(</span><span class="n">box_set</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">,</span> <span class="n">_collective</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span> <span class="n">field</span><span class="p">,</span>
+                        <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span><span class="p">,</span> <span class="n">all_points</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">subdivision</span><span class="p">,</span> <span class="n">tolerance</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">PartitionedDataSet</span><span class="p">([</span><span class="n">out</span><span class="p">],</span> <span class="n">data</span><span class="o">.</span><span class="n">world</span><span class="p">)</span> <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">world</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="n">out</span>
     <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
@@ -8602,7 +8606,9 @@ point's index, so its extent is the box's (with <code>rate</code> 1).</p>
 
 
 <a href="#tack.dataset.algorithms.mask.mask" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">mask</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">mask</span><span class="p">(</span>
+    <span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span>
+<span class="p">)</span>
 </code></pre></div>
 
     <div class="doc doc-contents first">
@@ -8610,6 +8616,9 @@ point's index, so its extent is the box's (with <code>rate</code> 1).</p>
         <p>Every <code>stride</code>-th cell (0, stride, 2 * stride, ...), as Viskores' <code>Mask</code>,
 with only the points they use: fields carry as <code>threshold</code> carries them.
 <code>mask_points</code> is its point twin.</p>
+<p>Of an <code>AMRDataSet</code>, over its box set (<code>amr.box_set()</code>, or one <code>level</code>'s):
+every <code>stride</code>-th cell of the set, its boxes' cells end to end -- not of each box,
+as masking each box would take them; one dataset, over MPI ranks one a rank.</p>
 
 
             <details class="mkdocstrings-source">
@@ -8624,11 +8633,37 @@ with only the points they use: fields carry as <code>threshold</code> carries th
 <span class="normal">20</span>
 <span class="normal">21</span>
 <span class="normal">22</span>
-<span class="normal">23</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">mask</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">23</span>
+<span class="normal">24</span>
+<span class="normal">25</span>
+<span class="normal">26</span>
+<span class="normal">27</span>
+<span class="normal">28</span>
+<span class="normal">29</span>
+<span class="normal">30</span>
+<span class="normal">31</span>
+<span class="normal">32</span>
+<span class="normal">33</span>
+<span class="normal">34</span>
+<span class="normal">35</span>
+<span class="normal">36</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mask</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Every ``stride``-th cell (0, stride, 2 * stride, ...), as Viskores&#39; ``Mask``,</span>
 <span class="sd">    with only the points they use: fields carry as ``threshold`` carries them.</span>
-<span class="sd">    ``mask_points`` is its point twin.&quot;&quot;&quot;</span>
+<span class="sd">    ``mask_points`` is its point twin.</span>
+
+<span class="sd">    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``&#39;s):</span>
+<span class="sd">    every ``stride``-th cell of the set, its boxes&#39; cells end to end -- not of each box,</span>
+<span class="sd">    as masking each box would take them; one dataset, over MPI ranks one a rank.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.contour</span><span class="w"> </span><span class="kn">import</span> <span class="n">_of_hierarchy</span>
+
+        <span class="k">return</span> <span class="n">_of_hierarchy</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">(</span><span class="n">stride</span><span class="p">,),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;stride must be at least 1, not </span><span class="si">{</span><span class="n">stride</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
     <span class="n">keep</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>
@@ -8800,9 +8835,7 @@ meet (a point field's contour cracks there). <code>level</code> takes one level'
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/contour.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">489</span>
-<span class="normal">490</span>
-<span class="normal">491</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">491</span>
 <span class="normal">492</span>
 <span class="normal">493</span>
 <span class="normal">494</span>
@@ -8982,7 +9015,9 @@ meet (a point field's contour cracks there). <code>level</code> takes one level'
 <span class="normal">668</span>
 <span class="normal">669</span>
 <span class="normal">670</span>
-<span class="normal">671</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">671</span>
+<span class="normal">672</span>
+<span class="normal">673</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">dimension</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
             <span class="n">subdivision</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">exact</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Where ``field`` crosses ``value``: a surface of a 3D mesh, as triangles</span>
@@ -10530,71 +10565,7 @@ grid, so the open faces are found by index. A box set itself, given with no
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/extract_surface.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">562</span>
-<span class="normal">563</span>
-<span class="normal">564</span>
-<span class="normal">565</span>
-<span class="normal">566</span>
-<span class="normal">567</span>
-<span class="normal">568</span>
-<span class="normal">569</span>
-<span class="normal">570</span>
-<span class="normal">571</span>
-<span class="normal">572</span>
-<span class="normal">573</span>
-<span class="normal">574</span>
-<span class="normal">575</span>
-<span class="normal">576</span>
-<span class="normal">577</span>
-<span class="normal">578</span>
-<span class="normal">579</span>
-<span class="normal">580</span>
-<span class="normal">581</span>
-<span class="normal">582</span>
-<span class="normal">583</span>
-<span class="normal">584</span>
-<span class="normal">585</span>
-<span class="normal">586</span>
-<span class="normal">587</span>
-<span class="normal">588</span>
-<span class="normal">589</span>
-<span class="normal">590</span>
-<span class="normal">591</span>
-<span class="normal">592</span>
-<span class="normal">593</span>
-<span class="normal">594</span>
-<span class="normal">595</span>
-<span class="normal">596</span>
-<span class="normal">597</span>
-<span class="normal">598</span>
-<span class="normal">599</span>
-<span class="normal">600</span>
-<span class="normal">601</span>
-<span class="normal">602</span>
-<span class="normal">603</span>
-<span class="normal">604</span>
-<span class="normal">605</span>
-<span class="normal">606</span>
-<span class="normal">607</span>
-<span class="normal">608</span>
-<span class="normal">609</span>
-<span class="normal">610</span>
-<span class="normal">611</span>
-<span class="normal">612</span>
-<span class="normal">613</span>
-<span class="normal">614</span>
-<span class="normal">615</span>
-<span class="normal">616</span>
-<span class="normal">617</span>
-<span class="normal">618</span>
-<span class="normal">619</span>
-<span class="normal">620</span>
-<span class="normal">621</span>
-<span class="normal">622</span>
-<span class="normal">623</span>
-<span class="normal">624</span>
-<span class="normal">625</span>
-<span class="normal">626</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">626</span>
 <span class="normal">627</span>
 <span class="normal">628</span>
 <span class="normal">629</span>
@@ -10694,7 +10665,71 @@ grid, so the open faces are found by index. A box set itself, given with no
 <span class="normal">723</span>
 <span class="normal">724</span>
 <span class="normal">725</span>
-<span class="normal">726</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">726</span>
+<span class="normal">727</span>
+<span class="normal">728</span>
+<span class="normal">729</span>
+<span class="normal">730</span>
+<span class="normal">731</span>
+<span class="normal">732</span>
+<span class="normal">733</span>
+<span class="normal">734</span>
+<span class="normal">735</span>
+<span class="normal">736</span>
+<span class="normal">737</span>
+<span class="normal">738</span>
+<span class="normal">739</span>
+<span class="normal">740</span>
+<span class="normal">741</span>
+<span class="normal">742</span>
+<span class="normal">743</span>
+<span class="normal">744</span>
+<span class="normal">745</span>
+<span class="normal">746</span>
+<span class="normal">747</span>
+<span class="normal">748</span>
+<span class="normal">749</span>
+<span class="normal">750</span>
+<span class="normal">751</span>
+<span class="normal">752</span>
+<span class="normal">753</span>
+<span class="normal">754</span>
+<span class="normal">755</span>
+<span class="normal">756</span>
+<span class="normal">757</span>
+<span class="normal">758</span>
+<span class="normal">759</span>
+<span class="normal">760</span>
+<span class="normal">761</span>
+<span class="normal">762</span>
+<span class="normal">763</span>
+<span class="normal">764</span>
+<span class="normal">765</span>
+<span class="normal">766</span>
+<span class="normal">767</span>
+<span class="normal">768</span>
+<span class="normal">769</span>
+<span class="normal">770</span>
+<span class="normal">771</span>
+<span class="normal">772</span>
+<span class="normal">773</span>
+<span class="normal">774</span>
+<span class="normal">775</span>
+<span class="normal">776</span>
+<span class="normal">777</span>
+<span class="normal">778</span>
+<span class="normal">779</span>
+<span class="normal">780</span>
+<span class="normal">781</span>
+<span class="normal">782</span>
+<span class="normal">783</span>
+<span class="normal">784</span>
+<span class="normal">785</span>
+<span class="normal">786</span>
+<span class="normal">787</span>
+<span class="normal">788</span>
+<span class="normal">789</span>
+<span class="normal">790</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">extract_surface</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">faces</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
                     <span class="n">each_box</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;The ``faces`` -- a face ``Set`` (as ``boundary_faces`` returns), a set&#39;s name</span>
@@ -12429,7 +12464,9 @@ first, as every filter that makes cells drops them.</p>
 
 
 <a href="#tack.dataset.algorithms.tetrahedralize.tetrahedralize" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">tetrahedralize</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">tetrahedralize</span><span class="p">(</span>
+    <span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span>
+<span class="p">)</span>
 </code></pre></div>
 
     <div class="doc doc-contents first">
@@ -12456,6 +12493,10 @@ means of the points they average.</p>
 would without them: an AMR box's hexahedra in 5, as its finer and coarser
 neighbours'. The points stay all of <code>data</code>'s, those only hidden cells use
 included.</p>
+<p>Of an <code>AMRDataSet</code>, over its box set (<code>amr.box_set()</code>, or one <code>level</code>'s;
+<code>level_field</code> gives each tetrahedron its cell's level): each box's hexahedra in 5
+by the parity of their place in the box's level, as the box alone splits them;
+one dataset, over MPI ranks one a rank.</p>
 
 
             <details class="mkdocstrings-source">
@@ -12488,8 +12529,22 @@ included.</p>
 <span class="normal">37</span>
 <span class="normal">38</span>
 <span class="normal">39</span>
-<span class="normal">40</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">tetrahedralize</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">40</span>
+<span class="normal">41</span>
+<span class="normal">42</span>
+<span class="normal">43</span>
+<span class="normal">44</span>
+<span class="normal">45</span>
+<span class="normal">46</span>
+<span class="normal">47</span>
+<span class="normal">48</span>
+<span class="normal">49</span>
+<span class="normal">50</span>
+<span class="normal">51</span>
+<span class="normal">52</span>
+<span class="normal">53</span>
+<span class="normal">54</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">tetrahedralize</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Every 3D cell as tetrahedra that meet face to face: two cells sharing a face</span>
 <span class="sd">    split it along one diagonal, as VTK&#39;s vtkDataSetTriangleFilter does. A</span>
 <span class="sd">    structured grid&#39;s hexahedra take 5 each, the two mirror splits alternating</span>
@@ -12513,7 +12568,21 @@ included.</p>
 <span class="sd">    Hidden and refined cells make no tetrahedra, and the others split as they</span>
 <span class="sd">    would without them: an AMR box&#39;s hexahedra in 5, as its finer and coarser</span>
 <span class="sd">    neighbours&#39;. The points stay all of ``data``&#39;s, those only hidden cells use</span>
-<span class="sd">    included.&quot;&quot;&quot;</span>
+<span class="sd">    included.</span>
+
+<span class="sd">    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``&#39;s;</span>
+<span class="sd">    ``level_field`` gives each tetrahedron its cell&#39;s level): each box&#39;s hexahedra in 5</span>
+<span class="sd">    by the parity of their place in the box&#39;s level, as the box alone splits them;</span>
+<span class="sd">    one dataset, over MPI ranks one a rank.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.contour</span><span class="w"> </span><span class="kn">import</span> <span class="n">_of_hierarchy</span>
+
+        <span class="k">return</span> <span class="n">_of_hierarchy</span><span class="p">(</span><span class="n">tetrahedralize</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">(),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="s2">&quot;reference_cells&quot;</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">mixed</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">&quot;tetrahedralize takes cells of the linear shapes&quot;</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">_split</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;tetrahedra&quot;</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
@@ -12982,7 +13051,7 @@ edges with it.</p>
 
 
 <a href="#tack.dataset.algorithms.subdivide.subdivide" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">subdivide</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">subdivide</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 </code></pre></div>
 
     <div class="doc doc-contents first">
@@ -12996,6 +13065,10 @@ geometry and fields. A lattice point shared by cells is one point, its value
 computed once (on an <code>L2</code> geometry each cell's points are its own). <code>H1</code> and <code>L2</code> fields become point data (an <code>L2</code> field's
 value at a shared point from one of its cells); cell fields go to every
 sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels.</p>
+<p>Of an <code>AMRDataSet</code>: each box cut as it is alone, the results joined into one
+dataset, box after box (a box set has no faces to number shared lattice points
+by); <code>level</code> stays the subdivision's, and <code>level_field</code> gives each new cell
+its box's level; over MPI ranks one dataset a rank.</p>
 
 
             <details class="mkdocstrings-source">
@@ -13020,8 +13093,20 @@ sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels.</p>
 <span class="normal">1420</span>
 <span class="normal">1421</span>
 <span class="normal">1422</span>
-<span class="normal">1423</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">subdivide</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">1423</span>
+<span class="normal">1424</span>
+<span class="normal">1425</span>
+<span class="normal">1426</span>
+<span class="normal">1427</span>
+<span class="normal">1428</span>
+<span class="normal">1429</span>
+<span class="normal">1430</span>
+<span class="normal">1431</span>
+<span class="normal">1432</span>
+<span class="normal">1433</span>
+<span class="normal">1434</span>
+<span class="normal">1435</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">subdivide</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;``data``&#39;s cells cut into ``level`` steps along each parametric axis -- linear</span>
 <span class="sd">    hexahedra, quads or lines on each cell&#39;s lattice -- and its fields evaluated at</span>
 <span class="sd">    the lattice points: a curved or high-order dataset as a linear one, as VTK&#39;s</span>
@@ -13030,7 +13115,19 @@ sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels.</p>
 <span class="sd">    geometry and fields. A lattice point shared by cells is one point, its value</span>
 <span class="sd">    computed once (on an ``L2`` geometry each cell&#39;s points are its own). ``H1`` and ``L2`` fields become point data (an ``L2`` field&#39;s</span>
 <span class="sd">    value at a shared point from one of its cells); cell fields go to every</span>
-<span class="sd">    sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels.&quot;&quot;&quot;</span>
+<span class="sd">    sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels.</span>
+
+<span class="sd">    Of an ``AMRDataSet``: each box cut as it is alone, the results joined into one</span>
+<span class="sd">    dataset, box after box (a box set has no faces to number shared lattice points</span>
+<span class="sd">    by); ``level`` stays the subdivision&#39;s, and ``level_field`` gives each new cell</span>
+<span class="sd">    its box&#39;s level; over MPI ranks one dataset a rank.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_subdivided_hierarchy</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">level_field</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level_field is for an AMRDataSet&quot;</span><span class="p">)</span>
     <span class="n">names</span> <span class="o">=</span> <span class="n">selected</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
     <span class="n">level</span> <span class="o">=</span> <span class="n">default_level</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="o">*</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">))</span> <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="kc">None</span> \
         <span class="k">else</span> <span class="nb">int</span><span class="p">(</span><span class="n">level</span><span class="p">)</span>
@@ -14860,7 +14957,8 @@ faces, a sibling's cell giving its gradient as the sibling computes it
 <span class="normal">1045</span>
 <span class="normal">1046</span>
 <span class="normal">1047</span>
-<span class="normal">1048</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">1048</span>
+<span class="normal">1049</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">gradients</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">at</span><span class="o">=</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;The gradient of ``field`` -- ``H1``, ``L2`` or ``Constant``, scalar or vector --</span>
 <span class="sd">    at each cell&#39;s parametric center (``at=&quot;cells&quot;``) or at the points</span>
@@ -14932,15 +15030,16 @@ faces, a sibling's cell giving its gradient as the sibling computes it
                 <span class="sa">f</span><span class="s2">&quot;td.project(amr, </span><span class="si">{</span><span class="n">field</span><span class="si">!r}</span><span class="s2">, td.H1))&quot;</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">at</span> <span class="o">==</span> <span class="s2">&quot;points&quot;</span><span class="p">:</span>
             <span class="c1"># Across box faces within each level (_amr_point_gradients, the plan&#39;s D7).</span>
-            <span class="k">if</span> <span class="n">amr</span><span class="o">.</span><span class="n">dimension</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">&quot;gradients at the points of a 2D AMRDataSet&quot;</span><span class="p">)</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">space</span><span class="p">,</span> <span class="n">H1</span><span class="p">)</span> <span class="ow">and</span> <span class="n">source</span><span class="o">.</span><span class="n">space</span><span class="o">.</span><span class="n">order</span> <span class="o">==</span> <span class="mi">1</span><span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span>
                     <span class="s2">&quot;gradients at the points of an AMRDataSet take point data (order-1 H1)&quot;</span><span class="p">)</span>
             <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._amr_point_gradients</span><span class="w"> </span><span class="kn">import</span> <span class="n">point_gradients</span>
 
             <span class="c1"># One level: only its boxes&#39; points computed, neighbours read in the whole.</span>
-            <span class="n">whole</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">box_set</span><span class="p">([</span><span class="n">field</span><span class="p">])</span> <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">data</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_set</span>
+
+            <span class="n">whole</span> <span class="o">=</span> <span class="p">(</span><span class="n">box_set</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="p">[</span><span class="n">field</span><span class="p">],</span> <span class="n">_collective</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span> <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                     <span class="k">else</span> <span class="n">data</span><span class="p">)</span>
             <span class="n">values</span> <span class="o">=</span> <span class="n">point_gradients</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">whole</span><span class="p">,</span> <span class="n">_field</span><span class="p">(</span><span class="n">whole</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">level</span><span class="p">)</span>
             <span class="n">unit</span> <span class="o">=</span> <span class="n">units</span><span class="o">.</span><span class="n">derived</span><span class="p">(</span><span class="n">units</span><span class="o">.</span><span class="n">delta</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">unit</span><span class="p">),</span> <span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">unit</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
             <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;points&quot;</span><span class="p">),</span> <span class="n">values</span><span class="p">,</span> <span class="n">unit</span><span class="p">)</span>
@@ -15492,7 +15591,9 @@ result on the boxes, so <code>contour</code> can take it.</p>
 <span class="normal">484</span>
 <span class="normal">485</span>
 <span class="normal">486</span>
-<span class="normal">487</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">487</span>
+<span class="normal">488</span>
+<span class="normal">489</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">project</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">space</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">average</span><span class="o">=</span><span class="s2">&quot;integral&quot;</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;``field`` (a ``Field`` or a name) in ``space``, a space of the same topology:</span>
 <span class="sd">    a new field. Values on points or cells count as order-1 ``H1`` and</span>
@@ -15537,7 +15638,9 @@ result on the boxes, so <code>contour</code> can take it.</p>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
         <span class="n">amr</span> <span class="o">=</span> <span class="n">data</span>
         <span class="n">names</span> <span class="o">=</span> <span class="p">[</span><span class="n">field</span><span class="p">]</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="p">[]</span>
-        <span class="n">data</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">box_set</span><span class="p">(</span><span class="n">names</span><span class="p">,</span> <span class="n">level</span><span class="p">)</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_set</span>
+
+        <span class="n">data</span> <span class="o">=</span> <span class="n">box_set</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">names</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">_collective</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="nb">type</span><span class="p">):</span>
             <span class="n">space</span> <span class="o">=</span> <span class="n">space</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
         <span class="k">elif</span> <span class="n">space</span><span class="o">.</span><span class="n">topology</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="p">:</span>
@@ -15554,7 +15657,7 @@ result on the boxes, so <code>contour</code> can take it.</p>
 
             <span class="c1"># One level: only its boxes&#39; points computed, its cells&#39; neighbours read</span>
             <span class="c1"># in the whole box set.</span>
-            <span class="n">whole</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">box_set</span><span class="p">(</span><span class="n">names</span><span class="p">)</span> <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">data</span>
+            <span class="n">whole</span> <span class="o">=</span> <span class="n">box_set</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">names</span><span class="p">,</span> <span class="n">_collective</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span> <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">data</span>
             <span class="n">values</span> <span class="o">=</span> <span class="n">face_means</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">whole</span><span class="p">,</span> <span class="n">_field</span><span class="p">(</span><span class="n">whole</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">level</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">source</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">project</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">space</span><span class="p">,</span> <span class="n">average</span><span class="o">=</span><span class="n">average</span><span class="p">)</span>
@@ -18939,7 +19042,9 @@ carried and cell fields left behind (a vertex cell has no cell of the input).</p
 
 
 <a href="#tack.dataset.algorithms.mask_points.mask_points" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">mask_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">mask_points</span><span class="p">(</span>
+    <span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span>
+<span class="p">)</span>
 </code></pre></div>
 
     <div class="doc doc-contents first">
@@ -18948,6 +19053,9 @@ carried and cell fields left behind (a vertex cell has no cell of the input).</p
 Viskores' <code>MaskPoints</code>.</p>
 <p>The point twin of <code>mask</code>: the points as vertex cells, with point fields
 carried and cell fields left behind (a vertex cell has no cell of the input).</p>
+<p>Of an <code>AMRDataSet</code>, over its box set (<code>amr.box_set()</code>, or one <code>level</code>'s):
+every <code>stride</code>-th point of the set, its boxes' points end to end -- not of each
+box; one dataset, over MPI ranks one a rank.</p>
 
 
             <details class="mkdocstrings-source">
@@ -18964,13 +19072,41 @@ carried and cell fields left behind (a vertex cell has no cell of the input).</p
 <span class="normal">22</span>
 <span class="normal">23</span>
 <span class="normal">24</span>
-<span class="normal">25</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">mask_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="normal">25</span>
+<span class="normal">26</span>
+<span class="normal">27</span>
+<span class="normal">28</span>
+<span class="normal">29</span>
+<span class="normal">30</span>
+<span class="normal">31</span>
+<span class="normal">32</span>
+<span class="normal">33</span>
+<span class="normal">34</span>
+<span class="normal">35</span>
+<span class="normal">36</span>
+<span class="normal">37</span>
+<span class="normal">38</span>
+<span class="normal">39</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mask_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Every ``stride``-th point (0, stride, 2 * stride, ...) as vertex cells, as</span>
 <span class="sd">    Viskores&#39; ``MaskPoints``.</span>
 
 <span class="sd">    The point twin of ``mask``: the points as vertex cells, with point fields</span>
-<span class="sd">    carried and cell fields left behind (a vertex cell has no cell of the input).&quot;&quot;&quot;</span>
+<span class="sd">    carried and cell fields left behind (a vertex cell has no cell of the input).</span>
+
+<span class="sd">    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``&#39;s):</span>
+<span class="sd">    every ``stride``-th point of the set, its boxes&#39; points end to end -- not of each</span>
+<span class="sd">    box; one dataset, over MPI ranks one a rank.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.contour</span><span class="w"> </span><span class="kn">import</span> <span class="n">_of_hierarchy</span>
+
+        <span class="k">return</span> <span class="n">_of_hierarchy</span><span class="p">(</span><span class="n">_with_levels</span> <span class="k">if</span> <span class="n">level_field</span> <span class="k">else</span> <span class="n">mask_points</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span>
+                             <span class="p">(</span><span class="n">stride</span><span class="p">,),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;stride must be at least 1, not </span><span class="si">{</span><span class="n">stride</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
     <span class="n">flags</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>

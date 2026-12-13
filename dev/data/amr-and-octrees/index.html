@@ -5955,11 +5955,17 @@ what it gives box by box:</p>
   <code>cell_geometry</code>, <code>cell_quality</code>, <code>project</code>, <code>gradients</code>, <code>flow_quantities</code>.
   Each gives a field on the box set, which <code>amr.with_field</code> puts on the boxes.</li>
 <li><strong>New geometry:</strong> <code>threshold</code>, <code>contour</code>, <code>slice</code>, <code>slice_plane</code>, <code>clip</code>,
-  <code>isovolume</code>, <code>extract_surface</code>. Each gives one dataset (one a rank over MPI),
-  with each cell's level on request (<code>level_field=True</code>). <code>extract_surface</code> of a
-  3D hierarchy is its boundary: the faces whose cell beyond is in no box of their
-  level or a coarser one, not those between sibling boxes or around refined
-  regions; <code>each_box=True</code> gives every box's own surface.</li>
+  <code>isovolume</code>, <code>extract_surface</code>, <code>tetrahedralize</code>, <code>subdivide</code>, <code>mask</code>,
+  <code>mask_points</code>. Each gives one dataset (one a rank over MPI), with each cell's
+  level on request (<code>level_field=True</code>).</li>
+<li><code>extract_surface</code> of a 3D hierarchy is its boundary: the faces whose cell
+    beyond is in no box of their level or a coarser one, not those between sibling
+    boxes or around refined regions; <code>each_box=True</code> gives every box's own surface.</li>
+<li><code>tetrahedralize</code> splits each box's hexahedra in 5 by their parity in the box's
+    level, as each box alone splits them.</li>
+<li><code>subdivide</code> cuts each box as it is alone and joins the results, box after box.</li>
+<li><code>mask</code> and <code>mask_points</code> take every n-th cell or point of the box set, its
+    boxes' end to end (of each rank's set, over MPI), not every n-th of each box.</li>
 </ul>
 <p><code>statistics</code>, <code>entropy</code>, <code>probe</code>, <code>voxelize</code>, <code>streamlines</code>, <code>advect</code>,
 <code>ghost_cells</code>, <code>update_ghosts</code> and <code>average_down</code> their own way. Any other
@@ -5998,12 +6004,11 @@ an AMR code's velocity, with no seams between sibling boxes:</p>
 <span class="n">vorticity</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">flow_quantities</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="s2">&quot;grad_u&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">vorticity</span>
 </code></pre></div>
 <p><code>gradients</code> of a cell field itself is refused (it is zero in each cell).
-Gradients at the points of a 3D hierarchy's point data read across box faces as
-projection does: a point's cells are found in its level, and a sibling's cell
-gives its gradient at the point as the sibling computes it, so boxes sharing a
-point give it one gradient. Inside a box it is box by box's, bit for bit; where
-every cell around a point is in its level, a ghost layer's. A 2D hierarchy's
-gradients at the points are refused for now.</p>
+Gradients at the points of a hierarchy's point data, in 2D and 3D, read across
+box faces as projection does: a point's cells are found in its level, and a
+sibling's cell gives its gradient at the point as the sibling computes it, so
+boxes sharing a point give it one gradient. Inside a box it is box by box's, bit
+for bit; where every cell around a point is in its level, a ghost layer's.</p>
 <p><code>contour</code> and <code>slice</code> stack each group of same-shaped boxes into one
 structured grid, the layers of cells between boxes hidden, so flying edges runs
 on it as on one image; a slice leaves out the boxes its plane cannot cut. Each

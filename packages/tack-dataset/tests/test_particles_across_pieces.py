@@ -338,8 +338,32 @@ def particles_across_unstructured(world):
     mine = np.array_split(np.arange(len(every)), world.size)[world.rank]
     seeds = np.array_split(SEEDS, world.size)[world.rank]
     pieces = td.PartitionedDataSet([every[i] for i in mine], world)
-    return {s: (x.tolist(), n, status, t) for s, (x, n, status, t)
-            in by_seed(td.advect(pieces, "v", seeds, 0.02, 200)).items()}
+    particles = {s: (x.tolist(), n, status, t) for s, (x, n, status, t)
+                 in by_seed(td.advect(pieces, "v", seeds, 0.02, 200)).items()}
+    return particles, stretches(td.streamlines(pieces, "v", seeds, 0.02, 200))
+
+
+def stretches(lines):
+    """Each seed's stretches of path, ``(segment, points)``, from streamlines' pieces."""
+    out = {}
+    for piece in lines:
+        offsets, ids = (tack.arrays.to_host(a) for a in piece.topology.lines())
+        x = piece.positions()
+        seeds = piece.fields["seed"].values.numpy().tolist()
+        segments = piece.fields["segment"].values.numpy().tolist()
+        for c, (s, k) in enumerate(zip(seeds, segments)):
+            out.setdefault(s, []).append((k, x[ids[offsets[c]:offsets[c + 1]]].tolist()))
+    return out
+
+
+def path_of(parts):
+    """A seed's stretches joined in order, a point two stretches share once."""
+    points = []
+    for _, x in sorted(parts, key=lambda part: part[0]):
+        if points and np.allclose(points[-1], x[0], atol=1e-6):
+            x = x[1:]
+        points.extend(x)
+    return np.asarray(points)
 
 
 @pytest.mark.quick
@@ -450,6 +474,104 @@ def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
     for q in expected:
         np.testing.assert_allclose(got[q][0], expected[q][0], atol=1e-6)
         assert got[q][1:3] == expected[q][1:3]
+
+
+def _same_particles(got, expected, atol=1e-6):
+    got, expected = by_seed(got), by_seed(expected)
+    assert got.keys() == expected.keys()
+    for q in expected:
+        np.testing.assert_allclose(got[q][0], expected[q][0], atol=atol)
+        assert got[q][1:3] == expected[q][1:3]
+
+
+@pytest.mark.quick
+def test_pieces_the_set_does_not_take_go_piece_by_piece(monkeypatch):
+    """Pieces whose geometry is curved (order 2), or whose velocities differ in element
+    type, are no set: they advect piece by piece, to the particles of straight pieces
+    of one type advected piece by piece."""
+    from tack.dataset.algorithms import _piece_set
+
+    grid = helix()
+    pieces = list(unstructured_pieces(grid, ghosts=False))
+    with monkeypatch.context() as patch:
+        patch.setattr(_piece_set, "piece_set", lambda *args: None)
+        expected = td.advect(td.PartitionedDataSet(pieces), "v", SEEDS, 0.02, 100)
+    curved = [td.extract_cells(p, np.arange(p.num_cells)) for p in pieces]
+    for p in curved:
+        p.geometry = td.project(p, p.geometry, td.H1(p, order=2))
+    _same_particles(td.advect(td.PartitionedDataSet(curved), "v", SEEDS, 0.02, 100),
+                    expected, atol=1e-5)
+    assert len(td.streamlines(td.PartitionedDataSet(curved), "v", SEEDS, 0.02, 100))
+    mixed = [td.extract_cells(p, np.arange(p.num_cells)) for p in pieces]
+    v = mixed[0].fields["v"]
+    mixed[0].fields["v"] = td.Field(v.space, tack.array(v.values.numpy().astype(np.float64),
+                                                        tack.vec(3, tack.f64)))
+    _same_particles(td.advect(td.PartitionedDataSet(mixed), "v", SEEDS, 0.02, 100),
+                    expected, atol=1e-5)
+
+
+def test_pieces_moved_to_a_device_keep_every_field_and_advect_as_any_pieces():
+    """``to_device`` keeps fields the set cannot cut (order 2, ``L2``), moving them piece
+    by piece; the moved pieces put in another ``PartitionedDataSet`` advect as the
+    moved ones do; an implicit velocity on them is read as a stored one."""
+    from tack.arrays import Components, ConstantArray
+
+    @tack.func
+    def first_coordinate(x):
+        return x[0]
+
+    grid = helix()
+    pieces = unstructured_pieces(grid, ghosts=False)
+    for p in pieces:
+        p.fields["h2"] = td.interpolate(p, first_coordinate, td.H1(p, order=2))
+        p.fields["l2"] = td.interpolate(p, first_coordinate, td.L2(p, order=1))
+    second = dispatch.as_device(_SecondCPU())
+    moved = pieces.to_device(second)
+    for before, after in zip(pieces, moved):
+        for name in ("h2", "l2"):
+            np.testing.assert_array_equal(after.fields[name].values.numpy(),
+                                          before.fields[name].values.numpy())
+    expected = [p.to_device("cpu") for p in td.advect(moved, "v", SEEDS, 0.02, 100)]
+    again = td.advect(td.PartitionedDataSet(list(moved)), "v", SEEDS, 0.02, 100)
+    _same_particles([p.to_device("cpu") for p in again], expected)
+    for p in moved:
+        with p.device:
+            n = p.num_cells
+            p.fields["c"] = td.Field(td.Constant(p), Components(
+                ConstantArray(0.3, n, dtype=tack.f32), ConstantArray(0.2, n, dtype=tack.f32),
+                ConstantArray(0.1, n, dtype=tack.f32)))
+            p.fields["s"] = td.Field(td.Constant(p), tack.full((n,), (0.3, 0.2, 0.1),
+                                                              tack.vec3()))
+    _same_particles([p.to_device("cpu") for p in td.advect(moved, "c", SEEDS, 0.02, 50)],
+                    [p.to_device("cpu") for p in td.advect(moved, "s", SEEDS, 0.02, 50)])
+
+
+def test_a_moved_piece_given_new_positions_is_no_longer_the_sets():
+    """A piece ``to_device`` made, its positions then replaced, no longer reads the
+    set's: advection uses its new positions, as over pieces put together afresh."""
+    grid = helix()
+    second = dispatch.as_device(_SecondCPU())
+    moved = unstructured_pieces(grid, ghosts=False).to_device(second)
+    first = moved[0]
+    with second:
+        first.geometry = tack.array((first.positions() + np.array([10, 0, 0])).astype(np.float32),
+                                    tack.vec3())
+    seeds = np.array([[10.1, 0.3, 0.3]], np.float32)
+    got = td.advect(moved, "v", seeds, 0.01, 5)
+    fresh = td.advect(td.PartitionedDataSet(list(moved)), "v", seeds, 0.01, 5)
+    _same_particles([p.to_device("cpu") for p in got], [p.to_device("cpu") for p in fresh])
+    assert max(int(p.fields["steps"].values.numpy().max(initial=0)) for p in got) == 5
+
+
+@pytest.mark.quick
+def test_shifted_ids_sum_in_64_bits():
+    """``_shifted`` adds a shift to i32 ids in 64 bits, for a set past 2^31."""
+    from tack.dataset.algorithms._piece_set import _shifted
+
+    src = tack.array(np.array([500_000_000], np.int32), tack.i32)
+    out = tack.zeros((1,), tack.i64)
+    _shifted(src, 1, 2_000_000_000, out, 0)
+    assert int(out.numpy()[0]) == 2_500_000_000
 
 
 class _Velocity:

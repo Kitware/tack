@@ -116,9 +116,10 @@ def _implicit_topology(pieces, cells, corner_start, point_start, idt):
 
 @tack.kernel
 def _shifted(src, count, shift, out, at):
-    # ``src``'s first ``count`` ids, each plus ``shift``, at ``out[at:]``.
+    # ``src``'s first ``count`` ids, each plus ``shift``, at ``out[at:]``: summed in
+    # 64 bits, since i32 ids past a shift can need more than 31.
     for i in range(count):
-        out[at + i] = src[i] + shift
+        out[at + i] = tack.i64(src[i]) + tack.i64(shift)
 
 
 def _on(field):
@@ -135,23 +136,40 @@ def _on(field):
 
 
 def _eligible(pieces, fields):
+    """Whether ``pieces`` with velocities ``fields`` make a set: two or more pieces of
+    unstructured shaped cells on one device, of one element type, their geometry
+    straight (``H1`` of order 1, no gradient), their velocities of one space and one
+    element type, none with a gradient. A curved piece or a velocity of another type
+    goes piece by piece, as before."""
     if len(pieces) < 2:
         return False
     first = pieces[0]
     on = {_on(f) for f in fields}
-    return (len(on) == 1 and None not in on
+    kinds = {(arrays.element_type(f.values), type(f.space)) for f in fields}
+    return (len(on) == 1 and None not in on and len(kinds) == 1
+            and all(f.gradient is None for f in fields)
             and all(type(p.topology) is UnstructuredTopology and not p.topology.has_polyhedra
                     and p.device == first.device and p.dtype == first.dtype
+                    and isinstance(p.geometry.space, H1) and p.geometry.space.order == 1
+                    and p.geometry.gradient is None
                     and p.num_cells for p in pieces))
 
 
+def _arrays(p):
+    """What a piece set reads of piece ``p`` but its velocity."""
+    return [p.topology.types, p.topology.offsets, p.topology.connectivity, p.geometry.values,
+            None if p.ghosts is None else p.ghosts.cells,
+            None if p.ghosts is None else p.ghosts.points]
+
+
+def _arrays_of(pieces, fields):
+    return [a for p, f in zip(pieces, fields) for a in (*_arrays(p), f.values)
+            if a is not None]
+
+
 def _revision(pieces, fields):
-    return tuple(
-        (id(p), arrays._revision([p.topology.types, p.topology.offsets, p.topology.connectivity,
-                                  p.geometry.values, f.values,
-                                  None if p.ghosts is None else p.ghosts.cells,
-                                  None if p.ghosts is None else p.ghosts.points]))
-        for p, f in zip(pieces, fields))
+    return tuple((id(p), arrays._revision([*_arrays(p), f.values]))
+                 for p, f in zip(pieces, fields))
 
 
 def _marks(pieces, kind):
@@ -170,7 +188,8 @@ def _made(pieces, fields):
     first = pieces[0]
     cells = np.array([p.num_cells for p in pieces], np.int64)
     points = np.array([p.num_points for p in pieces], np.int64)
-    corners = np.array([int(p.topology.connectivity.shape[0]) for p in pieces], np.int64)
+    corners = np.array([int(arrays.size_of(p.topology.connectivity)) for p in pieces],
+                       np.int64)
     cell_start = np.concatenate([[0], np.cumsum(cells)])
     point_start = np.concatenate([[0], np.cumsum(points)])
     corner_start = np.concatenate([[0], np.cumsum(corners)])
@@ -228,6 +247,32 @@ class _Mesh:
     def __init__(self, joined, pieces, cell_start, boxes):
         self.joined, self.pieces, self.cell_start, self.boxes = joined, pieces, cell_start, boxes
         self.search = None          # the set with its ghosts another piece owns hidden
+        self.made, self.written = self.state()
+
+    def state(self):
+        """``(made, written)``: which arrays the pieces hold (the set's views, until one
+        is replaced) and the set's arrays' revision (written in place through a view,
+        the search's copied marks are stale)."""
+        made = _Same([a for p in self.pieces for a in _arrays(p)])
+        j = self.joined
+        held = [a for a in (j.topology.types, j.topology.offsets, j.topology.connectivity,
+                            j.geometry.values,
+                            *(() if j.ghosts is None else (j.ghosts.cells, j.ghosts.points)))
+                if a is not None]
+        # Written outside Tack, no revision tells: never the same.
+        written = object() if arrays._outside(held) else arrays._revision(held)
+        return made, written
+
+
+class _Same:
+    """Objects compared by identity, held so that none is collected and its id reused."""
+
+    def __init__(self, objects):
+        self.objects = list(objects)
+
+    def __eq__(self, other):
+        return (len(self.objects) == len(other.objects)
+                and all(a is b for a, b in zip(self.objects, other.objects)))
 
 
 def on_device(pieces, target):
@@ -266,10 +311,12 @@ def on_device(pieces, target):
     boxes = [(x.min(axis=0).astype(np.float64), x.max(axis=0).astype(np.float64))
              for x in positions_h]
     # The fields every piece holds alike: one name, kind of space, element type.
+    # A field of another space (an order above 1, L2, on faces or edges) is not cut
+    # where the pieces' points or cells start, so it moves piece by piece.
     shared = []
     for name, field in first.fields.entries():
         others = [p.fields[name] if name in p.fields.keys() else None for p in pieces]
-        if all(f is not None and _same_space(f.space, field.space)
+        if _on(field) is not None and all(f is not None and _same_space(f.space, field.space)
                and arrays.element_type(f.values) == arrays.element_type(field.values)
                for f in others):
             shared.append(name)
@@ -413,7 +460,7 @@ def _from_mesh(mesh, fields):
             mesh.search = search
     search = mesh.search
     with search.device:
-        values = arrays._joined([f.values for f in fields])
+        values = arrays._joined([arrays.materialize(f.values) for f in fields])
         on = _on(fields[0])
         space = (H1(search) if on == "points" and isinstance(fields[0].space, H1)
                  else Constant(search) if on == "cells" and isinstance(fields[0].space, Constant)
@@ -424,22 +471,32 @@ def _from_mesh(mesh, fields):
 
 def piece_set(data, pieces, fields):
     """``(set, velocity, members)`` for this rank's ``pieces`` with velocities ``fields``
-    (one each, resolved), or None where they are not one (one piece, other cells than
-    unstructured shaped ones, two devices or element types, velocities of other
-    spaces). ``members`` is ``(cell_start, boxes)``: where each piece's cells start in
-    the set, and each piece's box. Kept on ``data`` until a piece changes."""
+    (one each, resolved), or None where they are not one (``_eligible``: one piece,
+    other cells than unstructured shaped ones, two devices or element types, a curved
+    geometry, velocities of other spaces or element types). ``members`` is
+    ``(cell_start, boxes)``: where each piece's cells start in the set, and each
+    piece's box. Kept on ``data`` until a piece's arrays change or are replaced, never
+    where they may be written outside Tack (``arrays._outside``)."""
     if not _eligible(pieces, fields):
         return None
     mesh = data.__dict__.get("_piece_mesh")
     if (mesh is not None and len(mesh.pieces) == len(pieces)
             and all(a is b for a, b in zip(mesh.pieces, pieces))):
-        return _from_mesh(mesh, fields)
+        state = mesh.state()
+        if state[0] == mesh.made:
+            # The pieces still read the set; written since, its search is made again.
+            if state[1] != mesh.written:
+                mesh.search, mesh.written = None, state[1]
+            return _from_mesh(mesh, fields)
+        data._piece_mesh = None     # a piece's arrays replaced: no longer the set's
     key = _revision(pieces, fields)
     kept = data.__dict__.get("_piece_set")
     if kept is not None and kept[0] == key:
         return kept[1]
     made = _made(pieces, fields)
-    data._piece_set = (key, made)
+    # Arrays written outside Tack change no revision: a set of them is made each call.
+    if not arrays._outside(_arrays_of(pieces, fields)):
+        data._piece_set = (key, made)
     return made
 
 

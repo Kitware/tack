@@ -260,9 +260,24 @@ def _reference_quality(cells, dim, pcs, directions, norms, inverses, corner, nei
         ratio[e] = _corner_ratio(least, most, big)
 
 
+@tack.func
+def _edge_range(cells, c, edges):
+    shortest = 0.0
+    longest = 0.0
+    for k in range(edges.shape[0] // 2):
+        length = (cells.corner_position(c, edges[2 * k + 1])
+                  - cells.corner_position(c, edges[2 * k])).norm()
+        if k == 0:
+            shortest = length
+            longest = length
+        shortest = min(shortest, length)
+        longest = max(longest, length)
+    return shortest, longest
+
+
 @tack.kernel
 def _hexahedron_quality(cells, pcs, directions, norms, inverses, corner, neighbours,
-                        straight, big, conditioning, sj, ratio, cond):
+                        edge_table, big, jacobian, conditioning, edges, sj, ratio, cond, lo, hi):
     # _reference_quality of hexahedra, a box along the axes with positive edges a, b
     # and d (``axis_box``) measured as one wherever it is held: scaled Jacobian and
     # Jacobian ratio 1, and the condition number of diag(a, b, d), |T| |T^-1| / 3.
@@ -272,20 +287,34 @@ def _hexahedron_quality(cells, pcs, directions, norms, inverses, corner, neighbo
         a = cells.corner_position(c, 1)[0] - low[0]
         b = cells.corner_position(c, 3)[1] - low[1]
         d = cells.corner_position(c, 4)[2] - low[2]
-        if a > 0.0 and b > 0.0 and d > 0.0 and axis_box(cells, c):
+        box = axis_box(cells, c)
+        if edges == 1:
+            if box:
+                lo[e] = min(abs(a), min(abs(b), abs(d)))
+                hi[e] = max(abs(a), max(abs(b), abs(d)))
+            else:
+                shortest, longest = _edge_range(cells, c, edge_table)
+                lo[e] = shortest
+                hi[e] = longest
+        if jacobian == 0:
+            continue
+        if box and a > 0.0 and b > 0.0 and d > 0.0:
             one = a / a
             sj[e] = one
             ratio[e] = one
             if conditioning == 1:
-                aa = a * a
-                bb = b * b
-                dd = d * d
-                cond[e] = max(one, tack.sqrt((aa + bb + dd) * (one / aa + one / bb
-                                                               + one / dd)) / 3.0)
+                # Scale the diagonal and its inverse independently before taking
+                # their Frobenius norms. Both normalized norms are between 1 and √3.
+                largest = max(a, max(b, d))
+                smallest = min(a, min(b, d))
+                diagonal = tack.vec3(a / largest, b / largest, d / largest)
+                inverse = tack.vec3(smallest / a, smallest / b, smallest / d)
+                factor = tack.sqrt(diagonal.dot(diagonal) * inverse.dot(inverse)) / 3.0
+                cond[e] = max(one, (largest * factor) / smallest)
         else:
             worst, conditioned, least, most = _reference_cell(
                 cells, c, 3, pcs, directions, norms, inverses, corner, neighbours,
-                straight, big, conditioning)
+                1, big, conditioning)
             sj[e] = worst
             cond[e] = conditioned
             ratio[e] = _corner_ratio(least, most, big)
@@ -494,16 +523,7 @@ def _polygon_quality(cells, big, sj, ratio, cond):
 def _edges_by_table(cells, edges, lo, hi):
     for c in cells:
         e = cells.entity_id(c)
-        shortest = 0.0
-        longest = 0.0
-        for k in range(edges.shape[0] // 2):
-            length = (cells.corner_position(c, edges[2 * k + 1])
-                      - cells.corner_position(c, edges[2 * k])).norm()
-            if k == 0:
-                shortest = length
-                longest = length
-            shortest = min(shortest, length)
-            longest = max(longest, length)
+        shortest, longest = _edge_range(cells, c, edges)
         lo[e] = shortest
         hi[e] = longest
 
@@ -664,15 +684,13 @@ def cell_quality(data, measures=None, level=None):
         shape = group.shape
         sj, ratio, cond = out["scaled_jacobian"], out["jacobian_ratio"], out["condition"]
         lo, hi = out["min_edge"], out["max_edge"]
-        if shape is shapes.Hexahedron:
+        if shape is shapes.Hexahedron and straight:
             # Boxes along the axes measured as boxes, wherever they are held
             # (AMR-Wind's box set: 2.6 s to 0.05).
-            if jacobian:
-                pcs, directions, norms, inverses, corner, _, neighbours = _tables(shape, dtype)
-                _hexahedron_quality(view, pcs, directions, norms, inverses, corner,
-                                    neighbours, straight, big, conditioning, sj, ratio, cond)
-            if edges:
-                _edges_by_table(view, _tables(shape, dtype)[5], lo, hi)
+            pcs, directions, norms, inverses, corner, edge_table, neighbours = _tables(shape, dtype)
+            _hexahedron_quality(view, pcs, directions, norms, inverses, corner, neighbours,
+                                edge_table, big, int(bool(jacobian)), conditioning, int(edges),
+                                sj, ratio, cond, lo, hi)
         elif shape in _REFERENCE:
             if jacobian:
                 pcs, directions, norms, inverses, corner, _, neighbours = _tables(shape, dtype)

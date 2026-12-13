@@ -412,25 +412,21 @@ def _cleared(marks, bits):
 
 
 def _joined_and_stamp(values, given=None):
-    """``values`` (stored arrays) joined (``arrays._joined``), and what tells whether the
-    join is still theirs: None where it is a view of their buffer, which sees their
-    writes; else the revisions of the arrays they came from (``given``, ``values``
-    by default), which a write changes (``_unwritten``)."""
+    """Join stored arrays and remember the revisions of a copy and its sources."""
     view = arrays._joined_view(values)
     if view is not None:
         return view, None
-    return tack.concat(values), tuple(arrays._revision(v) for v in (given or values))
+    joined = tack.concat(values)
+    return joined, arrays._revision((joined, given or values))
 
 
-def _unwritten(stamp, given):
-    """Whether a join stamped ``stamp`` (``_joined_and_stamp``) still holds ``given``: a
-    view does; a copy while their revisions stand, and never where any of them is in
-    storage shared outside Tack (``arrays._outside``: a VTK import without a copy, a
-    DLPack export), whose writes change no revision."""
+def _unwritten(stamp, joined, sources):
+    """A view sees source writes. A copy is valid while it and its sources are
+    unchanged and their storage is private to Tack."""
     if stamp is None:
         return True
-    return (not any(arrays._outside(v) for v in given)
-            and stamp == tuple(arrays._revision(v) for v in given))
+    values = (joined, sources)
+    return not arrays._outside(values) and stamp == arrays._revision(values)
 
 
 def box_set(amr, fields=None, level=None, level_field=False, refined=False):
@@ -497,7 +493,7 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False):
             if (kept is not None and len(kept[0]) == len(parts)
                     and all(a is b for a, b in zip(kept[0], parts))
                     and all(f.values is v for f, v in zip(parts, kept[1]))
-                    and _unwritten(kept[4], [f.values for f in parts])):
+                    and _unwritten(kept[4], kept[3], kept[1])):
                 kind, values = kept[2], kept[3]
                 space = parts[0].space
                 if isinstance(space, Values):
@@ -534,8 +530,8 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False):
         if (kept is not None and len(kept[0]) == len(marks)
                 and all(a.cells is b and a.points is c
                         for a, b, c in zip(marks, kept[0], kept[1]))
-                and _unwritten(kept[4], [m.cells for m in marks])
-                and _unwritten(kept[5], [m.points for m in marks])):
+                and _unwritten(kept[4], kept[2], kept[0])
+                and _unwritten(kept[5], kept[3], kept[1])):
             data.ghosts = Ghosts(cells=kept[2], points=kept[3])
         else:
             cells, cells_stamp = _joined_and_stamp([m.cells for m in marks])

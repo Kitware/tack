@@ -130,9 +130,9 @@ def _point_gradient(kind, cells, values, halo, g, p0, p1, p2, cx, cy, cz, across
                 cj = p1 - 1 + dj
                 ck = p2 - 1 + dk
                 corner = 4 * (1 - dk) + 2 * (1 - dj) + ((1 - di) ^ (1 - dj))
-                q0 = cells.table.lo[3 * g] + ci
-                q1 = cells.table.lo[3 * g + 1] + cj
-                q2 = cells.table.lo[3 * g + 2] + ck
+                q0 = cells.slo[3 * g] + ci
+                q1 = cells.slo[3 * g + 1] + cj
+                q2 = cells.slo[3 * g + 2] + ck
                 j = tack.i64(-1)
                 if ci >= 0 and ci < cx and cj >= 0 and cj < cy and ck >= 0 and ck < cz:
                     j = g
@@ -228,9 +228,9 @@ def _interior_scalar_gradients(grid, cells, global_of, values, out):
         if (p[0] > 0 and p[0] < grid.nx - 1 and p[1] > 0 and p[1] < grid.ny - 1 and k > 0
                 and k < grid.nz - 1):
             g = global_of[b]
-            q0 = cells.table.lo[3 * g] + p[0]
-            q1 = cells.table.lo[3 * g + 1] + p[1]
-            q2 = cells.table.lo[3 * g + 2] + k
+            q0 = cells.slo[3 * g] + p[0]
+            q1 = cells.slo[3 * g + 1] + p[1]
+            q2 = cells.slo[3 * g + 2] + k
             px, py, pz = _seven(cells, g, q0, q1, q2)
             u = _seven_values(cells, values, g, q0, q1, q2)
             total = tack.vec3(0.0, 0.0, 0.0)
@@ -262,9 +262,9 @@ def _interior_row_gradients(grid, cells, global_of, values, out):
         if (p[0] > 0 and p[0] < grid.nx - 1 and p[1] > 0 and p[1] < grid.ny - 1 and k > 0
                 and k < grid.nz - 1):
             g = global_of[b]
-            q0 = cells.table.lo[3 * g] + p[0]
-            q1 = cells.table.lo[3 * g + 1] + p[1]
-            q2 = cells.table.lo[3 * g + 2] + k
+            q0 = cells.slo[3 * g] + p[0]
+            q1 = cells.slo[3 * g + 1] + p[1]
+            q2 = cells.slo[3 * g + 2] + k
             px, py, pz = _seven(cells, g, q0, q1, q2)
             ux, uy, uz = _seven_rows(cells, values, g, q0, q1, q2)
             total = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

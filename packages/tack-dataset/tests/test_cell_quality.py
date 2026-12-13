@@ -311,3 +311,64 @@ def test_axis_aligned_boxes_are_measured_from_their_edges(make):
     np.testing.assert_allclose(td.cell_geometry(turned).measure.values.numpy(),
                                geometry.measure.values.numpy(), rtol=1e-5)
     assert (td.cell_quality(turned)["scaled_jacobian"].values.numpy() > 0.99999).all()
+
+
+@tack.func
+def _sheared_hex(x):
+    return tack.vec3(x[0], x[1] + 2.0 * x[0] * (1.0 - x[0]), x[2])
+
+
+def test_quadratic_hexahedron_with_box_corners(backend):
+    """A curved hexahedron whose corners make a box along the axes is measured by its
+    geometry, not as a box: only straight cells take the box's formulas."""
+    grid = td.uniform_grid((2, 2, 2))
+    geometry = td.interpolate(grid, _sheared_hex, td.H1(grid, order=2), dtype=tack.vec3())
+    bent = td.DataSet(grid.topology, geometry)
+    # The corners stay fixed. At x=0 and x=1 the Jacobian has shear ±2.
+    quality = td.cell_quality(bent)
+    np.testing.assert_allclose(quality["scaled_jacobian"].values.numpy(), 1 / np.sqrt(5), rtol=1e-5)
+    np.testing.assert_allclose(quality["condition"].values.numpy(), 7 / 3, rtol=1e-5)
+    np.testing.assert_allclose(quality["jacobian_ratio"].values.numpy(), 1, rtol=1e-5)
+
+
+@pytest.mark.parametrize("origin,spacing", [
+    ((0, 0, 0), (1e24, 1e24, 1e-23)),
+    ((0, 0, 0), (1e-24, 1e-24, 1e23)),
+    ((2e38, 0, 0), (1e37, 1e-12, 1e-12)),
+])
+def test_float32_box_volume_and_centroid(backend, origin, spacing):
+    """A box's volume and centroid in f32 where the plain product or sum of its
+    extents and corners would overflow or underflow."""
+    grid = td.uniform_grid((2, 2, 2), origin=origin, spacing=spacing, dtype=tack.f32)
+    x = grid.positions().astype(np.float64)
+    geometry = td.cell_geometry(grid)
+    np.testing.assert_allclose(geometry.measure.values.numpy(), np.prod(np.ptp(x, axis=0)),
+                               rtol=1e-5)
+    np.testing.assert_allclose(geometry.centroid.values.numpy()[0], x.mean(axis=0), rtol=1e-5)
+
+
+@pytest.mark.parametrize("spacing", [(1e-21, 2e-21, 3e-21), (1e20, 2e20, 3e20), (1e-10, 1, 1e10)])
+def test_float32_box_quality(backend, spacing):
+    """A box's condition number and edges in f32 at scales where squaring its edges
+    would overflow or underflow."""
+    grid = td.uniform_grid((2, 2, 2), spacing=spacing, dtype=tack.f32)
+    _check_box_quality(grid, spacing)
+
+
+def test_float64_box_quality_at_extreme_scales(f64_backend):
+    """The same in f64, at scales its squares would leave."""
+    for scale in (1e-200, 1e200):
+        spacing = np.array([1, 2, 3]) * scale
+        grid = td.uniform_grid((2, 2, 2), spacing=tuple(spacing), dtype=tack.f64)
+        _check_box_quality(grid, spacing)
+
+
+def _check_box_quality(grid, spacing):
+    relative = np.asarray(spacing) / max(spacing)
+    condition = np.linalg.norm(relative) * np.linalg.norm(1 / relative) / 3
+    quality = td.cell_quality(grid)
+    for name, expected in (("condition", condition), ("min_edge", min(spacing)),
+                           ("max_edge", max(spacing)), ("edge_ratio", max(spacing) / min(spacing))):
+        np.testing.assert_allclose(quality[name].values.numpy(), expected, rtol=1e-5)
+    np.testing.assert_allclose(td.cell_quality(grid, "min_edge")["min_edge"].values.numpy(),
+                               min(spacing), rtol=1e-5)

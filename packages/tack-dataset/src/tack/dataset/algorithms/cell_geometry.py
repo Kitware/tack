@@ -263,20 +263,31 @@ def cell_geometry(data, level=None):
     return mesh_kept(data, "cell_geometry", lambda: _cell_geometry_of(data))
 
 
+@tack.func
+def _box_volume(extent):
+    # Multiply the shortest and longest edges first to keep intermediate products
+    # in range whenever the signed volume fits.
+    x, y, z = extent[0], extent[1], extent[2]
+    if abs(x) > abs(y):
+        x, y = y, x
+    if abs(y) > abs(z):
+        y, z = z, y
+    if abs(x) > abs(y):
+        x, y = y, x
+    return (x * z) * y
+
+
 @tack.kernel
 def _hexahedron_geometry(cells, volumes, centroids):
-    # A box along the axes (``axis_box``) of some volume: its extent's product and
-    # its middle (its corners 0 and 6), what the divergence theorem gives but for
-    # rounding, at a small part of its cost; any other hexahedron by that theorem.
+    # The product of a box's extents and the midpoint of its opposite corners
+    # also give the measure and centroid when an extent is zero.
     for c in cells:
         e = cells.entity_id(c)
         low = cells.corner_position(c, 0)
         high = cells.corner_position(c, 6)
-        extent = high - low
-        volume = extent[0] * extent[1] * extent[2]
-        if axis_box(cells, c) and volume != 0.0:
-            volumes[e] = volume
-            centroids[e] = (low + high) * 0.5
+        if axis_box(cells, c):
+            volumes[e] = _box_volume(high - low)
+            centroids[e] = low * 0.5 + high * 0.5
         else:
             v, centroid = _divergence_geometry(cells, c)
             volumes[e] = v

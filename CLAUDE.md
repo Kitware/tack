@@ -25,6 +25,8 @@ tack-core and tack-dataset share the `tack` namespace via `pkgutil.extend_path` 
 
 The docs site has the same catch: Griffe (mkdocstrings) loads tack-core's `tack` alone, so `docs/_ext/tack_namespace.py`, a Griffe extension named in `mkdocs.yml`, loads tack-dataset's subpackages into it. The Visualization Guide's reference pages render the docstrings: `docs/vis-guide/reference/algorithms.md` (every algorithm in a group, with a row in the group's table: what it gives, takes, and its VTK and Viskores counterparts) and `data-model.md` (everything else `tack.dataset` exports, and the interop). A new algorithm or export needs its entry; `test_reference_pages.py` checks.
 
+**Public docstrings are numpy style** (`docstring_style: numpy` in `mkdocs.yml`), in active voice ("Returns the sum", not "The sum is returned"). Every public class, function and method documents each parameter in `Parameters` as `name : type` (Tack has no annotations, so the type is in the docstring alone; append `, optional` and give the default in the description for a keyword with one), its result in `Returns` (a type line, then what it is), and what it raises in `Raises`. Edge cases (empty inputs, a backend's own behaviour such as Metal's waits, how the implementation happens to launch) go in a `Notes` section, not in the parameter descriptions, which say what a parameter is and does. Private helpers and kernels keep short prose docstrings. `algorithms/scan.py` is the model; Google-style `Args:` sections are being converted, and a new one is not written.
+
 **The CHANGELOG is gathered, not edited.** A change's entries go in a file
 of its own in `changelog.d/` (named for the change, under `### Added`,
 `### Changed`, `### Deprecated`, `### Fixed`; `- **Breaking:**` entries under

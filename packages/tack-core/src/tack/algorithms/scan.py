@@ -226,31 +226,52 @@ def _scan(src, dst, n, inclusive, want_total=True, close=False):
 
 @on_inputs_device
 def exclusive_scan(input_array, output_array, n, total=True, close=False):
-    """Compute exclusive prefix sum on the inputs' device.
+    """Compute the exclusive prefix sum on the inputs' device.
 
-    output[i] = sum(input[0..i-1]), output[0] = 0.
+    Writes ``output[i] = sum(input[0..i-1])``, with ``output[0] = 0``. The
+    scan runs in the output array's dtype; input values convert to it on the
+    copy, so any dtype the backend allocates works.
 
-    The scan runs in the output array's dtype; input values convert to it
-    on the copy, so any dtype the backend allocates works.
+    Parameters
+    ----------
+    input_array : tack.Array or tack.arrays implicit array
+        Holds the input values.
+    output_array : tack.Array
+        Receives the output offsets.
+    n : int
+        Number of elements to scan, at most either array's size.
+    total : bool, optional
+        Whether to return the total (default ``True``). Reading it waits for
+        the device; pass ``False`` to leave the scan queued.
+    close : bool, optional
+        Whether to also write the total at ``output[n]`` (default
+        ``False``), so that ``output`` holds the ``n + 1`` offsets of CSR
+        rows. ``output_array`` then needs ``n + 1`` elements.
 
-    Args:
-        input_array: array with input values.
-        output_array: array for the output offsets.
-        n: number of elements, at most either array's size. Zero writes
-            nothing and returns 0.
-        total: whether to return the total. Reading it waits for the
-            device (on Metal, for every launch queued so far); a caller
-            that needs only the offsets passes ``total=False`` and gets
-            ``None``, and the scan stays queued.
-        close: also write the total at ``output[n]``, so ``output`` is the
-            ``n + 1`` offsets of CSR rows (``output[0]`` is 0 when ``n`` is
-            0). In the scan's own launch where it is one, as for any array
-            of at most a tile or 4096 elements; ``output`` needs ``n + 1``
-            elements.
+    Returns
+    -------
+    int or float or None
+        The total of the first ``n`` input elements in the output's dtype,
+        or ``None`` when ``total`` is ``False``.
 
-    Returns:
-        The total of all input elements in the output's dtype, as a Python
-        int or float; ``None`` with ``total=False``.
+    Raises
+    ------
+    ValueError
+        If ``n`` exceeds either array's size, or if ``close`` is set and
+        ``output_array`` has fewer than ``n + 1`` elements.
+
+    Notes
+    -----
+    With ``n`` of 0 the scan writes nothing and returns 0 (``None`` when
+    ``total`` is ``False``), except that ``close`` still writes
+    ``output[0] = 0``.
+
+    On Metal, reading the total waits for every launch queued so far, not
+    only the scan's.
+
+    With ``close``, the total is written in the scan's own launch when the
+    scan is one launch, as it is for any array of at most a tile or 4096
+    elements.
     """
     n = _count(n, input_array, output_array)
     if close and output_array.size < n + 1:
@@ -268,23 +289,42 @@ def exclusive_scan(input_array, output_array, n, total=True, close=False):
 
 @on_inputs_device
 def inclusive_scan(input_array, output_array, n, total=True):
-    """Compute inclusive prefix sum on the inputs' device.
+    """Compute the inclusive prefix sum on the inputs' device.
 
-    output[i] = sum(input[0..i]).
+    Writes ``output[i] = sum(input[0..i])``. The scan runs in the output
+    array's dtype; input values convert to it on the copy, so any dtype the
+    backend allocates works.
 
-    The scan runs in the output array's dtype; input values convert to it
-    on the copy, so any dtype the backend allocates works.
+    Parameters
+    ----------
+    input_array : tack.Array or tack.arrays implicit array
+        Holds the input values.
+    output_array : tack.Array
+        Receives the output sums.
+    n : int
+        Number of elements to scan, at most either array's size.
+    total : bool, optional
+        Whether to return the total (default ``True``). Reading it waits for
+        the device; pass ``False`` to leave the scan queued.
 
-    Args:
-        input_array: array with input values.
-        output_array: array for the output sums.
-        n: number of elements, at most either array's size. Zero writes
-            nothing and returns 0.
-        total: whether to return the total; see ``exclusive_scan``.
+    Returns
+    -------
+    int or float or None
+        The total of the first ``n`` input elements in the output's dtype,
+        or ``None`` when ``total`` is ``False``.
 
-    Returns:
-        The total of all input elements in the output's dtype, as a Python
-        int or float; ``None`` with ``total=False``.
+    Raises
+    ------
+    ValueError
+        If ``n`` exceeds either array's size.
+
+    Notes
+    -----
+    With ``n`` of 0 the scan writes nothing and returns 0 (``None`` when
+    ``total`` is ``False``).
+
+    On Metal, reading the total waits for every launch queued so far, not
+    only the scan's.
     """
     n = _count(n, input_array, output_array)
     if n == 0:

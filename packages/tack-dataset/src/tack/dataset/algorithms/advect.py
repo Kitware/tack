@@ -59,9 +59,10 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it: one launch, with
     no handoff from box to box. Over MPI ranks each rank advects through its own boxes
     and a halo of the others' (received once, while their values are unchanged), and
-    a particle goes to the rank of the finest box holding it, the path one process's
-    wherever a step stays within the halo; the result is each particle on the rank it stopped on, as over pieces. (With
-    ghost layers, advect ``amr._as_pieces()``.) ``locator`` does not apply.
+    a particle goes to the rank of the finest leaf holding it. The result on each
+    rank includes the endpoints its leaves own and particles that left the domain
+    from that rank. With ghost layers, advect ``amr._as_pieces()``. ``locator`` does
+    not apply.
 
     Each particle is one thread that takes all its steps, so on a GPU a few
     seeds use a few threads of a device built for thousands, each slower than
@@ -91,10 +92,11 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         # hierarchy's boxes are checked alike by across_ranks.
         first = next(iter(data), None)
         one = PartitionedDataSet([] if first is None else [first[1]], data.world)
-        return advect_pieces(one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
-                    through=across_ranks(data, field, locator), tolerance=tolerance,
-                    min_step=min_step, max_step=max_step, max_length=max_length,
-                    terminal_speed=terminal_speed)
+        return advect_pieces(
+            one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
+            through=across_ranks(data, field, locator), tolerance=tolerance,
+            min_step=min_step, max_step=max_step, max_length=max_length,
+            terminal_speed=terminal_speed)
     if isinstance(data, AMRDataSet):
         # Through every level at once, as streamlines goes: a box stands for the
         # frame, the element type and the units.

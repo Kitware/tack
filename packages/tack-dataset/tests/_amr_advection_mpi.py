@@ -6,22 +6,98 @@ _amr_advection_mpi.py [device]`` (``cpu`` by default; ``metal``, ``cuda``, ...: 
 rank on that device, in f64 where it has it, else f32). Each rank holds a share of each level's boxes and of the
 seeds; rank 0 compares the paths (the ranks' stretches joined) and where advect
 leaves each particle with one process given the whole hierarchy and every seed, bit
-for bit, and prints ``ok`` for each case or fails. Cell data with the boxes dealt in
-turn is the exception: a point on a face between sibling boxes takes the lower box's
-cell, and over ranks boxes are numbered rank by rank, so there each particle is
-checked to end on one rank only."""
+for bit, including cell data on sibling faces."""
 
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import numpy as np
+import pytest
 import test_amr_advection as case
 from mpi4py import MPI
 
 import tack
+import tack.dataset as td
 from tack import communication as tc
 from tack.lang.types import set_default_float
+
+
+def check_planar(comm):
+    """A remote seed on a decreasing lattice, far from the dataset's coordinate origin.
+    A resumed particle crosses the rank boundary; its seed id and elapsed time survive."""
+    origin = np.array([1e8, -1e8, 5.0])
+    boxes = []
+    for i in range(4):
+        if i // 2 != comm.rank:
+            continue
+        box = case._with_velocity(case.image((2 * i, 0), (2, 2), -1.0), "cells", case._uniform)
+        box.origin = origin
+        boxes.append(box)
+    amr = td.AMRDataSet([boxes], world=tc.World(comm))
+    seed = origin + np.array([[-6.25, -0.5, 0], [-9, -0.5, 0]]) if comm.rank == 0 else []
+    first = td.advect(amr, "v", seed, 0.5, 3)
+    crossed = td.advect(amr, "v", first, 0.5, 5)
+    local_ids = [int(s) for part in crossed for s in part.fields["seed"].values.numpy()]
+    assert comm.allgather(0 in local_ids) == [r == 0 for r in range(comm.size)]
+    again = td.advect(amr, "v", crossed, 0.5, 8)
+    rows = [(int(s), x.tolist(), int(n), float(t)) for part in again
+            for s, x, n, t in zip(part.fields["seed"].values.numpy(), part.positions(),
+                                  part.fields["steps"].values.numpy(), part.fields["time"].values.numpy())]
+    every = comm.allgather(rows)
+    assert sorted(row for part in every for row in part) == [
+        (0, [-2.25, -0.5, 0], 8, 4.0), (1, [-9, -0.5, 0], 0, 0.0)]
+
+    # A nonrepresentative box on one rank has a malformed field. Every rank must
+    # raise before its peers start exchanging or indexing those values.
+    if comm.rank == 0:
+        bad = list(amr)[1][1]
+        bad.fields["v"] = bad.fields["c"]
+    with pytest.raises(TypeError, match="3-vectors"):
+        td.advect(amr, "v", seed, 0.5, 1)
+
+
+def check_rk45(comm):
+    """Opposing stage velocities send the fourth Cash-Karp stage six units away
+    during a unit step. The fifth-order result uses the velocity sampled out there."""
+    def turning(x):
+        v = case._uniform(x)
+        v[(x[:, 0] >= 4.0) & (x[:, 0] < 4.1), 0] = -1
+        return v
+
+    def solve(world):
+        boxes = [case._with_velocity(case.image((40 * i, 0), (40, 2), 0.1), "cells", turning)
+                 for i in range(3) if world.size == 1 or i % world.size == world.rank]
+        amr = td.AMRDataSet([boxes, []], [2], world=world)
+        seeds = [[3.75, 0.05, 0.0]] if world.rank == 0 else []
+        out = td.advect(amr, "v", seeds, 1, 1, integrator="rk45", min_step=1, max_step=1)
+        parts = [out] if world.size == 1 else out
+        return [x.tolist() for part in parts for x in part.positions()]
+
+    got = [x for rank in comm.allgather(solve(tc.World(comm))) for x in rank]
+    expected = solve(tc.World())
+    assert got == expected, (got, expected)
+
+
+def check_shifted_refinement(comm):
+    """The logical child of the left coarse box physically meets the right one.
+    Its field must be present for stages just across that physical boundary."""
+    def solve(world):
+        coarse = [case._with_velocity(case.image((i, 0), (8, 2), 1), "cells", case._uniform)
+                  for i, rank in ((0, 1), (8, 0)) if world.size == 1 or world.rank == rank]
+        fine = []
+        if world.rank == world.size - 1:
+            box = case.image((0, 0), (8, 4), 0.5, origin=(12, 0, 0))
+            fine.append(case._with_velocity(box, "cells", lambda x: 2 * case._uniform(x)))
+        amr = td.AMRDataSet([coarse, fine], [2], world=world)
+        seeds = [[11.75, 0.5, 0]] if world.rank == 0 else []
+        out = td.advect(amr, "v", seeds, 0.5, 4)
+        return [x.tolist() for part in ([out] if world.size == 1 else out) for x in part.positions()]
+
+    got = [x for rank in comm.allgather(solve(tc.World(comm))) for x in rank]
+    expected = solve(tc.World())
+    assert got == expected, (got, expected)
 
 
 def main():
@@ -30,6 +106,9 @@ def main():
     tack.set_default_device(device)
     # One process's paths are compared on the same device and in the same precision.
     set_default_float(tack.f64 if device._backend.supports_f64 else tack.f32)
+    check_planar(comm)
+    check_rk45(comm)
+    check_shifted_refinement(comm)
     cases = [(on, deal, None) for on in ("points", "cells")
              for deal in ("blocks", "cards", "idle", "wide")]
     # Steps past a one-cell halo: RK45's default max_step, and steps backward.
@@ -51,13 +130,6 @@ def main():
             assert sorted(got) == sorted(expected), (sorted(got), sorted(expected))
             assert finished.keys() == alone_ends.keys()
             segments = sum(len(v) for v in every.values())
-            if on == "cells" and deal == "cards":
-                # A stage on a face between siblings takes the lower box's cell, and
-                # boxes are numbered rank by rank: dealt in turn, that is another
-                # box than one process's, whose cell velocity differs.
-                print(f"ok: {on}, {deal}, {comm.size} ranks, {len(got)} paths in "
-                      f"{segments} stretches (ties by the ranks' box order)", flush=True)
-                continue
             assert all(got[s] == expected[s] for s in got), (on, deal)
             assert finished == alone_ends, (on, deal)
             print(f"ok: {on}, {deal}{', ' + far if far else ''}, {comm.size} ranks on "

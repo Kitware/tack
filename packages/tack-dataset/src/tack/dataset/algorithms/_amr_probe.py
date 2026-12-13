@@ -50,6 +50,7 @@ class _HierarchySearch(_MeshSearch):
 
     #: 3: solid boxes (hexahedra); 2: sheets (quads). An instance's, compiled in.
     DIMENSION = 3
+    LATTICE_TIES = 0
 
     def __init__(self, tables, dimension, dtype, device):
         from tack.dataset.locator import _TOLERANCE
@@ -190,7 +191,10 @@ class _HierarchySearch(_MeshSearch):
                                 e = (q0 - self.box_lo[3 * b]) + cx * (
                                     (q1 - self.box_lo[3 * b + 1])
                                     + cy * (q2 - self.box_lo[3 * b + 2]))
-                            # A held cell of a lower box, or a lower cell, can still win.
+                            # Advection visits cells in lattice order (x fastest), so
+                            # the first equal candidate wins on any deal of the boxes.
+                            # Probe keeps its tie by input box, then local cell id.
+                            preferred = self.LATTICE_TIES == 0 and (b < lb or (b == lb and e < le))
                             # A box whose values are not here (another rank's,
                             # ``cell_start`` -1, or a cell outside the part of it
                             # here, ``held_at``) is found as any other, its cells
@@ -201,7 +205,7 @@ class _HierarchySearch(_MeshSearch):
                                 at = self.held_at(b, q0, q1, q2)
                                 if at >= 0:
                                     masked = tack.i32(self.marks[at]) & _MASKED
-                            if (b >= 0 and (lheld == 0 or b < lb or (b == lb and e < le))
+                            if (b >= 0 and (lheld == 0 or preferred)
                                     and masked == 0):
                                 # The cell's corners as the box's image gives them,
                                 # and its box, as CellLocator's.
@@ -229,8 +233,7 @@ class _HierarchySearch(_MeshSearch):
                                     rank, pc = self._ranked_in(p, 0, self.kind, s, pts)
                                     if rank <= self.ncells:   # held, or within the tolerance
                                         held = 1 if rank == 0 else 0
-                                        if (lb < 0 or held > lheld or (held == lheld and (
-                                                b < lb or (b == lb and e < le)))):
+                                        if (lb < 0 or held > lheld or (held == lheld and preferred)):
                                             lb = b
                                             le = e
                                             lheld = held
@@ -347,6 +350,8 @@ def _tables(amr, boxes, rows=None, dtype=None):
     for level in range(amr.num_levels):
         level_boxes = amr._boxes[level]
         n = len(level_boxes)
+        if not n:  # Proper nesting leaves every finer level empty too.
+            break
         mine = slice(start, start + n)
         # The cells the level's boxes span: a point beyond them by more than the
         # reach has no candidate there, and costs the level nothing.

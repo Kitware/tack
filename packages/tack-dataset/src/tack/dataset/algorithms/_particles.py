@@ -49,7 +49,7 @@ from tack.dataset.algorithms._extract import _vertices
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts, masked_marks
 from tack.dataset.locator import cached_locator
-from tack.dataset.partitioned import PartitionedDataSet, common_origin, fields_of
+from tack.dataset.partitioned import PartitionedDataSet, agree, common_origin, fields_of
 from tack.dataset.spaces import Values
 
 __all__ = ["advect_pieces", "streamlines_pieces"]
@@ -368,7 +368,9 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
         # max_step, by default twice step_size (_adaptive's), either way along a path.
         longest = abs(float(step_size))
         if integrator == "rk45":
-            longest = abs(float(max_step)) if max_step else 2 * longest
+            # Cash-Karp's fourth intermediate position uses signed stage
+            # velocities whose coefficient magnitudes sum to 178/27.
+            longest = (178 / 27) * (abs(float(max_step)) if max_step else 2 * longest)
         route = through(origin, nothing, longest, unit)
         pieces, fields = route.pieces, route.fields
     elif nothing is not None:
@@ -392,9 +394,8 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
         boxes = _boxes(blocks, pieces, locators)
     else:
         boxes = dict.fromkeys(blocks.local, route.box)
-    pending = _seeded(blocks, seeds, origin)
+    pending, finished = _seeded(blocks, seeds, pieces[0], steps, resume=not record)
     time_unit = _time_unit(data, field, resolved)
-    finished = {g: [] for g in blocks.local}
     traced = {g: [] for g in blocks.local}
     for _ in range(int(steps) + 2):
         if not blocks.all_reduce({g: len(pending[g]) for g in blocks.local}):
@@ -418,8 +419,21 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
             finished[g].append(done)
     else:
         raise RuntimeError("particles were still in flight after a round per step")
-    return (blocks, pieces, {g: _Particles.joined(finished[g]) for g in blocks.local},
-            traced, nothing, time_unit, members)
+    done = {g: _Particles.joined(finished[g]) for g in blocks.local}
+    if route is not None and not record:
+        # The last accepted step can end in the halo before the next step gets
+        # to request a handoff. Return the endpoint to the rank owning its leaf.
+        g = blocks.local.start                # one block per AMR rank
+        particles = done[g]
+        ranks, _ = route.owners(particles.x)
+        send = (ranks >= 0) & (ranks != g) & ((particles.status & int(SPATIAL_BOUNDS)) == 0)
+        outgoing = {int(r): particles.message(blocks.device(g), np.flatnonzero(send & (ranks == r)))
+                    for r in np.unique(ranks[send])}
+        incoming = blocks.exchange({g: outgoing})[g]
+        if outgoing or incoming:
+            done[g] = _Particles.joined([particles.take(np.flatnonzero(~send)),
+                                         *(_Particles.received(m) for m in incoming.values())])
+    return blocks, pieces, done, traced, nothing, time_unit, members
 
 
 def _boxes(blocks, pieces, locators):
@@ -452,23 +466,50 @@ def _holder(blocks, pieces, locators):
     return holds
 
 
-def _seeded(blocks, seeds, origin):
-    """This rank's seeds, numbered after the ranks before it, on its first block:
-    host seeds are world positions, taken relative to the pieces' ``origin``; a
-    Tack array's are relative to it already."""
-    if hasattr(seeds, "numpy"):
-        host = np.asarray(seeds.numpy(), np.float64).reshape(-1, 3)
-    else:
-        host = np.asarray(seeds, np.float64).reshape(-1, 3) - np.asarray(origin)
-    first = blocks.local.start if len(blocks.local) else None
-    offsets, _ = blocks.exclusive_scan({g: len(host) if g == first else 0
+def _seeded(blocks, seeds, frame, steps, resume):
+    """Number fresh seeds across ranks. Restore saved particles in the current
+    coordinate frame and keep already stopped particles out of the routing rounds."""
+    from tack.dataset.algorithms.advect import _resumed
+
+    parts, numbered = [], []
+
+    def read():
+        offset = 0
+        for part in (seeds if isinstance(seeds, PartitionedDataSet) and resume else [seeds]):
+            values, state, ids = _resumed(part, frame) if resume else (part, None, None)
+            if hasattr(values, "numpy"):
+                host = np.asarray(values.numpy(), np.float64).reshape(-1, 3)
+            else:
+                host = np.asarray(values, np.float64).reshape(-1, 3) - np.asarray(frame.origin)
+            n = len(host)
+            fields = {"status": np.full(n, int(SUCCESS))}
+            if state is not None:
+                fields.update((key, array.numpy())
+                              for key, array in zip(("time", "steps", "status"), state))
+            if ids is None:
+                fields["seed"] = offset + np.arange(n)
+                numbered.append(slice(offset, offset + n))
+            else:
+                fields["seed"] = ids.numpy()
+            parts.append(_Particles(host, **fields))
+            offset += n
+
+    agree(blocks.world, read)
+    particles = parts[0] if len(parts) == 1 else _Particles.joined(parts)
+    first = blocks.local.start
+    offsets, _ = blocks.exclusive_scan({g: len(particles) if g == first else 0
                                         for g in blocks.local})
+    for rows in numbered:
+        particles.seed[rows] += offsets[first]
     pending = {g: _Particles() for g in blocks.local}
-    if first is not None:
-        n = len(host)
-        pending[first] = _Particles(host, status=np.full(n, int(SUCCESS)),
-                                    seed=offsets[first] + np.arange(n))
-    return pending
+    finished = {g: [] for g in blocks.local}
+    stopped = (particles.status & (int(SPATIAL_BOUNDS) | int(ZERO_VELOCITY))) != 0
+    stopped |= particles.steps >= steps
+    if stopped.any():
+        finished[first].append(particles.take(np.flatnonzero(stopped)))
+        particles = particles.take(np.flatnonzero(~stopped))
+    pending[first] = particles
+    return pending, finished
 
 
 def _route(blocks, pieces, locators, boxes, pending, holds=None):

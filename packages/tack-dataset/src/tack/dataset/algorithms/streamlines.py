@@ -118,10 +118,11 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
         # hierarchy's boxes are checked alike by across_ranks.
         first = next(iter(data), None)
         one = PartitionedDataSet([] if first is None else [first[1]], data.world)
-        return streamlines_pieces(one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
-                    through=across_ranks(data, field, locator), tolerance=tolerance,
-                    min_step=min_step, max_step=max_step, max_length=max_length,
-                    terminal_speed=terminal_speed)
+        return streamlines_pieces(
+            one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
+            through=across_ranks(data, field, locator), tolerance=tolerance,
+            min_step=min_step, max_step=max_step, max_length=max_length,
+            terminal_speed=terminal_speed)
     if isinstance(data, AMRDataSet):
         # Through every level at once (_amr_advection): the hierarchy's search finds
         # the finest leaf holding each point, the velocity read from the joined

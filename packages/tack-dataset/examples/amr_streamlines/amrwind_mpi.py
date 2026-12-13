@@ -66,10 +66,14 @@ vtk_amr = phase("read_plotfile", lambda: read_plotfile(PLOT, fields=[F], comm=co
 amr = phase("vtk_to_dataset", lambda: vtk_to_dataset(vtk_amr, copy=True,
                                                      world=tc.World(comm)))
 boxes = [b for _, b in amr]
-corners = comm.allgather((np.min([b.positions()[0] for b in boxes], axis=0),
-                          np.max([b.positions()[-1] for b in boxes], axis=0)) if boxes else None)
-lo = np.min([c[0] for c in corners if c is not None], axis=0)
-hi = np.max([c[1] for c in corners if c is not None], axis=0)
+corners = []
+for box in boxes:
+    image = box.geometry.values
+    start = np.asarray(box.origin) + image._origin
+    corners.extend((start, start + (np.asarray(image.dims) - 1) * image._spacing))
+bounds = comm.allgather((np.min(corners, axis=0), np.max(corners, axis=0)) if corners else None)
+lo = np.min([b[0] for b in bounds if b is not None], axis=0)
+hi = np.max([b[1] for b in bounds if b is not None], axis=0)
 side = round(n ** (1 / 3))
 axes = [np.linspace(lo[a] + 0.1 * (hi[a] - lo[a]), hi[a] - 0.1 * (hi[a] - lo[a]), side)
         for a in range(3)]
@@ -84,11 +88,12 @@ if rank == 0:
 
 def stretches(lines):
     out = {}
-    for part in lines:
+    for part in (lines if size > 1 else [lines]):
         x = part.geometry.values.numpy().reshape(-1, 3)
         offsets = part.topology.line_offsets.numpy()
         points = part.topology.line_points.numpy()
-        segment = part.fields["segment"].values.numpy()
+        segment = (part.fields["segment"].values.numpy() if size > 1
+                   else np.zeros(len(offsets) - 1, dtype=int))
         for c, s in enumerate(part.fields["seed"].values.numpy().tolist()):
             out.setdefault(s, []).append((int(segment[c]),
                                           x[points[offsets[c]:offsets[c + 1]]]))
@@ -102,18 +107,20 @@ for run in range(3):
     pieces = comm.allreduce(sum(len(v) for v in mine.values()))
     if rank == 0:
         print(f"    {total} points in {pieces} stretches", flush=True)
-layout = amr._advection_layout[1]
-halo = comm.gather((layout.halo_cells, sum(b.num_cells for b in boxes)), root=0)
+halo_cells = amr._advection_layout[1].halo_cells if size > 1 else 0
+halo = comm.gather((halo_cells, sum(b.num_cells for b in boxes)), root=0)
 if rank == 0:
     print("  halo cells a rank (own cells): " + ", ".join(f"{h:,} ({o:,})" for h, o in halo),
           flush=True)
-peak = comm.gather(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**30, root=0)
+rss_unit = 1 if sys.platform == "darwin" else 1024
+peak = comm.gather(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * rss_unit / 2**30, root=0)
 if rank == 0:
     print(f"peak RSS a rank {min(peak):.1f}-{max(peak):.1f} GiB", flush=True)
-if os.environ.get("CHECK"):
+if os.environ.get("CHECK") == "1":
+    del amr, boxes, vtk_amr, lines
     gathered = comm.gather(mine, root=0)
     if rank == 0:
-        whole = vtk_to_dataset(read_plotfile(PLOT, fields=[F]), copy=True)
+        whole = vtk_to_dataset(read_plotfile(PLOT, fields=[F]), copy=True, world=tc.World())
         alone = td.streamlines(whole, F, every, 0.5, steps)
         x = alone.geometry.values.numpy().reshape(-1, 3)
         offsets = alone.topology.line_offsets.numpy()
@@ -124,7 +131,8 @@ if os.environ.get("CHECK"):
         for part in gathered:
             for s, v in part.items():
                 joined.setdefault(s, []).extend(v)
-        same = differ = 0
+        same = 0
+        differ = len(expected.keys() - joined.keys())
         worst = 0.0
         for s, parts in joined.items():
             path = np.concatenate([x if k == 0 else x[1:] for k, (_, x)
@@ -138,3 +146,5 @@ if os.environ.get("CHECK"):
         print(f"check: {same} paths as one process's bit for bit, {differ} not "
               f"(largest difference of equal-length ones {worst:.3g}); one process has "
               f"{len(expected)}, the ranks {len(joined)}", flush=True)
+        if differ:
+            raise SystemExit(1)

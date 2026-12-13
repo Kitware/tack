@@ -277,6 +277,15 @@ def test_amr_advection_across_mpi_ranks(mpiexec):
         assert run.returncode == 0 and run.stdout.count("ok:") == 12, run.stdout + run.stderr
 
 
+def test_finite_f32_velocities_and_unbounded_reaches():
+    from tack.dataset.algorithms._amr_advection import _fastest, _widths
+
+    values = tack.array(np.array([[1e20, -2e20, 0]], np.float32), tack.vec3(tack.f32))
+    assert _fastest(values) == float(np.float32(2e20))
+    for reach in (1e30, np.inf):
+        np.testing.assert_array_equal(_widths([[1, 1, 1]], reach, 3, [8]), [8])
+
+
 def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():
     """The halo by leaves (``_halo_pairs`` with the levels' bins): a coarse box held by
     one rank, refined in its middle by boxes of four cells a side held by another,

@@ -106,6 +106,11 @@ class _HierarchyMesh(_HierarchySearch):
                                      self.slot_box, self.point_start, self.cell_slot,
                                      int(dimension))
 
+    def for_advection(self, marks):
+        mesh = self.with_marks(marks)
+        mesh.LATTICE_TIES = 1
+        return mesh
+
     @tack.func
     def find(self, p):
         """``(e, kind, pc, tet)``: the finest leaf holding ``p`` (``ncells`` for none)."""
@@ -172,14 +177,33 @@ class _HierarchyMesh(_HierarchySearch):
         return e, kind, pc, -1
 
 
+def _velocity_kind(box, name):
+    from tack.dataset.spaces import H1, Constant, Values
+
+    field = box.fields[name]
+    if arrays.width_of(field.values) != 3:
+        raise TypeError("advection needs a field of 3-vectors")
+    space = field.space
+    if isinstance(space, Values) and space.on in ("points", "cells"):
+        return space.on
+    if isinstance(space, H1) and space.order == 1:
+        return "points"
+    if isinstance(space, Constant):
+        return "cells"
+    raise NotImplementedError(f"AMR advection needs a velocity on points (linear) or cells; "
+                              f"{name!r} is in {type(space).__name__}")
+
+
+def _velocities(boxes, field, dtype):
+    return [_as_vectors(arrays.materialize(box.fields[field].values), dtype) for box in boxes]
+
+
 def hierarchy_mesh(amr, field, locator=None):
     """``(box, mesh, velocity)`` for advecting through ``amr`` by ``field`` (a name):
     one of its boxes, for the frame, element type and units; the hierarchy's mesh
     (``_HierarchyMesh``); the velocity by the hierarchy's cell ids, 3-vectors on
     points or cells. Image boxes, one device, one process. ``locator`` must be None:
     the hierarchy's search is its levels' lattices."""
-    from tack.dataset.spaces import H1, Constant, Values
-
     if locator is not None:
         raise ValueError("an AMR hierarchy is searched by its levels' lattices: give it "
                          "no locator")
@@ -202,21 +226,13 @@ def hierarchy_mesh(amr, field, locator=None):
         raise NotImplementedError(
             "advection through an AMR hierarchy takes image boxes on one device: advect "
             "other boxes as pieces (amr._as_pieces())")
-    space = first.fields[field].space
-    on_points = (isinstance(space, H1) and space.order == 1) or (
-        isinstance(space, Values) and space.on == "points")
-    on_cells = isinstance(space, Constant) or (isinstance(space, Values) and space.on == "cells")
-    if not (on_points or on_cells):
-        raise NotImplementedError(
-            f"advection through an AMR hierarchy takes a velocity on points (linear) or "
-            f"cells; {field!r} is in {type(space).__name__}")
+    kinds = {_velocity_kind(box, field) for box in boxes}
+    if len(kinds) != 1:
+        raise ValueError("AMR advection needs one velocity association across its boxes")
     with first.device:
-        mesh = search.with_marks(arrays._joined([b.ghosts.cells for b in boxes]))
-        values = arrays._joined([arrays.materialize(b.fields[field].values) for b in boxes])
-        if arrays.width_of(values) != 3:
-            raise TypeError("advection needs a field of 3-vectors")
-        values = _as_vectors(values, first.dtype)
-        velocity = _PointValues(values) if on_points else _CellValues(values)
+        mesh = search.for_advection(arrays._joined([b.ghosts.cells for b in boxes]))
+        values = arrays._joined(_velocities(boxes, field, first.dtype))
+        velocity = _PointValues(values) if kinds == {"points"} else _CellValues(values)
     return first, mesh, velocity
 
 
@@ -226,37 +242,36 @@ def hierarchy_mesh(amr, field, locator=None):
 _HALO = 1
 
 
-def _widths(spacings, reach, dimension=3):
-    """Per level the cells (at least ``_HALO``) that ``reach``, a distance either way,
-    spans along the level's finest live axis: the halo a step of that reach needs at
-    that level. A 2D hierarchy's third spacing is no axis's."""
-    live = np.asarray(spacings, np.float64)[:, :dimension]
-    finest = np.where(live > 0, live, np.inf).min(axis=1)
-    cells = np.ceil(abs(float(reach)) / finest - 1e-9)
-    return np.maximum(np.nan_to_num(cells, nan=_HALO, posinf=_HALO), _HALO).astype(np.int64)
+def _widths(spacings, reach, dimension, limits):
+    """The halo in each level's cells, including the cell on an exact end face.
+    Once it spans the hierarchy, a longer step needs no more cells."""
+    finest = np.asarray(spacings)[:, :dimension].min(axis=1)
+    with np.errstate(over="ignore", divide="ignore"):
+        cells = np.floor(abs(reach) / finest) + 1
+    return np.clip(np.nan_to_num(cells, nan=_HALO), _HALO, limits).astype(np.int64)
 
 
 @tack.kernel
 def _chunk_speeds(values, n, chunk, out):
-    # The greatest |v|^2 of each chunk of ``chunk`` of the ``n`` 3-vectors.
+    # The halo is an axis-aligned box: bound displacements on each axis directly.
     for c in range(out.shape[0]):
-        top = values[c * chunk].dot(values[c * chunk]) * 0
+        top = abs(values[c * chunk][0])
         stop = min(c * chunk + chunk, n)
         for i in range(c * chunk, stop):
             v = values[i]
-            top = max(top, v.dot(v))
+            top = max(top, max(abs(v[0]), max(abs(v[1]), abs(v[2]))))
         out[c] = top
 
 
 def _fastest(values):
-    """The greatest speed among ``values`` (3-vectors), on the host; 0 for none."""
+    """Largest absolute velocity component; squaring would overflow for finite fields."""
     n = arrays.size_of(values)
     if not n:
         return 0.0
     chunk = 4096
     out = tack.empty((-(-n // chunk),), arrays.dtype_of(values))
     _chunk_speeds(values, n, chunk, out)
-    return float(np.sqrt(np.max(out.numpy().astype(np.float64))))
+    return float(np.max(out.numpy()))
 
 
 @tack.kernel
@@ -467,15 +482,8 @@ def _halo_pairs(amr, owner, widths, search=None):
     neighbour of its leaves."""
     from tack.dataset._box_pairs import pairs
 
-    nlevels = amr.num_levels
-    scale = np.ones((nlevels, 3), np.int64)
-    for level in range(nlevels - 2, -1, -1):
-        scale[level] = scale[level + 1] * np.asarray(amr.ratios[level], np.int64)
-    level_of = np.concatenate([np.full(len(amr._boxes[level]), level)
-                               for level in range(nlevels)])
+    scale, level_of, lo, hi = _finest(amr)
     s = scale[level_of]
-    lo = np.concatenate([amr._boxes[level] for level in range(nlevels)])[:, 0] * s
-    hi = np.concatenate([amr._boxes[level] for level in range(nlevels)])[:, 1] * s
     widths = np.asarray(widths, np.int64)
     grow = widths[level_of][:, None] * s
     found = pairs(np.stack([lo - grow, hi + grow], axis=1),
@@ -489,7 +497,7 @@ def _halo_pairs(amr, owner, widths, search=None):
     needed = tack.empty((len(first),), tack.i32)
     _near_leaves(search, tack.array(first, tack.i64), tack.array(second, tack.i64),
                  tack.array(level_of.astype(np.int64), tack.i64),
-                 tack.array(scale.reshape(-1), tack.i64), tack.array(widths, tack.i64), nlevels,
+                 tack.array(scale.reshape(-1), tack.i64), tack.array(widths, tack.i64), len(scale),
                  amr.dimension, needed)
     keep = needed.numpy() == 1
     return first[keep], second[keep]
@@ -498,7 +506,7 @@ def _halo_pairs(amr, owner, widths, search=None):
 def _finest(amr):
     """Per level its cells' size in the finest level's (``(levels, 3)``), each box's level,
     and each box's corners on the finest level's lattice (global order)."""
-    nlevels = amr.num_levels
+    nlevels = sum(len(boxes) > 0 for boxes in amr._boxes)
     scale = np.ones((nlevels, 3), np.int64)
     for level in range(nlevels - 2, -1, -1):
         scale[level] = scale[level + 1] * np.asarray(amr.ratios[level], np.int64)
@@ -643,9 +651,20 @@ class _Boxes:
         self.images = np.concatenate([part[level] for level in range(amr.num_levels)
                                       for part in gathered]).reshape(-1, 9)
         self.owner, self.mine = _owners(amr)
-        _, level_of, _, _ = _finest(amr)
-        self.spacings = np.stack([np.abs(self.images[level_of == level, 3:6]).min(axis=0)
-                                  for level in range(amr.num_levels)])
+        scale, level_of, lo, hi = _finest(amr)
+        span = hi.max(axis=0) - lo.min(axis=0)
+        level_span = -(-span // scale)
+        self.limits = level_span[:, :amr.dimension].max(axis=1)
+        # Halos intersect boxes in logical index space. On a hierarchy whose
+        # levels use different physical lattices, bound the difference between
+        # actual and logical displacements by the range of their corner offsets.
+        finest_step = self.images[0, 3:6] / scale[0]
+        step = scale * finest_step
+        self.spacings = np.abs(step)
+        offset = (self.images[:, :3] - self.images[0, :3]) - (lo - lo[0]) * finest_step
+        far = offset + (self.images[:, 3:6] - step[level_of]) * (self.images[:, 6:9] - 1)
+        padding = np.maximum(offset, far).max(axis=0) - np.minimum(offset, far).min(axis=0)
+        self.padding = float(padding[:amr.dimension].max())
         self.tables = _tables(amr, boxes, rows=self.images, dtype=dtype)
         with device:
             self.search = _HierarchySearch(self.tables, amr.dimension, dtype, device)
@@ -722,8 +741,10 @@ class _Layout:
         self.box = None
         if boxes:
             own = self.images[self.mine]
-            lower = own[:, 0:3].min(axis=0)
-            upper = (own[:, 0:3] + (own[:, 6:9] - 1) * own[:, 3:6]).max(axis=0)
+            start = own[:, :3]
+            end = start + (own[:, 6:9] - 1) * own[:, 3:6]
+            lower = np.minimum(start, end).min(axis=0)
+            upper = np.maximum(start, end).max(axis=0)
             from tack.dataset.locator import _TOLERANCE
 
             grow = _TOLERANCE * float(np.linalg.norm(upper - lower))
@@ -731,24 +752,12 @@ class _Layout:
 
 
 class _AcrossRanks:
-    """Advection through an AMR hierarchy over MPI ranks, for ``_particles._rounds``:
-    one block a rank, whose mesh is the search over every rank's boxes (the images
-    gathered once) with the values of its own boxes and a halo -- every other rank's
-    box that meets one of its own grown by ``_HALO`` cells of that box's level, whole,
-    received in one ``tack.communication`` exchange a call. A box whose values are
-    elsewhere is found and holds nothing (``_HierarchySearch.locate``), so a particle
-    there is outside the rank's mesh; ``Routing`` sends each particle to the rank of
-    the finest leaf holding it, which every rank finds alike from the box tables. A
-    whole step ending in a halo cell hands the particle to its owner (``_run``'s
-    ``ghosts``), so the path is one process's wherever a step stays within the halo;
-    one that leaves the halo ends at the rank's boundary, as pieces without ghost cells
-    do. The boxes' layout and mesh are made once and kept on the hierarchy
-    (``_Layout``); the rank's own values are read where they are (``_end_to_end``).
-
-    ``__call__(origin, nothing)`` (collective) makes the block: ``pieces`` (the frame,
-    a box, or ``nothing`` on a rank without boxes), ``fields``, ``box`` (its boxes'
-    bounds for ``Routing``), ``holds`` and ``run`` (``_run``'s mesh, velocity and
-    handoff marks)."""
+    """Build the local mesh and halo collectively for the particle routing rounds.
+    Each rank holds its own boxes and the windows of its neighbours needed by a
+    full integration step. All ranks locate points on the same level lattices.
+    A whole step into the halo hands the particle to the owner for its next step.
+    Layouts depend on the geometry and reach; cached fields also depend on the
+    identity and revision of the values and marks on every participating rank."""
 
     def __init__(self, amr, field):
         self.amr = amr
@@ -756,41 +765,29 @@ class _AcrossRanks:
 
     def __call__(self, origin, nothing, longest, unit="time"):
         from tack.dataset.algorithms._amr_probe import _image_rows
+        from tack.dataset.algorithms._piece_set import _Same
         from tack.dataset.amr import _box_device
-        from tack.dataset.spaces import H1, Constant, Values
+        from tack.dataset.partitioned import agree
 
         amr, field, world = self.amr, self.field, self.amr.world
         placed = list(amr)
         boxes = [box for _, box in placed]
-        kind = None
-        if boxes:
-            space = boxes[0].fields[field].space
-            if (isinstance(space, H1) and space.order == 1) or (
-                    isinstance(space, Values) and space.on == "points"):
-                kind = "points"
-            elif isinstance(space, Constant) or (isinstance(space, Values)
-                                                and space.on == "cells"):
-                kind = "cells"
-        # A box without the field fails every rank alike, none left in the gather.
-        missing = [k for k, box in enumerate(boxes) if field not in box.fields.keys()]
-        lost = [m for m in world._allgather(missing[0] if missing else None) if m is not None]
-        if lost:
-            rank = next(r for r, m in enumerate(world._allgather(bool(missing))) if m)
-            raise KeyError(f"box {lost[0]} of rank {rank} has no field {field!r}")
         devices = {_box_device(box) for box in boxes}
         every_box = amr.__dict__.get("_advection_boxes")
-        images = None
-        if every_box is None and boxes:
-            images = _image_rows(boxes)
-        mine_info = None if not boxes else (
-            (every_box is not None or images is not None) and len(devices) == 1, kind,
-            str(boxes[0].dtype), tuple(boxes[0].origin), str(boxes[0].unit),
-            str(boxes[0].fields[field].unit),
-            all(str(b.fields[field].unit) == str(boxes[0].fields[field].unit)
-                and type(b.fields[field].space) is type(space) for b in boxes))
-        every = [i for i in world._allgather(mine_info) if i is not None]
-        if not every or not all(i[0] and i[-1] for i in every) \
-                or len({i[1:-1] for i in every}) != 1 or every[0][1] is None:
+
+        def metadata():
+            if not boxes:
+                return None
+            valid = len(devices) == 1 and (every_box is not None or _image_rows(boxes) is not None)
+            kinds = {(_velocity_kind(box, field), box.fields[field].unit) for box in boxes}
+            if len(kinds) != 1:
+                raise ValueError("AMR advection needs one velocity association and unit "
+                                 "across its boxes")
+            kind, unit = kinds.pop()
+            return (valid, kind, str(boxes[0].dtype), boxes[0].origin, boxes[0].unit, unit)
+
+        every = [info for info in agree(world, metadata) if info is not None]
+        if not all(i[0] for i in every) or len({i[1:] for i in every}) != 1:
             raise NotImplementedError(
                 "advection through an AMR hierarchy over ranks takes axis-aligned image "
                 "boxes of one element type, origin and unit, one device a rank, and a "
@@ -812,18 +809,22 @@ class _AcrossRanks:
         read = [[box.ghosts.cells, box.fields[field].values] for box in boxes]
         # Written outside Tack, no revision tells: nothing derived from them is kept.
         outside = any(world._allgather(bool(arrays._outside(read))))
-        token = object() if outside else arrays._revision(read)
+        token = object() if outside else (
+            kind, _Same(a for pair in read for a in pair), arrays._revision(read))
         speeds = amr.__dict__.setdefault("_advection_speeds", {})
-        if speeds.get(field, (None,))[0] != token:
-            with device:
-                own = [arrays.materialize(b.fields[field].values) for b in boxes]
-                speeds[field] = (token, _fastest(_end_to_end(own)) if own else 0.0)
-        # A step's stages lie within its length of where it starts: the halo spans the
-        # longest step's reach (at the fastest speed, in time), in cells of each level,
-        # so every whole step from this rank's leaves is one process's.
-        fastest = max(world._allgather(speeds[field][1]))
-        reach = float(longest) * (fastest if unit == "time" else 1.0)
-        widths = _widths(every_box.spacings, reach, amr.dimension)
+        own = None
+        reach = float(longest)
+        if unit == "time":
+            if speeds.get(field, (None,))[0] != token:
+                with device:
+                    own = _velocities(boxes, field, dtype)
+                    speeds[field] = (token, _fastest(_end_to_end(own)) if own else 0.0)
+            reach *= max(world._allgather(speeds[field][1]))
+            if kind == "points":
+                # Shape weights can extrapolate at the locator's face tolerance.
+                reach *= (1 + 2 * float(shapes.HOLD_TOLERANCE)) ** amr.dimension
+        widths = _widths(every_box.spacings, reach + every_box.padding,
+                         amr.dimension, every_box.limits)
         # The layout and the halo of the last widths alone (a field's): another step
         # or speed makes them again rather than keeping every one.
         layout = amr.__dict__.get("_advection_layout")
@@ -838,30 +839,34 @@ class _AcrossRanks:
         else:
             values.pop(field, None)
             mesh, velocity, joined_marks = self._values(layout, boxes, field, kind, dtype,
-                                                        device)
+                                                        device, own)
             if not outside:
                 values[field] = ((token, tuple(widths)), (mesh, velocity, joined_marks))
         owner_on = layout.owner_on
 
-        def holds(g, x):
+        def owners(x):
             n = len(x)
-            if not n:
-                return np.zeros(0, np.int64)
+            if not n or not boxes:
+                return np.full(n, -1, np.int32), np.zeros(n, np.int32)
             with device:
                 at = tack.empty((n,), tack.vec(3, dtype))
                 tack.copyto(at, np.ascontiguousarray(x, dtype.numpy_dtype).reshape(-1, 3))
                 ranks = tack.empty((n,), tack.i32)
                 held = tack.empty((n,), tack.i32)
                 _owners_of(mesh, at, owner_on, ranks, held)
-            return np.where(ranks.numpy() == me, 1 + held.numpy(), 0)
+            return ranks.numpy(), held.numpy()
+
+        def holds(g, x):
+            ranks, held = owners(x)
+            return np.where(ranks == me, 1 + held, 0)
 
         self.pieces, self.fields, self.box = [frame], [field], layout.box
-        self.holds = holds if boxes else (lambda g, x: np.zeros(len(x), np.int64))
+        self.holds, self.owners = holds, owners
         self.run = None if not boxes else {"mesh": mesh, "by_id": velocity,
                                            "ghosts": joined_marks}
         return self
 
-    def _values(self, layout, boxes, field, kind, dtype, device):
+    def _values(self, layout, boxes, field, kind, dtype, device, values):
         """The mesh with the rank's marks, the velocity by cell id and the marks
         (collective: the halo's are received): this rank's boxes' read in place, the
         halo's sent by one gather of each destination's boxes' ranges."""
@@ -870,8 +875,9 @@ class _AcrossRanks:
         world = self.amr.world
         me = world.rank
         marks = [box.ghosts.cells for box in boxes]
-        values = [arrays.materialize(box.fields[field].values) for box in boxes]
         with device:
+            if values is None:
+                values = _velocities(boxes, field, dtype)
             own_marks = _end_to_end(marks) if marks else None
             own_values = _end_to_end(values) if values else None
             outgoing = {me: {}}
@@ -894,10 +900,10 @@ class _AcrossRanks:
                 marks.append(halo)
                 values.append(message["values"])
             joined_marks = _end_to_end(marks) if marks else tack.zeros((1,), tack.u8)
-            mesh = layout.mesh.with_marks(joined_marks)
+            mesh = layout.mesh.for_advection(joined_marks)
             velocity = None
             if values:
-                joined = _as_vectors(_end_to_end(values), dtype)
+                joined = _end_to_end(values)
                 velocity = _PointValues(joined) if kind == "points" else _CellValues(joined)
         return mesh, velocity, joined_marks
 

@@ -50,6 +50,11 @@ class _HierarchySearch(_MeshSearch):
 
     #: 3: solid boxes (hexahedra); 2: sheets (quads). An instance's, compiled in.
     DIMENSION = 3
+    #: 0: of two cells holding a point alike, the lower box's, then the lower cell's
+    #: (probe's, as the pieces' probe ranks them); 1: the first in lattice order, the
+    #: same however the boxes are numbered (advection over ranks, ``for_advection``).
+    #: An instance's, compiled in.
+    LATTICE_TIES = 0
 
     def __init__(self, tables, dimension, dtype, device):
         from tack.dataset.locator import _TOLERANCE
@@ -82,6 +87,12 @@ class _HierarchySearch(_MeshSearch):
                          "bin_ids", "box_lo", "box_hi", "cell_start", "point_start"):
                 setattr(self, name, tack.array(np.ascontiguousarray(
                     tables[name], np.int64).reshape(-1), tack.i64))
+            # The part of each box whose values are here (its window, cells [win_lo,
+            # win_hi) of its level, its values from cell_start and point_start): the
+            # whole box unless the tables say otherwise.
+            for name, whole in (("win_lo", "box_lo"), ("win_hi", "box_hi")):
+                setattr(self, name, tack.array(np.ascontiguousarray(
+                    tables.get(name, tables[whole]), np.int64).reshape(-1), tack.i64))
 
     def with_marks(self, marks):
         """This search over the boxes' cell marks end to end: a cell hidden or refined
@@ -110,6 +121,24 @@ class _HierarchySearch(_MeshSearch):
                     found = j
                 m += 1
         return found
+
+    @tack.func
+    def held_at(self, b, q0, q1, q2):
+        """Cell ``q`` (of box ``b``'s level) among the values here -- ``cell_start[b]``
+        plus its place in ``b``'s window, x fastest -- or -1 where ``b``'s values are
+        not here (``cell_start`` -1) or ``q`` is outside its window."""
+        at = tack.i64(-1)
+        if self.cell_start[b] >= 0:
+            l0 = self.win_lo[3 * b]
+            l1 = self.win_lo[3 * b + 1]
+            l2 = self.win_lo[3 * b + 2]
+            h0 = self.win_hi[3 * b]
+            h1 = self.win_hi[3 * b + 1]
+            h2 = max(self.win_hi[3 * b + 2], l2 + 1)
+            if q0 >= l0 and q0 < h0 and q1 >= l1 and q1 < h1 and q2 >= l2 and q2 < h2:
+                at = self.cell_start[b] + (q0 - l0) + (h0 - l0) * ((q1 - l1)
+                                                                  + (h1 - l1) * (q2 - l2))
+        return at
 
     @tack.func
     def _corner(self, b, e, m):
@@ -166,10 +195,22 @@ class _HierarchySearch(_MeshSearch):
                                 e = (q0 - self.box_lo[3 * b]) + cx * (
                                     (q1 - self.box_lo[3 * b + 1])
                                     + cy * (q2 - self.box_lo[3 * b + 2]))
-                            # A held cell of a lower box, or a lower cell, can still win.
-                            if (b >= 0 and (lheld == 0 or b < lb or (b == lb and e < le))
-                                    and (tack.i32(self.marks[self.cell_start[b] + e])
-                                         & _MASKED) == 0):
+                            # Advection visits cells in lattice order (x fastest), so
+                            # the first equal candidate wins on any deal of the boxes.
+                            # Probe keeps its tie by input box, then local cell id.
+                            preferred = self.LATTICE_TIES == 0 and (b < lb or (b == lb and e < le))
+                            # A box whose values are not here (another rank's,
+                            # ``cell_start`` -1, or a cell outside the part of it
+                            # here, ``held_at``) is found as any other, its cells
+                            # taken as unmasked: the search knows where it is, not
+                            # what it holds.
+                            masked = 0
+                            if b >= 0:
+                                at = self.held_at(b, q0, q1, q2)
+                                if at >= 0:
+                                    masked = tack.i32(self.marks[at]) & _MASKED
+                            if (b >= 0 and (lheld == 0 or preferred)
+                                    and masked == 0):
                                 # The cell's corners as the box's image gives them,
                                 # and its box, as CellLocator's.
                                 ox = self.box_origin[3 * b]
@@ -196,8 +237,7 @@ class _HierarchySearch(_MeshSearch):
                                     rank, pc = self._ranked_in(p, 0, self.kind, s, pts)
                                     if rank <= self.ncells:   # held, or within the tolerance
                                         held = 1 if rank == 0 else 0
-                                        if (lb < 0 or held > lheld or (held == lheld and (
-                                                b < lb or (b == lb and e < le)))):
+                                        if (lb < 0 or held > lheld or (held == lheld and preferred)):
                                             lb = b
                                             le = e
                                             lheld = held
@@ -252,18 +292,13 @@ def _cell_values(search, values, boxes, cells, out):
             out[q] = values[search.cell_start[b] + cells[q]]
 
 
-def _tables(amr, boxes):
-    """``_HierarchySearch``'s tables for ``boxes`` (this rank's, in the hierarchy's
-    order, every level's), or ``None`` where they are not all axis-aligned images
-    of the hierarchy's dimension and one element type, origin and spatial unit."""
+def _image_rows(boxes):
+    """Each box's image as a row ``(origin, spacing, dims)``, or ``None`` where they are
+    not all axis-aligned images of one element type, origin and spatial unit."""
     from tack.arrays import UniformCoordinates
-    from tack.dataset.amr import _box_bins
-    from tack.dataset.locator import _TOLERANCE
 
-    d = amr.dimension
     first = boxes[0]
     dtype, origin, unit = first.dtype, first.origin, first.unit
-    eps = float(np.finfo(dtype.numpy_dtype).eps)
     rows = []
     for box in boxes:
         coords = box.geometry.values
@@ -273,7 +308,26 @@ def _tables(amr, boxes):
             return None
         rows.append((coords.ox, coords.oy, coords.oz, coords.sx, coords.sy, coords.sz,
                      *coords.dims))
-    rows = np.asarray(rows, np.float64)
+    return np.asarray(rows, np.float64).reshape(-1, 9)
+
+
+def _tables(amr, boxes, rows=None, dtype=None):
+    """``_HierarchySearch``'s tables for ``boxes`` (this rank's, in the hierarchy's
+    order, every level's), or ``None`` where they are not all axis-aligned images
+    of the hierarchy's dimension and one element type, origin and spatial unit.
+    ``rows`` (``_image_rows`` of every rank's boxes, in the hierarchy's global order)
+    makes them for every rank's boxes: ``boxes`` then give the element type alone, or
+    ``dtype`` does (a rank with no boxes)."""
+    from tack.dataset.amr import _box_bins
+    from tack.dataset.locator import _TOLERANCE
+
+    d = amr.dimension
+    dtype = dtype if dtype is not None else boxes[0].dtype
+    eps = float(np.finfo(dtype.numpy_dtype).eps)
+    if rows is None:
+        rows = _image_rows(boxes)
+        if rows is None:
+            return None
     box_origin, box_spacing, dims = rows[:, 0:3], rows[:, 3:6], rows[:, 6:9]
     lo = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])[:, 0]
     hi = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])[:, 1]
@@ -300,6 +354,8 @@ def _tables(amr, boxes):
     for level in range(amr.num_levels):
         level_boxes = amr._boxes[level]
         n = len(level_boxes)
+        if not n:  # Proper nesting leaves every finer level empty too.
+            break
         mine = slice(start, start + n)
         # The cells the level's boxes span: a point beyond them by more than the
         # reach has no candidate there, and costs the level nothing.

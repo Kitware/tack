@@ -830,7 +830,8 @@ class _Compiler:
             simple = (len(self.toks) > self.k + 2 and self.toks[self.k][1] == "("
                       and self.toks[self.k + 1][0] in ("name", "str")
                       and self.toks[self.k + 2][1] == ")")
-            if not simple and fn in ("grad", "div", "curl", "qcrit"):
+            pointwise = self.mode in ("corners", "pointloop")
+            if (not simple or pointwise) and fn in ("grad", "div", "curl", "qcrit"):
                 from ._derivative import compile_argument
                 _, t, d = compile_argument(self, fn, pos)
                 return self.derived(fn, t, d, pos)
@@ -862,6 +863,10 @@ class _Compiler:
         if fn in ("min", "max", "atan2"):
             check(S, S)
             return self.emit(f"{fn}({c[0]}, {c[1]})", S)
+        if fn == "mod":
+            check(S, S)
+            q, _ = self.emit(f"{c[0]} / {c[1]}", S)
+            return self.emit(f"{c[0]} - {c[1]} * floor({q})", S)
         if fn == "pow":
             check(S, S)
             return self.emit(f"{c[0]} ** {c[1]}", S)

@@ -90,6 +90,11 @@ def three(_):
     return 3.0
 
 
+def off_steps(f, period):
+    """Away from the jumps of mod(f, period)."""
+    return lambda x: np.abs(f(x) / period - np.round(f(x) / period)) > 1e-3
+
+
 CASES = [
     ("grad(u * u)", lambda x: jac(lambda y: u(y) ** 2, x), None),
     ("grad(sqrt(u + 2) * v)", lambda x: jac(lambda y: np.sqrt(u(y) + 2) * v(y), x), None),
@@ -103,6 +108,7 @@ CASES = [
     ("grad(u > v ? u : v * v)", lambda x: jac(lambda y: np.where(u(y) > v(y), u(y), v(y) ** 2), x), apart((u, v))),
     ("grad(min(u, v) + clamp(1, u, 3))", lambda x: jac(lambda y: np.minimum(u(y), v(y)) + np.clip(u(y), 1, 3), x),
      apart((u, v), (u, one), (u, three))),
+    ("grad(mod(u, 0.7) * v)", lambda x: jac(lambda y: np.mod(u(y), 0.7) * v(y), x), off_steps(u, 0.7)),
     ("div(U * u)", lambda x: div(lambda y: U(y) * u(y)[..., None])(x), None),
     ("div(cross(U, coords))", lambda x: div(lambda y: np.cross(U(y), y))(x), None),
     ("curl(U * v + coords * u)", lambda x: curl(lambda y: U(y) * v(y)[..., None] + y * u(y)[..., None])(x), None),
@@ -159,5 +165,53 @@ def test_what_has_no_derivative_here_is_refused(data, expr):
 
 def test_derivatives_need_a_cell(data):
     fx.compile_expression("grad(u + 1)", data, at="cells")
-    with pytest.raises(fx.ExprError):
+    with pytest.raises(fx.ExprError, match="averaging over cells"):
         fx.compile_expression("grad(u * v)", data, at="points")
+    with pytest.raises(fx.ExprError, match="averaging over cells"):
+        fx.compile_expression("grad(u)", data, at="points")
+
+
+def g(y):
+    return np.sin(2 * y[..., 0]) * np.cos(3 * y[..., 1]) + mod(y[..., 2], 0.45) ** 2
+
+
+def mod(a, b):
+    return np.mod(a, b)
+
+
+POINT_CASES = [
+    ("grad(sin(2 * coordsX) * cos(3 * coordsY) + mod(coordsZ, 0.45) ^ 2)", lambda x: jac(g, x)),
+    ("grad(mag(coords - {1, 1, 1}))", lambda x: jac(lambda y: mag(y - 1), x)),
+    ("div(coords * mag2(coords))", lambda x: div(lambda y: y * (y ** 2).sum(-1)[..., None])(x)),
+    ("curl(cross(kHat, coords) * coordsZ)",
+     lambda x: curl(lambda y: np.cross([0.0, 0.0, 1.0], y) * y[..., 2:3])(x)),
+]
+
+
+@pytest.mark.parametrize("where", ["points", "H1 order 1"])
+@pytest.mark.parametrize(("expr", "exact"), POINT_CASES, ids=[c[0] for c in POINT_CASES])
+def test_point_derivatives_of_coords_are_exact(data, where, expr, exact):
+    at = "points" if where == "points" else td.H1(data, order=1)
+    x = values("coords", data, at=at).astype(np.float64)
+    assert_close_to_largest(values(expr, data, at=at), exact(x), 2e-5, off_steps(lambda y: y[..., 2], 0.45)(x))
+
+
+@pytest.mark.parametrize("expr", ["grad(grad(mag2(coords))[0])", "grad(coordsX * points(u))"])
+def test_second_and_field_derivatives_at_points_are_refused(data, expr):
+    with pytest.raises(fx.ExprError):
+        fx.compile_expression(expr, data, at="points")
+
+
+def test_mod_follows_the_divisor(data):
+    x = values("coords", data, at="points").astype(np.float64)
+    a = 3 * (x[..., 0] - x[..., 1]) - 0.05
+    for b in (0.4, -0.4):
+        got = values(f"mod(3 * (coordsX - coordsY) - 0.05, {b})", data, at="points")
+        keep = off_steps(lambda _: a, b)(x)
+        assert_close(got[keep], np.mod(a, b)[keep])
+    keep = off_steps(lambda _: a, 0.4)(x)
+    truncated = values("(3 * (coordsX - coordsY) - 0.05) % 0.4", data, at="points")
+    assert_close(truncated[keep], np.fmod(a, 0.4)[keep])
+    hess = values("laplacian(mod(u, 0.7))", data)
+    keep = off_steps(u, 0.7)(values("coords", data).astype(np.float64))
+    assert_close(hess[keep], values("laplacian(u)", data)[keep])

@@ -402,6 +402,7 @@ conj = _function("conj", "A complex value's conjugate.")
 arg = _function("arg", "A complex value's angle, atan2(imag, real).")
 phase = _function("phase", "phase(z, angle): the real part of z exp(i angle), a harmonic response at that phase.")
 maximum = _function("max", "The larger of two scalars.")
+mod = _function("mod", "mod(a, b) = a - b * floor(a / b): the remainder with the divisor's sign, as Python's %.")
 cells = _field_only("cells")
 points = _field_only("points")
 owner = _field_only("owner")
@@ -409,7 +410,7 @@ neighbor = _field_only("neighbor")
 fsum = _field_only("fsum")
 
 _UFUNCS = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "true_divide": "/", "power": "^",
-           "remainder": "%", "less": "<", "less_equal": "<=", "greater": ">", "greater_equal": ">=",
+           "remainder": "mod", "fmod": "%", "less": "<", "less_equal": "<=", "greater": ">", "greater_equal": ">=",
            "negative": "neg", "absolute": "abs", "sqrt": "sqrt", "exp": "exp", "log": "ln", "log10": "log10",
            "sin": "sin", "cos": "cos", "tan": "tan", "arcsin": "asin", "arccos": "acos", "arctan": "atan",
            "arctan2": "atan2", "sinh": "sinh", "cosh": "cosh", "tanh": "tanh", "floor": "floor", "ceil": "ceil",

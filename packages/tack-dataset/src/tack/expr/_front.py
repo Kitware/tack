@@ -680,7 +680,7 @@ _SAME = {"abs", "ceil", "floor", "transpose", "sym", "skew", "dev", "trace", "ei
          "points", "cells", "owner", "neighbor", "fsum"}
 _NONE = {"sign", "sgn", "not", "norm"}
 _PRODUCT = {"dot", "cross", "outer", "ddot"}
-_MATCH = {"min", "max", "clamp"}
+_MATCH = {"min", "max", "clamp", "mod"}
 _DERIVATIVE = {"grad": (1, 1), "div": (1, 1), "curl": (1, 1), "qcrit": (2, 2), "laplacian": (1, 2)}
 _NONE_UNIT = "dimensionless"
 _BARE = "bare"   # a number in no unit: in a sum or comparison, the unit of what it meets

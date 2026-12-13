@@ -522,7 +522,13 @@ class Transformed:
     positions into the function's frame: to place a function, give the inverse of
     its placement, so a function that follows ``transform(data, m)`` is
     ``Transformed(function, inv(m))``. The values are the function's in that
-    frame (not scaled back)."""
+    frame (not scaled back).
+
+    The translation ``b`` moves the function in double precision where it can be
+    moved (Tack's functions, which have ``_relative_to``, as ``relative_to``
+    says); a function of one's own without ``_relative_to`` is given ``A p + b``
+    on the device instead, in the data's precision, where a large ``b`` loses the
+    digits a small ``A p`` adds: give it ``_relative_to`` to keep them."""
 
     def __init__(self, function, matrix):
         m = _affine(matrix)

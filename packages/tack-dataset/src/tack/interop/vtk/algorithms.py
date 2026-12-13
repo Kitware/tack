@@ -512,6 +512,7 @@ def _field_argument(value):
 
 def _untransformed(function, name):
     """A VTK implicit function as Tack's, leaving out its transform (``_implicit``)."""
+    import numpy as np
     from vtkmodules.vtkCommonDataModel import vtkImplicitBoolean
 
     import tack.dataset as td
@@ -526,15 +527,11 @@ def _untransformed(function, name):
     if name == "vtkCylinder":
         return td.Cylinder(function.GetCenter(), function.GetAxis(), function.GetRadius())
     if name == "vtkPlanes":
-        import numpy as np
-
         points, normals = function.GetPoints(), function.GetNormals()
         if points is None or normals is None:
             raise ValueError("a vtkPlanes without points and normals has no planes")
         return td.Planes(np.asarray(points.GetData()), np.asarray(normals))
     if name == "vtkImplicitSelectionLoop":
-        import numpy as np
-
         loop = function.GetLoop()
         if loop is None or loop.GetNumberOfPoints() < 3:
             raise ValueError("a vtkImplicitSelectionLoop needs a loop of three or more "

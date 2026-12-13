@@ -51,9 +51,33 @@ VARIANCES = ("contravariant", "covariant", "mixed")
 
 @dataclass(frozen=True)
 class Kind:
-    """What a field's values are; every part optional (``None``: unknown). Given a
-    ``name`` from the registry, the parts not given are the registry's, and the
-    parts given must agree with it. Kinds compare by value."""
+    """Says what a field's values are, every part optional.
+
+    Given a ``name`` from the registry, the parts not given are the
+    registry's, and the parts given must agree with it. Kinds compare by
+    value.
+
+    Parameters
+    ----------
+    name : str, optional
+        A registered kind's name (``names()``).
+    rank : str, optional
+        ``"scalar"``, ``"vector"``, ``"tensor"`` or ``"symmetric tensor"``.
+    extent : str, optional
+        ``"intensive"`` or ``"extensive"``.
+    parity : str, optional
+        ``"polar"`` or ``"axial"``.
+    variance : str, optional
+        ``"contravariant"``, ``"covariant"`` or ``"mixed"``.
+
+    Raises
+    ------
+    ValueError
+        If a part is not one of its values, a scalar is given a variance, or a
+        part given differs from the registry's.
+    KeyError
+        If ``name`` is not registered.
+    """
 
     name: str = None
     rank: str = None
@@ -98,8 +122,8 @@ class Kind:
 
     @property
     def reference_unit(self):
-        """A unit with the dimensions this kind's values have, from the registry, or
-        ``None`` without a name."""
+        """Gives a unit of this kind's dimensions, from the registry, or ``None`` without a name.
+        """
         entry = _REGISTRY.get(self.name)
         return None if entry is None else units.canonical(entry.unit)
 
@@ -126,12 +150,44 @@ _BY_RANK = "by rank"
 
 
 def add(name, unit, rank, extent=None, parity="polar", variance=_BY_RANK, density_of=None):
-    """Register kind ``name``: its values have ``unit``'s dimensions, and its rank,
-    extent, parity and variance are as given (by default a vector's variance is
-    contravariant and a tensor's or a scalar's unknown; pass ``None`` to leave a
-    vector's unknown). ``density_of`` names the extensive kind a density
-    integrates to (``"Mass"`` for ``"Density"``). A name registered already must
-    be given the same parts."""
+    """Registers a kind.
+
+    Parameters
+    ----------
+    name : str
+        The kind's name.
+    unit : str
+        A unit with the dimensions the kind's values have.
+    rank : str
+        ``"scalar"``, ``"vector"``, ``"tensor"`` or ``"symmetric tensor"``.
+    extent : str, optional
+        ``"intensive"`` or ``"extensive"``; unknown by default.
+    parity : str, optional
+        ``"polar"`` (default) or ``"axial"``.
+    variance : str, optional
+        ``"contravariant"``, ``"covariant"`` or ``"mixed"``. By default a
+        vector's is contravariant and a tensor's or a scalar's unknown; pass
+        ``None`` to leave a vector's unknown.
+    density_of : str, optional
+        The registered extensive kind a density integrates to (``"Mass"`` for
+        ``"Density"``).
+
+    Returns
+    -------
+    Kind
+        The registered kind.
+
+    Raises
+    ------
+    TypeError
+        If ``name`` is not a non-empty string.
+    ValueError
+        If ``unit`` is not a unit, a part is not one of its values,
+        ``density_of`` is not extensive, or ``name`` is registered already
+        with other parts.
+    KeyError
+        If ``density_of`` is not registered.
+    """
     units.canonical(unit)                       # refuses what is not a unit
     return _register(name, unit, rank, extent, parity, variance, density_of)
 
@@ -163,22 +219,55 @@ def _register(name, unit, rank, extent=None, parity="polar", variance=_BY_RANK,
 
 
 def names():
-    """The registered kinds' names, sorted."""
+    """Gives the registered kinds' names.
+
+    Returns
+    -------
+    list of str
+        The names, sorted.
+    """
     return sorted(_REGISTRY)
 
 
 def density_of(kind):
-    """The extensive kind ``kind`` (a ``Kind``, a name or ``None``) integrates to, or
-    ``None``: a mass density to a mass; a temperature or a velocity to none."""
+    """Gives the extensive kind a kind integrates to.
+
+    Parameters
+    ----------
+    kind : Kind or str or None
+        The kind, or its name.
+
+    Returns
+    -------
+    Kind or None
+        A mass density's mass, say; ``None`` for a temperature or a velocity.
+    """
     name = kind.name if isinstance(kind, Kind) else kind
     entry = _REGISTRY.get(name)
     return None if entry is None or entry.density_of is None else Kind(entry.density_of)
 
 
 def common(what, kinds):
-    """The one kind of ``kinds`` (``Kind`` or ``None`` each), or ``ValueError`` naming
-    ``what`` (``"the pieces' field 'p'"``, say) when two known kinds differ; ``None``
-    if any is unknown, as ``units.common`` does for units."""
+    """Gives the one kind of several, as ``units.common`` does for units.
+
+    Parameters
+    ----------
+    what : str
+        What the kinds are of, for the error (``"the pieces' field 'p'"``,
+        say).
+    kinds : sequence of Kind or None
+        The kinds.
+
+    Returns
+    -------
+    Kind or None
+        The kind, or ``None`` if any is unknown.
+
+    Raises
+    ------
+    ValueError
+        If two known kinds differ.
+    """
     kinds = list(kinds)
     known = [kind for kind in kinds if kind is not None]
     for kind in known[1:]:
@@ -188,8 +277,24 @@ def common(what, kinds):
 
 
 def coerce(kind):
-    """``kind`` as a ``Kind``: a ``Kind`` as it is, a registered name as its kind,
-    ``None`` as ``None``."""
+    """Gives a kind as a ``Kind``.
+
+    Parameters
+    ----------
+    kind : Kind or str or None
+        A ``Kind``, kept as it is; a registered name, given as its kind; or
+        ``None``, kept.
+
+    Returns
+    -------
+    Kind or None
+        The kind.
+
+    Raises
+    ------
+    TypeError
+        If ``kind`` is none of these.
+    """
     if kind is None or isinstance(kind, Kind):
         return kind
     if isinstance(kind, str):
@@ -198,8 +303,23 @@ def coerce(kind):
 
 
 def width_fits(rank, width, vector_space=False):
-    """Whether values of ``width`` components (1 for a scalar) can be of ``rank``. A
-    field in ``HDiv`` or ``HCurl`` (``vector_space``) is a vector whatever its width."""
+    """Tells whether values of a width can be of a rank.
+
+    Parameters
+    ----------
+    rank : str or None
+        The rank; ``None`` fits every width.
+    width : int
+        The values' components, 1 for a scalar.
+    vector_space : bool, optional
+        Whether the field is in ``HDiv`` or ``HCurl``, where it is a vector
+        whatever its width. Default false.
+
+    Returns
+    -------
+    bool
+        Whether it fits.
+    """
     if rank is None:
         return True
     if vector_space:

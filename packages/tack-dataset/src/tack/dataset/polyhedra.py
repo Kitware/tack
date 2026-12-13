@@ -332,17 +332,36 @@ class PolygonEdges(_OnItsArrays):
 # ── The topology ────────────────────────────────────────────────────
 
 class PolyhedralTopology(_Topology):
-    """Cells given by their faces, faces stored once (``docs/vis-guide/design/polyhedra.md``).
+    """Holds cells given by their faces, faces stored once (``docs/vis-guide/design/polyhedra.md``).
 
-    ``face_offsets``/``face_points`` (CSR) are each face's points, in the order that
-    winds it out of its side 0; ``cell_offsets``/``cell_faces`` (CSR) each cell's
-    faces; ``cell_face_sides`` (u8, one per ``cell_faces`` entry) 0 where the face
-    is wound out of that cell and 1 where into it. ``num_points`` defaults to one
-    past the highest point id used. Ids are kept in ``id_dtype``, as
-    ``UnstructuredTopology`` keeps them.
+    Every cell is a ``Polyhedron``: no reference element, so no spaces with a
+    basis (``L2``, ``H1`` above order 1) and no parametric coordinates.
 
-    Every cell is a ``Polyhedron``: no reference element, so no spaces with a basis
-    (``L2``, ``H1`` above order 1) and no parametric coordinates.
+    Parameters
+    ----------
+    face_offsets : tack.Array or array_like
+        Where each face's points start in ``face_points``, and one more entry.
+    face_points : tack.Array or array_like
+        Each face's points, in the order that winds it out of its side 0.
+    cell_offsets : tack.Array or array_like
+        Where each cell's faces start in ``cell_faces``, and one more entry.
+    cell_faces : tack.Array or array_like
+        Each cell's faces.
+    cell_face_sides : tack.Array or array_like
+        ``u8``, one per ``cell_faces`` entry: 0 where the face is wound out of
+        that cell and 1 where into it.
+    num_points : int, optional
+        Number of points; by default one past the highest point id used.
+    id_dtype : tack.ScalarType, optional
+        ``tack.i32`` or ``tack.i64``, chosen as ``UnstructuredTopology``
+        chooses it.
+
+    Raises
+    ------
+    ValueError
+        If the offsets do not have one entry more than there are faces or
+        cells, ``cell_face_sides`` is not one per ``cell_faces`` entry, or an
+        entry names no face or a bad side.
     """
 
     #: No reference element: spaces needing one refuse a polyhedral topology.
@@ -409,22 +428,39 @@ class PolyhedralTopology(_Topology):
 
     @on_inputs_device
     def faces(self):
-        """The faces' sides and boundary (``PolygonFaces``), derived on first use."""
+        """Gives the faces' sides and boundary, derived on first use.
+
+        Returns
+        -------
+        PolygonFaces
+            The faces.
+        """
         if self._faces is None:
             self._faces = PolygonFaces(self)
         return self._faces
 
     @on_inputs_device
     def edges(self):
-        """The faces' edges (``PolygonEdges``), derived on first use."""
+        """Gives the faces' edges, derived on first use.
+
+        Returns
+        -------
+        PolygonEdges
+            The edges.
+        """
         if self._edges is None:
             self._edges = PolygonEdges(self)
         return self._edges
 
     def point_links(self):
-        """Each point's entries in ``cell_points()``, derived on first use and kept:
-        ``(offsets, entries)``, CSR by point, entries in increasing order (so in
-        cell order)."""
+        """Gives each point's entries in ``cell_points()``, derived on first use and kept.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(offsets, entries)``, CSR by point, entries in increasing order (so
+            in cell order).
+        """
         if self._point_links is None:
             _, point_ids = self.cell_points()
             order, offsets = bucket_order(point_ids, self.num_points, self.id_dtype)
@@ -439,7 +475,13 @@ class PolyhedralTopology(_Topology):
 
     @on_inputs_device
     def cell_points(self):
-        """Each cell's points, sorted and unique: ``(offsets, point_ids)``, CSR."""
+        """Gives each cell's points, sorted and unique.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(offsets, point_ids)``, CSR.
+        """
         if self._cell_points is None:
             cell_offsets, cell_faces, _, face_offsets, face_points = self._cell_walk()
             self._cell_points = _derive_cell_points(self, cell_offsets, cell_faces,
@@ -448,7 +490,13 @@ class PolyhedralTopology(_Topology):
 
     @on_inputs_device
     def groups(self):
-        """The cells as one ``Polyhedron`` group."""
+        """Gives the cells as one ``Polyhedron`` group.
+
+        Returns
+        -------
+        list of DomainGroup
+            The one group.
+        """
         if self._groups is None:
             point_offsets, point_ids = self.cell_points()
             self._groups = [DomainGroup(
@@ -459,19 +507,43 @@ class PolyhedralTopology(_Topology):
 
     @classmethod
     def from_cell_faces(cls, cells, num_points, positions=None, orient=False, id_dtype=None):
-        """A topology from each cell's own list of faces (point-id rings), as VTK and many
-        readers give them: copies of a face are matched by point set, the first copy
-        found is the face -- its cell side 0 -- and a second copy, run the other way,
-        is side 1. Two copies run the same way are refused.
+        """Makes a topology from each cell's own list of faces, as VTK and many readers give them.
 
-        With ``orient``, the copies are made consistent first, on the host:
-        within each cell, faces walk each shared edge in opposite directions;
-        across cells, the two copies of a shared face run opposite ways (whole
-        cells are reversed to make it so); then each connected component is
-        turned outward as a whole, by the sign of its total volume -- the one
-        geometric test, made once per component on a sum over many cells, which
-        thin cells cannot fool as they fool a per-cell test. ``positions`` (one
-        row per point) are needed for that last step.
+        Copies of a face are matched by point set: the first copy found is the
+        face -- its cell side 0 -- and a second copy, run the other way, is side
+        1. Two copies run the same way are refused.
+
+        Parameters
+        ----------
+        cells : sequence of sequence of sequence of int
+            Each cell's faces, each a ring of point ids.
+        num_points : int
+            Number of points.
+        positions : array_like, optional
+            One row per point, needed with ``orient``.
+        orient : bool, optional
+            Whether to make the copies consistent first, on the host (default
+            false): within each cell, faces walk each shared edge in opposite
+            directions; across cells, the two copies of a shared face run opposite
+            ways (whole cells are reversed to make it so); then each connected
+            component is turned outward as a whole, by the sign of its total
+            volume -- the one geometric test, made once per component on a sum
+            over many cells, which thin cells cannot fool as they fool a per-cell
+            test.
+        id_dtype : tack.ScalarType, optional
+            ``tack.i32`` or ``tack.i64``.
+
+        Returns
+        -------
+        PolyhedralTopology
+            The topology.
+
+        Raises
+        ------
+        ValueError
+            If two copies of a face run the same way, or with ``orient``, if
+            ``positions`` are not given or the cells are not closed, orientable
+            polyhedra wound consistently.
         """
         cells = [[[int(p) for p in ring] for ring in faces] for faces in cells]
         if orient:
@@ -505,7 +577,13 @@ class PolyhedralTopology(_Topology):
                    sides, num_points=num_points, id_dtype=id_dtype)
 
     def arrays(self):
-        """The five defining arrays as host arrays, in constructor order."""
+        """Copies the five defining arrays to the host.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            The arrays, in constructor order.
+        """
         return (self.face_offsets.numpy(), self.face_points.numpy(),
                 self.cell_offsets.numpy(), self.cell_faces.numpy(),
                 self.cell_face_sides.numpy())
@@ -548,13 +626,22 @@ def unlisted_faces(cell_faces, n_faces):
 
 
 class SizeBuckets(_OnItsArrays):
-    """Groups a polyhedral topology's cells by size, for kernels that keep per-cell
-    scratch: a cell's key is the first cap in ``caps`` at least half its facet
-    points (an upper bound on its edges, so on its crossings of any isovalue).
-    ``for_each``/``launch_groups`` given the buckets split the cells by them, and
-    each launch's view carries its cap as the class constant ``MAX_SCRATCH``, so
-    ``tack.local_array(dtype, cells.MAX_SCRATCH)`` has a compile-time size --
-    as launches split by shape and order. One per topology and caps.
+    """Groups a polyhedral topology's cells by size, for kernels that keep per-cell scratch.
+
+    A cell's key is the first cap in ``caps`` at least half its facet points
+    (an upper bound on its edges, so on its crossings of any isovalue).
+    ``for_each``/``launch_groups`` given the buckets split the cells by them,
+    and each launch's view carries its cap as the class constant
+    ``MAX_SCRATCH``, so ``tack.local_array(dtype, cells.MAX_SCRATCH)`` has a
+    compile-time size -- as launches split by shape and order. There is one
+    per topology and caps.
+
+    Parameters
+    ----------
+    topology : PolyhedralTopology
+        The topology.
+    caps : sequence of int, optional
+        The bucket sizes, increasing (default ``(16, 32, 64, 128, 256)``).
     """
 
     varies = True
@@ -571,7 +658,18 @@ class SizeBuckets(_OnItsArrays):
 
     @on_inputs_device
     def cell_keys(self):
-        """Each cell's bucket, an i32 array."""
+        """Gives each cell's bucket.
+
+        Returns
+        -------
+        tack.Array
+            An ``i32`` array, by cell id.
+
+        Raises
+        ------
+        ValueError
+            If a cell needs more scratch than the largest cap.
+        """
         if "_keys" not in self.__dict__:
             t = self.topology
             n = t.num_cells
@@ -591,7 +689,18 @@ class SizeBuckets(_OnItsArrays):
         return self._keys
 
     def domain_mixin(self, key):
-        """The mixin that gives a launch of bucket ``key`` its ``MAX_SCRATCH``."""
+        """Gives the mixin that gives a launch of one bucket its ``MAX_SCRATCH``.
+
+        Parameters
+        ----------
+        key : int
+            The bucket.
+
+        Returns
+        -------
+        type
+            The mixin.
+        """
         return _bucket_mixin(self.caps[key])
 
 
@@ -671,21 +780,39 @@ def _facet_array(index):
 
 
 class PolygonalTopology(PolyhedralTopology):
-    """Polygons of any number of points, the polyhedral topology one dimension down:
-    cells are polygons, their facets edges.
+    """Holds polygons of any number of points: the polyhedral topology one dimension down.
 
-    Built from point loops -- ``loop_points[loop_offsets[c]:loop_offsets[c + 1]]``
-    is polygon ``c``'s points in order -- as producers and isosurfaces give them.
-    Facet ``k`` of a polygon is its edge from loop point ``k`` to the next. Edges
-    are matched by sorting, on first use (``faces()``, the facet arrays): the
-    first polygon to use an edge is its side 0 and the edge runs its way; a
-    second must run it the other way, or the winding is inconsistent (or the
-    surface not orientable) and is refused, as is an edge of three polygons.
-    The topology itself takes them: its cells (``groups()``, ``cell_points()``,
-    locating and evaluating in them) and everything that does not need its
-    faces work, as a polyline topology's branches do, so a contour or a
-    surface whose edges meet three or more polygons is made and drawn, its
-    areas and values computed. ``loops()`` gives the loops back.
+    Cells are polygons, their facets edges: facet ``k`` of a polygon is its
+    edge from loop point ``k`` to the next. Edges are matched by sorting, on
+    first use (``faces()``, the facet arrays): the first polygon to use an
+    edge is its side 0 and the edge runs its way; a second must run it the
+    other way, or the winding is inconsistent (or the surface not orientable)
+    and is refused, as is an edge of three polygons. The topology itself
+    takes them: its cells (``groups()``, ``cell_points()``, locating and
+    evaluating in them) and everything that does not need its faces work, as
+    a polyline topology's branches do, so a contour or a surface whose edges
+    meet three or more polygons is made and drawn, its areas and values
+    computed.
+
+    Parameters
+    ----------
+    loop_offsets : tack.Array or array_like
+        Where each polygon's points start in ``loop_points``, and one more
+        entry.
+    loop_points : tack.Array or array_like
+        Each polygon's points in order, as producers and isosurfaces give
+        them: ``loop_points[loop_offsets[c]:loop_offsets[c + 1]]``.
+    num_points : int, optional
+        Number of points; by default one past the highest point id used.
+    id_dtype : tack.ScalarType, optional
+        ``tack.i32`` or ``tack.i64``, chosen as ``UnstructuredTopology``
+        chooses it.
+
+    Raises
+    ------
+    ValueError
+        If ``loop_offsets`` does not have one entry more than there are
+        polygons.
     """
 
     dimension = 2
@@ -799,7 +926,13 @@ class PolygonalTopology(PolyhedralTopology):
             "loop_points", "num_points"))
         return self
     def loops(self):
-        """Each polygon's points in order: ``(loop_offsets, loop_points)``."""
+        """Gives each polygon's points in order.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(loop_offsets, loop_points)``.
+        """
         return self.loop_offsets, self.loop_points
 
 
@@ -840,20 +973,36 @@ def _counting(values):
 
 
 class PolylineTopology(_Topology):
-    """Polylines of any number of points, the polyhedral topology two dimensions
-    down: each cell a chain of points, ``line_points[line_offsets[c]:line_offsets[c
-    + 1]]``, two or more, as streamlines and VTK's ``VTK_POLY_LINE`` give them.
+    """Holds polylines of any number of points: the polyhedral topology two dimensions down.
 
-    Its facets (``faces()``, codimension 1) are the chains' ends: a facet per point
-    where chains end, its normal along the chain out of its side 0 -- the first
-    chain ending there, in cell order -- and into its side 1, the second. A vertex
-    has no winding, so any two chains meeting end to end are consistent. Three or
-    more ending at one point (a branch) the faces cannot hold, and ``faces()``
-    refuses them, as an edge of three polygons is refused; the topology itself,
-    and everything that does not need its faces, works. A chain may close (its
-    last point its first): its two ends are then one interior facet. ``lines()``
-    gives the chains back; a cell's points (``cell_points()``) are its chain's,
-    sorted and unique.
+    Its facets (``faces()``, codimension 1) are the chains' ends: a facet per
+    point where chains end, its normal along the chain out of its side 0 --
+    the first chain ending there, in cell order -- and into its side 1, the
+    second. A vertex has no winding, so any two chains meeting end to end are
+    consistent. A chain may close (its last point its first): its two ends
+    are then one interior facet. A cell's points (``cell_points()``) are its
+    chain's, sorted and unique.
+
+    Parameters
+    ----------
+    line_offsets : tack.Array or array_like
+        Where each polyline's points start in ``line_points``, and one more
+        entry.
+    line_points : tack.Array or array_like
+        Each polyline's points in order, two or more, as streamlines and VTK's
+        ``VTK_POLY_LINE`` give them:
+        ``line_points[line_offsets[c]:line_offsets[c + 1]]``.
+    num_points : int, optional
+        Number of points; by default one past the highest point id used.
+    id_dtype : tack.ScalarType, optional
+        ``tack.i32`` or ``tack.i64``, chosen as ``UnstructuredTopology``
+        chooses it.
+
+    Raises
+    ------
+    ValueError
+        If ``line_offsets`` does not have one entry more than there are
+        polylines, or a polyline has fewer than two points.
     """
 
     #: No reference element: spaces needing one refuse a polyline topology.
@@ -903,12 +1052,24 @@ class PolylineTopology(_Topology):
         return self
 
     def lines(self):
-        """Each polyline's points in order: ``(line_offsets, line_points)``."""
+        """Gives each polyline's points in order.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(line_offsets, line_points)``.
+        """
         return self.line_offsets, self.line_points
 
     @on_inputs_device
     def cell_points(self):
-        """Each cell's points, sorted and unique: ``(offsets, point_ids)``, CSR."""
+        """Gives each cell's points, sorted and unique.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(offsets, point_ids)``, CSR.
+        """
         if self._cell_points is None:
             # Each chain as its cell's one "face".
             identity = tack.empty((self.num_cells + 1,), self.id_dtype)
@@ -921,7 +1082,13 @@ class PolylineTopology(_Topology):
 
     @on_inputs_device
     def groups(self):
-        """The cells as one ``PolyLine`` group."""
+        """Gives the cells as one ``PolyLine`` group.
+
+        Returns
+        -------
+        list of DomainGroup
+            The one group.
+        """
         if self._groups is None:
             point_offsets, point_ids = self.cell_points()
             self._groups = [DomainGroup(
@@ -932,8 +1099,20 @@ class PolylineTopology(_Topology):
 
     @on_inputs_device
     def faces(self):
-        """The chains' ends as faces (``PolygonFaces`` of one-point faces), derived on
-        first use and kept; refuses a point where more than two chains end."""
+        """Gives the chains' ends as faces, derived on first use and kept.
+
+        Returns
+        -------
+        PolygonFaces
+            One-point faces.
+
+        Raises
+        ------
+        ValueError
+            If more than two chains end at a point (a branch), which faces cannot
+            hold, as an edge of three polygons is refused. The topology itself,
+            and everything that does not need its faces, works there.
+        """
         if self._faces is None:
             n, idt = self.num_cells, self.id_dtype
             cell_faces = tack.empty((2 * n,), idt)
@@ -964,8 +1143,13 @@ class PolylineTopology(_Topology):
 
     @on_inputs_device
     def edges(self):
-        """Not derived: a polyline's segments are parts of its cells, and nothing
-        needs them as global entities yet."""
+        """Refuses to derive edges: a polyline's segments are parts of its cells.
+
+        Raises
+        ------
+        NotImplementedError
+            Always; nothing needs the segments as global entities yet.
+        """
         raise NotImplementedError("a polyline topology's edges (its segments) are not "
                                   "derived")
 
@@ -1443,9 +1627,26 @@ def _orient_cells(cells, positions):
 
 @on_inputs_device
 def orient(topology):
-    """A topology whose faces wound into their only cell are turned around: each such
-    face's points reversed and its one reference made side 0. Other faces are left as
-    they are; ``check_winding`` judges the rest."""
+    """Turns around the faces wound into their only cell.
+
+    Each such face's points are reversed and its one reference made side 0.
+    Other faces are left as they are; ``check_winding`` judges the rest.
+
+    Parameters
+    ----------
+    topology : PolyhedralTopology
+        The topology.
+
+    Returns
+    -------
+    PolyhedralTopology
+        The topology with those faces turned.
+
+    Raises
+    ------
+    ValueError
+        If an entry names no face, or a bad side.
+    """
     face_offsets, face_points, cell_offsets, cell_faces, sides = topology.arrays()
     counts, bad = _side_counts(topology)
     if bad:

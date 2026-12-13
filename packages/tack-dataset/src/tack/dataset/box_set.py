@@ -233,10 +233,25 @@ def _buckets(starts, shift):
 
 
 class BoxSetTopology(_Topology):
-    """The cells of an AMR hierarchy's boxes as one topology, one launch group per
-    box shape (``tack.dataset.box_set``'s docstring). ``cells`` holds each box's cells
-    along each axis, ``(n, 3)`` in the hierarchy's order (a 2D box's third is 1);
-    ``dimension`` is 2 or 3."""
+    """Holds the cells of an AMR hierarchy's boxes as one topology, one launch group per box shape.
+
+    The module's docstring describes the layout.
+
+    Parameters
+    ----------
+    cells : numpy.ndarray
+        Each box's cells along each axis, ``(n, 3)`` in the hierarchy's order
+        (a 2D box's third is 1).
+    dimension : int
+        The boxes' dimension, 2 or 3.
+    device : str or tack.Device
+        Device of the topology.
+
+    Raises
+    ------
+    ValueError
+        If ``dimension`` is not 2 or 3.
+    """
 
     reference_cells = True
     _STORED = ("cell_start", "point_start")
@@ -278,14 +293,22 @@ class BoxSetTopology(_Topology):
 
     @property
     def dimension(self):
-        """The boxes' dimension, 2 or 3, which a rank without boxes keeps too."""
+        """Gives the boxes' dimension, 2 or 3, which a rank without boxes keeps too."""
         return self._dimension
 
     def point_grids(self):
-        """Its points as grids in which the cells around a point are its neighbours by
-        index, for ``project`` and ``gradients`` at points (as ``StructuredTopology``'s):
-        one a box shape, ``(cx, cy, cz, nx, ny, nz, boxes, cell_start, point_start)``,
-        a box's points all its own (a 2D box one point layer, its cells one)."""
+        """Gives its points as grids in which the cells around a point are its neighbours by index.
+
+        ``project`` and ``gradients`` at points read them, as they read a
+        ``StructuredTopology``'s.
+
+        Returns
+        -------
+        tuple
+            One grid a box shape, ``(cx, cy, cz, nx, ny, nz, boxes, cell_start,
+            point_start)``, a box's points all its own (a 2D box one point layer,
+            its cells one).
+        """
         three = self._dimension == 3
         return [(g.args[0], g.args[1], g.args[2], g.args[0] + 1, g.args[1] + 1,
                  g.args[2] + 1 if three else 1, g.args[3], self.cell_start, self.point_start)

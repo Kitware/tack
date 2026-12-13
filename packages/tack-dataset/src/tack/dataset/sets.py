@@ -80,14 +80,27 @@ def _count(topology, on):
 
 
 class Set:
-    """Some of a topology's ``on`` entities -- ``"points"``, ``"cells"``,
-    ``"faces"`` or ``"edges"`` -- by id: ``Set(data, on, ids)``, ``ids`` a field, an array or a
-    list. Duplicates collapse and the ids are kept sorted (``ids``, a field of
-    the topology's ``id_dtype``); an id outside the topology is refused.
+    """Holds some of a topology's points, cells, faces or edges, by id.
 
-    A face set is also a side set: on the boundary a face has one side, so its
-    face names its cell's side; ``Set.from_sides`` takes (cell, local face)
-    pairs, as Exodus side sets give them. Put a set in ``data.sets`` to name it.
+    Duplicates collapse and the ids are kept sorted (``ids``, a field of the
+    topology's ``id_dtype``). A face set is also a side set: on the boundary
+    a face has one side, so its face names its cell's side; ``Set.from_sides``
+    takes (cell, local face) pairs, as Exodus side sets give them. Put a set
+    in ``data.sets`` to name it.
+
+    Parameters
+    ----------
+    data : DataSet or topology
+        What the set selects from.
+    on : str
+        ``"points"``, ``"cells"``, ``"faces"`` or ``"edges"``.
+    ids : Field, tack.Array or sequence of int
+        The ids.
+
+    Raises
+    ------
+    ValueError
+        If ``on`` is none of the four, or an id is outside the topology.
     """
 
     @on_inputs_device
@@ -141,11 +154,31 @@ class Set:
     @classmethod
     @on_inputs_device
     def from_flags(cls, data, on, flags):
-        """The ``on`` entities whose flag is not zero: ``flags`` holds one value per
-        entity -- a Tack array of any integer or floating type, a field (its
-        values), a NumPy array or a list -- as a kernel that tests each entity
-        writes them. ``extract_cells`` of a cell set keeps those cells, so a
-        filter that selects cells needs no compaction of its own."""
+        """Makes the set of the entities whose flag is not zero.
+
+        ``extract_cells`` of a cell set keeps those cells, so a filter that
+        selects cells needs no compaction of its own.
+
+        Parameters
+        ----------
+        data : DataSet or topology
+            What the set selects from.
+        on : str
+            ``"points"``, ``"cells"``, ``"faces"`` or ``"edges"``.
+        flags : tack.Array, Field, numpy.ndarray or list
+            One value per entity, of any integer or floating type, as a kernel
+            that tests each entity writes them.
+
+        Returns
+        -------
+        Set
+            The set.
+
+        Raises
+        ------
+        ValueError
+            If ``on`` is none of the four, or there is not one flag per entity.
+        """
         from tack.arrays import materialize, size_of
         from tack.dataset.dataset import Field
 
@@ -170,10 +203,33 @@ class Set:
     @classmethod
     @on_inputs_device
     def from_sides(cls, data, cells, local_faces):
-        """The faces named by (cell, local face) pairs -- local faces numbered as the
-        cell's view numbers them (VTK's order on the shape path, the cell's own
-        face list on the polyhedral one). Which side was named is not kept: on
-        the boundary, a face has only the one."""
+        """Makes the set of the faces named by (cell, local face) pairs.
+
+        Which side was named is not kept: on the boundary, a face has only the
+        one.
+
+        Parameters
+        ----------
+        data : DataSet or topology
+            What the set selects from.
+        cells : array_like of int
+            The cells.
+        local_faces : array_like of int
+            One local face per cell, numbered as the cell's view numbers them
+            (VTK's order on the shape path, the cell's own face list on the
+            polyhedral one).
+
+        Returns
+        -------
+        Set
+            The face set.
+
+        Raises
+        ------
+        ValueError
+            If there is not one local face per cell, a cell is outside the
+            topology, or a local face is negative or past the cell's faces.
+        """
         from tack.dataset import shapes
 
         cells = np.asarray(cells, np.int64).reshape(-1)
@@ -230,12 +286,18 @@ class Set:
 
     @property
     def device(self):
-        """The `tack.Device` its ids are on."""
+        """Gives the ``tack.Device`` its ids are on."""
         return as_device(self._device or get_backend())
 
     @on_inputs_device
     def flags(self):
-        """Membership: an i32 array, 1 for each entity in the set, else 0."""
+        """Gives the set's membership as flags.
+
+        Returns
+        -------
+        tack.Array
+            An ``i32`` array, 1 for each entity in the set, else 0.
+        """
         if self._flags is None:
             n = _count(self.topology, self.on)
             flags = tack.zeros((n,), tack.i32)
@@ -245,14 +307,26 @@ class Set:
         return self._flags
 
     def cell_keys(self):
-        """Each cell's key, for splitting the cells' groups: its membership."""
+        """Gives each cell's key for splitting the cells' groups: its membership.
+
+        Returns
+        -------
+        tack.Array
+            The flags, as ``flags`` gives them.
+        """
         return self.flags()
 
     def __len__(self):
         return int(self.ids.shape[0])
 
     def numpy(self):
-        """The ids, sorted, on the host."""
+        """Copies the ids to the host.
+
+        Returns
+        -------
+        numpy.ndarray
+            The ids, sorted.
+        """
         return self.ids.numpy()
 
     def __array__(self, dtype=None, copy=None):

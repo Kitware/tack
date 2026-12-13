@@ -59,27 +59,42 @@ def _refused(what):
 
 
 class AMRDataSet:
-    """Levels of structured boxes, each level finer than the one before: a
-    block-structured AMR hierarchy, as VTK's ``vtkOverlappingAMR`` and AMReX's.
+    """Holds a block-structured AMR hierarchy, as VTK's ``vtkOverlappingAMR`` and AMReX's.
 
-    ``levels`` holds this rank's boxes of each level, a ``PartitionedDataSet`` or a
-    list of ``DataSet``s each. Every box has a ``StructuredTopology`` (all of one
-    dimension) whose ``offset`` is its first cell's index in its level, and any
+    The hierarchy has levels of structured boxes, each level finer than the
+    one before. Every box has a ``StructuredTopology`` (all of one dimension)
+    whose ``offset`` is its first cell's index in its level, and any
     structured geometry: an image, a rectilinear grid or a curvilinear grid.
-    ``ratios[l]`` refines level ``l`` into ``l + 1``: a whole number, or one per
-    axis. ``domain`` is level 0's cell-index box ``(lo, hi)``, ``hi`` exclusive;
-    by default its boxes' bounding box. ``world`` is where the other ranks' boxes
-    are (``tack.communication.World``; the levels' own, else this process).
-
-    Refused when made: boxes of a level that overlap; a box of level ``l + 1``
-    that, coarsened, is not within level ``l``'s boxes (proper nesting); image
-    boxes of a level not on one lattice (one spacing, one origin, axis-aligned:
-    VTK's model); boxes with ghost cells (``DUPLICATECELL``).
-
     The boxes it holds are copies of those given with their marks computed
-    (``REFINEDCELL``, ``REFINEDPOINT``, siblings' ``DUPLICATEPOINT``; other bits
-    kept), sharing their topology, geometry and fields. Iterating over it gives
-    ``(level, box)`` for this rank's boxes, coarsest level first."""
+    (``REFINEDCELL``, ``REFINEDPOINT``, siblings' ``DUPLICATEPOINT``; other
+    bits kept), sharing their topology, geometry and fields. Iterating over it
+    gives ``(level, box)`` for this rank's boxes, coarsest level first.
+
+    Parameters
+    ----------
+    levels : sequence of PartitionedDataSet or sequence of list of DataSet
+        This rank's boxes of each level.
+    ratios : sequence of int or sequence of tuple of int, optional
+        ``ratios[l]`` refines level ``l`` into ``l + 1``: a whole number, or
+        one per axis.
+    domain : tuple of array_like, optional
+        Level 0's cell-index box ``(lo, hi)``, ``hi`` exclusive; by default
+        its boxes' bounding box.
+    world : tack.communication.World, optional
+        Where the other ranks' boxes are; by default the levels' own, else
+        this process.
+
+    Raises
+    ------
+    ValueError
+        If there are no levels or no boxes, boxes differ in dimension, the
+        ratios are not one per pair of levels of whole numbers of at least 1,
+        level 0 reaches outside ``domain``, boxes of a level overlap, a box of
+        level ``l + 1``, coarsened, is not within level ``l``'s boxes (proper
+        nesting), image boxes of a level are not on one lattice (one spacing,
+        one origin, axis-aligned: VTK's model), or a box has ghost cells
+        (``DUPLICATECELL``).
+    """
 
     def __init__(self, levels, ratios=(), domain=None, world=None):
         levels = list(levels)
@@ -126,7 +141,18 @@ class AMRDataSet:
         return out
 
     def level_domain(self, level):
-        """``domain`` refined to ``level``: its cell-index box there."""
+        """Gives the domain refined to a level.
+
+        Parameters
+        ----------
+        level : int
+            The level.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            ``domain``'s cell-index box ``(lo, hi)`` on that level.
+        """
         scale = np.ones(3, np.int64)
         for r in self.ratios[:level]:
             scale *= np.asarray(r, np.int64)
@@ -140,9 +166,20 @@ class AMRDataSet:
         return len(self._boxes)
 
     def boxes(self, level):
-        """Every rank's boxes of ``level``, an ``(n, 2, 3)`` integer array of cell-index
-        boxes ``[lo, hi)``, in order of global index: rank 0's first, each rank's
-        in the order given. Axes a box does not have are ``[0, 1)``."""
+        """Gives every rank's boxes of a level.
+
+        Parameters
+        ----------
+        level : int
+            The level.
+
+        Returns
+        -------
+        numpy.ndarray
+            An ``(n, 2, 3)`` integer array of cell-index boxes ``[lo, hi)``, in
+            order of global index: rank 0's first, each rank's in the order given.
+            Axes a box does not have are ``[0, 1)``.
+        """
         return self._boxes[level].copy()
 
     def __iter__(self):
@@ -155,24 +192,74 @@ class AMRDataSet:
         return f"AMRDataSet({self.num_levels} levels, boxes {counts})"
 
     def box_set(self, fields=None, level=None, level_field=False, refined=False):
-        """This rank's boxes as one ``DataSet`` (``tack.dataset.box_set``): every box's
-        cells and points end to end, the fields ``fields`` (all by default) and marks
-        joined, refined and hidden cells masked; one ``level``'s boxes alone (with
-        ``refined``, its refined cells too, unmasked), and with ``level_field`` each
-        cell's level as a cell field ``level``. Image boxes of 2
-        or 3 dimensions on one device. The filters that take a hierarchy
-        (``box_set.FILTERS``) run over it; any filter runs over it as over a dataset,
-        and ``with_field`` puts a field of it back on the boxes."""
+        """Gives this rank's boxes as one ``DataSet`` (``tack.dataset.box_set``).
+
+        Every box's cells and points lie end to end, with the fields and marks
+        joined and refined and hidden cells masked. The filters that take a
+        hierarchy (``box_set.FILTERS``) run over it; any filter runs over it as
+        over a dataset, and ``with_field`` puts a field of it back on the boxes.
+
+        Parameters
+        ----------
+        fields : sequence of str, optional
+            The fields to join; all by default.
+        level : int, optional
+            One level, whose boxes alone are taken; all by default.
+        level_field : bool, optional
+            Whether to add each cell's level as a cell field ``level``. Default
+            false.
+        refined : bool, optional
+            With ``level``, whether to leave that level's refined cells unmasked.
+            Default false.
+
+        Returns
+        -------
+        DataSet
+            The box set.
+
+        Raises
+        ------
+        NotImplementedError
+            If the boxes are not axis-aligned images, a rank's on one device, or a
+            field asked for is not on cells or points.
+        ValueError
+            If ``level`` is not a level, ``refined`` is given without ``level``,
+            or a field differs between boxes.
+        KeyError
+            If a field asked for is not in every box.
+        """
         from tack.dataset.box_set import box_set
 
         return box_set(self, fields, level, level_field, refined)
 
     def with_field(self, name, field):
-        """This hierarchy with ``field`` added to every box as ``name``: a field on its
-        box set (``box_set()``, every level), as ``magnitude`` or ``cell_centers`` of
-        the hierarchy give one, each box's share a view of its values, so nothing is
-        copied. The boxes keep everything else; the hierarchy's marks and tables are
-        shared."""
+        """Gives this hierarchy with a field of its box set added to every box.
+
+        Each box's share is a view of the field's values, so nothing is copied.
+        The boxes keep everything else; the hierarchy's marks and tables are
+        shared.
+
+        Parameters
+        ----------
+        name : str
+            The field's name in the boxes.
+        field : Field
+            A field on the hierarchy's box set (``box_set()``, every level), on
+            cells or points, as ``magnitude`` or ``cell_centers`` of the hierarchy
+            give one.
+
+        Returns
+        -------
+        AMRDataSet
+            The hierarchy with the field.
+
+        Raises
+        ------
+        ValueError
+            If the field is not on this hierarchy's box set.
+        NotImplementedError
+            If the field is not on cells or points.
+        """
         from tack.dataset.box_set import _parts
         from tack.dataset.dataset import DataSet, Field
         from tack.dataset.sets import Sets

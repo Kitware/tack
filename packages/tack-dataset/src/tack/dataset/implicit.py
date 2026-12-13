@@ -80,7 +80,21 @@ def _unit(value, name):
 
 @tack.device_class
 class Plane:
-    """The half-space below a plane: ``n . (p - origin)``, ``n`` the unit normal."""
+    """Gives the half-space below a plane: ``n . (p - origin)``, ``n`` the unit normal.
+
+    Parameters
+    ----------
+    origin : sequence of float
+        A point on the plane.
+    normal : sequence of float
+        The plane's normal, made unit.
+
+    Raises
+    ------
+    ValueError
+        If ``origin`` or ``normal`` is not three finite numbers, or
+        ``normal`` is zero.
+    """
 
     def __init__(self, origin, normal):
         self.ox, self.oy, self.oz = map(float, _vector(origin, "origin"))
@@ -101,7 +115,21 @@ class Plane:
 
 @tack.device_class
 class Sphere:
-    """A ball: ``|p - center|^2 - radius^2``."""
+    """Gives a ball: ``|p - center|^2 - radius^2``.
+
+    Parameters
+    ----------
+    center : sequence of float
+        The centre.
+    radius : float
+        The radius.
+
+    Raises
+    ------
+    ValueError
+        If ``center`` is not three finite numbers, or ``radius`` is not
+        positive.
+    """
 
     def __init__(self, center, radius):
         self.cx, self.cy, self.cz = map(float, _vector(center, "center"))
@@ -126,8 +154,23 @@ class Sphere:
 
 @tack.device_class
 class Cylinder:
-    """An infinite cylinder about the line through ``center`` along ``axis``: the
-    squared distance from that line minus ``radius^2``."""
+    """Gives an infinite cylinder: the squared distance from its axis minus ``radius^2``.
+
+    Parameters
+    ----------
+    center : sequence of float
+        A point on the axis.
+    axis : sequence of float
+        The axis' direction, made unit.
+    radius : float
+        The radius.
+
+    Raises
+    ------
+    ValueError
+        If ``center`` or ``axis`` is not three finite numbers, ``axis`` is
+        zero, or ``radius`` is not positive.
+    """
 
     def __init__(self, center, axis, radius):
         self.cx, self.cy, self.cz = map(float, _vector(center, "center"))
@@ -163,8 +206,23 @@ class Cylinder:
 
 @tack.device_class
 class Box:
-    """An axis-aligned box from ``lower`` to ``upper``: the signed distance to it
-    (negative inside, by the distance to the nearest face)."""
+    """Gives an axis-aligned box: the signed distance to it, negative inside.
+
+    Inside, the distance is to the nearest face.
+
+    Parameters
+    ----------
+    lower : sequence of float
+        The lower corner.
+    upper : sequence of float
+        The upper corner.
+
+    Raises
+    ------
+    ValueError
+        If a corner is not three finite numbers, or ``lower`` is not below
+        ``upper`` on every axis.
+    """
 
     def __init__(self, lower, upper):
         lo, hi = _vector(lower, "lower"), _vector(upper, "upper")
@@ -193,14 +251,31 @@ class Box:
 
 @tack.device_class
 class Planes:
-    """The convex region below every one of several planes (a frustum, a clipping
-    box at any angle): the largest of their signed distances.
+    """Gives the region below every one of several planes: the largest of their distances.
 
+    The region is convex: a frustum, or a clipping box at any angle.
+
+    Parameters
+    ----------
+    origins : array_like
+        A point on each plane, ``(n, 3)``.
+    normals : array_like
+        Each plane's normal, ``(n, 3)``, made unit.
+
+    Raises
+    ------
+    ValueError
+        If there is not one origin and one normal per plane, at least one, or
+        a normal is zero.
+
+    Notes
+    -----
     The planes follow the data's precision, as the other functions' Python
-    numbers do: `implicit_values`, and every filter that takes an implicit
-    function, evaluate a copy holding them in the geometry's floating type (f64
-    for f64 data) on its device (`_matching`). Made, it holds them in f32 on
-    the default device, which a kernel of one's own calling ``value`` reads."""
+    numbers do: ``implicit_values``, and every filter that takes an implicit
+    function, evaluate a copy holding them in the geometry's floating type
+    (f64 for f64 data) on its device. Made, it holds them in f32 on the
+    default device, which a kernel of one's own calling ``value`` reads.
+    """
 
     def __init__(self, origins, normals):
         origins = np.asarray(origins, float).reshape(-1, 3)
@@ -279,7 +354,25 @@ class _Boolean:
 
 @tack.device_class
 class Union(_Boolean):
-    """Inside either function's region: the smaller of their values."""
+    """Gives the region inside either function's: the smaller of their values.
+
+    More than two functions fold into a chain of unions, as VTK's
+    ``vtkImplicitBoolean`` combines them.
+
+    Parameters
+    ----------
+    first : implicit function
+        A function with ``value(p)``.
+    second : implicit function
+        Another.
+    *more : implicit function
+        Others.
+
+    Raises
+    ------
+    TypeError
+        If an operand has no ``value(p)``.
+    """
 
     @tack.func
     def value(self, p):
@@ -288,7 +381,25 @@ class Union(_Boolean):
 
 @tack.device_class
 class Intersection(_Boolean):
-    """Inside both functions' regions: the larger of their values."""
+    """Gives the region inside both functions': the larger of their values.
+
+    More than two functions fold into a chain of intersections, as VTK's
+    ``vtkImplicitBoolean`` combines them.
+
+    Parameters
+    ----------
+    first : implicit function
+        A function with ``value(p)``.
+    second : implicit function
+        Another.
+    *more : implicit function
+        Others.
+
+    Raises
+    ------
+    TypeError
+        If an operand has no ``value(p)``.
+    """
 
     @tack.func
     def value(self, p):
@@ -297,8 +408,25 @@ class Intersection(_Boolean):
 
 @tack.device_class
 class Difference(_Boolean):
-    """Inside the first function's region and outside the others': the first's
-    value or the second's negated, whichever is larger."""
+    """Gives the region inside the first function's and outside the others'.
+
+    Its value is the first's value or the others' union's negated, whichever
+    is larger.
+
+    Parameters
+    ----------
+    first : implicit function
+        A function with ``value(p)``.
+    second : implicit function
+        A function whose region is taken away.
+    *more : implicit function
+        Others whose regions are taken away.
+
+    Raises
+    ------
+    TypeError
+        If an operand has no ``value(p)``.
+    """
 
     def __init__(self, first, second, *more):
         # first - (second | more...): the rest as one union.

@@ -25,9 +25,18 @@ __all__ = ["GlobalIds"]
 
 
 class GlobalIds:
-    """Global ids of a dataset's points (``points``) and cells (``cells``): one
-    ``i64`` each, either of which may be ``None``. A point or cell several pieces
-    hold has the same id in each; ids are unique across the pieces otherwise."""
+    """Holds the global ids of a dataset's points and cells.
+
+    A point or cell several pieces hold has the same id in each; ids are
+    unique across the pieces otherwise.
+
+    Parameters
+    ----------
+    cells : tack.Array, optional
+        One ``i64`` per cell, or ``None`` (default).
+    points : tack.Array, optional
+        One ``i64`` per point, or ``None`` (default).
+    """
 
     def __init__(self, cells=None, points=None):
         self.cells = _ids(cells, "cells")
@@ -41,11 +50,22 @@ class GlobalIds:
 
     @property
     def device(self):
-        """The `tack.Device` the ids are on."""
+        """Gives the ``tack.Device`` the ids are on."""
         return as_device(self._device or get_backend())
 
     def to_device(self, device):
-        """These ids on ``device``."""
+        """Gives these ids on another device.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device.
+
+        Returns
+        -------
+        GlobalIds
+            The ids there.
+        """
         target = as_device(backend_of(device))
         return GlobalIds(None if self.cells is None else self.cells.to_device(target),
                          None if self.points is None else self.points.to_device(target))

@@ -558,34 +558,55 @@ class _Topology:
 
 
 class UnstructuredTopology(_Topology):
-    """Cells of any of the linear shapes: a VTK type per cell (``u8``), and each
-    cell's point ids at ``connectivity[offsets[c]:offsets[c + 1]]``, over
-    ``num_points`` points -- by default one past the highest id used, but a
-    dataset may have points no cell uses, as VTK's may.
+    """Holds cells of any of the linear shapes, with polyhedra and polygons beside them.
 
-    ``offsets`` and ``connectivity`` are fields or arrays of ids, kept in
+    Each cell has a VTK type and its point ids at
+    ``connectivity[offsets[c]:offsets[c + 1]]``. Ids are kept in
     ``id_dtype``: ``i32`` unless asked for ``tack.i64``, given ``i64`` fields,
     or too large for ``i32`` -- a mesh whose ids, connectivity or derived
-    arrays (twelve edges a cell) pass ``2**31 - 1``.
-
-    Any of the three may be an implicit array (``tack.arrays``), kept as it is:
-    the types of cells all of one shape a ``ConstantArray``, the offsets of
-    cells all of one size a ``CountingArray`` (``uniform_cells`` makes both),
-    the connectivity of cells that each have their own points a
+    arrays (twelve edges a cell) pass ``2**31 - 1``. Any of the three arrays
+    may be an implicit array (``tack.arrays``), kept as it is: the types of
+    cells all of one shape a ``ConstantArray``, the offsets of cells all of
+    one size a ``CountingArray`` (``uniform_cells`` makes both), the
+    connectivity of cells that each have their own points a
     ``CountingArray`` too. VTK's constant and affine arrays map onto them.
 
-    **Polyhedra** (type 42, ``shapes.POLYHEDRON``) may stand beside the shapes,
-    as in a ``vtkUnstructuredGrid``. A polyhedron's connectivity is its
-    distinct points, as VTK's is, and its faces are given in ``polyhedra``:
-    ``(face_offsets, face_points, cell_face_offsets, cell_faces,
-    cell_face_sides)``, laid out as a ``PolyhedralTopology``'s, each face
-    stored once with its points in the order that winds it out of its side
-    0. ``cell_face_offsets`` has an entry per cell and one more, a shaped
-    cell's range empty, so a polyhedron's faces are ``cell_faces[
-    cell_face_offsets[c]:cell_face_offsets[c + 1]]`` by its own cell id;
-    ``cell_face_sides`` says per entry whether the face is wound out of the
-    cell (0) or into it (1). A face a polyhedron shares with a shaped cell
-    is stored once, and ``faces()`` makes the shaped cell its other side."""
+    Parameters
+    ----------
+    types : Field, tack.Array or implicit array
+        A VTK type per cell, kept as ``u8``.
+    offsets : Field, tack.Array or implicit array
+        Where each cell's ids start in ``connectivity``, and one more entry.
+    connectivity : Field, tack.Array or implicit array
+        The cells' point ids.
+    num_points : int, optional
+        Number of points; by default one past the highest id used, but a
+        dataset may have points no cell uses, as VTK's may.
+    id_dtype : tack.ScalarType, optional
+        ``tack.i32`` or ``tack.i64``; by default as above.
+    polyhedra : tuple of tack.Array, optional
+        The faces of polyhedra (type 42, ``shapes.POLYHEDRON``):
+        ``(face_offsets, face_points, cell_face_offsets, cell_faces,
+        cell_face_sides)``, laid out as a ``PolyhedralTopology``'s, each face
+        stored once with its points in the order that winds it out of its side
+        0. ``cell_face_offsets`` has an entry per cell and one more, a shaped
+        cell's range empty, so a polyhedron's faces are
+        ``cell_faces[cell_face_offsets[c]:cell_face_offsets[c + 1]]``;
+        ``cell_face_sides`` says per entry whether the face is wound out of
+        the cell (0) or into it (1). A polyhedron's connectivity is its
+        distinct points, as VTK's is. A face a polyhedron shares with a shaped
+        cell is stored once, and ``faces()`` makes the shaped cell its other
+        side.
+
+    Raises
+    ------
+    TypeError
+        If an array is not a field or array of ids.
+    ValueError
+        If ``offsets`` has not one entry per cell and one more, the
+        polyhedra's arrays are not laid out as above, or (in debug mode) the
+        ids are out of order or out of range.
+    """
 
     _STORED = ("types", "offsets", "connectivity")
     #: The polyhedra's arrays, when it has any (``polyhedra``).
@@ -594,8 +615,10 @@ class UnstructuredTopology(_Topology):
 
     @property
     def mixed(self):
-        """Whether polyhedra or polygons stand beside the shapes (polygons are
-        found by grouping the cells)."""
+        """Tells whether polyhedra or polygons stand beside the shapes.
+
+        Polygons are found by grouping the cells.
+        """
         if self.has_polyhedra:
             return True
         self.groups()
@@ -603,10 +626,12 @@ class UnstructuredTopology(_Topology):
 
     @property
     def reference_cells(self):
-        """Whether every cell has a reference element: not where polyhedra or
-        polygons stand beside the shapes. What spaces that need one everywhere
-        read (``H1`` above order 1, ``L2``); an algorithm chooses its path per
-        group by ``group.shape.REFERENCE``."""
+        """Tells whether every cell has a reference element.
+
+        Not where polyhedra or polygons stand beside the shapes. Spaces that need
+        one everywhere (``H1`` above order 1, ``L2``) read it; an algorithm
+        chooses its path per group by ``group.shape.REFERENCE``.
+        """
         return not self.mixed
 
     @on_inputs_device
@@ -679,8 +704,22 @@ class UnstructuredTopology(_Topology):
         return found
 
     def validate(self):
-        """As every topology's, and with polyhedra: only polyhedra have faces, each at
-        least four, and a polyhedron's connectivity is exactly its faces' points."""
+        """Checks the topology's ids, types and polyhedra.
+
+        Checks what every topology's ``validate`` checks, and with polyhedra:
+        only polyhedra have faces, each at least four, and a polyhedron's
+        connectivity is exactly its faces' points.
+
+        Returns
+        -------
+        UnstructuredTopology
+            This topology.
+
+        Raises
+        ------
+        ValueError
+            If a check fails, naming each problem.
+        """
         _refuse("unstructured topology", self._id_problems())
         self._groups = None
         self.groups()                    # the types are shapes, of their point counts
@@ -728,9 +767,16 @@ class UnstructuredTopology(_Topology):
 
     @on_inputs_device
     def cell_points(self):
-        """Each cell's points, sorted and unique: ``(offsets, point_ids)``, CSR in
-        ``id_dtype``, as a polyhedral or polyline topology gives them; derived on
-        first use and kept. A cell naming a point more than once has it once."""
+        """Gives each cell's points, sorted and unique, derived on first use and kept.
+
+        A cell naming a point more than once has it once.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(offsets, point_ids)``, CSR in ``id_dtype``, as a polyhedral or
+            polyline topology gives them.
+        """
         if self._cell_points is None:
             from tack.dataset.polyhedra import _counting, _derive_cell_points
 
@@ -854,14 +900,33 @@ class UnstructuredTopology(_Topology):
 
 
 class StructuredTopology(_Topology):
-    """The cells of a structured grid of ``point_dims`` points, x fastest: lines, quads
-    or hexahedra in ``vtkStructuredGrid``'s order, iterated by (i, j, k).
+    """Holds the cells of a structured grid, x fastest.
 
-    ``offset`` is the grid index of its first point in a larger grid, one per
-    axis (VTK's extent's start; zeros by default): a piece ``split`` cut, or an
-    image whose extent starts elsewhere. What depends on a cell's place in the
-    whole grid -- ``tetrahedralize``'s alternating splits -- reads it, so
-    neighbouring pieces agree."""
+    Lines, quads or hexahedra in ``vtkStructuredGrid``'s order, iterated by
+    (i, j, k).
+
+    Parameters
+    ----------
+    point_dims : sequence of int
+        One to three numbers of points, each at least 2.
+    id_dtype : tack.ScalarType, optional
+        ``tack.i32`` or ``tack.i64``; by default ``i32`` unless the grid's
+        ids need ``i64``.
+    device : str or tack.Device, optional
+        Device of the topology; by default the default device.
+    offset : sequence of int, optional
+        The grid index of its first point in a larger grid, one per axis
+        (VTK's extent's start; zeros by default): a piece ``split`` cut, or an
+        image whose extent starts elsewhere. What depends on a cell's place in
+        the whole grid -- ``tetrahedralize``'s alternating splits -- reads it,
+        so neighbouring pieces agree.
+
+    Raises
+    ------
+    ValueError
+        If ``point_dims`` is not one to three sizes of at least 2, or
+        ``offset`` has not one index per axis.
+    """
 
     _KINDS = {1: (_StructuredLines, shapes.Line), 2: (_StructuredQuads, shapes.Quad),
               3: (_StructuredHexahedra, shapes.Hexahedron)}
@@ -916,11 +981,19 @@ class StructuredTopology(_Topology):
         return self._groups
 
     def point_grids(self):
-        """Its points as grids in which the cells around a point are its neighbours by
-        index, for ``project`` and ``gradients`` at points, which then need no point
-        links: one grid, ``(cx, cy, cz, nx, ny, nz, grids, cell_start, point_start)``,
-        cells and points along each axis (one cell and one point along an axis it
-        lacks), and its one grid's place, 0."""
+        """Gives its points as grids in which the cells around a point are its neighbours by index.
+
+        ``project`` and ``gradients`` at points read them and then need no point
+        links.
+
+        Returns
+        -------
+        tuple
+            One grid, ``(cx, cy, cz, nx, ny, nz, grids, cell_start,
+            point_start)``: cells and points along each axis (one cell and one
+            point along an axis it lacks), the number of grids, and its one
+            grid's place, 0.
+        """
         dims = tuple(self.point_dims) + (1,) * (3 - len(self.point_dims))
         zero = tack.zeros((1,), self.id_dtype, device=self.device)
         return [(dims[0] - 1, max(dims[1] - 1, 1), max(dims[2] - 1, 1), *dims, zero, zero,

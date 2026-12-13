@@ -61,13 +61,20 @@ def _id_field(values):
 
 
 class Same:
-    """Output entity ``i`` is input entity ``i``."""
+    """Maps output entity ``i`` to input entity ``i``."""
 
 
 class Take:
-    """Output entity ``i`` is input entity ``ids[i]``. ``turned``, for faces: an
-    i32 array, 1 where the output face is the input face turned around, so
-    its oriented values change sign."""
+    """Maps output entity ``i`` to input entity ``ids[i]``.
+
+    Parameters
+    ----------
+    ids : tack.Array
+        The input entity of each output entity.
+    turned : tack.Array, optional
+        For faces: an ``i32`` array, 1 where the output face is the input face
+        turned around, so its oriented values change sign.
+    """
 
     def __init__(self, ids, turned=None):
         self.ids = _id_field(ids)
@@ -76,21 +83,41 @@ class Take:
 
 
 class Pieces(Take):
-    """Output cell ``i`` lies inside input cell ``ids[i]``: it takes that cell's
-    values, but not its L2 data, which belongs to the whole cell's shape."""
+    """Maps output cell ``i`` to a piece of input cell ``ids[i]``.
+
+    The output cell takes that cell's values, but not its ``L2`` data, which
+    belongs to the whole cell's shape.
+
+    Parameters
+    ----------
+    ids : tack.Array
+        The input cell each output cell lies inside.
+    """
 
     def __init__(self, ids):
         super().__init__(ids)
 
 
 class Interpolate:
-    """Output point ``i`` lies between input points ``ends[i]`` (a 2-vector of ids)
-    at ``weights[i]`` from the first. ``averages``, ``(offsets, members)``: further
-    output points after those, each the average of earlier output points
-    ``members[offsets[k]:offsets[k + 1]]`` (clip's centroid points), and inside
-    input cell ``average_cells[k]``, whose ghost mark it takes. ``exact``, when
-    given, puts a field's values at the first points where they truly are rather
-    than between their ends (``_crossings``: ``exact(field, values)``)."""
+    """Maps output point ``i`` to a point between two input points.
+
+    Parameters
+    ----------
+    ends : tack.Array
+        Two input point ids per output point (2-vectors).
+    weights : tack.Array
+        Each output point's weight from the first end.
+    averages : tuple of tack.Array, optional
+        ``(offsets, members)``: further output points after those, each the
+        average of earlier output points ``members[offsets[k]:offsets[k + 1]]``
+        (clip's centroid points).
+    average_cells : tack.Array, optional
+        The input cell each averaged point lies inside, whose ghost mark it
+        takes.
+    exact : callable, optional
+        Puts a field's values at the first points where they truly are rather
+        than between their ends: ``exact(field, values)``.
+    """
 
     def __init__(self, ends, weights, averages=None, average_cells=None, exact=None):
         self.ends = ends
@@ -500,25 +527,55 @@ def selected(data, fields):
 @on_inputs_device
 def carry(data, out, *, points=None, cells=None, faces=None, faces_to_cells=None,
           edges=None, edges_to_cells=None, geometry=None, fields=None, sets=None):
-    """A dataset on topology ``out`` with ``data``'s fields, by the maps given.
+    """Makes a dataset on a filter's output topology with its input's fields, by the maps given.
 
-    ``points``, ``cells``, ``faces`` and ``edges`` say how ``out``'s come from
-    ``data``'s (``Same``, ``Take``, ``Pieces`` for cells, ``Interpolate`` for
-    points); ``faces_to_cells`` (``edges_to_cells``) that ``out``'s cells are
-    ``data``'s faces (edges). A
-    kind of entity with no map takes no fields. ``geometry`` is the output's
-    geometry field when the filter computed it, otherwise the input's is
-    carried like any point (or L2) field.
+    A kind of entity with no map takes no fields. Ghost marks go by the same
+    maps (``ghosts.carry_marks``): what the output makes takes the owner of
+    what it came from. Global ids go with the entities that are input
+    entities (``global_ids.carry_ids``). Sets go by the same maps: an output
+    entity is in a set when the input entity it comes from is, and a face or
+    edge set becomes a cell set where faces or edges become cells. A set
+    whose kind has no map, or one that makes new entities (``Interpolate``),
+    is left behind.
 
-    Ghost marks go by the same maps (``ghosts.carry_marks``): what the output makes
-    takes the owner of what it came from. Global ids go with the entities that are
-    input entities (``global_ids.carry_ids``).
+    Parameters
+    ----------
+    data : DataSet
+        The filter's input.
+    out : topology
+        The output's topology.
+    points : Same, Take or Interpolate, optional
+        How the output's points come from the input's.
+    cells : Same, Take or Pieces, optional
+        How the output's cells come from the input's.
+    faces : Same or Take, optional
+        How the output's faces come from the input's.
+    faces_to_cells : Same or Take, optional
+        That the output's cells are the input's faces, and which.
+    edges : Same or Take, optional
+        How the output's edges come from the input's.
+    edges_to_cells : Same or Take, optional
+        That the output's cells are the input's edges, and which.
+    geometry : Field, optional
+        The output's geometry when the filter computed it; otherwise the
+        input's is carried like any point (or ``L2``) field.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    sets : mapping, optional
+        Sets to put in place of those carried.
 
-    Sets go by the same maps: an output entity is in a set when the input entity
-    it comes from is, and a face or edge set becomes a cell set where faces or
-    edges become cells (``faces_to_cells``, ``edges_to_cells``). A set whose kind has no map, or one that makes new
-    entities (``Interpolate``), is left behind; ``sets``, if given, replaces
-    them.
+    Returns
+    -------
+    DataSet
+        The output.
+
+    Raises
+    ------
+    KeyError
+        If ``fields`` names a field the input does not have.
+    ValueError
+        If the maps cannot carry the geometry and none is given.
     """
     crossings = getattr(data, "_crossings", None)
     if crossings is not None and isinstance(points, Interpolate) and points.exact is None:

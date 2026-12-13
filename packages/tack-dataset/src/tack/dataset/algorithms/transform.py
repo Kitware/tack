@@ -59,25 +59,55 @@ def _mapped(data, key, linear, unit):
 
 @on_inputs_device
 def transform(data, matrix, fields=None, vectors=(), normals=()):
-    """The geometry under an affine map: a 4x4 matrix (its last row 0 0 0 1) or 3x4,
-    applied to each position as a column (Viskores' PointTransform, VTK's
-    vtkTransformFilter). On a dataset with an origin the map moves the origin,
-    in double precision, and only its linear part acts on the geometry's values,
-    so a rotation far from zero loses nothing.
+    """Moves the geometry under an affine map.
 
-    An image stays an image: the map is folded into its origin and direction
-    (``UniformCoordinates``; the direction may be any invertible matrix, a shear
-    too), in double precision, and no position is stored -- as VTK's image data
-    with a direction matrix holds it. A singular map (a projection) gives the
-    positions themselves.
+    It is Viskores' PointTransform and VTK's vtkTransformFilter.
 
-    Fields are carried as they are, but ``vectors`` and ``normals`` (field names,
-    or one): a vector -- a velocity, a displacement -- turns with the map, its
-    linear part applied to it, and a normal takes the inverse transpose of that
-    part, made unit length again, so it stays normal to the moved surface. VTK's
-    vtkTransformFilter does so to the active vectors and normals, which the VTK
-    algorithm ``Transform`` takes by default; Tack keeps no roles, so here they
-    are named. Each is a 3-vector field; normals need an invertible map."""
+    The map applies to each position as a column. On a dataset with an
+    origin the map moves the origin, in double precision, and only its linear
+    part acts on the geometry's values, so a rotation far from zero loses
+    nothing. An image stays an image: the map is folded into its origin and
+    direction (``UniformCoordinates``; the direction may be any invertible
+    matrix, a shear too), in double precision, and no position is stored --
+    as VTK's image data with a direction matrix holds it. A singular map (a
+    projection) gives the positions themselves.
+
+    Fields are carried as they are, but ``vectors`` and ``normals``: a vector
+    -- a velocity, a displacement -- turns with the map, its linear part
+    applied to it, and a normal takes the inverse transpose of that part,
+    made unit length again, so it stays normal to the moved surface. VTK's
+    vtkTransformFilter does so to the active vectors and normals, which the
+    VTK algorithm ``Transform`` takes by default; Tack keeps no roles, so
+    here they are named.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    matrix : array_like
+        A 4x4 matrix (its last row 0 0 0 1) or a 3x4 one.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    vectors : str or sequence of str, optional
+        3-vector fields to turn with the map, by name.
+    normals : str or sequence of str, optional
+        3-vector fields to keep normal to the moved surface, by name; they
+        need an invertible map.
+
+    Returns
+    -------
+    DataSet
+        The moved dataset.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is not 4x4 or 3x4, is projective (its last row not
+        0 0 0 1), or is singular with ``normals``.
+    TypeError
+        If a field in ``vectors`` or ``normals`` is not of 3-vectors.
+    """
     m = np.asarray(matrix, float)
     if m.shape == (4, 4):
         if not np.allclose(m[3], [0, 0, 0, 1]):

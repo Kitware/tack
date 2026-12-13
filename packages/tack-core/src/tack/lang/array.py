@@ -45,7 +45,11 @@ from tack.runtime import memory_stats
 
 
 class DeviceBuffer:
-    """Abstract interface for backend-specific array storage."""
+    """Defines the interface of a backend's array storage.
+
+    Each backend subclasses it (``NumpyBuffer``, ``MetalBuffer``,
+    ``CUDABuffer``, ...); an ``Array`` holds one.
+    """
 
     #: `Backend.name` of whoever allocates this kind of buffer. A class
     #: attribute, so it costs nothing and survives buffers built with
@@ -84,12 +88,27 @@ class DeviceBuffer:
         raise NotImplementedError
 
     def read_range(self, start: int, count: int) -> np.ndarray:
-        """Elements ``[start, start + count)`` of the flat storage, as a copy.
+        """Copies elements ``[start, start + count)`` of the flat storage to the host.
 
-        Serves ``array[i]`` on the host. Every shipped buffer overrides it:
-        CPU and Metal slice their host-visible views, and CUDA, HIP and
-        Level Zero copy just the range. This default, for a buffer that
-        does not, copies the whole buffer, which is correct and slow.
+        It serves ``array[i]`` on the host.
+
+        Parameters
+        ----------
+        start : int
+            Index of the first scalar element.
+        count : int
+            Number of scalar elements.
+
+        Returns
+        -------
+        numpy.ndarray
+            A copy of the range.
+
+        Notes
+        -----
+        Every shipped buffer overrides it: CPU and Metal slice their
+        host-visible views, and CUDA, HIP and Level Zero copy just the range.
+        This default copies the whole buffer, which is correct and slow.
         """
         return self.to_numpy().reshape(-1)[start:start + count].copy()
 
@@ -97,18 +116,32 @@ class DeviceBuffer:
         raise NotImplementedError
 
     def fill_bytes(self, pattern: bytes) -> bool:
-        """Fill the storage with ``pattern``, one element's bytes, repeated.
+        """Fills the storage with one element's bytes, repeated.
 
-        Returns false when this buffer cannot, and the caller uploads the
-        array instead: right for host-visible storage, which this default
-        serves. CUDA, HIP and Level Zero override it to fill on the device
+        Parameters
+        ----------
+        pattern : bytes
+            The bytes of one element.
+
+        Returns
+        -------
+        bool
+            Whether the buffer filled itself; ``False`` tells the caller to upload
+            the values instead.
+
+        Notes
+        -----
+        This default returns ``False``, which suits host-visible storage. CUDA,
+        HIP and Level Zero override it to fill on the device
         (``runtime/device_fill.py``).
         """
         return False
 
     def synchronize(self):
-        """Wait for the launches queued on this storage's device, if any
-        are: a backend that queues launches overrides it."""
+        """Waits for the launches queued on this storage's device.
+
+        A backend that queues launches overrides it; this default does nothing.
+        """
 
     #: Whether `Array.numpy_async` should read this storage in a worker
     #: thread: true where reading waits for queued device work. Storage
@@ -116,30 +149,42 @@ class DeviceBuffer:
     waits_off_thread: bool = False
 
     def thread_binding(self):
-        """A context manager that makes this storage usable from a thread
-        other than the one that made it -- CUDA's context made current --
-        for `Array.numpy_async`'s worker. Nothing by default."""
+        """Makes this storage usable from a thread other than the one that made it.
+
+        ``Array.numpy_async``'s worker enters it; on CUDA it makes the context
+        current.
+
+        Returns
+        -------
+        context manager
+            The binding; this default binds nothing.
+        """
         import contextlib
         return contextlib.nullcontext()
 
     def share(self):
-        """Hand this storage outside Tack: wait for queued launches, and
-        have later launches that use it complete before returning. A
-        backend that queues launches overrides it."""
+        """Hands this storage outside Tack.
+
+        It waits for queued launches, and makes later launches that use the
+        storage complete before returning. A backend that queues launches
+        overrides it.
+        """
         self.synchronize()
         self._external_writes = True
 
     @property
     def address(self) -> int:
-        """Address used by kernels, for validating imported atomic storage."""
+        """Gives the address kernels use, to validate imported atomic storage."""
         raise NotImplementedError
 
     @property
     def host_address(self) -> int:
-        """The address a CPU kernel reads and writes through: only memory in the
-        host's address space has one. A CPU kernel bound to another device's
-        memory wrote device pointers from the host and segfaulted; this
-        raises instead."""
+        """Gives the address a CPU kernel reads and writes through.
+
+        Only memory in the host's address space has one; reading it of another
+        device's memory raises ``TypeError``, where a CPU kernel bound to device
+        pointers would crash.
+        """
         raise TypeError(f"a CPU kernel cannot address {self.backend_name or 'device'} memory")
 
     @property
@@ -388,13 +433,12 @@ class NumpyBuffer(DeviceBuffer):
 
 @dataclass
 class ExportedMemory:
-    """Handle for sharing GPU memory across APIs (e.g. Tack → Dawn/Vulkan).
+    """Holds a handle for sharing GPU memory across APIs (Tack to Dawn, Vulkan, ...).
 
-    Contains only plain Python values — no dependency on any GPU library.
-    The consumer dispatches on ``handle_type`` to choose the right import
-    path. ``backend`` alone does not settle it: CUDA exports a POSIX fd on
-    Linux and a Win32 KMT handle on Windows, and those are imported by
-    different calls.
+    It contains only plain Python values, with no dependency on any GPU
+    library. The consumer chooses its import path by ``handle_type``:
+    ``backend`` alone does not settle it, since CUDA exports a POSIX fd on
+    Linux and a Win32 KMT handle on Windows, which different calls import.
     """
     backend: str            # "metal", "cuda", "hip", "level_zero"
     size: int               # usable data size in bytes
@@ -416,16 +460,17 @@ READ_ONLY_REMEDY = (
 
 
 class Array:
-    """An n-dimensional array of scalar, vector or matrix elements on a device.
+    """Holds an n-dimensional array of scalar, vector or matrix elements on a device.
 
-    ``shape`` counts elements and ``dtype`` describes one element, so an array
-    of shape ``(n,)`` and dtype ``vec3(f32)`` holds ``3 * n`` scalars and
-    downloads as ``(n, 3)``.
+    ``shape`` counts elements and ``dtype`` describes one element, so an
+    array of shape ``(n,)`` and dtype ``vec3(f32)`` holds ``3 * n`` scalars
+    and downloads as ``(n, 3)``. ``layout`` says how a vector or matrix
+    array stores its components: ``"aos"`` interleaves them in one buffer,
+    ``"soa"`` keeps one scalar array per component (``SoaArray``); an array
+    of scalars says ``"aos"``.
 
-    ``layout`` says how a vector or matrix array stores its components:
-    ``"aos"`` (the default) interleaves them in one buffer, ``"soa"`` keeps
-    one scalar array per component (`SoaArray`). An array of scalars says
-    ``"aos"``.
+    The constructors (``tack.empty``, ``tack.array``, ``tack.from_dlpack``,
+    ...) make arrays; this class is not constructed directly.
     """
 
     #: How vector or matrix components are stored; see `SoaArray`.
@@ -450,14 +495,25 @@ class Array:
 
     @property
     def device(self):
-        """The `tack.Device` this array's memory belongs to; kernels given the
-        array run there."""
+        """Gives the ``tack.Device`` of this array's memory, where kernels given it run.
+        """
         from tack.runtime.dispatch import as_device
         return as_device(self._backend)
 
     def to_device(self, device) -> 'Array':
-        """This array on ``device`` (a `tack.Device` or a spec such as ``"cpu"``):
-        itself if its memory is already usable there, else a copy."""
+        """Gives this array on another device.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device, a ``tack.Device`` or a spec such as ``"cpu"``.
+
+        Returns
+        -------
+        Array
+            This array itself if its memory is usable on ``device``, else a copy
+            there.
+        """
         from tack.runtime.dispatch import backend_of
         target = backend_of(device)
         if target is self._backend or target.memory_domain == self._backend.memory_domain:
@@ -476,12 +532,12 @@ class Array:
 
     @property
     def scalar_dtype(self):
-        """The scalar component type used by backend storage and code generation."""
+        """Gives the scalar component type, which backend storage and code generation use."""
         return self._dtype
 
     @property
     def dtype(self):
-        """The type of one element, including vector or matrix dimensions."""
+        """Gives the type of one element, including its vector or matrix dimensions."""
         n = getattr(self, '_vector_n', None)
         if n is None:
             return self._dtype
@@ -490,27 +546,27 @@ class Array:
 
     @property
     def shape(self):
-        """Array dimensions, excluding an element's component dimensions."""
+        """Gives the array's dimensions, without an element's component dimensions."""
         return getattr(self, '_logical_shape', self._shape)
 
     @property
     def ndim(self) -> int:
-        """Number of array dimensions, excluding an element's components."""
+        """Gives the number of array dimensions, without an element's components."""
         return len(self.shape)
 
     @property
     def storage_shape(self):
-        """The scalar storage dimensions (components are flattened)."""
+        """Gives the scalar storage dimensions, with an element's components flattened."""
         return self._shape
 
     @property
     def scalar_size(self):
-        """Number of scalar components in storage."""
+        """Gives the number of scalar components in storage."""
         return int(math.prod(self.storage_shape))
 
     @property
     def nbytes(self) -> int:
-        """Bytes of storage the elements occupy."""
+        """Gives the bytes of storage the elements occupy."""
         return self.scalar_size * self._dtype.numpy_dtype.itemsize
 
     @property
@@ -545,10 +601,14 @@ class Array:
         self._buffer.from_numpy(np.ascontiguousarray(host).reshape(self.storage_shape))
 
     def numpy(self) -> np.ndarray:
-        """Copy the values into a new NumPy array.
+        """Copies the values into a new NumPy array.
 
-        Vector and matrix components become trailing NumPy dimensions: an
-        array of shape ``(n,)`` and dtype ``vec3(f32)`` gives ``(n, 3)``.
+        Returns
+        -------
+        numpy.ndarray
+            The values, with vector and matrix components as trailing
+            dimensions: an array of shape ``(n,)`` and dtype ``vec3(f32)`` gives
+            ``(n, 3)``.
         """
         arr = self._buffer.to_numpy()
         # The buffer keeps the shape it was allocated with, so a reshaped
@@ -565,22 +625,43 @@ class Array:
         return arr if dtype is None else arr.astype(dtype, copy=False)
 
     async def numpy_async(self) -> np.ndarray:
-        """`numpy` for ``asyncio``: ``await a.numpy_async()``.
+        """Copies the values into a new NumPy array without blocking an ``asyncio`` event loop.
 
-        Where reading waits for queued launches (CUDA, HIP, Metal, Level
-        Zero), the wait and the copy run in a worker thread and the event
-        loop goes on; elsewhere it is `numpy`. The result holds every write
-        queued before the call; one queued later by another task may or may
-        not be in it.
+        ``await a.numpy_async()`` gives what ``numpy`` does. The result holds
+        every write queued before the call; one queued later by another task may
+        or may not be in it.
+
+        Returns
+        -------
+        numpy.ndarray
+            The values, as ``numpy`` gives them.
+
+        Notes
+        -----
+        Where reading waits for queued launches (CUDA, HIP, Metal, Level Zero),
+        the wait and the copy run in a worker thread and the event loop goes on;
+        elsewhere it is ``numpy``.
         """
         from tack.runtime.aio import numpy_async
         return await numpy_async(self)
 
     def fill(self, value):
-        """Set every element to ``value``.
+        """Sets every element to a value.
 
-        A vector or matrix array also takes one element's value, a sequence
-        of its components: ``colors.fill([1.0, 1.0, 1.0])``.
+        Parameters
+        ----------
+        value : int or float or sequence of them
+            A scalar, or for a vector or matrix array one element's components:
+            ``colors.fill([1.0, 1.0, 1.0])``.
+
+        Raises
+        ------
+        RuntimeError
+            If the array is read-only.
+        TypeError
+            If a sequence is given for an array of scalars.
+        ValueError
+            If the sequence's shape is not an element's.
         """
         self._check_writable()
         if np.ndim(value) == 0:
@@ -614,30 +695,81 @@ class Array:
         return reduce_numpy(self.numpy(), op)
 
     def sum(self):
-        """Return a float sum; parallel floating addition order may vary."""
+        """Sums the array's scalar components.
+
+        Returns
+        -------
+        float
+            The sum; 0.0 for an empty array.
+
+        Notes
+        -----
+        Parallel floating addition order may vary.
+        """
         return self._reduce('sum')
 
     def min(self):
-        """Return a float minimum; propagate NaNs and prefer negative zero."""
+        """Finds the least scalar component.
+
+        Returns
+        -------
+        float
+            The least value; NaNs propagate, and negative zero wins a tie of
+            zeros.
+
+        Raises
+        ------
+        ValueError
+            If the array is empty.
+        """
         return self._reduce('min')
 
     def max(self):
-        """Return a float maximum; propagate NaNs and prefer positive zero."""
+        """Finds the greatest scalar component.
+
+        Returns
+        -------
+        float
+            The greatest value; NaNs propagate, and positive zero wins a tie of
+            zeros.
+
+        Raises
+        ------
+        ValueError
+            If the array is empty.
+        """
         return self._reduce('max')
 
     def mean(self):
-        """Return the mean of scalar components, or NaN for an empty array."""
+        """Computes the mean of the scalar components.
+
+        Returns
+        -------
+        float
+            The mean; NaN for an empty array.
+        """
         if self.size == 0:
             return float('nan')
         return self.sum() / self.scalar_size
 
     def export_memory(self) -> ExportedMemory:
-        """Export the array's GPU memory for cross-API sharing.
+        """Exports the array's GPU memory for sharing with another API.
 
-        Returns an ExportedMemory with backend tag and a handle suitable for
-        importing into another API (e.g. Dawn, Vulkan, pycuda).
-        If the array was not allocated with ``exportable=True``, a one-time
-        copy into exportable memory is performed automatically.
+        Returns
+        -------
+        ExportedMemory
+            The backend's tag and a handle another API (Dawn, Vulkan, pycuda)
+            imports.
+
+        Raises
+        ------
+        RuntimeError
+            If the backend cannot export memory.
+
+        Notes
+        -----
+        An array not allocated with ``exportable=True`` is copied once into
+        exportable memory.
         """
         if not hasattr(self._buffer, 'export_memory'):
             raise RuntimeError(
@@ -671,7 +803,7 @@ class Array:
 
     @property
     def size(self) -> int:
-        """Total number of elements in the array."""
+        """Gives the total number of elements in the array."""
         result = 1
         for s in self.shape:
             result *= s
@@ -830,17 +962,36 @@ class Array:
         return out
 
     def copy(self) -> 'Array':
-        """Copy all values into independent storage on the same device."""
+        """Copies all values into independent storage on the same device.
+
+        Returns
+        -------
+        Array
+            The copy.
+        """
         from tack.algorithms.copy import copy as _copy
         out = empty_like(self)
         _copy(self._scalar_view(), out._scalar_view(), self.scalar_size)
         return out
 
     def astype(self, dtype) -> 'Array':
-        """Copy with a new component type or a matching vector/matrix dtype.
+        """Copies the array with another component type.
 
-        A scalar dtype changes the component type while preserving the element
-        dimensions. An element dtype must have those same dimensions.
+        Parameters
+        ----------
+        dtype : tack.ScalarType or ElementType
+            A scalar type, which changes the component type and keeps the
+            element's dimensions, or an element type of the same dimensions.
+
+        Returns
+        -------
+        Array
+            The converted copy.
+
+        Raises
+        ------
+        TypeError
+            If an element type's dimensions differ from the array's elements'.
         """
         dtype = as_dtype(dtype)
         element_shape = self._vector_shape()
@@ -855,10 +1006,26 @@ class Array:
         return out
 
     def reshape(self, *shape) -> 'Array':
-        """Share storage under a new shape, preserving the element type.
+        """Gives the array's storage under a new shape, with the same element type.
 
-        Takes the shape as a tuple or as separate integers, as NumPy does;
-        one dimension may be ``-1``, inferred from the size.
+        Parameters
+        ----------
+        *shape : int or tuple of int
+            The new shape, as a tuple or as separate integers, as NumPy takes it;
+            one dimension may be ``-1``, inferred from the size.
+
+        Returns
+        -------
+        Array
+            An array sharing this one's storage.
+
+        Raises
+        ------
+        ValueError
+            If the new shape holds another number of elements, more than one
+            dimension is ``-1``, or a dimension is negative but ``-1``.
+        TypeError
+            If a dimension is not an integer.
         """
         if len(shape) == 1 and not isinstance(shape[0], (int, np.integer)):
             shape = shape[0]
@@ -889,16 +1056,19 @@ class Array:
 
 
 class SoaArray(Array):
-    """A vector or matrix array stored as one scalar array per component.
+    """Holds a vector or matrix array stored as one scalar array per component.
 
-    Made by `soa` from arrays that exist already (from another library,
-    through ``from_dlpack`` or ``array_from_ptr``), or by a constructor given
-    ``layout="soa"``. It is an `Array` like any other: a kernel reads
-    ``a[i]`` as a vector, stores, updates and atomically updates it, and
-    only the generated code differs, reading component ``c`` of element
-    ``i`` from ``a.components[c][i]`` rather than from ``i * n + c`` of one
-    buffer. A kernel compiled for one layout is not used for the other.
+    ``soa`` makes one from arrays that exist already (from another library,
+    through ``from_dlpack`` or ``array_from_ptr``), and a constructor given
+    ``layout="soa"`` makes one too. It is an ``Array`` like any other: a
+    kernel reads ``a[i]`` as a vector, stores, updates and atomically
+    updates it, and only the generated code differs, reading component ``c``
+    of element ``i`` from ``a.components[c][i]`` rather than from
+    ``i * n + c`` of one buffer. A kernel compiled for one layout is not used
+    for the other.
 
+    Notes
+    -----
     With no single buffer, an SOA array is not exported whole (DLPack,
     ``export_memory``); its components are.
     """
@@ -917,8 +1087,10 @@ class SoaArray(Array):
 
     @property
     def components(self) -> tuple:
-        """The scalar arrays holding each component, in order (row-major for
-        a matrix): the arrays `soa` was given, or the ones a constructor made."""
+        """Gives the scalar arrays holding each component, in order (row-major for a matrix).
+
+        They are the arrays ``soa`` was given, or the ones a constructor made.
+        """
         return self._components
 
     @property
@@ -942,8 +1114,14 @@ class SoaArray(Array):
             c._upload(host[..., k])
 
     def numpy(self) -> np.ndarray:
-        """Copy the values into a new NumPy array, components as the trailing
-        dimensions, exactly as for an interleaved array."""
+        """Copies the values into a new NumPy array.
+
+        Returns
+        -------
+        numpy.ndarray
+            The values with components as the trailing dimensions, exactly as
+            for an interleaved array.
+        """
         return np.stack([c.numpy() for c in self._components], axis=-1).reshape(
             self._host_shape)
 
@@ -1021,17 +1199,37 @@ class SoaArray(Array):
 
 
 def soa(*components, dtype=None) -> SoaArray:
-    """A vector array whose components are the given arrays, without copying.
+    """Makes a vector array whose components are the given arrays, without copying.
 
     ``tack.soa(x, y, z)`` is an array of ``vec3`` elements whose element
     ``i`` is ``(x[i], y[i], z[i])``: the structure-of-arrays layout, for
-    data that arrives that way, such as a simulation's coordinate arrays
-    or another library's tensors (``from_dlpack``, ``array_from_ptr``).
-    Kernels read and write it as they do any vector array, and writes go
-    to the component arrays. The components are arrays of scalars of one
-    dtype and one shape, on one device. An element ``dtype`` of the same
-    component type makes a matrix array instead, components row-major:
-    ``tack.soa(a, b, c, d, dtype=tack.mat2())``.
+    data that arrives that way, such as a simulation's coordinate arrays or
+    another library's tensors (``from_dlpack``, ``array_from_ptr``). Kernels
+    read and write it as they do any vector array, and writes go to the
+    component arrays.
+
+    Parameters
+    ----------
+    *components : Array
+        Arrays of scalars of one element type and one shape, on one device.
+    dtype : ElementType, optional
+        The element type; by default a vector of as many components. A
+        matrix type of the same component type makes a matrix array,
+        components row-major: ``tack.soa(a, b, c, d, dtype=tack.mat2())``.
+
+    Returns
+    -------
+    SoaArray
+        The array over the components.
+
+    Raises
+    ------
+    TypeError
+        If no components are given, one is not a Tack array of scalars, or
+        ``dtype`` does not match the components' number and type.
+    ValueError
+        If the components differ in type or shape, or are in different
+        devices' memory.
     """
     if len(components) == 1 and isinstance(components[0], (list, tuple)):
         components = tuple(components[0])
@@ -1141,18 +1339,50 @@ def _target(device):
 
 
 def empty(shape, dtype=None, *, device=None, exportable=False, layout="aos") -> Array:
-    """A new array of uninitialized scalar, vector or matrix elements.
+    """Makes a new array of uninitialized scalar, vector or matrix elements.
 
-    ``shape`` counts elements; ``dtype`` describes one element, by default the
-    default float type (f32 unless `set_default_float` changed it). A vector
-    array of shape ``(n,)`` and dtype ``vec3(f32)`` downloads as ``(n, 3)``.
-    Initialize its values with a kernel, ``fill`` or ``tack.copyto`` before
-    reading: no backend clears a new array, and ``TACK_FILL_NEW=0xFF`` (or debug
-    mode) fills every one with that byte, so a read before a write shows as NaN,
-    -1 in a signed integer or the largest value of an unsigned one. ``device``
-    is a `tack.Device` or a spec such as ``"cuda"``; by default the default
-    device. ``layout="soa"`` stores a vector or matrix array's components in one
-    array each (see `SoaArray`).
+    A vector array of shape ``(n,)`` and dtype ``vec3(f32)`` downloads as
+    ``(n, 3)``. Initialize its values with a kernel, ``fill`` or
+    ``tack.copyto`` before reading.
+
+    Parameters
+    ----------
+    shape : int or tuple of int
+        The array's dimensions, counting elements.
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type (f32
+        unless ``set_default_float`` changed it).
+    device : str or tack.Device, optional
+        Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
+        by default the default device.
+    exportable : bool, optional
+        Whether to allocate memory ``export_memory`` can hand out without a
+        copy (default ``False``).
+    layout : str, optional
+        ``"aos"`` (default) to interleave a vector or matrix array's
+        components, ``"soa"`` to store them one array each (see ``SoaArray``).
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
+    ValueError
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
+
+    Notes
+    -----
+    No backend clears a new array. ``TACK_FILL_NEW=0xFF`` (or debug mode)
+    fills every one with that byte, so a read before a write shows as NaN,
+    -1 in a signed integer or the largest value of an unsigned one.
     """
     backend = _target(device)
     shape = _array_shape(shape)
@@ -1282,7 +1512,38 @@ def _empty_for_mpi(shape, dtype, device) -> Array:
 
 
 def zeros(shape, dtype=None, *, device=None, layout="aos") -> Array:
-    """A new array of zeros, filled on the device; ``dtype`` as `empty`'s."""
+    """Makes a new array of zeros, filled on the device.
+
+    Parameters
+    ----------
+    shape : int or tuple of int
+        The array's dimensions, counting elements.
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type (f32
+        unless ``set_default_float`` changed it).
+    device : str or tack.Device, optional
+        Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
+        by default the default device.
+    layout : str, optional
+        ``"aos"`` (default) to interleave a vector or matrix array's
+        components, ``"soa"`` to store them one array each (see ``SoaArray``).
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
+    ValueError
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
+    """
     a = empty(shape, dtype, device=device, layout=layout)
     if not a._starts_zeroed:
         a.fill(0)
@@ -1290,18 +1551,79 @@ def zeros(shape, dtype=None, *, device=None, layout="aos") -> Array:
 
 
 def ones(shape, dtype=None, *, device=None, layout="aos") -> Array:
-    """A new array of ones; ``dtype`` as `empty`'s."""
+    """Makes a new array of ones.
+
+    Parameters
+    ----------
+    shape : int or tuple of int
+        The array's dimensions, counting elements.
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type (f32
+        unless ``set_default_float`` changed it).
+    device : str or tack.Device, optional
+        Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
+        by default the default device.
+    layout : str, optional
+        ``"aos"`` (default) to interleave a vector or matrix array's
+        components, ``"soa"`` to store them one array each (see ``SoaArray``).
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
+    ValueError
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
+    """
     a = empty(shape, dtype, device=device, layout=layout)
     a.fill(1)
     return a
 
 
 def full(shape, fill_value, dtype=None, *, device=None, layout="aos") -> Array:
-    """A new array with every element ``fill_value``.
+    """Makes a new array with every element set to one value.
 
-    Without ``dtype``, a Python float gives the default float type (f32 unless
-    `set_default_float` changed it) and an int i32 (i64 if it needs it). A sequence fills vector or matrix elements; it needs an
-    element ``dtype``.
+    Parameters
+    ----------
+    shape : int or tuple of int
+        The array's dimensions, counting elements.
+    fill_value : int or float or sequence of them
+        The value; a sequence fills vector or matrix elements and needs an
+        element ``dtype``.
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type for a
+        Python float (f32 unless ``set_default_float`` changed it), and i32
+        for an int (i64 if it needs it).
+    device : str or tack.Device, optional
+        Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
+        by default the default device.
+    layout : str, optional
+        ``"aos"`` (default) to interleave a vector or matrix array's
+        components, ``"soa"`` to store them one array each (see ``SoaArray``).
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
+    ValueError
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
     """
     if dtype is None:
         dtype = _host_dtype(np.asarray(fill_value), fill_value)
@@ -1331,18 +1653,64 @@ def _like(prototype, dtype, device, layout):
 
 
 def empty_like(prototype, dtype=None, *, device=None, layout=None) -> Array:
-    """A new uninitialized array of ``prototype``'s shape and dtype.
+    """Makes a new uninitialized array of a prototype's shape and element type.
 
-    ``prototype`` is a Tack or NumPy array; nothing is read from it. A scalar
-    ``dtype`` changes the component type of a vector or matrix prototype and
-    keeps its element dimensions. A Tack prototype's device and layout are
-    the defaults.
+    Parameters
+    ----------
+    prototype : tack.Array or numpy.ndarray
+        Array whose shape and element type the new one takes; nothing is read
+        from it.
+    dtype : tack.ScalarType or ElementType, optional
+        Type of one element; by default the prototype's. A scalar type changes
+        the component type of a vector or matrix prototype and keeps its
+        element dimensions.
+    device : str or tack.Device, optional
+        Device of the array; by default a Tack prototype's, else the default
+        device.
+    layout : str, optional
+        ``"aos"`` or ``"soa"``; by default a Tack prototype's, else ``"aos"``.
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the prototype is neither a Tack nor a NumPy array.
     """
     return _like(prototype, dtype, device, layout)
 
 
 def zeros_like(prototype, dtype=None, *, device=None, layout=None) -> Array:
-    """A new array of zeros of ``prototype``'s shape and dtype."""
+    """Makes a new array of zeros of a prototype's shape and element type.
+
+    Parameters
+    ----------
+    prototype : tack.Array or numpy.ndarray
+        Array whose shape and element type the new one takes; nothing is read
+        from it.
+    dtype : tack.ScalarType or ElementType, optional
+        Type of one element; by default the prototype's. A scalar type changes
+        the component type of a vector or matrix prototype and keeps its
+        element dimensions.
+    device : str or tack.Device, optional
+        Device of the array; by default a Tack prototype's, else the default
+        device.
+    layout : str, optional
+        ``"aos"`` or ``"soa"``; by default a Tack prototype's, else ``"aos"``.
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the prototype is neither a Tack nor a NumPy array.
+    """
     a = _like(prototype, dtype, device, layout)
     if not a._starts_zeroed:
         a.fill(0)
@@ -1350,31 +1718,106 @@ def zeros_like(prototype, dtype=None, *, device=None, layout=None) -> Array:
 
 
 def ones_like(prototype, dtype=None, *, device=None, layout=None) -> Array:
-    """A new array of ones of ``prototype``'s shape and dtype."""
+    """Makes a new array of ones of a prototype's shape and element type.
+
+    Parameters
+    ----------
+    prototype : tack.Array or numpy.ndarray
+        Array whose shape and element type the new one takes; nothing is read
+        from it.
+    dtype : tack.ScalarType or ElementType, optional
+        Type of one element; by default the prototype's. A scalar type changes
+        the component type of a vector or matrix prototype and keeps its
+        element dimensions.
+    device : str or tack.Device, optional
+        Device of the array; by default a Tack prototype's, else the default
+        device.
+    layout : str, optional
+        ``"aos"`` or ``"soa"``; by default a Tack prototype's, else ``"aos"``.
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the prototype is neither a Tack nor a NumPy array.
+    """
     a = _like(prototype, dtype, device, layout)
     a.fill(1)
     return a
 
 
 def full_like(prototype, fill_value, dtype=None, *, device=None, layout=None) -> Array:
-    """A new array of ``prototype``'s shape and dtype, every element ``fill_value``."""
+    """Makes a new array of a prototype's shape and element type, every element set to one value.
+
+    Parameters
+    ----------
+    prototype : tack.Array or numpy.ndarray
+        Array whose shape and element type the new one takes; nothing is read
+        from it.
+    fill_value : int or float or sequence of them
+        The value; a sequence fills vector or matrix elements.
+    dtype : tack.ScalarType or ElementType, optional
+        Type of one element; by default the prototype's. A scalar type changes
+        the component type of a vector or matrix prototype and keeps its
+        element dimensions.
+    device : str or tack.Device, optional
+        Device of the array; by default a Tack prototype's, else the default
+        device.
+    layout : str, optional
+        ``"aos"`` or ``"soa"``; by default a Tack prototype's, else ``"aos"``.
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    TypeError
+        If the prototype is neither a Tack nor a NumPy array.
+    """
     a = _like(prototype, dtype, device, layout)
     a.fill(fill_value)
     return a
 
 
 def array(obj, dtype=None, *, device=None, layout=None) -> Array:
-    """A new array holding a copy of ``obj``: a NumPy array, a sequence or a Tack array.
+    """Makes a new array holding a copy of some data.
 
-    Without ``dtype``, all of ``obj``'s dimensions are array dimensions, a
-    NumPy array keeps its dtype, and Python floats and ints become the default
-    float type (f32 unless `set_default_float` changed it) and i32 (i64 if a
-    value needs it). With an element dtype such as
-    ``vec3(f32)``, the trailing dimensions are the elements' components.
-    A Tack array is copied on its device unless ``device`` names another.
-    ``layout`` is ``"aos"`` or ``"soa"`` for a vector or matrix array (see
-    `SoaArray`); by default a Tack array keeps its own and other data is
-    interleaved.
+    Parameters
+    ----------
+    obj : numpy.ndarray or sequence or Array
+        The data: a NumPy array, a (nested) sequence, or a Tack array.
+    dtype : tack.ScalarType or ElementType, optional
+        Type of one element. Without it, all of ``obj``'s dimensions are
+        array dimensions, a NumPy array keeps its type, and Python floats and
+        ints become the default float type (f32 unless ``set_default_float``
+        changed it) and i32 (i64 if a value needs it). With an element type
+        such as ``vec3(f32)``, the trailing dimensions are the elements'
+        components.
+    device : str or tack.Device, optional
+        Device of the array; by default a Tack array's own, else the default
+        device.
+    layout : str, optional
+        ``"aos"`` or ``"soa"`` for a vector or matrix array (see
+        ``SoaArray``); by default a Tack array keeps its own and other data is
+        interleaved.
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    ValueError
+        If the data's trailing dimensions are not the element type's.
+    TypeError
+        If the data is boolean or of a type Tack has no counterpart for.
     """
     if isinstance(obj, Array):
         if layout is not None and layout != obj.layout:
@@ -1406,9 +1849,25 @@ def array(obj, dtype=None, *, device=None, layout=None) -> Array:
 
 
 def asarray(obj, dtype=None, *, device=None, layout=None) -> Array:
-    """``obj`` itself if it is a Tack array of ``dtype`` (or any, without one)
-    on ``device`` (or any, without one) in ``layout`` (or either, without one),
-    else `array(obj, dtype, device=device, layout=layout)`."""
+    """Gives some data as a Tack array, copying only when it must.
+
+    Parameters
+    ----------
+    obj : numpy.ndarray or sequence or Array
+        The data.
+    dtype : tack.ScalarType or ElementType, optional
+        Type of one element; by default any.
+    device : str or tack.Device, optional
+        Device of the array; by default any.
+    layout : str, optional
+        ``"aos"`` or ``"soa"``; by default either.
+
+    Returns
+    -------
+    Array
+        ``obj`` itself if it is a Tack array of ``dtype`` on ``device`` in
+        ``layout``, else ``array(obj, dtype, device=device, layout=layout)``.
+    """
     if isinstance(obj, Array):
         if layout is not None and layout != obj.layout:
             return array(obj, dtype, device=device, layout=layout)
@@ -1445,20 +1904,39 @@ def _partly_overlap(a, b):
 
 
 def copyto(dst: Array, src):
-    """Copy ``src`` into the existing array ``dst``, as ``np.copyto`` does.
+    """Copies data into an existing array, as ``np.copyto`` does.
 
-    ``src`` is host data -- a NumPy array, a sequence or a scalar -- whose
-    shape is ``dst.numpy()``'s or broadcasts to it, converted to ``dst``'s
-    dtype; or a Tack array of ``dst``'s shape on ``dst``'s device, copied
-    there (``src.to_device(dst.device)`` brings one from another device).
+    ``copyto`` only writes into Tack arrays: ``numpy`` reads one into a new
+    NumPy array, and ``np.copyto`` copies between NumPy arrays.
 
-    It only writes into Tack arrays. `numpy` reads one into a new NumPy
-    array; ``np.copyto`` copies between NumPy arrays.
+    Parameters
+    ----------
+    dst : Array
+        The array to write.
+    src : numpy.ndarray or sequence or int or float or Array
+        Host data whose shape is ``dst.numpy()``'s or broadcasts to it,
+        converted to ``dst``'s type; or a Tack array of ``dst``'s shape on
+        ``dst``'s device (``src.to_device(dst.device)`` brings one from
+        another device).
 
+    Raises
+    ------
+    TypeError
+        If ``dst`` is not a Tack array.
+    ValueError
+        If a Tack ``src`` differs from ``dst`` in shape or in the number of
+        components an element has (component types are converted), or is in
+        another device's memory, or host data does not broadcast to
+        ``dst``'s values.
+    RuntimeError
+        If ``dst`` is read-only.
+
+    Notes
+    -----
     ``src`` and ``dst`` may overlap -- two views of one array's rows, say
-    ``copyto(a[1:], a[:-1])`` -- and the result is as if ``src`` were read whole
-    first, as NumPy's: a source over part of the destination's storage is
-    copied to new storage before it is written.
+    ``copyto(a[1:], a[:-1])`` -- and the result is as if ``src`` were read
+    whole first, as NumPy's: a source over part of the destination's
+    storage is copied to new storage before it is written.
     """
     if not isinstance(dst, Array):
         raise TypeError(f"copyto() writes into a Tack array, not {type(dst).__name__}")
@@ -1539,12 +2017,33 @@ def _arange_on_device(start, stop, step, dtype, device):
 
 
 def arange(start, stop=None, step=1, dtype=None, *, device=None) -> Array:
-    """Evenly spaced values in ``[start, stop)``, as ``np.arange``.
+    """Makes an array of evenly spaced values in ``[start, stop)``, as ``np.arange``.
 
-    Without ``dtype``, integer arguments give i32 (i64, then u64, if a value
-    needs it) and any float argument gives the default float type
-    (`get_default_float`). Integers are made in their integer type, so a range
-    past 2**63 keeps every value (NumPy's own rounds through float64 there).
+    Parameters
+    ----------
+    start : int or float
+        The first value, or the end of the range when ``stop`` is not given
+        (the range then starts at 0).
+    stop : int or float, optional
+        The end of the range, excluded.
+    step : int or float, optional
+        The spacing (default 1).
+    dtype : tack.ScalarType, optional
+        Type of the values; by default i32 for integer arguments (i64, then
+        u64, if a value needs it), and the default float type
+        (``get_default_float``) if any argument is a float.
+    device : str or tack.Device, optional
+        Device of the array; by default the default device.
+
+    Returns
+    -------
+    Array
+        The new one-dimensional array.
+
+    Notes
+    -----
+    Integers are made in their integer type, so a range past 2**63 keeps
+    every value (NumPy's own rounds through float64 there).
     """
     if stop is None:
         start, stop = 0, start
@@ -1575,10 +2074,24 @@ def arange(start, stop=None, step=1, dtype=None, *, device=None) -> Array:
 
 
 def concat(arrays) -> Array:
-    """Join a sequence of arrays end to end into a new one-dimensional array.
+    """Joins arrays end to end into a new one-dimensional array.
 
-    All arrays must have the same dtype and be on one device, where the copy
-    runs.
+    Parameters
+    ----------
+    arrays : sequence of Array
+        Arrays of one element type on one device, where the copy runs.
+
+    Returns
+    -------
+    Array
+        The new array.
+
+    Raises
+    ------
+    ValueError
+        If no array is given, or the arrays are in different devices' memory.
+    TypeError
+        If the arrays differ in element type.
     """
     arrays = list(arrays)
     if not arrays:
@@ -1601,25 +2114,44 @@ def concat(arrays) -> Array:
 
 
 def from_dlpack(x, *, device=None, copy: bool = False) -> Array:
-    """A Tack array from a DLPack capsule or any object with ``__dlpack__``.
+    """Makes a Tack array from a DLPack capsule or any object with ``__dlpack__``, without copying.
 
-    Zero-copy: the array shares memory with the source, and the source is
-    held alive for as long as the array lives. Works for device tensors as
-    well as host ones. ``device`` must be able to wrap the tensor; by
-    default the array goes on the default device when that can, else on the
-    tensor's own device, as the array API's ``from_dlpack`` does.
+    The array shares memory with the source and holds it for as long as the
+    array lives; device tensors work as well as host ones.
 
-    Wrap, not address: the Metal backend reads host memory perfectly well
-    but cannot turn a host pointer into the MTLBuffer an array needs, so
-    with Metal as the default a host tensor becomes a CPU array, and
-    ``device="metal"`` refuses it and says so. Pass ``copy=True`` for an
-    independent array instead.
+    Parameters
+    ----------
+    x : PyCapsule or object with ``__dlpack__``
+        The tensor: a PyTorch tensor, a CuPy or NumPy array, a VTK capsule.
+    device : str or tack.Device, optional
+        Device of the array, which must be able to wrap the tensor; by default
+        the default device when it can, else the tensor's own, as the array
+        API's ``from_dlpack`` does.
+    copy : bool, optional
+        Whether to make an independent array instead (default ``False``).
 
-    Usage:
-        a = tack.from_dlpack(torch_tensor)
-        a = tack.from_dlpack(cupy_array)
-        a = tack.from_dlpack(numpy_array)
-        a = tack.from_dlpack(vtk_capsule)
+    Returns
+    -------
+    Array
+        The array.
+
+    Raises
+    ------
+    RuntimeError
+        If ``device`` cannot wrap the tensor.
+    ValueError
+        If the capsule was already consumed, the tensor has a null pointer, is
+        not C-contiguous, or is on a DLPack device type Tack cannot import
+        (``kDLMetal`` among them).
+    TypeError
+        If the tensor's element type has no Tack counterpart, or is a
+        vectorized type.
+
+    Notes
+    -----
+    The Metal backend reads host memory but cannot turn a host pointer into
+    the MTLBuffer an array needs, so with Metal as the default a host tensor
+    becomes a CPU array, and ``device="metal"`` refuses it and says so.
     """
     if copy:
         if isinstance(x, np.ndarray) or hasattr(x, "__dlpack__"):
@@ -1636,53 +2168,69 @@ def from_dlpack(x, *, device=None, copy: bool = False) -> Array:
 
 
 def memory_space(ptr, *, device=None) -> str:
-    """Query the memory space of a pointer.
+    """Finds the memory space a pointer is in.
 
-    Uses ``device`` (by default the default device) to determine where the
-    pointer resides.
+    Parameters
+    ----------
+    ptr : int
+        The pointer.
+    device : str or tack.Device, optional
+        The device whose runtime answers; by default the default device.
 
-    Returns:
-        The memory space's name, one of:
+    Returns
+    -------
+    str
+        One of:
 
-        - ``'cpu'``: unregistered host memory (regular malloc/new)
-        - ``'cuda'``: CUDA device memory (cudaMalloc)
-        - ``'cuda_pinned'``: CUDA pinned host memory (cudaMallocHost)
-        - ``'cuda_managed'``: CUDA unified memory (cudaMallocManaged)
-        - ``'hip'``: HIP device memory (hipMalloc)
-        - ``'hip_pinned'``: HIP pinned host memory (hipHostMalloc)
-        - ``'hip_managed'``: HIP unified memory (hipMallocManaged)
+        - ``'cpu'``: unregistered host memory (``malloc``, ``new``)
+        - ``'cuda'``: CUDA device memory (``cudaMalloc``)
+        - ``'cuda_pinned'``: CUDA pinned host memory (``cudaMallocHost``)
+        - ``'cuda_managed'``: CUDA unified memory (``cudaMallocManaged``)
+        - ``'hip'``: HIP device memory (``hipMalloc``)
+        - ``'hip_pinned'``: HIP pinned host memory (``hipHostMalloc``)
+        - ``'hip_managed'``: HIP unified memory (``hipMallocManaged``)
+        - ``'level_zero'``: Level Zero device or shared memory
+          (``zeMemAllocDevice``, ``zeMemAllocShared``)
     """
     return _target(device).memory_space(ptr)
 
 
 def array_from_ptr(ptr, shape, dtype, *, device=None, writable: bool = False) -> Array:
-    """Wrap existing device memory as a Tack array without copying.
+    """Wraps existing memory as a Tack array, without copying.
 
-    Use this for interop with external libraries (pycuda, cupy, Catalyst)
-    or when receiving a device pointer from a simulation framework.
+    It serves interop with external libraries (pycuda, CuPy, Catalyst) and
+    device pointers a simulation framework hands over. The array does not
+    own the memory: Tack never frees it.
 
-    The array does NOT own the memory — Tack will not free it.
-    Read-only by default; pass writable=True to enable writes.
+    Parameters
+    ----------
+    ptr : int or numpy.ndarray or MTLBuffer
+        The memory: on the CPU an address or a NumPy array; on Metal an
+        MTLBuffer, or a NumPy array of host memory that is a buffer Tack
+        handed out or lies on whole pages; on CUDA, HIP and Level Zero a
+        device address.
+    shape : int or tuple of int
+        The array's dimensions, counting elements.
+    dtype : tack.ScalarType or ElementType or numpy.dtype
+        Type of one element (``tack.f32``, ``tack.vec3()``, ``np.int32``, ...).
+    device : str or tack.Device, optional
+        The device whose memory this is; by default the default device.
+    writable : bool, optional
+        Whether kernels and host writes may store to it (default ``False``).
 
-    Raises ValueError if the pointer's memory space does not match the
-    active backend (e.g. a CPU pointer with the CUDA backend), and
-    TypeError if a CUDA, HIP or Level Zero pointer is not an address.
+    Returns
+    -------
+    Array
+        The array over the memory.
 
-    Args:
-        ptr: device pointer (integer) or backend-specific buffer object.
-             - CPU: integer address or numpy array
-             - Metal: MTLBuffer object (from PyObjC), or a NumPy array of
-               host memory: a buffer Tack handed out, or memory on whole
-               pages, wrapped in place (TypeError otherwise)
-             - CUDA/HIP: device pointer as integer
-             - Level Zero: device pointer as integer
-        shape: the array's dimensions, counting elements
-        dtype: scalar or element type (tack.f32, tack.vec3(), np.int32, ...)
-        device: the device whose memory this is; by default the default device
-        writable: if False (default), copyto() and fill() raise errors
-
-    Returns:
-        An Array wrapping the external memory.
+    Raises
+    ------
+    ValueError
+        If the pointer's memory space does not match the device's (a CPU
+        pointer with the CUDA backend, say).
+    TypeError
+        If a CUDA, HIP or Level Zero pointer is not an address, or Metal is
+        given host memory it cannot wrap.
     """
     from tack.runtime.kernel_utils import as_address
 
@@ -1719,19 +2267,32 @@ def array_from_ptr(ptr, shape, dtype, *, device=None, writable: bool = False) ->
 
 
 class Texture3D:
-    """A 3D texture over a snapshot of an array, sampled trilinearly.
+    """Holds a 3D texture over a snapshot of an array, sampled trilinearly.
 
-    Created via ``tack.texture3d(array, shape=(W, H, D))``.  In kernels,
-    ``tex.sample(u, v, w)`` samples at normalized [0,1] coordinates using
-    trilinear interpolation.
+    ``tack.texture3d(array, shape=(W, H, D))`` makes one. In kernels,
+    ``tex.sample(u, v, w)`` samples at normalized ``[0, 1]`` coordinates.
 
-    The texture copies the array's data when it is created, and again on
-    ``update()``; writes to the array in between do not reach it. That
-    holds on every backend. Where the backend samples in hardware the copy
-    is a texture image (a CUDA or HIP array, an MTLTexture, a Level Zero
-    image); elsewhere it is a private array the generated code interpolates
-    in software. Either way the texture owns it, so it is released with the
-    texture and no other texture can be handed it.
+    The texture copies the array's data when it is made, and again on
+    ``update()``; writes to the array in between do not reach it, on every
+    backend. Where the backend samples in hardware the copy is a texture
+    image (a CUDA or HIP array, an MTLTexture, a Level Zero image); elsewhere
+    it is a private array the generated code interpolates in software.
+    Either way the texture owns it, so it is released with the texture.
+
+    Parameters
+    ----------
+    source_array : Array
+        An f32 array of ``W * H * D`` elements, x varying fastest.
+    shape_3d : tuple of (int, int, int)
+        The ``(W, H, D)`` dimensions.
+    interp : str, optional
+        Interpolation mode (default ``'linear'``, the only one implemented).
+
+    Raises
+    ------
+    ValueError
+        If the array is not f32, the shape does not hold its elements, or
+        ``interp`` is not ``'linear'``.
     """
 
     def __init__(self, source_array: Array, shape_3d: tuple, interp: str = 'linear'):
@@ -1768,7 +2329,7 @@ class Texture3D:
         self.update()
 
     def update(self):
-        """Copy the array's current data into the texture.
+        """Copies the array's current data into the texture.
 
         Sampling after this sees the array as it is now, on every backend.
         """
@@ -1784,7 +2345,27 @@ class Texture3D:
         return self.array.dtype
 
     def sample(self, u, v, w):
-        """Sample at normalized coordinates. Only usable inside @tack.kernel."""
+        """Samples the texture trilinearly inside a kernel.
+
+        Parameters
+        ----------
+        u : float
+            Normalized x coordinate, in ``[0, 1]``.
+        v : float
+            Normalized y coordinate, in ``[0, 1]``.
+        w : float
+            Normalized z coordinate, in ``[0, 1]``.
+
+        Returns
+        -------
+        float
+            The interpolated value.
+
+        Raises
+        ------
+        RuntimeError
+            If called from Python rather than inside a ``@tack.kernel``.
+        """
         raise RuntimeError("Texture3D.sample() can only be used inside a @tack.kernel")
 
 

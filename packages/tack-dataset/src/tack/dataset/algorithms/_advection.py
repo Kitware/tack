@@ -47,12 +47,15 @@ _AT_END = tack.constant(512, tack.i32)
 
 
 class ParticleStatus(enum.IntFlag):
-    """The bits of ``advect``'s ``status`` field, Viskores' ParticleStatus:
-    ``SUCCESS`` (cleared when the seed was outside the mesh), ``TERMINATE`` (it
-    stopped after its steps, at zero velocity, at its path's ``max_length`` or
-    below the terminal speed), ``SPATIAL_BOUNDS`` (it left the mesh),
-    ``TOOK_ANY_STEPS``, ``ZERO_VELOCITY``; and, not Viskores', ``SLOW_SPEED``
-    (it stopped where the speed was at or below ``terminal_speed``)."""
+    """Names the bits of ``advect``'s ``status`` field, Viskores' ParticleStatus.
+
+    ``SUCCESS`` is cleared when the seed was outside the mesh; ``TERMINATE``
+    says the particle stopped after its steps, at zero velocity, at its path's
+    ``max_length`` or below the terminal speed; ``SPATIAL_BOUNDS`` that it
+    left the mesh; then ``TOOK_ANY_STEPS`` and ``ZERO_VELOCITY``; and, not
+    Viskores', ``SLOW_SPEED``, that it stopped where the speed was at or below
+    ``terminal_speed``.
+    """
 
     SUCCESS = 1
     TERMINATE = 2

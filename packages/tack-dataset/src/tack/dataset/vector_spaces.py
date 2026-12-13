@@ -427,21 +427,39 @@ def _node_tables(space, dtype):
 
 
 class HDiv(Space):
-    """H(div), Raviart-Thomas. At ``order`` 1 (on hexahedra, voxels and tetrahedra): one
-    value per face, its integrated flux along the face's stored normal (out of side 0).
-    Above (on hexahedra and voxels), with p the order, ``values`` holds two blocks.
+    """Holds an H(div) field in Raviart-Thomas's space.
 
-    - Faces, p squared values each: face ``f``'s normal flux density at the Gauss points
-      (``gauss_nodes(p)``) of its own frame, at ``f p^2 + m + p q``, ``m`` along the face's
-      own u axis (its corner 0 to corner 1) and ``q`` along its w axis (corner 0 to 3).
-    - Cells, after the faces, 3 (p - 1) p squared values each, in the cell's own numbering:
-      for each axis ``a``, the reference component ``a`` at Gauss-Lobatto node ``i`` = 1 ..
-      p - 1 along ``a`` (``lobatto_nodes(p + 1)``) and Gauss nodes ``j``, ``k`` along axes
-      ``a + 1`` and ``a + 2`` (cyclically), at ``num_faces p^2 + c 3 (p - 1) p^2 + a (p -
-      1) p^2 + (i - 1) p^2 + j p + k``.
+    At ``order`` 1 (on hexahedra, voxels and tetrahedra) the space holds one
+    value per face, its integrated flux along the face's stored normal (out
+    of side 0). Above (on hexahedra and voxels), with p the order, ``values``
+    holds two blocks:
 
-    ``interpolate`` and ``project`` do not fill these spaces; a kernel writes the values in
-    this layout. Read with ``hdiv_value``."""
+    - Faces, p squared values each: face ``f``'s normal flux density at the
+      Gauss points (``gauss_nodes(p)``) of its own frame, at
+      ``f p^2 + m + p q``, ``m`` along the face's own u axis (its corner 0 to
+      corner 1) and ``q`` along its w axis (corner 0 to 3).
+    - Cells, after the faces, 3 (p - 1) p squared values each, in the cell's
+      own numbering: for each axis ``a``, the reference component ``a`` at
+      Gauss-Lobatto node ``i`` = 1 .. p - 1 along ``a``
+      (``lobatto_nodes(p + 1)``) and Gauss nodes ``j``, ``k`` along axes
+      ``a + 1`` and ``a + 2`` (cyclically), at ``num_faces p^2 + c 3 (p - 1)
+      p^2 + a (p - 1) p^2 + (i - 1) p^2 + j p + k``.
+
+    ``interpolate`` and ``project`` do not fill these spaces; a kernel writes
+    the values in this layout. Read with ``hdiv_value``.
+
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    order : int, optional
+        The order, at least 1 (default 1).
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is below 1.
+    """
 
     on = "cells"
     mixin = _HDivField
@@ -486,26 +504,42 @@ class HDiv(Space):
 
 
 class HCurl(Space):
-    """H(curl), Nedelec of the first kind. At ``order`` 1 (on hexahedra, voxels and
-    tetrahedra): one value per edge, its tangential integral from the edge's low point id to
-    its high one. Above (on hexahedra and voxels), with p the order: p values per edge, the
-    tangential component along the edge at its Gauss points; 2 p (p - 1) per face, the two
-    tangential components of the face's own frame; then 3 p (p - 1) squared per cell, the
-    reference components at their nodes. In ``values``:
+    """Holds an H(curl) field in Nedelec's space of the first kind.
 
-    - Edges: edge ``e``'s tangential component at Gauss point ``m`` (``gauss_nodes(p)``),
-      from the edge's low point id, at ``e p + m``.
-    - Faces, after the edges: face ``f``'s component along its own u axis (corner 0 to 1)
-      at Gauss point ``m`` along u and interior Gauss-Lobatto node ``q`` = 1 .. p - 1 along
-      w (``lobatto_nodes(p + 1)``), at ``num_edges p + f 2 p (p - 1) + m + p (q - 1)``; then
-      its component along w, ``m`` along w and ``q`` along u, ``p (p - 1)`` further on.
-    - Cells, after the faces, in the cell's own numbering: the reference component ``a``
-      at Gauss point ``i`` along ``a`` and interior Gauss-Lobatto nodes ``j``, ``k`` = 1 ..
-      p - 1 along axes ``a + 1`` and ``a + 2`` (cyclically), at ``a p (p - 1)^2 + i (p -
-      1)^2 + (j - 1) (p - 1) + (k - 1)`` of the cell's block.
+    At ``order`` 1 (on hexahedra, voxels and tetrahedra) the space holds one
+    value per edge, its tangential integral from the edge's low point id to
+    its high one. Above (on hexahedra and voxels), with p the order, ``values``
+    holds:
 
-    ``interpolate`` and ``project`` do not fill these spaces; a kernel writes the values in
-    this layout. Read with ``hcurl_value``."""
+    - Edges: edge ``e``'s tangential component at Gauss point ``m``
+      (``gauss_nodes(p)``), from the edge's low point id, at ``e p + m``.
+    - Faces, after the edges, 2 p (p - 1) values each: face ``f``'s component
+      along its own u axis (corner 0 to 1) at Gauss point ``m`` along u and
+      interior Gauss-Lobatto node ``q`` = 1 .. p - 1 along w
+      (``lobatto_nodes(p + 1)``), at ``num_edges p + f 2 p (p - 1) + m + p
+      (q - 1)``; then its component along w, ``m`` along w and ``q`` along u,
+      ``p (p - 1)`` further on.
+    - Cells, after the faces, 3 p (p - 1) squared values each, in the cell's
+      own numbering: the reference component ``a`` at Gauss point ``i``
+      along ``a`` and interior Gauss-Lobatto nodes ``j``, ``k`` = 1 .. p - 1
+      along axes ``a + 1`` and ``a + 2`` (cyclically), at ``a p (p - 1)^2 +
+      i (p - 1)^2 + (j - 1) (p - 1) + (k - 1)`` of the cell's block.
+
+    ``interpolate`` and ``project`` do not fill these spaces; a kernel writes
+    the values in this layout. Read with ``hcurl_value``.
+
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    order : int, optional
+        The order, at least 1 (default 1).
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is below 1.
+    """
 
     on = "cells"
     mixin = _HCurlField
@@ -561,28 +595,98 @@ class HCurl(Space):
 
 @tack.func
 def hdiv_div(cells, u, c, pc):
-    """An HDiv field's divergence in the world: div_ref / |det J|, as ``hdiv_value``."""
+    """Computes an HDiv field's divergence in the world: div_ref / |det J|, as ``hdiv_value`` maps.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, with ``geometry_jacobian``.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        Parametric coordinates in the cell.
+
+    Returns
+    -------
+    float
+        The divergence.
+    """
     return u.parametric_divergence(c, pc) / abs(cells.geometry_jacobian(c, pc).determinant())
 
 
 @tack.func
 def hdiv_value(cells, u, c, pc):
-    """An HDiv field's value in the world: J v / |det J|, the map that keeps fluxes. The
-    stored fluxes follow each face's own normal (``face_side``), whatever the cell's
-    handedness, so an inside-out cell, whose det J is negative, takes its magnitude."""
+    """Computes an HDiv field's value in the world: J v / |det J|, the map that keeps fluxes.
+
+    The stored fluxes follow each face's own normal (``face_side``), whatever
+    the cell's handedness, so an inside-out cell, whose det J is negative,
+    takes its magnitude.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, with ``geometry_jacobian``.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        Parametric coordinates in the cell.
+
+    Returns
+    -------
+    vec3
+        The value.
+    """
     J = cells.geometry_jacobian(c, pc)
     return (J @ u.parametric_value(c, pc)) / abs(J.determinant())
 
 
 @tack.func
 def hcurl_curl(cells, u, c, pc):
-    """An HCurl field's curl in the world: J curl_ref / det J."""
+    """Computes an HCurl field's curl in the world: J curl_ref / det J.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, with ``geometry_jacobian``.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        Parametric coordinates in the cell.
+
+    Returns
+    -------
+    vec3
+        The curl.
+    """
     J = cells.geometry_jacobian(c, pc)
     return (J @ u.parametric_curl(c, pc)) / J.determinant()
 
 
 @tack.func
 def hcurl_value(cells, u, c, pc):
-    """An HCurl field's value in the world: J^-T v, the map that keeps tangential integrals."""
+    """Computes an HCurl field's value in the world: J^-T v, which keeps tangential integrals.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, with ``geometry_jacobian``.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        Parametric coordinates in the cell.
+
+    Returns
+    -------
+    vec3
+        The value.
+    """
     return cells.geometry_jacobian(c, pc).inverse().transpose() @ u.parametric_value(c, pc)
 

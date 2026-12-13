@@ -287,18 +287,33 @@ class _Running:
 
 
 class RunningStatistics(_Streamed):
-    """Per point or cell, statistics of ``fields`` (a name or names) over the steps
-    so far: each ``update(data)`` adds the step's values and returns the step with
-    ``<name>_mean``, ``<name>_variance`` (the population variance, ``M2 / n``),
-    ``<name>_min`` and ``<name>_max`` beside its fields, computed by Welford's
-    method on the device (in f64 where the device has it). Vector fields are taken
-    component by component.
+    """Gives per-point or per-cell statistics of fields over the steps so far.
 
-    The steps must be on one mesh -- the same topology, or one of the same kind,
-    sizes and arrays -- or the update is refused: remesh onto the first step's mesh
-    first. Nothing of earlier steps is kept but the sums, so nothing is copied.
-    The mean, minimum and maximum are in the field's unit, the variance in its
-    square (kelvin squared for degrees Celsius). ``count`` is the steps added."""
+    Each ``update(data)`` adds the step's values and returns the step with
+    ``<name>_mean``, ``<name>_variance`` (the population variance,
+    ``M2 / n``), ``<name>_min`` and ``<name>_max`` beside its fields,
+    computed by Welford's method on the device (in f64 where the device has
+    it). Vector fields are taken component by component. Nothing of earlier
+    steps is kept but the sums, so nothing is copied. The mean, minimum and
+    maximum are in the field's unit, the variance in its square (kelvin
+    squared for degrees Celsius). ``count`` is the steps added.
+
+    Parameters
+    ----------
+    fields : str or sequence of str
+        A field's name, or names.
+
+    Raises
+    ------
+    ValueError
+        If no field is named.
+
+    Notes
+    -----
+    The steps must be on one mesh -- the same topology, or one of the same
+    kind, sizes and arrays -- or the update is refused: remesh onto the first
+    step's mesh first.
+    """
 
     def _new_state(self):
         return _Running()
@@ -357,17 +372,33 @@ class _Previous:
 
 
 class TimeDerivative(_Streamed):
-    """Each of ``fields``' rate of change since the previous step: ``update(data)``
-    returns the step with ``<name>_dt``, ``(value - previous) / (time - previous
-    time)`` per point or cell (a backward difference, in f64 where the device has
-    it), in the field's unit over the time unit (a field in degrees Celsius gives
-    kelvin per second). The first step has no previous one: its update returns
-    ``None``.
+    """Gives each field's rate of change since the previous step.
 
-    The previous step's values are kept as copies (``copy=False`` keeps
-    references, where the caller's buffers are not overwritten between steps).
-    The steps must be on one mesh and in increasing time, with times in units
-    that convert (``_elapsed``)."""
+    ``update(data)`` returns the step with ``<name>_dt``,
+    ``(value - previous) / (time - previous time)`` per point or cell (a
+    backward difference, in f64 where the device has it), in the field's unit
+    over the time unit (a field in degrees Celsius gives kelvin per second).
+    The first step has no previous one: its update returns ``None``.
+
+    Parameters
+    ----------
+    fields : str or sequence of str
+        A field's name, or names.
+    copy : bool, optional
+        Whether to keep the previous step's values as copies (default true);
+        false keeps references, where the caller's buffers are not overwritten
+        between steps.
+
+    Raises
+    ------
+    ValueError
+        If no field is named.
+
+    Notes
+    -----
+    The steps must be on one mesh and in increasing time, with times in
+    units that convert.
+    """
 
     def __init__(self, fields, copy=True):
         super().__init__(fields)
@@ -485,35 +516,54 @@ def _with_before(before, now, field):
 
 
 class Advection:
-    """Particles carried by ``field`` (a velocity field's name) through the steps:
-    each ``update(data)`` moves every particle from its time to the step's, with
-    the velocity linear in time between the previous step (kept, as a copy unless
-    ``copy`` is false) and this one, and returns the particles at their current
-    points -- a point cloud at the step's time with ``seed`` (each particle's
-    number), ``source`` (the seed point it came from, or -1), ``release`` (its
-    release time), ``time`` and ``status`` (``ParticleStatus`` bits, as
-    ``advect``'s).
+    """Carries particles by a velocity field through the steps.
 
-    ``seeds`` (an ``(n, 3)`` array of world positions) are released at the first
-    step's time; ``inject(points, time=None)`` adds particles at any later time
-    (by default the last step's). The velocity is the probe of each step's own
-    mesh, so the mesh may change between steps, and over a ``PartitionedDataSet``
-    each point is probed on the rank whose cells hold it: the particles stay on
-    the rank that released them. ``integrator`` is ``"rk4"`` or ``"euler"``;
-    ``step_size`` (in the steps' time unit) bounds each substep, by default one
-    substep from step to step. A particle leaving the mesh stops where it last
-    was, marked ``SPATIAL_BOUNDS``; one released outside has ``SUCCESS``
-    cleared. Times convert between the steps' unit and the velocity's (a
-    velocity in m/s over steps in minutes).
+    Each ``update(data)`` moves every particle from its time to the step's,
+    with the velocity linear in time between the previous step and this one,
+    and returns the particles at their current points: a point cloud at the
+    step's time with ``seed`` (each particle's number), ``source`` (the seed
+    point it came from, or -1), ``release`` (its release time), ``time`` and
+    ``status`` (``ParticleStatus`` bits, as ``advect``'s). The velocity is the
+    probe of each step's own mesh, so the mesh may change between steps, and
+    over a ``PartitionedDataSet`` each point is probed on the rank whose cells
+    hold it: the particles stay on the rank that released them. A particle
+    leaving the mesh stops where it last was, marked ``SPATIAL_BOUNDS``; one
+    released outside has ``SUCCESS`` cleared. Times convert between the
+    steps' unit and the velocity's (a velocity in m/s over steps in minutes).
 
+    Parameters
+    ----------
+    field : str
+        The velocity field's name.
+    seeds : array_like, optional
+        An ``(n, 3)`` array of world positions, released at the first step's
+        time.
+    integrator : str, optional
+        ``"rk4"`` (default) or ``"euler"``.
+    step_size : float or quantity, optional
+        The longest substep, in the steps' time unit; by default one substep
+        from step to step.
+    copy : bool, optional
+        Whether to keep the previous step's values as copies (default true);
+        false keeps references, where the caller's buffers are not overwritten
+        between steps.
+
+    Raises
+    ------
+    ValueError
+        If ``integrator`` is neither, or ``step_size`` is not positive.
+
+    Notes
+    -----
     Two steps on one mesh -- the same topology, or one of the same arrays and
     positions, as a reader gives each step -- are integrated in one launch of
     ``advect``'s kernel, the velocity blended in time between them, on the
     steps' device. Over pieces on one mesh, each particle is integrated so by
-    the piece whose cells hold it, wherever its rank, until a step would leave
-    that piece; that step is taken on the host, and the piece it ends in goes
-    on. Steps on different meshes are integrated on the host, probing each
-    step's mesh at every stage; every way gives the same paths."""
+    the piece whose cells hold it, wherever its rank, until a step would
+    leave that piece; that step is taken on the host, and the piece it ends
+    in goes on. Steps on different meshes are integrated on the host,
+    probing each step's mesh at every stage; every way gives the same paths.
+    """
 
     def __init__(self, field, seeds=None, integrator="rk4", step_size=None, copy=True):
         if integrator not in ("rk4", "euler"):
@@ -538,11 +588,24 @@ class Advection:
             self.inject(points, None, np.arange(len(points)))
 
     def inject(self, points, time=None, sources=None):
-        """Release particles at world ``points`` at ``time`` (in the steps' time
-        unit; by default the last step's, or the first step's before any); the next
-        update carries each from its release time. ``sources`` numbers the seed
-        point each came from (``-1`` by default). A time before the last step is
-        refused: that interval has been integrated."""
+        """Releases particles at world points; the next update carries each from its release time.
+
+        Parameters
+        ----------
+        points : array_like
+            An ``(n, 3)`` array of world positions.
+        time : float, optional
+            The release time, in the steps' time unit; by default the last step's,
+            or the first step's before any.
+        sources : array_like of int, optional
+            The seed point each particle came from (-1 by default).
+
+        Raises
+        ------
+        ValueError
+            If ``time`` is before the last step's (that interval has been
+            integrated), or ``sources`` are not one per point.
+        """
         points = np.asarray(points, np.float64).reshape(-1, 3)
         if time is not None and self._last is not None and time < self._last:
             raise ValueError(f"particles released at {time}, before the last step's time "
@@ -625,7 +688,24 @@ class Advection:
         self._pending = keep
 
     def update(self, data):
-        """Carry the particles to ``data``'s time and return them (see the class)."""
+        """Carries the particles to a step's time.
+
+        Parameters
+        ----------
+        data : DataSet or PartitionedDataSet
+            The step, with its time.
+
+        Returns
+        -------
+        DataSet or PartitionedDataSet
+            The particles, as the class describes them.
+
+        Raises
+        ------
+        ValueError
+            If a step has no time, the times do not increase or change from a unit
+            to none, or the steps bring pieces of another number.
+        """
         t1 = self._stream_time(data)
         if self._last is not None and not t1 > self._last:
             raise ValueError(f"the steps' times do not increase: {self._last} then {t1}")
@@ -874,12 +954,25 @@ def _lines(groups, x, frame, like, point_fields):
 
 
 def extend_paths(paths, particles):
-    """``paths`` (``None``, or what this returned before) with ``particles`` -- an
-    ``Advection``'s output -- appended: each particle's points in time (``seed``
-    and ``time`` on the points), and a polyline through those of each particle
-    with two or more. Each step adds the particles that moved since (a
-    stopped one adds nothing). It stands alone, so particles written step by
-    step can be joined into paths afterwards."""
+    """Appends an ``Advection``'s output to paths.
+
+    Each step adds the particles that moved since (a stopped one adds
+    nothing). It stands alone, so particles written step by step can be
+    joined into paths afterwards.
+
+    Parameters
+    ----------
+    paths : DataSet or None
+        ``None``, or what this returned before.
+    particles : DataSet
+        An ``Advection``'s output.
+
+    Returns
+    -------
+    DataSet
+        Each particle's points in time (``seed`` and ``time`` on the points),
+        and a polyline through those of each particle with two or more.
+    """
     x, rows, pieces = _rows(particles)
     seed, time = rows["seed"].astype(np.int64), rows["time"].astype(np.float64)
     if paths is not None:
@@ -901,32 +994,113 @@ def extend_paths(paths, particles):
 
 
 class Pathlines:
-    """Each particle's path through the steps: ``Advection`` (its arguments) and
-    ``extend_paths``, each ``update(data)`` returning the current pathlines -- a
-    polyline per particle (``seed`` and ``time`` on the points), a particle's
-    first point alone until it has moved.
-    ``inject`` releases particles as ``Advection.inject`` does."""
+    """Gives each particle's path through the steps, by ``Advection`` and ``extend_paths``.
+
+    Each ``update(data)`` returns the current pathlines: a polyline per
+    particle (``seed`` and ``time`` on the points), a particle's first point
+    alone until it has moved. ``inject`` releases particles as
+    ``Advection.inject`` does.
+
+    Parameters
+    ----------
+    field : str
+        The velocity field's name.
+    seeds : array_like, optional
+        An ``(n, 3)`` array of world positions, released at the first step's
+        time.
+    integrator : str, optional
+        ``"rk4"`` (default) or ``"euler"``.
+    step_size : float or quantity, optional
+        The longest substep, in the steps' time unit; by default one substep
+        from step to step.
+    copy : bool, optional
+        Whether to keep the previous step's values as copies (default true);
+        false keeps references, where the caller's buffers are not overwritten
+        between steps.
+
+    Raises
+    ------
+    ValueError
+        If ``integrator`` is neither, or ``step_size`` is not positive.
+    """
 
     def __init__(self, field, seeds=None, integrator="rk4", step_size=None, copy=True):
         self.advection = Advection(field, seeds, integrator, step_size, copy)
         self.paths = None
 
     def inject(self, points, time=None):
+        """Releases particles at world points, as ``Advection.inject`` does.
+
+        Parameters
+        ----------
+        points : array_like
+            An ``(n, 3)`` array of world positions.
+        time : float, optional
+            The release time, in the steps' time unit; by default the last
+            step's, or the first step's before any.
+
+        Raises
+        ------
+        ValueError
+            If ``time`` is before the last step's.
+        """
         self.advection.inject(points, time)
 
     def update(self, data):
+        """Carries the particles to a step's time and extends their paths.
+
+        Parameters
+        ----------
+        data : DataSet or PartitionedDataSet
+            The step, with its time.
+
+        Returns
+        -------
+        DataSet or PartitionedDataSet
+            The pathlines so far, as the class describes them.
+
+        Raises
+        ------
+        ValueError
+            If a step has no time, or the times do not increase.
+        """
         self.paths = extend_paths(self.paths, self.advection.update(data))
         return self.paths
 
 
 class Streaklines:
-    """The lines of particles released at ``seeds`` (world positions) through the
-    steps: every update releases ``releases`` particles at each seed, at times
-    spread evenly over the interval since the previous step (one at each step's
-    time by default), carries them all (``Advection``), and returns a polyline per
-    seed (``source`` on the cells) through the particles it released still in the
-    mesh, newest (at the seed) first, with ``source``, ``release`` and ``time`` on
-    the points; a seed with one particle so far keeps its point, in no line."""
+    """Gives the lines of particles released at seeds through the steps.
+
+    Every update releases ``releases`` particles at each seed, at times
+    spread evenly over the interval since the previous step (one at each
+    step's time by default), carries them all (``Advection``), and returns a
+    polyline per seed (``source`` on the cells) through the particles it
+    released still in the mesh, newest (at the seed) first, with ``source``,
+    ``release`` and ``time`` on the points; a seed with one particle so far
+    keeps its point, in no line.
+
+    Parameters
+    ----------
+    field : str
+        The velocity field's name.
+    seeds : array_like
+        An ``(n, 3)`` array of world positions.
+    releases : int, optional
+        Particles released at each seed an update, at least 1 (default 1).
+    integrator : str, optional
+        ``"rk4"`` (default) or ``"euler"``.
+    step_size : float or quantity, optional
+        The longest substep, in the steps' time unit; by default one substep
+        from step to step.
+    copy : bool, optional
+        Whether to keep the previous step's values as copies (default true).
+
+    Raises
+    ------
+    ValueError
+        If ``releases`` is below 1, ``integrator`` is neither, or
+        ``step_size`` is not positive.
+    """
 
     def __init__(self, field, seeds, releases=1, integrator="rk4", step_size=None,
                  copy=True):
@@ -937,6 +1111,23 @@ class Streaklines:
         self.advection = Advection(field, None, integrator, step_size, copy)
 
     def update(self, data):
+        """Releases this step's particles, carries every particle and gives the lines.
+
+        Parameters
+        ----------
+        data : DataSet or PartitionedDataSet
+            The step, with its time.
+
+        Returns
+        -------
+        DataSet or PartitionedDataSet
+            The streaklines at the step's time, as the class describes them.
+
+        Raises
+        ------
+        ValueError
+            If a step has no time, or the times do not increase.
+        """
         adv = self.advection
         t1 = adv._stream_time(data)
         sources = np.arange(len(self.seeds))

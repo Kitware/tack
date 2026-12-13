@@ -54,44 +54,94 @@ def _chains(kept, starts, lengths, line_offsets, line_points):
 def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
                 step_unit="time", tolerance=None, min_step=None, max_step=None,
                 max_length=None, neighbors=False, terminal_speed=None):
-    """The paths of ``advect``'s particles, as Viskores' Streamline: each seed's
-    positions after every step, the seed first, as one polyline per seed
-    (a ``PolylineTopology``), with ``seed`` (which seed's path) on the cells and
-    ``time`` on the points. A seed that takes no step has a point and no line.
-    The arguments are ``advect``'s.
+    """Traces the paths of ``advect``'s particles, as Viskores' Streamline.
 
-    ``step_unit`` is what ``step_size`` measures (``advect``'s too): ``"time"``
-    (the default, as Viskores steps), or ``"length"``, an arc length along the
-    path: the particle follows the velocity's direction, as VTK's
-    ``vtkStreamTracer`` does by default, so slow flow takes as long steps as
-    fast, and ``steps * step_size`` is the longest path. ``time`` is the time
-    the particle takes either way.
+    Each seed's positions after every step, the seed first, make one
+    polyline per seed. Over a ``PartitionedDataSet``, paths cross from piece
+    to piece, each piece holding the stretches it traced.
 
-    ``integrator="rk45"`` adapts the step, as VTK's ``vtkStreamTracer`` with its
-    RK45 (Cash-Karp, ``vtkRungeKutta45``): ``step_size`` is the first step, a
-    step whose error estimate exceeds ``tolerance`` (a distance, in the spatial
-    unit; 1e-6 by default) is tried again smaller, and each accepted step
-    proposes the next, between ``min_step`` and ``max_step`` (by default a
-    fiftieth of ``step_size`` and twice it, VTK's ratios), in ``step_unit``. A
-    step at ``min_step`` is taken whatever its error. ``max_length`` (any
-    integrator) stops a path that has gone that far, its last step landing on
-    it in the length unit; ``terminal_speed`` (in the velocity's unit, as
-    ``vtkStreamTracer``'s) ends a path at its first point where the speed is at
-    or below it, so a path stops where the flow does instead of wandering
-    through near-still fluid.
+    Of an ``AMRDataSet`` (image boxes, no ghost layers), the particles go
+    through every level at once, each step's velocity the finest box's at
+    that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it: one
+    launch, with no handoff from box to box. Over MPI ranks each rank
+    advects through its own boxes and a halo of the others' (received once,
+    while their values are unchanged), and a particle goes to the rank of
+    the finest box holding it, the path one process's wherever a step stays
+    within the halo. With ghost layers, advect ``amr._as_pieces()``.
 
-    Over a ``PartitionedDataSet`` (``field`` by name, or an object whose
-    ``on(piece)`` gives each piece's field, as a field expression does), paths cross from piece to
-    piece, each piece holding the stretches it traced.
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        The velocity, a 3-vector field or its key, as ``advect`` takes it.
+    seeds : numpy.ndarray or tack.Array
+        The starting positions: an ``(n, 3)`` array, or a Tack array of
+        3-vectors.
+    step_size : float or quantity
+        The step, in ``step_unit``; RK45's first step.
+    steps : int
+        The most steps a path takes, at least 1.
+    integrator : str, optional
+        ``"rk4"`` (default), ``"euler"`` or ``"rk45"``, which adapts the step,
+        as VTK's ``vtkStreamTracer`` with its RK45 (Cash-Karp,
+        ``vtkRungeKutta45``).
+    locator : CellLocator, optional
+        A locator of ``data`` to reuse; not with an ``AMRDataSet``.
+    step_unit : str, optional
+        What ``step_size`` measures: ``"time"`` (default, as Viskores steps),
+        or ``"length"``, an arc length along the path: the particle follows
+        the velocity's direction, as VTK's ``vtkStreamTracer`` does by
+        default, so slow flow takes as long steps as fast, and
+        ``steps * step_size`` is the longest path. ``time`` is the time the
+        particle takes either way.
+    tolerance : float or quantity, optional
+        RK45's largest error estimate of a step, a distance in the spatial
+        unit (default 1e-6); a step above it is tried again smaller.
+    min_step : float or quantity, optional
+        RK45's shortest step, in ``step_unit``, taken whatever its error; by
+        default a fiftieth of ``step_size`` (VTK's ratio).
+    max_step : float or quantity, optional
+        RK45's longest step, in ``step_unit``; by default twice
+        ``step_size``. Each accepted step proposes the next, between the two.
+    max_length : float or quantity, optional
+        The length after which a path stops (any integrator), its last step
+        landing on it in the length unit.
+    neighbors : bool, optional
+        Whether to try the face neighbours of the cell a particle was last
+        found in before searching the locator's bins (default false), as
+        ``advect`` does.
+    terminal_speed : float or quantity, optional
+        The speed, in the velocity's unit (as ``vtkStreamTracer``'s), at or
+        below which a path ends at its first point there, so a path stops
+        where the flow does instead of wandering through near-still fluid.
 
-    Of an ``AMRDataSet`` (``field`` by name; image boxes, no ghost layers), the
-    particles go through every level at once, each step's velocity the finest box's at
-    that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it: one launch, with
-    no handoff from box to box. Over MPI ranks each rank advects through its own boxes
-    and a halo of the others' (received once, while their values are unchanged), and
-    a particle goes to the rank of the finest box holding it, the path one process's
-    wherever a step stays within the halo; the result is each rank's stretches, as over pieces. (With
-    ghost layers, advect ``amr._as_pieces()``.) ``locator`` does not apply."""
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The paths, a ``PolylineTopology``, with ``seed`` (which seed's path) on
+        the cells and ``time`` on the points. A seed that takes no step has a
+        point and no line. Over pieces, or an ``AMRDataSet`` over ranks, each
+        rank's stretches, as a ``PartitionedDataSet``.
+
+    Raises
+    ------
+    ValueError
+        If ``integrator`` or ``step_unit`` is none of its values; the RK45
+        parameters are given to another integrator or are out of order; or
+        ``steps``, ``max_length`` or ``terminal_speed`` is out of range; or
+        ``locator`` is given with an ``AMRDataSet`` or was built for another
+        topology or geometry.
+    TypeError
+        If the velocity is not a field of 3-vectors that advection reads, the
+        geometry is not ``H1``, or an ``AMRDataSet``'s velocity is not given
+        by name.
+    NotImplementedError
+        If the topology is of polylines or lines, or an ``AMRDataSet`` has
+        ghost layers, boxes other than axis-aligned images on one device (a
+        rank), or a velocity other than on points (linear) or cells, or (over
+        ranks) boxes of more than one element type, origin or unit.
+    """
     # A step as a time ("0.5 s") is in the spatial unit over the velocity's; as
     # a length ("1 mm"), in the spatial unit.
     if step_unit not in ("time", "length"):

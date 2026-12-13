@@ -124,20 +124,57 @@ def _normals(grid, offsets, ids, vx, vy, vz, toward_point, tolerance, normals):
 @on_inputs_device
 def point_normals(data, k=None, radius=None, viewpoint=None, direction=(0.0, 0.0, 1.0),
                   periodic=None, locator=None):
-    """``data`` with ``normals``, each point's unit normal: the direction in which
-    its neighbourhood -- its ``k`` nearest points, itself among
-    them, or the points within ``radius`` -- spreads least, from the
-    eigenvectors of their covariance, as VTK's vtkPCANormalEstimation and
-    PDAL's ``filters.normal``. A point with fewer than three neighbours, or
-    whose neighbours lie on a line, gets a zero normal: so does one whose
-    neighbourhood's two least spreads (variances) differ by less than
-    4 sqrt(eps) of the greatest, which the closed-form eigenvalues cannot tell
-    from a line (in f32, a strip about 4% as wide as it is long).
+    """Estimates each point's unit normal from its neighbourhood.
 
-    A normal's sign is chosen to point toward ``viewpoint`` (a world position)
-    when one is given, else along ``direction`` (up, by default: the outside
-    of terrain). ``periodic`` (a box) takes neighbours across its faces.
-    ``locator`` reuses a ``PointLocator`` of ``data``."""
+    It is VTK's vtkPCANormalEstimation.
+
+    The normal is the direction in which the neighbourhood -- the point's
+    ``k`` nearest points, itself among them, or the points within ``radius``
+    -- spreads least, from the eigenvectors of their covariance, as PDAL's
+    ``filters.normal`` does too. A normal's sign is chosen to point toward
+    ``viewpoint`` when one is given, else along ``direction``.
+
+    Parameters
+    ----------
+    data : DataSet
+        The points, with an ``H1`` geometry.
+    k : int, optional
+        The number of nearest points; give it or ``radius``.
+    radius : float or quantity, optional
+        The neighbourhood's radius, at least zero; give it or ``k``.
+    viewpoint : sequence of float, optional
+        A world position the normals point toward.
+    direction : sequence of float, optional
+        The direction the normals point along without a ``viewpoint``
+        (default up, ``(0, 0, 1)``: the outside of terrain).
+    periodic : box, optional
+        A periodic box to take neighbours across, as ``PointLocator`` takes
+        it.
+    locator : PointLocator, optional
+        A ``PointLocator`` of ``data`` to reuse.
+
+    Returns
+    -------
+    DataSet
+        ``data`` with ``normals``, a point field.
+
+    Raises
+    ------
+    ValueError
+        If not exactly one of ``k`` and ``radius`` is given, ``k`` is below
+        1, ``radius`` is negative, or ``locator`` was built for another
+        topology, geometry or periodic box, or its positions have changed.
+    TypeError
+        If the geometry is not ``H1``.
+
+    Notes
+    -----
+    A point with fewer than three neighbours, or whose neighbours lie on a
+    line, gets a zero normal: so does one whose neighbourhood's two least
+    spreads (variances) differ by less than 4 sqrt(eps) of the greatest,
+    which the closed-form eigenvalues cannot tell from a line (in f32, a
+    strip about 4% as wide as it is long).
+    """
     radius = _length(data, radius, "point_normals's radius")
     periodic = _length(data, periodic, "point_normals's periodic box")
     if (k is None) == (radius is None):

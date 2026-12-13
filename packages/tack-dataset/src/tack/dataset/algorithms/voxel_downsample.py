@@ -71,29 +71,58 @@ def _run_nearest(positions, centroids, order, offsets, flags):
 
 @on_inputs_device
 def voxel_downsample(data, size, keep="centroid", fields=None):
-    """One point per occupied voxel of a grid of ``size`` (a voxel's side, or three
-    sides, in the geometry's units) anchored at the points' lower corner, as
-    VTK's vtkVoxelGrid and PDAL's ``filters.voxeldownsize``: vertex cells, with
-    the input's origin.
+    """Keeps one point per occupied voxel.
 
-    ``keep`` chooses the point: ``"centroid"``, the mean of the voxel's points
-    (new points: floating-point point fields averaged, integer ones -- a
-    classification, intensities -- the voxel's first point's); ``"first"``,
-    the voxel's lowest-numbered point; ``"nearest"``, its point nearest the
-    centroid (the lowest-numbered on a tie). The last two keep input points,
-    in input order, with their fields and ghost marks. Point fields come along
-    (``fields`` choosing, as filters do); cell fields do not. Each voxel is
-    reduced in index order, so the result has the same bits from run to run,
-    and the voxels and kept points are the same on every backend: the
-    nearest point's distances are rounded alike everywhere
+    It is VTK's vtkVoxelGrid and PDAL's ``filters.voxeldownsize``.
+
+    The voxels are a grid of ``size`` anchored at the points' lower corner.
+    Point fields come along; cell fields do not. Over a
+    ``PartitionedDataSet``, the grid is anchored at the lower corner of every
+    piece's points, and each voxel's owned points are brought to one block by
+    a sort over the blocks, in order of piece and then index, and reduced
+    there. A voxel belongs to the piece of its first point, which keeps its
+    centroid; ``"first"`` and ``"nearest"`` keep input points on their own
+    pieces.
+
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet
+        The points, with an ``H1`` geometry.
+    size : float or sequence of float
+        A voxel's side, or three sides, in the geometry's units.
+    keep : str, optional
+        The point kept: ``"centroid"`` (default), the mean of the voxel's
+        points (new points: floating-point point fields averaged, integer
+        ones -- a classification, intensities -- the voxel's first point's);
+        ``"first"``, the voxel's lowest-numbered point; ``"nearest"``, its
+        point nearest the centroid (the lowest-numbered on a tie). The last
+        two keep input points, in input order, with their fields and ghost
+        marks.
+    fields : sequence, optional
+        The point fields to carry, by key: ``None`` (default) for all, an
+        empty list for none; the same on every piece.
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        Vertex cells, with the input's origin; over pieces, each piece of the
+        result holds its share of the whole's points.
+
+    Raises
+    ------
+    ValueError
+        If ``keep`` is none of its values, ``size`` is not positive or makes
+        too many voxels, or pieces carry different fields.
+    TypeError
+        If the geometry is not ``H1``.
+
+    Notes
+    -----
+    Each voxel is reduced in index order, so the result has the same bits
+    from run to run, and the voxels and kept points are the same on every
+    backend: the nearest point's distances are rounded alike everywhere
     (``squared_length``), so a tie falls the same way.
-
-    Over a ``PartitionedDataSet``, the grid is anchored at the lower corner of
-    every piece's points, and each voxel's owned points are brought to one
-    block by a sort over the blocks, in order of piece and then index, and
-    reduced there. A voxel belongs to the piece of its first point, which keeps
-    its centroid; ``"first"`` and ``"nearest"`` keep input points on their own
-    pieces. Each piece of the result holds its share of the whole's points."""
+    """
     size = _length(data, size, "voxel_downsample's size")
     if keep not in _KEEP:
         raise ValueError(f"keep is one of {', '.join(map(repr, _KEEP))}, not {keep!r}")

@@ -15,10 +15,20 @@ inlined, with ``self`` resolved:
 
 
 def device_class(cls):
-    """Mark a class as a device class: its objects can be kernel arguments.
+    """Marks a class as a device class, whose objects can be kernel arguments.
 
-    Methods decorated with @tack.func are collected and made available
-    for inlining when instances are passed to kernels.
+    Kernels inline the class's ``@tack.func`` methods when given one of its
+    objects.
+
+    Parameters
+    ----------
+    cls : type
+        The class to mark.
+
+    Returns
+    -------
+    type
+        ``cls`` itself, marked.
     """
     from tack.lang.template_rewrite import template_func_methods
 

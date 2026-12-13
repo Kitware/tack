@@ -482,15 +482,20 @@ def _fill_bricks(hierarchy, slots, out):
 
 @tack.device_class
 class Tents:
-    """The tents laid out for the march (the module's docstring); ``sample(p, first,
-    stop)`` is the sampler.
+    """Lays out an AMR hierarchy's cells for the march; ``sample(p, first, stop)`` is the sampler.
 
-    - ``values``: every brick's cells with its border, one brick after another,
-      ``REFINED`` where refined or in no box;
-    - ``levels``: 8 ints a level: its bricks' first cell, the bricks along each axis,
-      and where its bricks start in ``bricks``;
-    - ``sizes``: 4 floats a level: one over the cell size per axis, and the smallest;
-    - ``bricks``: each brick's place in ``values``, or -1 where no box meets it."""
+    Its arrays are ``values``, every brick's cells with its border, one brick
+    after another, ``REFINED`` where refined or in no box; ``levels``, 8 ints
+    a level: its bricks' first cell, the bricks along each axis, and where its
+    bricks start in ``bricks``; ``sizes``, 4 floats a level: one over the cell
+    size per axis, and the smallest; ``bricks``, each brick's place in
+    ``values``, or -1 where no box meets it.
+
+    Parameters
+    ----------
+    hierarchy : object
+        The hierarchy's boxes and spacings, as ``amr_tents`` gathers them.
+    """
 
     def __init__(self, hierarchy):
         host = {name: getattr(hierarchy, name).numpy() for name in
@@ -537,13 +542,40 @@ class Tents:
 
     @tack.func
     def value(self, n):
-        """Value ``n`` of the bricks' cells."""
+        """Reads value ``n`` of the bricks' cells.
+
+        Parameters
+        ----------
+        n : int
+            Index in ``values``.
+
+        Returns
+        -------
+        float
+            The value.
+        """
         return self.values[n]
 
     @tack.func
     def brick_of(self, level, i, j, k):
-        """Where in ``values`` the brick of ``level`` holding cell ``(i, j, k)`` starts,
-        or -1 where there is none."""
+        """Finds where the brick of a level holding a cell starts in ``values``.
+
+        Parameters
+        ----------
+        level : int
+            The level.
+        i : int
+            The cell's index along x, on the level.
+        j : int
+            The cell's index along y.
+        k : int
+            The cell's index along z.
+
+        Returns
+        -------
+        int
+            The brick's first index in ``values``, or -1 where there is none.
+        """
         r = 8 * level
         nx = self.levels[r + 3]
         ny = self.levels[r + 4]
@@ -559,7 +591,24 @@ class Tents:
 
     @tack.func
     def within(self, level, i, j, k):
-        """Cell ``(i, j, k)``'s place in its brick of ``level``."""
+        """Gives a cell's place in its brick of a level.
+
+        Parameters
+        ----------
+        level : int
+            The level.
+        i : int
+            The cell's index along x, on the level.
+        j : int
+            The cell's index along y.
+        k : int
+            The cell's index along z.
+
+        Returns
+        -------
+        int
+            The cell's offset in its brick.
+        """
         r = 8 * level
         last = (1 << BRICK) - 1
         return (((i - self.levels[r]) & last)
@@ -568,8 +617,24 @@ class Tents:
 
     @tack.func
     def cell(self, level, i, j, k):
-        """Cell ``(i, j, k)`` of ``level``: its value, ``REFINED`` where it is refined
-        or in no box."""
+        """Reads a cell of a level.
+
+        Parameters
+        ----------
+        level : int
+            The level.
+        i : int
+            The cell's index along x, on the level.
+        j : int
+            The cell's index along y.
+        k : int
+            The cell's index along z.
+
+        Returns
+        -------
+        float
+            The cell's value, ``REFINED`` where it is refined or in no box.
+        """
         out = REFINED
         at = self.brick_of(level, i, j, k)
         if at >= 0:
@@ -578,9 +643,25 @@ class Tents:
 
     @tack.func
     def level_sum(self, level, p):
-        """The tents of ``level`` at ``p``: the sums of weight times value and of weight
-        over its active cells around ``p``, and whether the cell holding ``p`` is one
-        of them (1 or 0)."""
+        """Sums the tents of a level at a point.
+
+        Parameters
+        ----------
+        level : int
+            The level.
+        p : vec3
+            The point.
+
+        Returns
+        -------
+        weighted : float
+            The sum of weight times value over the level's active cells around
+            ``p``.
+        weight : float
+            The sum of weight over those cells.
+        holds : int
+            1 if the cell holding ``p`` is one of them, else 0.
+        """
         s = 4 * level
         ux = (p[0] - self.ox) * self.sizes[s] - 0.5
         uy = (p[1] - self.oy) * self.sizes[s + 1] - 0.5
@@ -670,11 +751,29 @@ class Tents:
 
     @tack.func
     def sample(self, p, first, stop):
-        """The value at ``p`` from levels ``first`` up to ``stop`` (the levels whose
-        tents reach ``p``'s macrocell), the cell size of the finest level with an
-        active cell holding ``p`` (level 0's where none does), and 1 where any tent
-        reaches ``p``, 0 in empty space (between boxes, or where every cell is hidden),
-        whose value of 0 is no sample."""
+        """Samples the levels whose tents reach a point.
+
+        Parameters
+        ----------
+        p : vec3
+            The point.
+        first : int
+            The first level to sample.
+        stop : int
+            One past the last level to sample (the levels whose tents reach
+            ``p``'s macrocell).
+
+        Returns
+        -------
+        value : float
+            The value at ``p``.
+        size : float
+            The cell size of the finest level with an active cell holding ``p``
+            (level 0's where none does).
+        valid : int
+            1 where any tent reaches ``p``; 0 in empty space (between boxes, or
+            where every cell is hidden), whose value of 0 is no sample.
+        """
         num = 0.0
         den = 0.0
         size = self.coarse
@@ -704,9 +803,19 @@ def _encode(values, lo, step, codes):
 
 @tack.device_class
 class CodedTents(Tents):
-    """``Tents`` with the values as 16-bit codes (``codes``: 0 a refined cell, else one
-    more than the value's place among 65,535 evenly over ``value_range``): half the
-    memory a sample reads, the values within half a step (``qstep``) of ``Tents``'."""
+    """Holds ``Tents`` with the values as 16-bit codes, for half the memory a sample reads.
+
+    ``codes`` holds 0 for a refined cell, else one more than the value's
+    place among 65,535 evenly over ``value_range``; values come back within
+    half a step (``qstep``) of ``Tents``'.
+
+    Parameters
+    ----------
+    hierarchy : object
+        The hierarchy's boxes and spacings, as for ``Tents``.
+    value_range : tuple of (float, float)
+        The range the codes divide.
+    """
 
     def __init__(self, hierarchy, value_range):
         Tents.__init__(self, hierarchy)

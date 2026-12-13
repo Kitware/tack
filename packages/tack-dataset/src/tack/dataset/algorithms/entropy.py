@@ -58,18 +58,44 @@ def _weighted_counts(values, weights, bins, value_range):
 
 @on_inputs_device
 def entropy(data, field, bins=10, weights=None, level=None):
-    """The Shannon entropy, in bits, of a scalar field's values in ``bins`` equal bins
-    over their range: ``-sum(p log2 p)`` over the bins' shares, as Viskores'
-    Entropy filter. Ghosts are left out: cells and points ``data.ghosts``
-    marks a duplicate or hidden.
+    """Computes the Shannon entropy, in bits, of a field's values in equal bins.
 
-    Over a ``PartitionedDataSet``, ``field`` names a field every piece has: the
-    range is the whole's, and each piece's histogram over what it owns, made on
-    its own device, is summed, over every rank of ``data.world``. Over an
+    It is ``-sum(p log2 p)`` over the bins' shares, as Viskores' Entropy
+    filter. Ghosts are left out: cells and points ``data.ghosts`` marks a
+    duplicate or hidden. Over a ``PartitionedDataSet``, the range is the
+    whole's, and each piece's histogram over what it owns, made on its own
+    device, is summed, over every rank of ``data.world``. Over an
     ``AMRDataSet``, the same over every box of every level, refined cells and
-    points left out; over an ``OctreeDataSet``, its leaves (or one ``level``'s
-    nodes). With ``weights`` (``"volume"`` or a field, as ``statistics`` takes
-    them) each bin's share is the weights' sum in it over theirs."""
+    points left out; over an ``OctreeDataSet``, its leaves (or one
+    ``level``'s nodes).
+
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet, AMRDataSet or OctreeDataSet
+        The data.
+    field : Field or str or tuple
+        A scalar field, or its key; a name every piece or box has.
+    bins : int, optional
+        The number of bins (default 10).
+    weights : str or Field, optional
+        ``"volume"`` or a field, as ``statistics`` takes them: each bin's share
+        is then the weights' sum in it over theirs.
+    level : int, optional
+        Of an ``OctreeDataSet``, one level's nodes in place of its leaves.
+
+    Returns
+    -------
+    float
+        The entropy, in bits.
+
+    Raises
+    ------
+    TypeError
+        If the field is not scalar, or ``level`` is given for data that is
+        not an ``OctreeDataSet``.
+    ValueError
+        If there are no values.
+    """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.octree import OctreeDataSet
 

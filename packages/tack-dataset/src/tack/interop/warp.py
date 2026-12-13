@@ -114,13 +114,32 @@ def _warp_backend():
 
 
 def from_warp(array, *, writable=True):
-    """``array``, a contiguous ``wp.array``, as a Tack array on the Warp device,
-    sharing its memory: a write through either is seen by the other.
+    """Wraps a contiguous ``wp.array`` as a Tack array on the Warp device, sharing its memory.
 
-    The element type follows Warp's (``wp.vec3`` gives ``tack.vec(3,
-    tack.f32)``) and the shape is the array's. The Tack array keeps
-    ``array`` alive. ``array`` must be on the device Tack's Warp device
-    drives (Warp's default device).
+    A write through either is seen by the other. The element type follows
+    Warp's (``wp.vec3`` gives ``tack.vec(3, tack.f32)``) and the shape is the
+    array's.
+
+    Parameters
+    ----------
+    array : wp.array
+        The array, on the device Tack's Warp device drives (Warp's default
+        device).
+    writable : bool, optional
+        Whether Tack may write it (default true).
+
+    Returns
+    -------
+    tack.Array
+        The array, which keeps ``array`` alive.
+
+    Raises
+    ------
+    TypeError
+        If ``array`` is not a ``wp.array``, or Warp's element type has no Tack
+        type.
+    ValueError
+        If ``array`` is not contiguous or on another device.
     """
     from tack.runtime.warp_backend import WarpBuffer
     wp = _warp()
@@ -151,15 +170,30 @@ def from_warp(array, *, writable=True):
 
 
 def to_warp(array):
-    """``array`` as a ``wp.array`` sharing its memory, with Warp's element type
-    (``tack.vec(3, tack.f32)`` gives ``wp.vec3``) at its logical shape.
+    """Wraps a Tack array as a ``wp.array`` sharing its memory.
 
-    An array on the Warp device is its own memory, kept alive by the result.
-    An array on another Tack device goes through DLPack, which completes its
-    queued launches. An implicit array (``tack.arrays``: ``ConstantArray``,
-    ``UniformCoordinates``, ...) has no memory, and is materialized on its
-    device first. Structure-of-arrays storage has no single ``wp.array``;
-    give its components one at a time.
+    The element type is Warp's (``tack.vec(3, tack.f32)`` gives ``wp.vec3``)
+    and the shape the array's logical shape.
+
+    Parameters
+    ----------
+    array : tack.Array or tack.arrays implicit array
+        The array. One on the Warp device is its own memory, kept alive by the
+        result; one on another Tack device goes through DLPack, which
+        completes its queued launches. An implicit array (``ConstantArray``,
+        ``UniformCoordinates``, ...) has no memory, and is materialized on its
+        device first.
+
+    Returns
+    -------
+    wp.array
+        The array.
+
+    Raises
+    ------
+    TypeError
+        If ``array`` is not a Tack array, or is structure-of-arrays storage,
+        which has no single ``wp.array``: give its components one at a time.
     """
     wp = _warp()
     if isinstance(array, _Implicit):
@@ -275,18 +309,32 @@ def _add_fields(data, out, device):
 
 
 def to_simdata(data):
-    """A Tack ``DataSet`` (or ``PartitionedDataSet``) as a warp-simdata dataset (or
-    ``DatasetCollection``) on Warp's device.
+    """Converts a Tack dataset into a warp-simdata dataset on Warp's device.
 
     A uniform grid becomes image data (an origin, a spacing and an extent; a
     rotated one becomes a structured grid), any other structured grid a
-    structured grid, polygons and polylines polydata, and every other topology
-    an unstructured grid, polyhedra with their faces. Point fields become NODE
-    fields and cell fields ELEMENT ones. Arrays already f32 positions, i32 ids
-    and u8 types on the Warp device are shared; others are copied, positions
-    as f32 world positions (Tack's origin added, so far coordinates lose the
-    precision the origin kept). Ghost marks, global ids, sets, units and time
-    have no counterpart there and are left behind.
+    structured grid, polygons and polylines polydata, and every other
+    topology an unstructured grid, polyhedra with their faces. Point fields
+    become NODE fields and cell fields ELEMENT ones. Arrays already f32
+    positions, i32 ids and u8 types on the Warp device are shared; others are
+    copied, positions as f32 world positions (Tack's origin added, so far
+    coordinates lose the precision the origin kept). Ghost marks, global ids,
+    sets, units and time have no counterpart there and are left behind.
+
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet
+        The dataset.
+
+    Returns
+    -------
+    warp-simdata dataset or DatasetCollection
+        The converted dataset.
+
+    Raises
+    ------
+    ValueError
+        If ids do not fit warp-simdata's int32, or two fields share a name.
     """
     sd = _simdata()
     from warp_simdata.data_models.vtk import (
@@ -374,22 +422,38 @@ def _field_values(field):
 
 
 def from_simdata(ds):
-    """A warp-simdata dataset (or ``DatasetCollection``) as a Tack ``DataSet`` (or
-    ``PartitionedDataSet``) on the Warp device, sharing its arrays.
+    """Converts a warp-simdata dataset into a Tack dataset on the Warp device, sharing its arrays.
 
     Point clouds, curves, surface meshes, OpenFOAM polyMesh and boundary
     patches, CGNS sections of linear elements (one shape, MIXED, NGON_n and
     NFACE_n), EnSight parts of one kind, corner-point grids (inactive cells
     hidden) and FLASH axisymmetric data (an ``AMRDataSet`` of revolved boxes)
-    are taken as they are: their arrays become Tack's, CGNS's 1-based and MIXED
-    connectivities read lazily (see "models imported as they are"). Every
-    other model goes through warp-simdata's ``to_vtk_data_model`` first. Image data becomes a uniform grid (``offset`` from its extent), a structured
-    grid a structured topology over its points, polydata of polygons or
-    polylines a polygonal or polyline topology (vertices alone become vertex
-    cells; a mix of kinds is refused: split it first), and an unstructured grid
-    an unstructured topology, or a polyhedral one when it has polyhedra. NODE
-    fields become H1 fields and ELEMENT fields Constant ones. The dataset must
-    be on the device Tack's Warp device drives.
+    are taken as they are: their arrays become Tack's, CGNS's 1-based and
+    MIXED connectivities read lazily. Every other model goes through
+    warp-simdata's ``to_vtk_data_model`` first. Image data becomes a uniform
+    grid (``offset`` from its extent), a structured grid a structured
+    topology over its points, polydata of polygons or polylines a polygonal
+    or polyline topology (vertices alone become vertex cells), and an
+    unstructured grid an unstructured topology, or a polyhedral one when it
+    has polyhedra. NODE fields become ``H1`` fields and ELEMENT fields
+    ``Constant`` ones.
+
+    Parameters
+    ----------
+    ds : warp-simdata dataset or DatasetCollection
+        The dataset, on the device Tack's Warp device drives.
+
+    Returns
+    -------
+    DataSet, PartitionedDataSet or AMRDataSet
+        The converted dataset.
+
+    Raises
+    ------
+    TypeError
+        If the model has no Tack topology.
+    ValueError
+        If polydata mixes kinds: split it by kind first.
     """
     sd = _simdata()
     from warp_simdata.data_models.vtk import (

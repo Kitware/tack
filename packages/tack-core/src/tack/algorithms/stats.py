@@ -178,12 +178,31 @@ def _precision(*arrays):
 
 @on_inputs_device
 def var(data, n=None):
-    """Population variance of an array: Σ(x - mean)² / n.
+    """Computes the population variance of an array, ``sum((x - mean)**2) / n``.
 
-    Two passes over the first n elements: the mean by ``Array.sum()``, then
-    the squared differences, formed in the data's precision (f64 for f64
-    data, otherwise f32) and summed by ``Array.sum()``. Returns a Python
-    float; an empty range gives NaN, as ``Array.mean()`` does.
+    Parameters
+    ----------
+    data : tack.Array or tack.arrays implicit array
+        Values to read.
+    n : int, optional
+        Number of elements to read; by default the whole array.
+
+    Returns
+    -------
+    float
+        The variance, formed in the data's precision (f64 for f64 data,
+        otherwise f32).
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
+
+    Notes
+    -----
+    Two passes over the elements: the mean by ``Array.sum()``, then the
+    squared differences, summed by ``Array.sum()``. An empty range gives NaN,
+    as ``Array.mean()`` does.
     """
     n, data = _count(n, data)
     if n == 0:
@@ -201,7 +220,25 @@ def var(data, n=None):
 
 @on_inputs_device
 def std(data, n=None):
-    """Population standard deviation of an array."""
+    """Computes the population standard deviation of an array.
+
+    Parameters
+    ----------
+    data : tack.Array or tack.arrays implicit array
+        Values to read.
+    n : int, optional
+        Number of elements to read; by default the whole array.
+
+    Returns
+    -------
+    float
+        The square root of ``var(data, n)``.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
+    """
     from math import sqrt
     return sqrt(var(data, n))
 
@@ -215,14 +252,31 @@ def _terms(kernel, n, *arrays):
 
 @on_inputs_device
 def norm(data, ord=2, n=None):
-    """Vector norm of an array, in the data's precision (f64 for f64 data,
-    otherwise f32), as a Python float.
+    """Computes a vector norm of an array.
 
-    ord=1: L1 norm (sum of absolute values)
-    ord=2: L2 norm (Euclidean)
-    ord=inf: L-infinity (max absolute value)
+    Parameters
+    ----------
+    data : tack.Array or tack.arrays implicit array
+        Values to read.
+    ord : int or float, optional
+        1 for the sum of absolute values, 2 (default) for the Euclidean norm,
+        ``inf`` for the greatest absolute value.
+    n : int, optional
+        Number of elements to read; by default the whole array.
 
-    Any other ord raises ValueError. An empty range gives 0.0.
+    Returns
+    -------
+    float
+        The norm, in the data's precision (f64 for f64 data, otherwise f32).
+
+    Raises
+    ------
+    ValueError
+        If ``ord`` is not 1, 2 or ``inf``, or ``n`` is outside ``[0, size]``.
+
+    Notes
+    -----
+    An empty range gives 0.0.
     """
     if ord not in (1, 2, float('inf')):
         raise ValueError(f"Unsupported norm order: {ord}")
@@ -239,15 +293,58 @@ def norm(data, ord=2, n=None):
 
 @on_inputs_device
 def absmax(data, n=None):
-    """Maximum absolute value of an array, as a Python float; 0.0 when empty."""
+    """Finds the greatest absolute value of an array.
+
+    Parameters
+    ----------
+    data : tack.Array or tack.arrays implicit array
+        Values to read.
+    n : int, optional
+        Number of elements to read; by default the whole array.
+
+    Returns
+    -------
+    float
+        The greatest absolute value.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
+
+    Notes
+    -----
+    An empty range gives 0.0.
+    """
     return norm(data, float('inf'), n)
 
 
 @on_inputs_device
 def count_nonzero(data, n=None):
-    """The number of nonzero elements of an array, as a Python int: its 0/1 flags
-    scanned into i64 on the device, so the count is exact past 2^31 and only
-    the total comes back to the host."""
+    """Counts the nonzero elements of an array.
+
+    Parameters
+    ----------
+    data : tack.Array or tack.arrays implicit array
+        Values to read.
+    n : int, optional
+        Number of elements to read; by default the whole array.
+
+    Returns
+    -------
+    int
+        The number of nonzero elements.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
+
+    Notes
+    -----
+    The 0/1 flags are scanned into i64 on the device, so the count is exact
+    past 2**31 and only the total comes back to the host.
+    """
     from tack.algorithms.scan import exclusive_scan
 
     n, data = _count(n, data)
@@ -260,8 +357,32 @@ def count_nonzero(data, n=None):
 
 @on_inputs_device
 def dot(a, b, n=None):
-    """Dot product of two arrays, Σa[i]·b[i], in their precision (f64 if either
-    is f64, otherwise f32), as a Python float; 0.0 when empty."""
+    """Computes the dot product of two arrays, ``sum(a[i] * b[i])``.
+
+    Parameters
+    ----------
+    a : tack.Array or tack.arrays implicit array
+        First operand.
+    b : tack.Array or tack.arrays implicit array
+        Second operand.
+    n : int, optional
+        Number of elements to read; by default the whole arrays.
+
+    Returns
+    -------
+    float
+        The dot product, in f64 if either array is f64, otherwise f32.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]`` for either array, or the arrays are
+        vectors of different widths.
+
+    Notes
+    -----
+    An empty range gives 0.0.
+    """
     n, a, b = _count(n, a, b)
     if n == 0:
         return 0.0
@@ -270,21 +391,37 @@ def dot(a, b, n=None):
 
 @on_inputs_device
 def histogram(data, bins=10, range=None, n=None):
-    """Compute a histogram of array values.
+    """Computes a histogram of an array's values.
 
+    Parameters
+    ----------
+    data : tack.Array or tack.arrays implicit array
+        Values to count, of any element type.
+    bins : int, optional
+        Number of bins, at least 1 (default 10).
+    range : tuple of (float, float), optional
+        The ``(min, max)`` the bins divide; by default the least and greatest
+        of the elements read.
+    n : int, optional
+        Number of elements to read; by default the whole array.
+
+    Returns
+    -------
+    counts : tack.Array
+        An i32 array of ``bins`` counts.
+    bin_edges : numpy.ndarray
+        The ``bins + 1`` f64 bin edges.
+
+    Raises
+    ------
+    ValueError
+        If ``bins`` is below 1, the range is not finite or its minimum is
+        above its maximum, or no elements are read without a ``range``.
+
+    Notes
+    -----
     Values below the range are counted in the first bin and values above it
-    in the last, unlike numpy.histogram, which drops them.
-
-    Args:
-        data: input array of any dtype
-        bins: number of bins (at least 1)
-        range: (min, max) tuple. If None, uses the minimum and maximum of
-            the first n elements, and n must then be at least 1.
-        n: number of elements (default: data.size)
-
-    Returns:
-        (counts, bin_edges) where counts is a Tack array of i32,
-        bin_edges is a numpy array of (bins + 1) float64 edges.
+    in the last, unlike ``numpy.histogram``, which drops them.
     """
     import numpy as np
     n, data = _count(n, data)

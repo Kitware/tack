@@ -14,7 +14,11 @@ from tack.lang.call_bindings import CallBindings
 
 
 class UnsupportedSyntaxError(NotImplementedError):
-    """A source construct outside Tack's kernel language."""
+    """Reports a source construct outside Tack's kernel language.
+
+    The message names the function and the construct's line and column in
+    the captured source.
+    """
 
 
 class _SourceValidator(ast.NodeVisitor):

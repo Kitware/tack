@@ -626,53 +626,98 @@ def _hierarchy_boundary(amr, data, fields):
 @on_inputs_device
 def extract_surface(data, faces=None, fields=None, level=None, level_field=False,
                     each_box=False):
-    """The ``faces`` -- a face ``Set`` (as ``boundary_faces`` returns), a set's name
-    in ``data.sets``, or face ids (a field or an array); by default the boundary
-    (``boundary_faces``), VTK's external faces -- as a dataset on the points they use: a 3D
-    mesh's faces as triangles, quads or polygons, each in its side 0's outward
-    order; a 2D mesh's edges as line cells; a polyline mesh's ends as vertex
-    cells. By default a 2D mesh is its own surface: its cells pass through (its
-    hidden ones left out), as VTK's geometry filter passes polygons; its
-    boundary edges are ``extract_surface(data, boundary_faces(data))``. Fields on faces become the surface's
-    cell fields, and so do cell fields (``Constant``, values on cells), each face
-    taking its side 0 cell's value; point fields (``H1``, values on points) come with
-    the points, which are the ones the faces use, renumbered in order, as VTK's
-    geometry filter keeps them (so a surface's point statistics are the
-    surface's). A 3D mesh's order-2 ``H1`` fields and geometry stay order 2
-    on the surface, the trace of the solid's: each face's corners, edge middles
-    and (a quad's) center are the surface cell's, so their values are gathered,
-    not evaluated. (A pyramid's triangle face holds a centre value too, which an
-    order-2 surface triangle has no node for: the surface keeps the face's
-    quadratic part, the solid's trace wherever that centre is the quadratic's.) A 2D mesh's boundary lines take an order-2 field's values at
+    """Extracts faces -- by default the boundary -- as a dataset on the points they use.
+
+    A 3D mesh's faces become triangles, quads or polygons, each in its side
+    0's outward order; a 2D mesh's edges line cells; a polyline mesh's ends
+    vertex cells. By default a 2D mesh is its own surface: its cells pass
+    through (its hidden ones left out), as VTK's geometry filter passes
+    polygons; its boundary edges are
+    ``extract_surface(data, boundary_faces(data))``.
+
+    Fields on faces become the surface's cell fields, and so do cell fields
+    (``Constant``, values on cells), each face taking its side 0 cell's value;
+    point fields (``H1``, values on points) come with the points, which are
+    the ones the faces use, renumbered in order, as VTK's geometry filter
+    keeps them (so a surface's point statistics are the surface's). A 3D
+    mesh's order-2 ``H1`` fields and geometry stay order 2 on the surface, the
+    trace of the solid's: each face's corners, edge middles and (a quad's)
+    center are the surface cell's, so their values are gathered, not
+    evaluated. A 2D mesh's boundary lines take an order-2 field's values at
     the points. ``L2`` (DG) fields of one order stay in the same space on the
-    surface, each face holding its side 0 cell's trace (the cell's field at the
-    face's nodes, through the cell's parametric coordinates, exact for every
-    basis); an order-0 one takes its cell's value, as cell fields do, and on no
-    faces each is there with no values. Polyhedra have no ``L2`` fields (``L2``
-    needs reference cells): a value a cell on them is a ``Constant`` field,
-    which comes to the surface as cell fields do. The geometry must be ``H1``: an
-    ``L2`` one has no shared points for the faces to stand on.
+    surface, each face holding its side 0 cell's trace (the cell's field at
+    the face's nodes, through the cell's parametric coordinates, exact for
+    every basis); an order-0 one takes its cell's value, as cell fields do.
+    Polyhedra have no ``L2`` fields: a value a cell on them is a ``Constant``
+    field, which comes to the surface as cell fields do.
 
-    Given a ``PartitionedDataSet``, the whole's surface, a piece each: each
-    piece's boundary, less the faces two pieces share. Pieces without ghost
-    cells take the faces between them for boundary; the faces of every piece's
-    surface are matched over the pieces by their points (by position, as
-    ``generate_global_ids`` matches them), and a face held unmarked by two
-    pieces is between them and dropped. On pieces with ghost cells no such face
-    is on a boundary, and each piece's surface is its own, its ghost faces
-    marked. The surface's points are owned once (``generate_global_ids`` marks
-    them where the pieces had no ghost cells).
+    Given a ``PartitionedDataSet``, it gives the whole's surface, a piece
+    each: each piece's boundary, less the faces two pieces share. Pieces
+    without ghost cells take the faces between them for boundary; the faces
+    of every piece's surface are matched over the pieces by their points (by
+    position, as ``generate_global_ids`` matches them), and a face held
+    unmarked by two pieces is between them and dropped. On pieces with ghost
+    cells no such face is on a boundary, and each piece's surface is its own,
+    its ghost faces marked. The surface's points are owned once.
 
-    Of a 3D ``AMRDataSet``, the hierarchy's boundary: the faces of its visible cells
-    (refined cells left out) whose cell beyond is in no box of their level or a
-    coarser one, or hidden in their own box -- not the faces between sibling boxes,
-    nor around refined regions or against a coarser level; any rank's boxes count.
-    With ``each_box``, every box's own surface (its open faces, as box by box gives
-    them). Over its box set (``amr.box_set()``, or one ``level``'s, that level's part
-    of the boundary; with ``level_field`` each face's level), one dataset (over MPI
-    ranks, one a rank); each group of same-shaped boxes stacked into one structured
-    grid, so the open faces are found by index. A box set itself, given with no
-    ``faces``, gives its boxes' surfaces.
+    Of a 3D ``AMRDataSet``, it gives the hierarchy's boundary: the faces of
+    its visible cells (refined cells left out) whose cell beyond is in no box
+    of their level or a coarser one, or hidden in their own box -- not the
+    faces between sibling boxes, nor around refined regions or against a
+    coarser level; any rank's boxes count. It runs over the box set, each
+    group of same-shaped boxes stacked into one structured grid, so the open
+    faces are found by index. A box set itself, given with no ``faces``,
+    gives its boxes' surfaces.
+
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet or AMRDataSet
+        The dataset, with an ``H1`` geometry: an ``L2`` one has no shared
+        points for the faces to stand on.
+    faces : Set or str or Field or array_like, optional
+        A face ``Set`` (as ``boundary_faces`` returns), a set's name in
+        ``data.sets``, or face ids (a field or an array); by default the
+        boundary (``boundary_faces``), VTK's external faces. Not over pieces
+        or of an ``AMRDataSet``.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone: that level's part of
+        the boundary.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each face its level, a cell
+        field ``level`` (default false).
+    each_box : bool, optional
+        Of an ``AMRDataSet``, whether to give every box's own surface (its open
+        faces, as box by box gives them) in place of the boundary (default
+        false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The surface; a piece each over pieces. Of an ``AMRDataSet``, one
+        dataset (over MPI ranks, one a rank).
+
+    Raises
+    ------
+    ValueError
+        If the set is not a set of this dataset's faces, or ``level``,
+        ``level_field`` or ``each_box`` is given for a dataset that is not an
+        ``AMRDataSet``.
+    TypeError
+        If the geometry is not ``H1``, or faces are chosen over pieces or of
+        an ``AMRDataSet``.
+    NotImplementedError
+        If pieces are meshes of lines, whose faces are not derived.
+
+    Notes
+    -----
+    A pyramid's triangle face holds a centre value too, which an order-2
+    surface triangle has no node for: the surface keeps the face's quadratic
+    part, the solid's trace wherever that centre is the quadratic's. An
+    ``L2`` field on no faces is there with no values. ``generate_global_ids``
+    marks the surface's points' owners where the pieces had no ghost cells.
     """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology

@@ -1402,20 +1402,50 @@ def _taken(field, parent, refined):
 
 @on_inputs_device
 def subdivide(data, level=None, fields=None, level_field=False):
-    """``data``'s cells cut into ``level`` steps along each parametric axis -- linear
-    hexahedra, quads or lines on each cell's lattice -- and its fields evaluated at
-    the lattice points: a curved or high-order dataset as a linear one, as VTK's
-    ``vtkCellGridToUnstructuredGrid`` gives one (for export, rendering, or a filter
-    that takes only linear cells). ``level`` is by default the largest order of the
-    geometry and fields. A lattice point shared by cells is one point, its value
-    computed once (on an ``L2`` geometry each cell's points are its own). ``H1`` and ``L2`` fields become point data (an ``L2`` field's
-    value at a shared point from one of its cells); cell fields go to every
-    sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels.
+    """Cuts a dataset's cells into linear sub-cells, its fields evaluated at their points.
 
-    Of an ``AMRDataSet``: each box cut as it is alone, the results joined into one
-    dataset, box after box (a box set has no faces to number shared lattice points
-    by); ``level`` stays the subdivision's, and ``level_field`` gives each new cell
-    its box's level; over MPI ranks one dataset a rank.
+    It gives a curved or high-order dataset as a linear one, as VTK's
+    ``vtkCellGridToUnstructuredGrid`` gives one (for export, rendering, or a
+    filter that takes only linear cells): linear hexahedra, quads or lines,
+    ``level`` steps along each parametric axis. A lattice point shared by
+    cells is one point, its value computed once (on an ``L2`` geometry each
+    cell's points are its own). ``H1`` and ``L2`` fields become point data (an
+    ``L2`` field's value at a shared point from one of its cells); cell fields
+    go to every sub-cell of their cell.
+
+    Of an ``AMRDataSet``, each box is cut as it is alone and the results
+    joined into one dataset, box after box (a box set has no faces to number
+    shared lattice points by).
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset, of segments, quads, pixels, hexahedra or voxels.
+    level : int, optional
+        The steps along each axis, at least 1; by default the largest order
+        of the geometry and fields. Of an ``AMRDataSet`` too it is the
+        subdivision's, not a hierarchy level.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each new cell its box's level, a
+        cell field ``level`` (default false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The linear dataset. Of an ``AMRDataSet``, one dataset; over MPI ranks
+        one a rank.
+
+    Raises
+    ------
+    ValueError
+        If ``level`` is below 1, or ``level_field`` is given for a dataset that
+        is not an ``AMRDataSet``.
+    NotImplementedError
+        If the cells are of a shape subdivision does not take, or of more
+        than one dimension.
     """
     from tack.dataset.amr import AMRDataSet
 

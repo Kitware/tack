@@ -20,15 +20,37 @@ def _implicit_values(positions, function, out):
 
 @on_inputs_device
 def implicit_values(data, function, level=None):
-    """``function``, an implicit function (``tack.dataset.implicit``: ``Plane``,
-    ``Sphere``, ``Box``, ...), at the geometry's values: a field in the
-    geometry's space and type, negative inside the function's region. On an
-    ``H1`` geometry that is one value per point. The function is in world
-    positions, taken relative to the dataset's origin in double precision.
+    """Evaluates an implicit function at the geometry's values.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    The function is in world positions, taken relative to the dataset's
+    origin in double precision.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    function : implicit function
+        ``tack.dataset.implicit``'s (``Plane``, ``Sphere``, ``Box``, ...).
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        A field in the geometry's space and type, negative inside the
+        function's region; on an ``H1`` geometry one value per point.
+
+    Raises
+    ------
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
+
+    Notes
+    -----
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

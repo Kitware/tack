@@ -24,18 +24,27 @@ __all__ = ["PartitionedDataSet"]
 
 
 class PartitionedDataSet:
-    """A dataset in pieces: an ordered list of ``DataSet``s (``partitions``), each
-    with its own topology, fields, sets and device, as VTK's
-    ``vtkPartitionedDataSet``. A piece may have no cells. Pieces may be on
-    different devices; an algorithm given the partitioned dataset runs on each
-    piece where the piece is.
+    """Holds a dataset in pieces, as VTK's ``vtkPartitionedDataSet``.
 
-    It is a container, not a dataset: iterate over it (``for piece in pds``),
-    index it (``pds[i]``) or take its length.
+    Each piece is a ``DataSet`` with its own topology, fields, sets and
+    device, and may have no cells. Pieces may be on different devices; an
+    algorithm given the partitioned dataset runs on each piece where the
+    piece is. It is a container, not a dataset: iterate over it
+    (``for piece in pds``), index it (``pds[i]``) or take its length.
 
-    Across MPI ranks, it holds this rank's pieces, and ``world`` (a
-    ``tack.communication.World``; this process alone by default) is where the
-    others are, for the algorithms that combine pieces."""
+    Parameters
+    ----------
+    partitions : sequence of DataSet, optional
+        This rank's pieces, in order (default none).
+    world : tack.communication.World, optional
+        Where the other ranks' pieces are, for the algorithms that combine
+        pieces; by default this process alone.
+
+    Raises
+    ------
+    TypeError
+        If a piece is not a ``DataSet``.
+    """
 
     def __init__(self, partitions=(), world=None):
         partitions = tuple(partitions)
@@ -51,7 +60,7 @@ class PartitionedDataSet:
 
     @property
     def partitions(self):
-        """The pieces, a tuple of ``DataSet``s."""
+        """Gives the pieces, a tuple of ``DataSet``s."""
         return self._partitions
 
     def __len__(self):
@@ -64,13 +73,26 @@ class PartitionedDataSet:
         return self._partitions[index]
 
     def to_device(self, device):
-        """These pieces on ``device``: each piece as ``DataSet.to_device`` gives it,
-        and of the pieces copied there, the positions and each field the pieces share
-        (one name, kind of space, element type, a stored array each) in one allocation
-        an array, each piece's values a view of it. So what reads a rank's pieces as
-        one (``advect`` and ``streamlines``' piece set) reads them in place there: one
-        copy on the device, not the pieces' and another of them all. Pieces already
-        there are left as they are. The same ``world``."""
+        """Gives these pieces on another device.
+
+        Each piece is as ``DataSet.to_device`` gives it; of the pieces copied
+        there, the positions and each field the pieces share (one name, kind of
+        space, element type, a stored array each) are one allocation an array,
+        each piece's values a view of it. So what reads a rank's pieces as one
+        (``advect`` and ``streamlines``' piece set) reads them in place there:
+        one copy on the device, not the pieces' and another of them all.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device.
+
+        Returns
+        -------
+        PartitionedDataSet
+            The pieces there, with the same ``world``; pieces already there are
+            left as they are.
+        """
         from tack.runtime.dispatch import as_device, backend_of
 
         target = as_device(backend_of(device))

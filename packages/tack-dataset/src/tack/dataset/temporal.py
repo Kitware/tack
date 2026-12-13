@@ -1045,6 +1045,8 @@ class _ParticleSchema:
 
 
 def _particle_columns(piece, ids, fields):
+    """A piece's schema (``_ParticleSchema``), its id field and the point fields it
+    carries, by name: refused if the geometry, the ids or a name does not fit."""
     from tack.dataset.algorithms.voxel_downsample import _on_points
     from tack.dataset.carry import selected
     from tack.dataset.spaces import H1
@@ -1118,7 +1120,8 @@ class Trajectories:
         self.select = None
         if select is not None:
             # Preserve Python integers exactly, including mixed signed and large unsigned ids.
-            items = select if np.isscalar(select) or isinstance(select, np.ndarray) else list(select)
+            items = select if np.isscalar(select) or isinstance(select, np.ndarray) \
+                else list(select)
             values = np.asarray(items, dtype=object).ravel()
             if any(not isinstance(v, (int, np.integer)) or isinstance(v, bool) for v in values):
                 raise TypeError("select takes integer ids")
@@ -1153,7 +1156,8 @@ class Trajectories:
         def inspect():
             nonlocal device
             if ((incoming is None) != (world is None) or
-                    (world is not None and (world.size, world.rank) != (incoming.size, incoming.rank))):
+                    (world is not None and
+                     (world.size, world.rank) != (incoming.size, incoming.rank))):
                 raise ValueError("trajectory steps must use the same partitioned world")
             if pieces and device is None:
                 device = pieces[0].device
@@ -1229,6 +1233,9 @@ class Trajectories:
         self.steps += 1
 
     def _piece(self, piece, key, fields, origin, dtype, id_type, chosen, device):
+        """A piece's columns on ``device`` -- ids as ``id_type``, positions at
+        ``origin`` as ``dtype``, carried fields -- without its ghost-marked points
+        and, with ``chosen``, the chosen ids' alone."""
         from tack.dataset.algorithms._common import _compact
         from tack.dataset.ghosts import Ghosts, owned_ids
 
@@ -1347,7 +1354,8 @@ class Trajectories:
                 out.fields[name] = Field(H1(out) if nodal else point, columns["f." + name],
                                          unit, kind=kind)
             cells = Values(out, "cells")
-            out.fields["particle", cells] = Field(cells, _take(ids, line_offsets[:-1]), schema.id_unit)
+            out.fields["particle", cells] = Field(cells, _take(ids, line_offsets[:-1]),
+                                                  schema.id_unit)
         return out if world is None else PartitionedDataSet([out], world=world)
 
 
@@ -1369,7 +1377,8 @@ def _particle_positions(piece, origin, dtype, device):
             high = shift.astype(x.scalar_dtype.numpy_dtype)
             low = (shift - high.astype(np.float64)).astype(high.dtype)
             moved = tack.empty_like(x)
-            _shifted(x, tack.array(high[None, :], x.dtype), tack.array(low[None, :], x.dtype), moved)
+            _shifted(x, tack.array(high[None, :], x.dtype), tack.array(low[None, :], x.dtype),
+                     moved)
             x = moved
         if x.scalar_dtype != dtype:
             x = x.astype(dtype)
@@ -1377,6 +1386,8 @@ def _particle_positions(piece, origin, dtype, device):
 
 
 def _merge_particle_step(layout, frame, schema):
+    """Two pieces' (or ranks') ``(frame, dtype, schema)`` of one step as one: their
+    spatial units and times must agree, their schemas combine."""
     first, dtype, expected = layout
     if any(first[k] != frame[k] for k in ("unit", "time", "time_unit")):
         raise ValueError("a trajectory step's pieces have different spatial units or times")

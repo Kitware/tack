@@ -91,7 +91,8 @@ def check(out, want, id_name="id"):
         assert b - a == len(line)
         assert np.all(ids[a:b] == p) and out.fields["particle"].values.numpy()[c] == p
         assert steps[a:b].tolist() == [s for s, _, _ in line]
-        np.testing.assert_allclose(x[a:b], [xs for _, xs, _ in line], atol=1e-6 if out.dtype == tack.f32 else 1e-12)
+        np.testing.assert_allclose(x[a:b], [xs for _, xs, _ in line],
+                                   atol=1e-6 if out.dtype == tack.f32 else 1e-12)
         np.testing.assert_allclose(energy[a:b], [e for _, _, e in line])
 
 

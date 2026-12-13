@@ -36,7 +36,8 @@ def check_empty_ranks_and_retry(world):
             with pytest.raises(KeyError, match="id"):
                 t.update(td.PartitionedDataSet(pieces, world=world))
             assert t.steps == 2
-            p.fields["id"] = td.Field(td.Values(p, "points"), tack.array(np.array([2**63 + 1], np.uint64)))
+            p.fields["id"] = td.Field(td.Values(p, "points"),
+                                      tack.array(np.array([2**63 + 1], np.uint64)))
         t.update(td.PartitionedDataSet(pieces, world=world))
     # Two populated ranks disagree on a carried field's unit. The rejected
     # step must leave both pieces and a third, permanently idle rank in sync.
@@ -68,7 +69,8 @@ def main():
         assert [p for p, *_ in got] == [p for p, _ in want], "a particle's lines differ"
         for (p, st, x, e), (q, line) in zip(got, want):
             assert st == [s for s, _, _ in line], (p, st)
-            np.testing.assert_allclose(x, [xs for _, xs, _ in line], atol=1e-6 if case.float_type() == tack.f32 else 1e-12)
+            np.testing.assert_allclose(x, [xs for _, xs, _ in line],
+                                       atol=1e-6 if case.float_type() == tack.f32 else 1e-12)
             np.testing.assert_allclose(e, [en for _, _, en in line])
         assert all(len(lines) for lines in every), "a rank got no trajectory"
         print(f"ok: {comm.size} ranks, {len(got)} trajectories", flush=True)

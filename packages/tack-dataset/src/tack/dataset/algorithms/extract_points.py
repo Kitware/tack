@@ -33,10 +33,20 @@ def extract_points(data, function, inside=True, fields=None, level=None,
     if isinstance(data, AMRDataSet):
         from tack.dataset.algorithms.contour import _of_hierarchy
 
-        return _of_hierarchy(extract_points, data, None, (function, inside), fields, level, level_field)
+        return _of_hierarchy(_with_levels if level_field else extract_points, data, None,
+                             (function, inside), fields, level, level_field)
     if level is not None or level_field:
         raise ValueError("level and level_field are for an AMRDataSet")
+    return _extracted(data, function, inside, fields)
 
+
+def _with_levels(data, function, inside=True, fields=None):
+    """``extract_points`` of a hierarchy's box set ``data`` (``level_field``): each
+    vertex's level a cell field ``level``, its point's box's."""
+    return _extracted(data, function, inside, fields, levels=True)
+
+
+def _extracted(data, function, inside, fields, levels=False):
     if not isinstance(data.geometry.space, H1):
         raise TypeError("extract_points needs an H1 geometry: one position per point")
     values = _point_values(implicit_values(data, function).values, data.num_points)
@@ -46,4 +56,4 @@ def extract_points(data, function, inside=True, fields=None, level=None,
     flags = _point_flags(data, values, -np.inf, 0.0)
     if not inside:
         _complement(flags)
-    return _keep_points(data, flags, fields)
+    return _keep_points(data, flags, fields, levels)

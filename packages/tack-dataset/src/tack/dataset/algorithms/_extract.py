@@ -6,6 +6,8 @@
 which keeps the used points, renumbers them and carries fields -- and on a
 polyhedral topology keeps the kept cells' faces once."""
 
+import numpy as np
+
 import tack
 from tack import arrays
 from tack.algorithms.scan import exclusive_scan
@@ -13,7 +15,7 @@ from tack.arrays import CountingArray, size_of
 from tack.dataset import ids, shapes
 from tack.dataset.algorithms._common import _close, _compact, _kept_ids
 from tack.dataset.carry import Take, carry
-from tack.dataset.dataset import DataSet
+from tack.dataset.dataset import DataSet, Field
 from tack.dataset.topology import UnstructuredTopology, uniform_cells
 
 
@@ -419,12 +421,44 @@ def _vertex_cells(count, id_dtype):
     return types, offsets, CountingArray(count, dtype=id_dtype)
 
 
-def _keep_points(data, flags, fields):
+def _keep_points(data, flags, fields, levels=False):
     """The points whose ``flags`` (i32, one per point) is 1, each a vertex cell; point
-    fields come along, cell fields do not."""
+    fields come along, cell fields do not. With ``levels``, of a hierarchy's box set,
+    each vertex's level as a cell field ``level``: its point's box's (the set's own
+    ``level`` is a cell field, which vertices do not carry)."""
+    if levels:
+        fields = None if fields is None else [k for k in fields if k != "level"]
     _, kept, count = _compact(flags, data.id_dtype)
     vertices = UnstructuredTopology(*_vertex_cells(count, data.id_dtype), num_points=count)
-    return carry(data, vertices, points=Take(kept), fields=fields)
+    out = carry(data, vertices, points=Take(kept), fields=fields)
+    if levels:
+        from tack.dataset.spaces import Constant
+
+        topology = data.topology
+        level_of = tack.empty((count,), tack.i32)
+        if count:
+            _levels_of(kept, count, topology.point_start, len(topology.box_levels),
+                       tack.array(np.asarray(topology.box_levels, np.int32), tack.i32),
+                       level_of)
+        out.fields["level"] = Field(Constant(out), level_of)
+    return out
+
+
+@tack.kernel
+def _levels_of(kept, count, point_start, boxes, box_levels, out):
+    # Each kept point's box (the last whose first point is at or before it) and its
+    # level, by a binary search of the boxes' first points.
+    for i in range(count):
+        p = tack.i64(kept[i])
+        lo = 0
+        hi = boxes
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if tack.i64(point_start[mid]) <= p:
+                lo = mid
+            else:
+                hi = mid
+        out[i] = box_levels[lo]
 
 
 @tack.kernel

@@ -6971,8 +6971,9 @@ What takes or gives absolute positions converts on the host in double
 precision:</p>
 <ul>
 <li><strong>Implicit functions</strong> are given in world coordinates. <code>Plane</code>, <code>Sphere</code>,
-  <code>Cylinder</code>, <code>Box</code> and <code>Planes</code> move their parameters by the origin exactly
-  (<code>implicit.relative_to</code>); another object with a <code>value</code> is evaluated at the
+  <code>Cylinder</code>, <code>Box</code>, <code>Planes</code> and <code>SelectionLoop</code> move their parameters by the
+  origin exactly (<code>implicit.relative_to</code>), and <code>Transformed</code> moves the
+  function it holds by the origin's image; another object with a <code>value</code> is evaluated at the
   value plus the origin, added in the geometry's type.</li>
 <li><strong><code>probe</code> points and <code>advect</code>/<code>streamlines</code> seeds</strong> given as host arrays are
   world positions; a dataset's points (a target, <code>advect</code>'s particles) are its
@@ -8062,6 +8063,15 @@ largest, and the first's or the rest's union's negated, whichever is larger.
 They hold their operands as nested device classes, so a kernel inlines the
 whole tree, and move them by an origin and match a <code>Planes</code> to the data as
 each operand would be.</p>
+<p><code>SelectionLoop(points, normal=None)</code> is VTK's <code>vtkImplicitSelectionLoop</code>: the
+infinite prism over a closed loop, its value the distance from the position
+projected onto the loop's plane to the nearest side, negative inside (by
+winding number). <code>Transformed(function, matrix)</code> evaluates <code>function</code> at
+<code>A p + b</code>, the affine map of a 3x4 (or 4x4) matrix, as VTK's <code>SetTransform</code>
+does; it holds the function as the booleans hold theirs. The map takes world
+positions into the function's frame, the inverse of where it puts the
+function: a function that follows <code>transform(data, m)</code> is
+<code>Transformed(function, inv(m))</code>.</p>
 <p>Each is a <code>@tack.device_class</code> object whose parameters are instance values,
 so moving or resizing one compiles nothing anew; a kernel takes it as a
 template and calls <code>f.value(p)</code>. Their parameters are world positions: on a

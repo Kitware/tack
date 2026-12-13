@@ -5948,9 +5948,19 @@ implicit functions are VTK's:</p>
 <td>inside all the planes</td>
 </tr>
 <tr>
+<td><code>td.SelectionLoop(points, normal)</code></td>
+<td><code>vtkImplicitSelectionLoop</code></td>
+<td>inside the prism over the loop</td>
+</tr>
+<tr>
 <td><code>td.Union</code>, <code>td.Intersection</code>, <code>td.Difference</code></td>
 <td><code>vtkImplicitBoolean</code></td>
 <td>inside the combination</td>
+</tr>
+<tr>
+<td><code>td.Transformed(function, matrix)</code></td>
+<td>a function's <code>SetTransform</code></td>
+<td>where the function is, at the moved position</td>
 </tr>
 </tbody>
 </table>

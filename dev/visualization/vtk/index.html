@@ -6604,9 +6604,14 @@ new values their cell data.</p>
 a cell array share the name: <code>field=("p", "cells")</code>. Or choose it as VTK's own
 filters do, with <code>SetInputArrayToProcess</code>, numbering the algorithm's field
 parameters in order. Where Tack takes an implicit function (<code>Clip</code>'s <code>by</code>),
-VTK's <code>vtkPlane</code>, <code>vtkSphere</code>, <code>vtkBox</code>, <code>vtkCylinder</code>, <code>vtkPlanes</code> and
-<code>vtkImplicitBoolean</code> work as Tack's. They are the same functions, so a clip
-at any value matches, except that a <code>vtkPlane</code>'s normal is made a unit vector.</p>
+VTK's <code>vtkPlane</code>, <code>vtkSphere</code>, <code>vtkBox</code>, <code>vtkCylinder</code>, <code>vtkPlanes</code>,
+<code>vtkImplicitSelectionLoop</code> and <code>vtkImplicitBoolean</code>, any of them with a linear
+transform (<code>SetTransform</code>), work as Tack's. They are the same functions, so a
+clip at any value matches, with two exceptions. A <code>vtkPlane</code>'s normal is made
+a unit vector. A selection loop in a plane of two axes is inside where it
+should be, where VTK's test against the loop's bounds (of no thickness) can
+read every position as outside. A selection loop given a normal that is not
+of unit length is refused.</p>
 <p>An exception in a filter is VTK's error. It is printed, the output is left
 empty, and the algorithm's <code>error</code> attribute keeps the exception for Python
 callers. <code>error</code> is <code>None</code> after a run that succeeded, so a script checks it

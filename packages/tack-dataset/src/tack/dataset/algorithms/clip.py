@@ -742,7 +742,7 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
         # (_clip_structured); the same output.
         from tack.dataset.algorithms._clip_structured import clip_structured, steps_of
 
-        steps = steps_of(data, [(g, t) for g, t in groups])
+        steps = steps_of(data, groups)
         if steps is not None:
             return clip_structured(data, groups, values, value, invert, marks, hidden, idt,
                                    odt, precision, fields, steps)

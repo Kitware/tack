@@ -9,6 +9,7 @@ import importlib
 
 import numpy as np
 import pytest
+from test_amr import amr_of, image
 from test_box_set import hierarchy
 
 import tack
@@ -19,23 +20,19 @@ clip_module = importlib.import_module("tack.dataset.algorithms.clip")
 pytestmark = pytest.mark.quick
 
 
-@pytest.fixture(params=[None, 1], ids=["own-backend", "cut-cells-apart"], autouse=True)
-def _split(request):
+@pytest.fixture(params=[0, 1], ids=["cells-together", "cut-cells-apart"], autouse=True)
+def _split(request, monkeypatch):
     """Each test both ways: cut cells written with the others (the CPU's way) and by
     a launch of their own (the GPUs')."""
     structured = importlib.import_module("tack.dataset.algorithms._clip_structured")
-    structured._SPLIT = request.param
-    yield
-    structured._SPLIT = None
+    monkeypatch.setattr(structured, "_SPLIT", request.param)
 
 
 def _both(data, *args, **kwargs):
     ours = td.clip(data, *args, **kwargs)
-    clip_module._STRUCTURED = False
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(clip_module, "_STRUCTURED", False)
         theirs = td.clip(data, *args, **kwargs)
-    finally:
-        clip_module._STRUCTURED = True
     return ours, theirs
 
 
@@ -57,6 +54,9 @@ def _same(ours, theirs):
 def _grid(kind):
     if kind == "image":
         data = td.uniform_grid((9, 7, 6), origin=(0.1, -0.2, 0.3), spacing=(0.5, 0.75, 0.4))
+    elif kind == "rectilinear":
+        data = td.rectilinear_grid([1.8, 1.0, 0.2, -0.1], [0.0, 0.5, 1.7], [2.0, 0.5],
+                                   dtype=tack.f32)
     elif kind == "curvilinear":
         image = td.uniform_grid((8, 7, 6), spacing=(0.5, 0.5, 0.5))
         x = image.positions()
@@ -73,7 +73,7 @@ def _grid(kind):
     return data
 
 
-@pytest.mark.parametrize("kind", ["image", "curvilinear", "wavelet"])
+@pytest.mark.parametrize("kind", ["image", "rectilinear", "curvilinear", "wavelet"])
 @pytest.mark.parametrize("inside", [False, True])
 @pytest.mark.parametrize("exact", [True, False])
 def test_a_structured_grids_clip_is_the_general_paths(kind, inside, exact):
@@ -159,3 +159,29 @@ def test_a_2d_box_sets_clip_is_the_general_paths():
         ours, theirs = _both(data, "p", value, fields=["c"])
         assert ours.num_cells > 0
         _same(ours, theirs)
+
+
+def test_box_geometry_with_a_different_layout_uses_point_ids():
+    # Both boxes have 12 points, but an x-edge in the topology can cross a row
+    # boundary in the geometry. Its first end by position then changes.
+    topology = amr_of([[image((0, 0), (3, 2), 1.0)]]).box_set().topology
+    positions = amr_of([[image((0, 0), (2, 3), 1.0)]]).box_set().geometry.values
+    data = td.DataSet(topology, positions)
+    values = np.tile(np.array([-1.0, 10000.0], np.float32), 6)
+    data.fields["s"] = td.Field(td.H1(data), tack.array(values))
+    _same(*_both(data, "s", 0.0))
+
+
+def test_shared_points_and_edges_in_all_hex_cases(backend):
+    # The cells at even grid indices cover all 256 cases. Cells between them
+    # share the points and edges, across rows, planes and launch batches.
+    cases = np.arange(256).reshape(4, 8, 8)
+    values = np.empty((8, 16, 16), np.float32)
+    corners = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+               (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))
+    for bit, (x, y, z) in enumerate(corners):
+        values[z::2, y::2, x::2] = np.where(cases & (1 << bit), 2.0, -1.0)
+    data = td.uniform_grid((16, 16, 8))
+    data.fields["s"] = td.Field(td.H1(data), tack.array(values.ravel()))
+    for inside in (False, True):
+        _same(*_both(data, "s", 0.0, inside=inside))

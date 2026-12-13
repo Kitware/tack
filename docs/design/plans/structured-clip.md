@@ -2,7 +2,7 @@
 
 **Status: in progress.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
 
-Steps 2 and 3 are one pull request, by another route than D3 and D4 propose: each point owns four slots (itself, then its crossings along +x, +y and +z), the cells mark the slots they use as they write their pieces, and a scan numbers them. That gives the general path's output in its order, which D2 did not ask for, and takes a box set's boxes as they are, so D6 (`appended` of any shapes) is not needed. Isovolume's first clip takes it (D5); the ternary path is not done.
+Steps 2 and 3 are one pull request, by another route than D3 and D4 propose: each point owns four slots (itself, then its crossings along +x, +y and +z), each cell records the slots it uses in a private mask as it writes its pieces, and each point gathers the adjacent masks before a scan numbers its slots. That gives the general path's output in its order, which D2 did not ask for, and takes a box set's boxes as they are, so D6 (`appended` of any shapes) is not needed. Isovolume's first clip takes it (D5); the ternary path is not done.
 
 ## Summary
 

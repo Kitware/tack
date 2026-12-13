@@ -11,16 +11,16 @@ over every point use would number them: each used input point ``p``, then the
 crossings on its edges to higher points. On such hexahedra a cell's edges are the
 axes' (``p`` to ``p + 1``, ``p + nx``, ``p + nx * ny``, in increasing order), so
 each point owns four slots in that order -- itself, then its crossings along +x,
-+y and +z -- and the cells mark the slots they use as they write their pieces. A
-scan over the points' slots numbers them: the general path's numbers, its points'
-ends and weights, its cells in the same order, bit for bit, without keys, a sort
-or a merge. Which slots are used is the cells' to say, as in the general path:
-whether a corner is at the value is decided cell by cell (``_cell_case``)."""
++y and +z -- and each cell records its own slot uses as it writes its pieces.
+Each point gathers its incident cells' marks. A scan numbers the slots in the
+general path's order, with identical point ends, weights and cell connectivity.
+A cell records the slots its own snapping decision uses (``_cell_case``)."""
 
 import numpy as np
 
 import tack
 from tack.algorithms.scan import exclusive_scan
+from tack.dataset import _clip_tables as tables
 from tack.dataset.algorithms._common import _close, _crossing, _first_end
 from tack.dataset.algorithms.clip import _case
 from tack.dataset.carry import Interpolate, Pieces, carry
@@ -35,14 +35,28 @@ _SPLIT = None
 # Whether the cut cells are written in order of their kind of work (_cut_bins).
 _BIN = True
 
-# A hexahedron's corner k at offset (_VX[k], _VY[k], _VZ[k]) from its first.
-_VX = tack.constant((0, 1, 1, 0, 0, 1, 1, 0), tack.i32)
-_VY = tack.constant((0, 0, 1, 1, 0, 0, 1, 1), tack.i32)
+
+def _entry_slots():
+    """Map each hex table entry to its owner corner, slot at that corner, and bit
+    in a cell's mark word. Quads share the bottom four corners and edges."""
+    # Each corner's local index is x + 2*y + 4*z. An edge changes one bit.
+    xyz = (0, 1, 3, 2, 4, 5, 7, 6)
+    owners = list(range(8))
+    slots = [0] * 8
+    edges = tables.EDGES[12]
+    for a, b in zip(edges[::2], edges[1::2]):
+        owners.append(a if xyz[a] < xyz[b] else b)
+        slots.append((xyz[a] ^ xyz[b]).bit_length())
+    marks = [1 << (4 * xyz[c] + slot) for c, slot in zip(owners, slots)]
+    return tuple(tack.constant(tuple(v), tack.i32) for v in (owners, slots, marks))
+
+
+_ENTRY_CORNER, _ENTRY_SLOT, _ENTRY_MARK = _entry_slots()
 
 
 @tack.device_class
 class _FlatPositions:
-    """A structured grid's positions, by point id."""
+    """Positions indexed by the topology's flat point ids."""
 
     def __init__(self, positions):
         self.positions = positions
@@ -77,28 +91,23 @@ def steps_of(data, groups):
     shape = shapes.Hexahedron if d == 3 else shapes.Quad
     if not groups or d not in (2, 3) or any(g.shape is not shape for g, _ in groups):
         return None
-    if (isinstance(topology, StructuredTopology) and len(topology.point_dims) == d
-            and hasattr(topology, "point_grids")):
+    if isinstance(topology, StructuredTopology) and len(topology.point_dims) == d:
         return _FlatPositions(data.geometry.values)
     if isinstance(topology, BoxSetTopology):
         positions = data.geometry.values
-        if hasattr(positions, "get_box_ijk"):
+        if getattr(positions, "_box_cells", None) is topology.box_cells:
             return _BoxPositions(positions)
+        return _FlatPositions(positions)
     return None
 
 
 @tack.func
-def _edge_code(cells, c, ka, kb):
-    """The slot of the crossing on the cell's edge from corner ``ka`` to ``kb``: four
-    a point, its low end's, then 1, 2 or 3 for an edge along x, y or z."""
-    pa = cells.point_id(c, ka)
-    pb = cells.point_id(c, kb)
-    axis = 2
-    if _VX[ka] != _VX[kb]:
-        axis = 0
-    elif _VY[ka] != _VY[kb]:
-        axis = 1
-    return 4 * min(pa, pb) + 1 + axis
+def _entry_id(cells, c, entry, ncent):
+    """An input point id, or a crossing's slot below the centroid placeholders."""
+    p = cells.point_id(c, _ENTRY_CORNER[entry])
+    if entry < 8:
+        return p
+    return -(ncent + 4 * tack.i64(p) + _ENTRY_SLOT[entry])
 
 
 @tack.kernel
@@ -151,33 +160,28 @@ def _counts_of(cells, case, at, invert, data):
 
 
 @tack.func
-def _emit_structured_cell(cells, c, e, first, kept_case, kept_record, invert, data, edges,
-                          remap, whole_type, whole_order, types, offsets, connectivity,
-                          sources, centroid_offsets, centroid_cells, members, flags, ncent,
-                          skip_cut):
-    # clip's _emit_cell from the case and record the counts kept, its crossings
-    # written as their slots (below every centroid's placeholder: -(ncent + slot))
-    # and the slots it uses marked.
+def _emit_structured_cell(cells, c, e, first, kept_case, records, invert, data, whole_type,
+                          types, offsets, connectivity, sources, centroid_offsets,
+                          centroid_cells, members, ncent):
+    # Read this cell's record before reusing its storage for the slots it uses:
+    # four bits per corner in x-fastest order (point, +x, +y, +z).
     full = (1 << cells.NUM_POINTS) - 1
     case = tack.i32(kept_case[e])
-    at = kept_record[e]
+    at = records[e]
     cell = first[0]
     conn = first[1]
     centroid = first[3]
     member = first[4]
+    marks = 0
     whole = case == full if invert == 0 else case == 0
     dropped = case == 0 if invert == 0 else case == full
-    if skip_cut == 1 and not whole:
-        dropped = True              # written by _cut_emit, a launch of cut cells alone
     if whole:
         types[cell] = tack.u8(whole_type)
         offsets[cell] = conn
         sources[cell] = e
         for k in range(cells.NUM_POINTS):
-            p = cells.point_id(c, whole_order[k])
-            connectivity[conn] = p
-            flags[4 * p] = tack.u8(1)
-            conn += 1
+            connectivity[conn + k] = cells.point_id(c, k)
+        marks = 0x11111111  # The point at each corner (only four are read for quads).
     elif not dropped:
         shapes_left = data[at]
         at += 1
@@ -190,15 +194,8 @@ def _emit_structured_cell(cells, c, e, first, kept_case, kept_record, invert, da
                 centroid_cells[centroid] = e
                 for k in range(count):
                     entry = data[at + k]
-                    if entry < 8:
-                        p = cells.point_id(c, remap[entry])
-                        members[member] = p
-                        flags[4 * p] = tack.u8(1)
-                    else:
-                        slot = _edge_code(cells, c, remap[edges[2 * (entry - 8)]],
-                                          remap[edges[2 * (entry - 8) + 1]])
-                        flags[slot] = tack.u8(1)
-                        members[member] = -(ncent + slot)
+                    members[member] = _entry_id(cells, c, entry, ncent)
+                    marks = marks | _ENTRY_MARK[entry]
                     member += 1
             else:
                 types[cell] = tack.u8(kind)
@@ -209,35 +206,29 @@ def _emit_structured_cell(cells, c, e, first, kept_case, kept_record, invert, da
                     k = kk
                     if kind == 13:
                         k = 3 * (kk // 3) + (3 - kk % 3) % 3
-                    if data[at + k] == 20:
-                        connectivity[conn] = -(centroid + 1)     # resolved later
+                    entry = data[at + k]
+                    if entry == 20:
+                        connectivity[conn] = -(centroid + 1)
                     else:
-                        entry = data[at + k]
-                        if entry < 8:
-                            p = cells.point_id(c, remap[entry])
-                            connectivity[conn] = p
-                            flags[4 * p] = tack.u8(1)
-                        else:
-                            slot = _edge_code(cells, c, remap[edges[2 * (entry - 8)]],
-                                              remap[edges[2 * (entry - 8) + 1]])
-                            flags[slot] = tack.u8(1)
-                            connectivity[conn] = -(ncent + slot)
+                        connectivity[conn] = _entry_id(cells, c, entry, ncent)
+                        marks = marks | _ENTRY_MARK[entry]
                     conn += 1
             at += count
+    records[e] = marks
 
 
 @tack.kernel
-def _structured_emit(cells, kept_case, kept_record, invert, data, edges, remap, whole_type,
-                     whole_order, batch, batch_starts, local, types, offsets, connectivity,
-                     sources, centroid_offsets, centroid_cells, members, flags, ncent,
-                     skip_cut):
+def _structured_emit(cells, kept_case, records, invert, data, whole_type, batch, batch_starts,
+                     local, types, offsets, connectivity, sources, centroid_offsets,
+                     centroid_cells, members, ncent, skip_cut):
     for c in cells:
         e = cells.entity_id(c)
-        _emit_structured_cell(cells, c, e, batch_starts[e // batch] + local[e], kept_case,
-                              kept_record, invert, data, edges, remap, whole_type,
-                              whole_order, types, offsets, connectivity, sources,
-                              centroid_offsets, centroid_cells, members, flags, ncent,
-                              skip_cut)
+        case = tack.i32(kept_case[e])
+        if skip_cut == 0 or case == 0 or case == (1 << cells.NUM_POINTS) - 1:
+            _emit_structured_cell(cells, c, e, batch_starts[e // batch] + local[e], kept_case,
+                                  records, invert, data, whole_type, types, offsets,
+                                  connectivity, sources, centroid_offsets, centroid_cells,
+                                  members, ncent)
 
 
 @tack.kernel
@@ -266,9 +257,8 @@ def _cut_bins(cells, cut, base, count, counts, keys):
 
 @tack.kernel
 def _cut_emit(cells, cut, base, count, order, ordered, kept_case, kept_record, invert, data,
-              edges, remap, whole_type, whole_order, batch, batch_starts, local, types,
-              offsets, connectivity, sources, centroid_offsets, centroid_cells, members, flags,
-              ncent):
+              whole_type, batch, batch_starts, local, types, offsets, connectivity, sources,
+              centroid_offsets, centroid_cells, members, ncent):
     # The group's cut cells alone (``cut[base:base + count]``, each by its index in
     # the group's iteration space; with ``ordered``, in ``order``, by their kind of
     # work), so a GPU's SIMD groups run their table walks together rather than
@@ -279,17 +269,49 @@ def _cut_emit(cells, cut, base, count, order, ordered, kept_case, kept_record, i
         c = [q % cells.cx, (q // cells.cx) % cells.cy, q // (cells.cx * cells.cy)]
         e = cells.entity_id(c)
         _emit_structured_cell(cells, c, e, batch_starts[e // batch] + local[e], kept_case,
-                              kept_record, invert, data, edges, remap, whole_type,
-                              whole_order, types, offsets, connectivity, sources,
-                              centroid_offsets, centroid_cells, members, flags, ncent, 0)
+                              kept_record, invert, data, whole_type, types, offsets,
+                              connectivity, sources, centroid_offsets, centroid_cells,
+                              members, ncent)
+
+
+@tack.func
+def _row_marks(cell_marks, base, i, cx, shift):
+    # The point can be the low-x or high-x corner of the cells in this row.
+    bits = 0
+    if i < cx:
+        bits = cell_marks[base] >> shift
+    if i > 0:
+        bits = bits | (cell_marks[base - 1] >> (shift + 4))
+    return bits
+
+
+@tack.func
+def _layer_marks(grid, cell_marks, base, i, j, shift):
+    bits = 0
+    if j < grid.cy:
+        bits = _row_marks(cell_marks, base, i, grid.cx, shift)
+    if j > 0:
+        bits = bits | _row_marks(cell_marks, base - grid.cx, i, grid.cx, shift + 8)
+    return bits
 
 
 @tack.kernel
-def _slot_counts(flags, counts):
-    # Each point's used slots.
-    for p in range(counts.shape[0] - 1):
-        counts[p] = (tack.i32(flags[4 * p]) + tack.i32(flags[4 * p + 1])
-                     + tack.i32(flags[4 * p + 2]) + tack.i32(flags[4 * p + 3]))
+def _slot_counts(grid, cell_marks, flags, counts):
+    # Each point gathers its nibble from the incident cells in its own box.
+    for p in grid:
+        g = grid.grids[p[2] // grid.nz]
+        k = p[2] % grid.nz
+        base = grid.cell_start[g] + p[0] + grid.cx * (p[1] + grid.cy * k)
+        bits = 0
+        if k < grid.cz:
+            bits = _layer_marks(grid, cell_marks, base, p[0], p[1], 0)
+        if k > 0:
+            bits = bits | _layer_marks(grid, cell_marks, base - grid.cx * grid.cy,
+                                       p[0], p[1], 16)
+        mask = bits & 15
+        a = grid.point_start[g] + p[0] + grid.nx * (p[1] + grid.ny * k)
+        flags[a] = tack.u8(mask)
+        counts[a] = (mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1) + (mask >> 3)
 
 
 @tack.kernel
@@ -305,7 +327,7 @@ def _decode(entries, flags, starts, ncent):
             p = slot // 4
             r = starts[p]
             for t in range(slot % 4):
-                r += tack.i32(flags[4 * p + t])
+                r += (tack.i32(flags[p]) >> t) & 1
             entries[i] = r
 
 
@@ -321,12 +343,13 @@ def _slot_points(grid, where, flags, starts, values, value, ends, weights):
         j = p[1]
         a = grid.point_start[g] + i + grid.nx * (j + grid.ny * k)
         r = starts[a]
-        if flags[4 * a] == 1:
+        mask = tack.i32(flags[a])
+        if mask & 1:
             ends[r] = [a, a]
             weights[r] = 0.0
             r += 1
         for axis in range(3):
-            if flags[4 * a + 1 + axis] == 1:
+            if mask & (2 << axis):
                 di = 1 if axis == 0 else 0
                 dj = 1 if axis == 1 else 0
                 dk = 1 if axis == 2 else 0
@@ -385,6 +408,7 @@ def clip_structured(data, groups, values, value, invert, marks, hidden, idt, odt
                 keys = tack.empty((int(cuts[k]),), tack.i32)
                 _cut_bins(group.view(), cut, int(bases[k]), int(cuts[k]), counts, keys)
                 orders[k] = argsort(keys)
+                del keys
     local = tack.empty((n,), tack.vec(general._KINDS, tack.u16))
     general._batch_offsets(counts, local, batch_totals, n, batch)
     del counts
@@ -412,25 +436,30 @@ def clip_structured(data, groups, values, value, invert, marks, hidden, idt, odt
     centroid_cells = tack.empty((n_centroids,), idt)
     members = tack.empty((n_members,), odt)
     num_points = data.num_points
-    flags = tack.zeros((4 * num_points,), tack.u8)
     unordered = tack.zeros((1,), tack.i32)
-    for k, (group, (table, cases, edges, remap, whole_type, whole_order)) in enumerate(groups):
-        _structured_emit(group.view(), kept_case, kept_record, invert, table, edges, remap,
-                         whole_type, whole_order, batch, batch_starts, local, types, offsets,
-                         connectivity, sources, centroid_offsets, centroid_cells, members,
-                         flags, n_centroids, split)
+    for k, (group, (table, _, _, _, whole_type, _)) in enumerate(groups):
+        _structured_emit(group.view(), kept_case, kept_record, invert, table, whole_type, batch,
+                         batch_starts, local, types, offsets, connectivity, sources,
+                         centroid_offsets, centroid_cells, members, n_centroids, split)
         if split and cuts[k]:
             _cut_emit(group.view(), cut, int(bases[k]), int(cuts[k]),
-                      orders.get(k, unordered), int(k in orders), kept_case,
-                      kept_record, invert, table, edges, remap, whole_type, whole_order,
-                      batch, batch_starts, local, types, offsets, connectivity, sources,
-                      centroid_offsets, centroid_cells, members, flags, n_centroids)
-    del batch_starts, local, kept_case, kept_record, cut
+                      orders.get(k, unordered), int(k in orders), kept_case, kept_record,
+                      invert, table, whole_type, batch, batch_starts, local, types, offsets,
+                      connectivity, sources, centroid_offsets, centroid_cells, members,
+                      n_centroids)
+    del batch_starts, local, kept_case, cut, orders
     _close(offsets, n_cells, n_conn)
     _close(centroid_offsets, n_centroids, n_members)
 
+    from tack.dataset.algorithms.project import _GridPoints
+
+    grids = [_GridPoints(*grid) for grid in data.topology.point_grids()]
+    flags = tack.empty((num_points,), tack.u8)
     slots = tack.empty((num_points + 1,), tack.i32)
-    _slot_counts(flags, slots)
+    # Emission replaced every record offset with the marks of that cell.
+    for grid in grids:
+        _slot_counts(grid, kept_record, flags, slots)
+    del kept_record
     starts = slots if odt == tack.i32 else tack.empty((num_points + 1,), odt)
     count = exclusive_scan(slots, starts, num_points, close=True)
     del slots
@@ -441,10 +470,8 @@ def clip_structured(data, groups, values, value, invert, marks, hidden, idt, odt
     ends = tack.empty((count,), tack.vec(2, idt))
     weights = tack.empty((count,), precision)
     if count:
-        from tack.dataset.algorithms.project import _GridPoints
-
-        for grid in data.topology.point_grids():
-            _slot_points(_GridPoints(*grid), steps, flags, starts, values, float(value), ends,
+        for grid in grids:
+            _slot_points(grid, steps, flags, starts, values, float(value), ends,
                          weights)
     del flags, starts
     if n_conn:

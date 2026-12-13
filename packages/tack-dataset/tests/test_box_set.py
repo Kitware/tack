@@ -714,3 +714,121 @@ def test_the_surface_of_a_hierarchy_is_its_boundary():
         assert whole[corners] == value
     with pytest.raises(ValueError, match="each_box"):
         td.extract_surface(_boxes(amr)[0], each_box=True)
+
+
+def test_writing_a_copied_join_preserves_the_boxes(backend):
+    """A copied join is stamped with its own revision too: a filter writing into the
+    box set's field or marks in place leaves the boxes alone, and the next box set
+    joins them again rather than handing out the written copy."""
+    boxes = [image((x, 0), (3, 3), 1.0) for x in (0, 3)]
+    amr = AMRDataSet([boxes], [])
+    for _, box in amr:
+        box.ghosts = td.Ghosts(cells=tack.zeros((box.num_cells,), tack.u8),
+                               points=tack.zeros((box.num_points,), tack.u8))
+    assert tack.arrays._joined_view([b.ghosts.cells for _, b in amr]) is None
+    first = amr.box_set(["c"])
+    expected = first.fields["c"].values.numpy().copy()
+    first.fields["c"].values.fill(77)
+    first.ghosts.cells.fill(1)
+    first.ghosts.points.fill(1)
+    again = amr.box_set(["c"])
+    np.testing.assert_array_equal(again.fields["c"].values.numpy(), expected)
+    np.testing.assert_array_equal(again.ghosts.cells.numpy(), 0)
+    np.testing.assert_array_equal(again.ghosts.points.numpy(), 0)
+
+
+def test_a_copied_join_exported_through_dlpack_is_rebuilt():
+    """A copied join handed out through DLPack may be written outside Tack: it is not
+    kept, and the next box set is the boxes' values again."""
+    amr = AMRDataSet([[image((x, 0), (3, 3), 1.0) for x in (0, 3)]], [])
+    joined = amr.box_set(["c"]).fields["c"].values
+    expected = joined.numpy().copy()
+    shared = np.from_dlpack(joined)
+    shared[:] = 77
+    np.testing.assert_array_equal(amr.box_set(["c"]).fields["c"].values.numpy(), expected)
+
+
+@pytest.mark.parametrize("vector", [False, True])
+def test_gradients_on_stored_ghost_points_match_the_whole_grid(backend, vector):
+    """With a ghost layer, a box's values are stored over its grown extent: the
+    gradient at every stored point, scalar or 3-vector, is the one grid's there."""
+    boxes = [image((x, 0, 0), (3, 3, 3), 1.0) for x in (0, 3)]
+    whole = td.uniform_grid((7, 4, 4))
+    for grid in [*boxes, whole]:
+        x, y, z = grid.positions().T
+        f = x * x + x * y + 3 * y * y + z * z
+        values = (tack.array(np.stack([f, y * z, x * z], axis=1), tack.vec3())
+                  if vector else tack.array(f))
+        grid.fields["f"] = td.Field(td.H1(grid), values)
+    grown = td.ghost_cells(amr_of([boxes]), 1)
+    x, y, z = np.concatenate([b.world_positions() for _, b in grown]).astype(int).T
+    at = x + 7 * (y + 4 * z)
+    expected = td.gradients(whole, "f", at="points").values.numpy()[at]
+    np.testing.assert_allclose(td.gradients(grown, "f", at="points").values.numpy(), expected,
+                               atol=1e-5)
+
+
+def test_a_box_set_keeps_its_joined_fields_while_the_boxes_hold_them():
+    """A box set's joined fields and marks are kept on the hierarchy and taken again
+    while every box holds the same field and values; a box given another field, or
+    other marks, is seen at once."""
+    amr = hierarchy(3)
+    first = amr.box_set(["c"])
+    again = amr.box_set(["c"])
+    assert again.fields["c"].values is first.fields["c"].values
+    assert again.ghosts.cells is first.ghosts.cells
+    box = _boxes(amr)[1]
+    old = box.fields["c"]
+    box.fields["c"] = td.Field(old.space, tack.array(old.values.numpy() * 2), old.unit)
+    changed = amr.box_set(["c"])
+    np.testing.assert_array_equal(
+        changed.fields["c"].values.numpy(),
+        np.concatenate([b.fields["c"].values.numpy() for b in _boxes(amr)]))
+    assert not np.array_equal(changed.fields["c"].values.numpy(),
+                              first.fields["c"].values.numpy())
+    marks = box.ghosts.cells.numpy().copy()
+    marks[0] = 1
+    box.ghosts = type(box.ghosts)(cells=tack.array(marks), points=box.ghosts.points)
+    np.testing.assert_array_equal(
+        amr.box_set(["c"]).ghosts.cells.numpy(),
+        np.concatenate([b.ghosts.cells.numpy() for b in _boxes(amr)]))
+
+
+def test_a_kept_join_sees_writes_through_shared_memory():
+    """A box's values in storage shared outside Tack (handed out through DLPack, as to a
+    solver that writes them itself) change no revision: a copied join of them is not
+    kept, so the next box set sees a write made through the shared memory."""
+    levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+              for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
+    amr = AMRDataSet(levels, [2, 2])
+    box = _boxes(amr)[1]
+    shared = np.from_dlpack(box.fields["c"].values)
+    td.threshold(amr, "c", -1e30, 1e30)
+    shared[:] = 7.0
+    whole = td.threshold(amr, "c", 6.5, 7.5)
+    alone = sum(td.threshold(b, "c", 6.5, 7.5).num_cells for b in _boxes(amr))
+    assert whole.num_cells == alone > 0
+
+
+@pytest.mark.parametrize("views", [True, False])
+def test_a_kept_join_sees_writes_into_the_boxes_values(views):
+    """A write into a box's values in place (a solver updating its arrays each step) is
+    seen by the next box set: through the view, where the boxes' values are views of
+    one buffer; else by their revisions, the copy made again (Jeff Lee's repro on
+    #572: a hierarchy of separate arrays, threshold, a box's values filled with 7,
+    threshold again)."""
+    if views:
+        amr = hierarchy(3)
+    else:
+        levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+                  for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
+        amr = AMRDataSet(levels, [2, 2])
+        assert tack.arrays._joined_view([b.fields["c"].values for b in _boxes(amr)]) is None
+    td.threshold(amr, "c", -1e30, 1e30)
+    box = _boxes(amr)[1]
+    box.fields["c"].values.fill(7.0)
+    whole = td.threshold(amr, "c", 6.5, 7.5)
+    alone = sum(td.threshold(b, "c", 6.5, 7.5).num_cells for b in _boxes(amr))
+    assert whole.num_cells == alone > 0
+    kept = amr.box_set(["c"])
+    assert amr.box_set(["c"]).fields["c"].values is kept.fields["c"].values

@@ -121,6 +121,15 @@ def main():
                     [td.gradients(b, "p").values.numpy() for b in mine_boxes]))
             else:
                 assert len(grads) == 0
+            if d == 3:
+                grown = td.ghost_cells(amr, 1)
+                serial = td.ghost_cells(alone, 1)
+                for run in (at_points, by_box):
+                    expected_points = run(serial)
+                    for part in comm.allgather(run(grown)):
+                        for key, values in part.items():
+                            np.testing.assert_allclose(values, expected_points[key],
+                                                       rtol=1e-5, atol=1e-5)
             # The cuts: each rank's dataset its boxes' cells, together one process's (the
             # hierarchy's boundary too, its neighbours on other ranks counting).
             for cut in (lambda h: td.clip(h, "p", 1.2, fields=[]),

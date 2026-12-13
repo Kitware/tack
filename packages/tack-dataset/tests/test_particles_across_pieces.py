@@ -333,10 +333,12 @@ def unstructured_pieces(grid, ghosts):
 def particles_across_unstructured(world):
     """``particles_across`` over unstructured pieces with a ghost layer: this rank's
     pieces are one piece set, and particles cross ranks by whole steps."""
-    grid = helix()
+    local = helix()
+    origin = (1e8, -2e8, 3e8)
+    grid = td.DataSet(local.topology, local.geometry, local.fields, origin=origin)
     every = list(unstructured_pieces(grid, ghosts=True))
     mine = np.array_split(np.arange(len(every)), world.size)[world.rank]
-    seeds = np.array_split(SEEDS, world.size)[world.rank]
+    seeds = np.array_split(SEEDS + np.asarray(origin), world.size)[world.rank]
     pieces = td.PartitionedDataSet([every[i] for i in mine], world)
     particles = {s: (x.tolist(), n, status, t) for s, (x, n, status, t)
                  in by_seed(td.advect(pieces, "v", seeds, 0.02, 200)).items()}
@@ -616,3 +618,146 @@ def test_quantities_read_the_velocity_on_each_piece_once():
     named = td.streamlines(pieces, "v", SEEDS[:4], **given)
     assert [p.num_points for p in lines] == [p.num_points for p in named]
     assert velocity.calls == len(pieces)
+
+
+def _two_hex_pieces():
+    """Two pieces of two hexahedra each, a velocity along x."""
+    grid = td.uniform_grid((5, 2, 2))
+    grid.fields["v"] = td.Field(td.H1(grid), tack.full((grid.num_points,), (1., 0., 0.), tack.vec3()))
+    return td.PartitionedDataSet([td.extract_cells(grid, cells) for cells in ([0, 1], [2, 3])])
+
+
+def test_piece_transfer_preserves_fields_with_the_same_name():
+    """Two fields of one name in different spaces both move with the pieces."""
+    pieces = _two_hex_pieces()
+    for p in pieces:
+        for space, offset in ((td.H1(p), 1), (td.Constant(p), 100)):
+            p.fields["u", space] = td.Field(space, tack.array(np.arange(space.size, dtype=np.float32) + offset))
+    moved = pieces.to_device(dispatch.as_device(_SecondCPU()))
+    for before, after in zip(pieces, moved):
+        assert len(after.fields.named("u")) == 2
+        for space in (td.H1, td.Constant):
+            np.testing.assert_array_equal(after.fields["u", space].values.numpy(),
+                                          before.fields["u", space].values.numpy())
+
+
+def test_piece_transfer_converts_discontinuous_field_layout(backend, monkeypatch):
+    """An L2 field moved with the set takes the layout its device chooses, as a piece
+    moved alone does."""
+    from test_l2_layout import _gpu_stand_in
+
+    tack.set_default_device("cpu")
+    pieces = _two_hex_pieces()
+    monkeypatch.delenv("TACK_L2_LAYOUT", raising=False)
+    target = _gpu_stand_in(monkeypatch) if backend == "cpu" else tack.device(backend)
+    for p in pieces:
+        space = td.L2(p, order=3)
+        p.fields["dg"] = td.Field(space, tack.arange(space.size, dtype=tack.f32))
+    moved = pieces.to_device(target)
+    for before, after in zip(pieces, moved):
+        expected = before.to_device(target).fields["dg"]
+        assert after.fields["dg"].space.layout == expected.space.layout == "cells"
+        np.testing.assert_array_equal(after.fields["dg"].values.numpy(), expected.values.numpy())
+
+
+@pytest.mark.parametrize("moved,external", [(False, True), (True, True), (True, False)])
+def test_piece_search_follows_position_edits_after_the_first_call(moved, external):
+    """Positions written after the first call, by Tack or through DLPack, move the
+    search and the pieces' boxes: a seed in the moved mesh advects, one outside goes to
+    the nearest piece."""
+    pieces = _two_hex_pieces()
+    if moved:
+        pieces = pieces.to_device(dispatch.as_device(_SecondCPU()))
+    td.advect(pieces, "v", [[0.5, 0.5, 0.5]], 0.1, 1)
+    mesh = getattr(pieces, "_piece_mesh", None)
+    positions = pieces[0].geometry.values
+    shift = np.array([10, 0, 0], np.float32)
+    if external:
+        np.from_dlpack(positions)[:] += shift
+    else:
+        tack.copyto(positions, positions.numpy() + shift)
+    # An interior seed follows the moved mesh. An outside seed goes to the nearest piece.
+    out = td.advect(pieces, "v", [[10.5, 0.5, 0.5], [12.5, 0.5, 0.5]], 0.1, 1)
+    if moved and not external:
+        assert pieces._piece_mesh is mesh  # the edited views still share their topology
+    np.testing.assert_array_equal(out[0].fields["seed"].values.numpy(), [0, 1])
+    np.testing.assert_allclose(out[0].positions()[0], [10.6, 0.5, 0.5], atol=1e-5)
+
+
+def test_cached_copied_velocity_sees_a_later_dlpack_export(monkeypatch):
+    """A velocity the set copied is copied again once it is exported and written
+    outside Tack, which changes no revision."""
+    from tack.dataset.algorithms import _piece_set
+
+    monkeypatch.setattr(_piece_set, "_MOST_IMPLICIT", 0)
+    pieces = _two_hex_pieces()
+    seed = [[0.5, 0.5, 0.5]]
+    first = td.advect(pieces, "v", seed, 0.1, 1)
+    np.testing.assert_allclose(first[0].positions()[0], [0.6, 0.5, 0.5], atol=1e-5)
+    shared = np.from_dlpack(pieces[0].fields["v"].values)
+    for speed in (2, 3):
+        shared[:, 0] = speed
+        out = td.advect(pieces, "v", seed, 0.1, 1)
+        np.testing.assert_allclose(out[0].positions()[0], [0.5 + 0.1 * speed, 0.5, 0.5],
+                                   atol=1e-5)
+
+
+def test_moved_piece_ghosts_preserve_missing_marks_and_advect_on_the_target(backend):
+    """A piece without ghost marks, or without point marks, has none after the move,
+    and particles cross the moved pieces on the target."""
+    tack.set_default_device("cpu")
+    grid = td.uniform_grid((4, 2, 2))
+    grid.fields["v"] = td.Field(td.H1(grid), tack.full((grid.num_points,), (1., 0., 0.), tack.vec3()))
+    a, b = (td.extract_cells(grid, cells) for cells in ([0, 1], [1, 2]))
+    a.ghosts = td.Ghosts(cells=tack.array([0, td.Ghosts.DUPLICATECELL], tack.u8))
+    b.ghosts = None
+    pieces = td.PartitionedDataSet([a, b])
+    target = dispatch.as_device(_SecondCPU()) if backend == "cpu" else tack.device(backend)
+    moved = pieces.to_device(target)
+    out = td.advect(moved, "v", [[0.5, 0.5, 0.5]], 0.1, 15)
+    assert moved[1].ghosts is None
+    assert moved[0].ghosts.points is None
+    lines = td.streamlines(moved, "v", [[0.5, 0.5, 0.5]], 0.1, 15)
+    np.testing.assert_allclose(lines[0].positions()[:, 0], 0.5 + 0.1 * np.arange(16), atol=1e-5)
+    assert sum(p.num_points for p in out) == 1
+    np.testing.assert_allclose(np.concatenate([p.positions() for p in out]), [[2., 0.5, 0.5]],
+                               atol=1e-5)
+
+
+@pytest.mark.parametrize("widths", [(tack.i64, tack.i64), (tack.i32, tack.i64)])
+def test_piece_transfer_preserves_id_width_and_implicit_fields(widths):
+    """Each moved piece keeps its id width (pieces of two widths move one by one) and
+    its implicit fields."""
+    pieces = []
+    for p, width in zip(_two_hex_pieces(), widths):
+        topo = p.topology
+        topology = td.UnstructuredTopology(topo.types, topo.offsets, topo.connectivity,
+                                           num_points=p.num_points, id_dtype=width)
+        copied = td.DataSet(topology, p.geometry.values)
+        space = td.Constant(copied)
+        copied.fields["flag"] = td.Field(space, tack.arrays.ConstantArray(7, space.size, dtype=tack.i32))
+        pieces.append(copied)
+    moved = td.PartitionedDataSet(pieces).to_device(dispatch.as_device(_SecondCPU()))
+    for width, p in zip(widths, moved):
+        assert p.id_dtype == width
+        assert isinstance(p.fields["flag"].values, tack.arrays.ConstantArray)
+        np.testing.assert_array_equal(p.fields["flag"].values.numpy(), 7)
+
+
+@pytest.mark.parametrize("device_seeds", [False, True])
+def test_partitioned_particles_at_a_nonzero_origin(backend, device_seeds):
+    """Over pieces far from zero, particles stay relative to the origin across rounds:
+    the whole grid's particles and paths, seeds given on the host or the device."""
+    local = td.uniform_grid((5, 2, 2))
+    origin = (1e10, -2e10, 3e10)
+    grid = td.DataSet(local.topology, local.geometry, origin=origin)
+    grid.fields["v"] = td.Field(td.H1(grid), tack.full((grid.num_points,), (1., 0., 0.), tack.vec3()))
+    pieces = td.PartitionedDataSet([td.extract_cells(grid, cells) for cells in ([0, 1], [2, 3])])
+    relative = np.array([[0.5, 0.5, 0.5]], np.float32)
+    seeds = tack.array(relative, tack.vec3()) if device_seeds else np.asarray(origin) + relative
+    for run in (td.advect, td.streamlines):
+        expected = run(grid, "v", seeds, 0.125, 20)
+        parts = run(pieces, "v", seeds, 0.125, 20)
+        assert all(p.origin == origin for p in parts)
+        np.testing.assert_allclose(np.concatenate([p.positions() for p in parts]),
+                                   expected.positions(), rtol=0, atol=1e-6)

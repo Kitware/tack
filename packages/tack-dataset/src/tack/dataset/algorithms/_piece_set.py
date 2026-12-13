@@ -162,16 +162,6 @@ def _arrays(p):
             None if p.ghosts is None else p.ghosts.points]
 
 
-def _arrays_of(pieces, fields):
-    return [a for p, f in zip(pieces, fields) for a in (*_arrays(p), f.values)
-            if a is not None]
-
-
-def _revision(pieces, fields):
-    return tuple((id(p), arrays._revision([*_arrays(p), f.values]))
-                 for p, f in zip(pieces, fields))
-
-
 def _marks(pieces, kind):
     """The pieces' ghost marks of ``kind`` end to end, or None where no piece has any."""
     if all(p.ghosts is None or getattr(p.ghosts, kind) is None for p in pieces):
@@ -184,6 +174,11 @@ def _marks(pieces, kind):
     return arrays._joined(parts)
 
 
+def _boxes_of(positions):
+    """Each piece's bounds in the common coordinate frame."""
+    return [(x.min(axis=0), x.max(axis=0)) for x in positions]
+
+
 def _made(pieces, fields):
     first = pieces[0]
     cells = np.array([p.num_cells for p in pieces], np.int64)
@@ -193,8 +188,9 @@ def _made(pieces, fields):
     cell_start = np.concatenate([[0], np.cumsum(cells)])
     point_start = np.concatenate([[0], np.cumsum(points)])
     corner_start = np.concatenate([[0], np.cumsum(corners)])
-    idt = ids.choose(None, int(max(point_start[-1], corner_start[-1])),
-                     given=[p.topology.offsets for p in pieces])
+    extent = int(max(point_start[-1], corner_start[-1], 12 * cell_start[-1]))
+    idt = ids.at_least(tack.i64 if any(p.id_dtype == tack.i64 for p in pieces)
+                       else first.id_dtype, extent)
     in_place = first.device.type == "cpu" and len(pieces) <= _MOST_IMPLICIT
     with first.device:
         if in_place:
@@ -232,10 +228,7 @@ def _made(pieces, fields):
                  else Values(joined, on))
         field = Field(space, values, fields[0].unit)
     # Each piece's box, for a particle that ends outside every piece (``members``).
-    boxes = []
-    for p in pieces:
-        x = p.positions()
-        boxes.append((x.min(axis=0), x.max(axis=0)))
+    boxes = _boxes_of(p.positions() for p in pieces)
     return joined, field, (cell_start, boxes)
 
 
@@ -255,12 +248,10 @@ class _Mesh:
         the search's copied marks are stale)."""
         made = _Same([a for p in self.pieces for a in _arrays(p)])
         j = self.joined
-        held = [a for a in (j.topology.types, j.topology.offsets, j.topology.connectivity,
-                            j.geometry.values,
-                            *(() if j.ghosts is None else (j.ghosts.cells, j.ghosts.points)))
-                if a is not None]
-        # Written outside Tack, no revision tells: never the same.
-        written = object() if arrays._outside(held) else arrays._revision(held)
+        topology = (j.topology.types, j.topology.offsets, j.topology.connectivity)
+        marks = None if j.ghosts is None else (j.ghosts.cells, j.ghosts.points)
+        held = (topology, j.geometry.values, marks)
+        written = None if arrays._outside(held) else arrays._revision(held)
         return made, written
 
 
@@ -285,7 +276,6 @@ def on_device(pieces, target):
     connectivity are the set's stretch less where its corners and points start
     (``_Shifted``), read in place. So the device holds the mesh once, and a piece is
     as any other dataset to every filter."""
-    from tack.dataset.dataset import _same_space
     from tack.dataset.sets import Set
 
     if len(pieces) < 2:
@@ -306,20 +296,23 @@ def on_device(pieces, target):
     cell_start = np.concatenate([[0], np.cumsum(cells)])
     point_start = np.concatenate([[0], np.cumsum(points)])
     corner_start = np.concatenate([[0], np.cumsum(corners)])
-    idt = ids.choose(None, int(max(point_start[-1], corner_start[-1])))
+    extent = int(max(point_start[-1], corner_start[-1], 12 * cell_start[-1]))
+    idt = ids.at_least(first.id_dtype, extent)
+    if any(p.id_dtype != idt for p in pieces):
+        return None  # A single connectivity buffer cannot preserve each piece's ID type.
     positions_h = [p.positions().astype(dtype.numpy_dtype) for p in pieces]
-    boxes = [(x.min(axis=0).astype(np.float64), x.max(axis=0).astype(np.float64))
-             for x in positions_h]
+    boxes = _boxes_of(positions_h)
     # The fields every piece holds alike: one name, kind of space, element type.
     # A field of another space (an order above 1, L2, on faces or edges) is not cut
     # where the pieces' points or cells start, so it moves piece by piece.
     shared = []
     for name, field in first.fields.entries():
-        others = [p.fields[name] if name in p.fields.keys() else None for p in pieces]
-        if _on(field) is not None and all(f is not None and _same_space(f.space, field.space)
-               and arrays.element_type(f.values) == arrays.element_type(field.values)
-               for f in others):
-            shared.append(name)
+        key = (name, field.space)
+        if _on(field) is not None and all(
+                key in p.fields and type(p.fields[key].values) is tack.Array
+                and arrays.element_type(p.fields[key].values) == arrays.element_type(field.values)
+                for p in pieces):
+            shared.append(key)
 
     def ghost_marks(kind, count):
         if all(p.ghosts is None or getattr(p.ghosts, kind) is None for p in pieces):
@@ -356,19 +349,11 @@ def on_device(pieces, target):
         cell_marks, point_marks = ghost_marks("cells", cells), ghost_marks("points", points)
         cell_marks = None if cell_marks is None else tack.array(cell_marks, tack.u8)
         point_marks = None if point_marks is None else tack.array(point_marks, tack.u8)
-        values = {name: tack.array(np.concatenate([arrays.to_host(p.fields[name].values)
-                                                   for p in pieces]),
-                                   arrays.element_type(first.fields[name].values))
-                  for name in shared}
         topology = UnstructuredTopology(types, offsets, connectivity,
                                         num_points=int(point_start[-1]), id_dtype=idt)
         ghosts = (None if cell_marks is None and point_marks is None
                   else Ghosts(cells=cell_marks, points=point_marks))
         joined = DataSet(topology, positions, dtype=dtype, ghosts=ghosts, **first._frame())
-        for name in shared:
-            f = first.fields[name]
-            joined.fields[name] = Field(f.space._rebuilt_on(topology), values[name], f.unit,
-                                        kind=f.kind)
 
         def views(array, starts):
             return array._row_views(starts) if array is not None else [None] * len(pieces)
@@ -376,11 +361,16 @@ def on_device(pieces, target):
         type_views = (None if uniform else views(types, cell_start))
         position_views = views(positions, point_start)
         cell_views, point_views = views(cell_marks, cell_start), views(point_marks, point_start)
-        field_views = {}
-        for name in shared:
-            on_cells = values[name].shape[0] == cell_start[-1] and not (
-                values[name].shape[0] == point_start[-1] and _on(first.fields[name]) == "points")
-            field_views[name] = views(values[name], cell_start if on_cells else point_start)
+        field_views = [{} for _ in pieces]
+        for key in shared:
+            fields = [p.fields[key] for p in pieces]
+            first_field = fields[0]
+            values = tack.array(np.concatenate([arrays.to_host(f.values) for f in fields]),
+                                arrays.element_type(first_field.values))
+            joined.fields[key] = first_field._moved_to(topology, target, values)
+            starts = cell_start if _on(first_field) == "cells" else point_start
+            for mapping, f, view in zip(field_views, fields, views(values, starts)):
+                mapping[f] = view
         # Cells of several shapes: the set's groups gather its rows by shape once, in
         # order of cell id, so each piece's cells of a shape are a stretch of its
         # group's rows and ids; the piece's groups are those stretches, read less where
@@ -425,16 +415,15 @@ def on_device(pieces, target):
             if piece_groups is not None:
                 piece_topology._known(sorted({int(g.shape.ID) for g in piece_groups[k]}))
                 piece_topology._groups = piece_groups[k]
-            fields = {}
-            for name, f in p.fields.entries():
-                kept = field_views[name][k] if name in field_views else f.values.to_device(target)
-                fields[name] = Field(f.space._rebuilt_on(piece_topology), kept, f.unit,
-                                     kind=f.kind)
+            fields = [(name, f._moved_to(piece_topology, target, field_views[k].get(f)))
+                      for name, f in p.fields.entries()]
             sets = {name: Set._from_sorted_ids(piece_topology, st.on, st.ids.to_device(target))
                     for name, st in p.sets.items()}
-            piece_ghosts = (None if cell_marks is None and point_marks is None
-                            else Ghosts(cells=cell_views[k], points=point_views[k]))
-            out = DataSet(piece_topology, position_views[k], fields, sets, dtype=dtype,
+            piece_ghosts = (None if p.ghosts is None else
+                            Ghosts(cells=cell_views[k] if p.ghosts.cells is not None else None,
+                                   points=point_views[k] if p.ghosts.points is not None else None))
+            geometry = p.geometry._moved_to(piece_topology, target, position_views[k])
+            out = DataSet(piece_topology, geometry, fields, sets, dtype=dtype,
                           ghosts=piece_ghosts,
                           global_ids=None if p.global_ids is None
                           else p.global_ids.to_device(target), **p._frame())
@@ -448,7 +437,7 @@ def _from_mesh(mesh, fields):
     pieces' (a view of the set's where they are its views)."""
     joined = mesh.joined
     if mesh.search is None:
-        mesh.search = joined
+        search = joined
         if joined.ghosts is not None and joined.ghosts.cells is not None:
             # The set's own marks, its ghosts another piece owns hidden; the pieces'
             # (views of the set's) unchanged.
@@ -456,8 +445,8 @@ def _from_mesh(mesh, fields):
                 search = DataSet(joined.topology, joined.geometry.values, dtype=joined.dtype,
                                  ghosts=Ghosts(cells=joined.ghosts.cells.copy(),
                                                points=joined.ghosts.points), **joined._frame())
-            _hide_local_ghosts(search)
-            mesh.search = search
+                _hide_local_ghosts(search)
+        mesh.search = search
     search = mesh.search
     with search.device:
         values = arrays._joined([arrays.materialize(f.values) for f in fields])
@@ -482,21 +471,31 @@ def piece_set(data, pieces, fields):
     mesh = data.__dict__.get("_piece_mesh")
     if (mesh is not None and len(mesh.pieces) == len(pieces)
             and all(a is b for a, b in zip(mesh.pieces, pieces))):
-        state = mesh.state()
-        if state[0] == mesh.made:
-            # The pieces still read the set; written since, its search is made again.
-            if state[1] != mesh.written:
-                mesh.search, mesh.written = None, state[1]
-            return _from_mesh(mesh, fields)
-        data._piece_mesh = None     # a piece's arrays replaced: no longer the set's
-    key = _revision(pieces, fields)
+        made, written = mesh.state()
+        if made == mesh.made and written is not None and mesh.written is not None:
+            topology, geometry, _ = written
+            old_topology, old_geometry, _ = mesh.written
+            if topology == old_topology:
+                if geometry != old_geometry:
+                    mesh.boxes = _boxes_of(p.positions() for p in pieces)
+                if written != mesh.written:
+                    mesh.search, mesh.written = None, written
+                return _from_mesh(mesh, fields)
+        # Replaced arrays, topology edits, or storage writable outside Tack need
+        # a fresh search built from the pieces.
+        data._piece_mesh = None
+    sources = [(*_arrays(p), f.values) for p, f in zip(pieces, fields)]
+    if arrays._outside(sources):
+        # An export can happen after the first call, without changing a revision.
+        data.__dict__.pop("_piece_set", None)
+        return _made(pieces, fields)
+    key = tuple((p, f.space, f.unit, _Same(src), arrays._revision(src))
+                for p, f, src in zip(pieces, fields, sources))
     kept = data.__dict__.get("_piece_set")
     if kept is not None and kept[0] == key:
         return kept[1]
     made = _made(pieces, fields)
-    # Arrays written outside Tack change no revision: a set of them is made each call.
-    if not arrays._outside(_arrays_of(pieces, fields)):
-        data._piece_set = (key, made)
+    data._piece_set = (key, made)
     return made
 
 
@@ -519,9 +518,15 @@ def members_of(made, x):
     held = cells >= 0
     out[held] = np.searchsorted(cell_start, cells[held], side="right") - 1
     if (~held).any():
-        lo = np.array([b[0] for b in boxes])
-        hi = np.array([b[1] for b in boxes])
-        away = np.maximum(np.maximum(lo[None] - x[~held][:, None], x[~held][:, None] - hi[None]),
-                          0.0)
-        out[~held] = np.argmin(np.linalg.norm(away, axis=2), axis=1)
+        # Only one distance per outside particle is needed at a time.
+        outside = x[~held]
+        nearest = np.zeros(len(outside), np.int64)
+        best = np.full(len(outside), np.inf)
+        for k, (lo, hi) in enumerate(boxes):
+            away = np.maximum(np.maximum(lo - outside, outside - hi), 0.0)
+            distance = np.hypot(np.hypot(away[:, 0], away[:, 1]), away[:, 2])
+            closer = distance < best
+            nearest[closer] = k
+            best = np.minimum(best, distance)
+        out[~held] = nearest
     return out

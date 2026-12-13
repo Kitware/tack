@@ -738,7 +738,7 @@ def check_piece(data, field):
 def _run(data, field, seeds, step_size, steps, integrator, locator, record, resume=None,
          handoff=False, unit="time", tolerance=None, min_step=None, max_step=None,
          max_length=None, neighbors=False, terminal_speed=None, before=None, until=None,
-         mesh=None, by_id=None, ghosts=None):
+         mesh=None, by_id=None, ghosts=None, relative_seeds=False):
     """``resume``, ``(times, steps, status)`` for the seeds -- or with each one's
     current step and length so far, ``(times, steps, status, step, travelled)``
     -- goes on from there: ``steps`` counts the steps already taken, and a
@@ -799,8 +799,10 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
     elif isinstance(seeds, Array):
         host = np.ascontiguousarray(seeds.numpy().astype(dtype.numpy_dtype).reshape(-1, 3))
     else:
-        host = np.ascontiguousarray((np.asarray(seeds, np.float64).reshape(-1, 3)
-                                     - np.asarray(data.origin)).astype(dtype.numpy_dtype))
+        host = np.asarray(seeds, np.float64).reshape(-1, 3)
+        if not relative_seeds:  # Routed particles already use this coordinate frame.
+            host = host - np.asarray(data.origin)
+        host = np.ascontiguousarray(host, dtype=dtype.numpy_dtype)
     m = int(seeds.shape[0]) if stored else len(host)
     xs = tack.empty((m,), tack.vec(3, dtype))
     times = tack.empty((m,), dtype)

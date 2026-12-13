@@ -17,7 +17,10 @@ their level) of it, so a rank holds every box, of any level, that meets its regi
 grown by ``_REACH`` cells of the box's level, received once from the ranks that hold
 them (``region_boxes``). A finer box meeting that grown region lies in a coarser one
 that meets it too, so the boxes held nest, and a coarse cell is refined there where it
-is in the whole: the region's samples are the whole hierarchy's.
+is in the whole: the region's samples are the whole hierarchy's. That takes fine boxes
+on the coarse level's cells and ratios of at most ``2 * _REACH`` (AMReX's blocking
+factors give both); a fine box covering only the far part of a coarse cell, or a ratio
+of 5 or more, can lie beyond the reach, and that coarse cell is sampled as unrefined.
 
 **Compositing** (``composite``): direct send. Each rank's picture is nonzero only where
 its region projects (``screen_rect``); the image's rows are dealt to the ranks in
@@ -72,12 +75,9 @@ def kd_regions(lo, hi, boxes, weights, parts):
         total = w.sum()
         # The cut among the region's inner cell faces whose weight on the near side is
         # nearest its share; a region with no weight halves by length.
-        candidates = np.arange(rlo[axis] + 1, rhi[axis])
         if total > 0:
-            span = np.maximum(b[:, axis] - a[:, axis], 1e-300)
-            below = np.clip((candidates[:, None] - a[None, :, axis]) / span[None], 0, 1)
-            near = (below * w[None]).sum(axis=1)
-            c = int(candidates[np.argmin(np.abs(near - total * left / n))])
+            c = _nearest_cut(a[:, axis], b[:, axis], w, int(rlo[axis]) + 1,
+                             int(rhi[axis]) - 1, total * left / n)
         else:
             c = int(rlo[axis] + (rhi[axis] - rlo[axis]) * left // n)
         node = len(tree)
@@ -92,6 +92,46 @@ def kd_regions(lo, hi, boxes, weights, parts):
 
     cut(lo, hi, int(parts))
     return regions, tree
+
+
+def _nearest_cut(a, b, w, first, last, share):
+    """The integer ``c`` in ``[first, last]`` whose weight below it, of boxes spanning
+    ``[a, b)`` along the axis with weight ``w`` spread evenly, is nearest ``share``;
+    the lowest such. That weight is piecewise linear in ``c``, bending at the boxes'
+    faces, so only the integers either side of a face or of where it reaches
+    ``share`` can be nearest: the boxes' faces, not the region's cells, are walked,
+    so a region of millions of cells costs what its boxes do."""
+    keep = w > 0
+    a, b, w = a[keep], b[keep], w[keep]
+    slope = w / (b - a)
+    # below(x) = sum over a_i <= x of slope_i (x - a_i), less the same over b_i <= x.
+    order_a, order_b = np.argsort(a), np.argsort(b)
+    sa, sb = a[order_a], b[order_b]
+    ka = np.concatenate([[0.0], np.cumsum(slope[order_a])])
+    kb = np.concatenate([[0.0], np.cumsum(slope[order_b])])
+    ma = np.concatenate([[0.0], np.cumsum((slope * a)[order_a])])
+    mb = np.concatenate([[0.0], np.cumsum((slope * b)[order_b])])
+
+    def below(x):
+        i = np.searchsorted(sa, x, side="right")
+        j = np.searchsorted(sb, x, side="right")
+        return x * (ka[i] - kb[j]) - (ma[i] - mb[j])
+
+    faces = np.unique(np.concatenate([a, b]))
+    at = below(faces)
+    # Where the weight below reaches the share, between two faces (it never falls).
+    k = int(np.searchsorted(at, share))
+    reach = []
+    if 0 < k < len(faces) and at[k] > at[k - 1]:
+        reach.append(faces[k - 1] + (share - at[k - 1]) * (faces[k] - faces[k - 1])
+                     / (at[k] - at[k - 1]))
+    points = np.concatenate([faces, reach])
+    candidates = np.unique(np.clip(np.concatenate(
+        [np.floor(points), np.ceil(points), [first, last]]), first, last)).astype(np.int64)
+    distance = np.abs(below(candidates.astype(np.float64)) - share)
+    # Ties (a stretch no box weighs) go to the lowest, within the sums' rounding.
+    tied = distance <= distance.min() + 1e-12 * float(w.sum())
+    return int(candidates[np.argmax(tied)])
 
 
 def _eye(view):
@@ -348,6 +388,15 @@ def region_boxes(amr, field, read, weights=None):
         bhi = every[level][:, 1] * scale[level]
         return np.flatnonzero(np.all((blo < rhi + grow) & (bhi > rlo - grow), axis=1))
 
+    # Every rank finds the same regions, so every rank refuses alike, before any
+    # message: a region of the domain level 0 leaves empty would have no hierarchy.
+    empty = [rank for rank in range(world.size) if not len(needed(rank, 0))]
+    if empty:
+        raise ValueError(
+            f"region {empty[0]} of the domain, {tuple(int(v) for v in regions[empty[0]][0])} "
+            f"to {tuple(int(v) for v in regions[empty[0]][1])} in level 0's cells, has no "
+            f"box near it: level 0 covers too little of the domain for {world.size} ranks")
+
     cpu = tack.device("cpu")
     blocks = tc.Blocks([cpu], world)
     outgoing = {me: {}}
@@ -420,21 +469,69 @@ def sampled_range(amr, field, read):
 
 
 def lattices(amr):
-    """Each level's cell size (``(levels, 3)``) and the origin of level 0's index 0,
-    from the image boxes of whichever rank holds one of the level (collective)."""
+    """Each level's cell size (``(levels, 3)``) and the origin of level 0's index 0
+    (collective), every rank's boxes checked as one process checks them
+    (``_amr._lattices``): images, of finite positive cells, their level's, on level 0's
+    lattice where the data starts, and each level's cells the coarser level's over the
+    ratio. A box that fails raises on every rank alike."""
     from tack.dataset.amr import _lattice
 
-    mine = []
+    world = amr.world
+    error, mine = None, []
     for level in range(amr.num_levels):
-        piece = next(iter(amr.levels[level]), None)
-        lattice = None if piece is None else _lattice(piece, 3)
-        mine.append(None if lattice is None else (tuple(lattice[0]), tuple(lattice[1])))
-    gathered = amr.world._allgather(mine)
-    spacings, origin = [], None
-    for level in range(amr.num_levels):
-        found = next((part[level] for part in gathered if part[level] is not None), None)
-        if found is None:
-            raise TypeError("the AMR volume renderer takes image boxes")
-        spacings.append(found[0])
-        origin = np.asarray(found[1], np.float64) if origin is None else origin
-    return np.asarray(spacings, np.float64), origin
+        found = []
+        for index, box in enumerate(amr.levels[level]):
+            lattice = _lattice(box, 3)
+            if lattice is None:
+                error = error or (f"the AMR volume renderer takes image boxes; box {index} "
+                                  f"of level {level} on rank {world.rank} is not one")
+                continue
+            found.append((tuple(map(float, lattice[0])), tuple(map(float, lattice[1]))))
+        mine.append(found)
+    gathered = world._allgather((error, mine))
+    errors = [e for e, _ in gathered if e is not None]
+    if errors:
+        raise TypeError(errors[0])
+    every = [[(rank, k, lattice) for rank, (_, part) in enumerate(gathered)
+              for k, lattice in enumerate(part[level])] for level in range(amr.num_levels)]
+    if any(not level for level in every):
+        raise TypeError("the AMR volume renderer takes image boxes")
+    # Compared where the data starts, as in one process: level 0's first cell,
+    # refined level by level.
+    base = np.asarray(amr.boxes(0)[:, 0].min(axis=0), np.int64)
+    spacings, origin, start = [], None, None
+    for level, boxes in enumerate(every):
+        spacing = np.array([lattice[0] for _, _, lattice in boxes], np.float64)
+        corner = np.array([lattice[1] for _, _, lattice in boxes], np.float64)
+
+        def where(k, boxes=boxes, level=level):
+            return f"box {boxes[k][1]} of level {level} on rank {boxes[k][0]}"
+
+        bad = ~(np.isfinite(spacing).all(axis=1) & (spacing > 0).all(axis=1))
+        if bad.any():
+            k = int(np.argmax(bad))
+            raise ValueError(f"{where(k)} has a cell size of {tuple(spacing[k])}")
+        size = spacing[0]
+        off = ~np.isclose(spacing, size, rtol=1e-6, atol=0.0).all(axis=1)
+        if off.any():
+            k = int(np.argmax(off))
+            raise ValueError(f"{where(k)} has cells of {tuple(spacing[k])}, its level "
+                             f"{tuple(size)}")
+        if level:
+            base = base * np.asarray(amr.ratios[level - 1], np.int64)
+        at = corner + np.asarray(base, np.float64) * spacing
+        if origin is None:
+            origin, start = corner[0], at[0]
+        moved = (np.abs(at - start) > 1e-3 * spacing).any(axis=1)
+        if moved.any():
+            k = int(np.argmax(moved))
+            raise ValueError(f"{where(k)} is off the hierarchy's lattice: the data's first "
+                             f"cell is at {tuple(at[k])} on it, at {tuple(start)} on level 0's")
+        if spacings:
+            ratio = np.asarray(amr.ratios[level - 1], np.float64)
+            if not np.allclose(size * ratio, spacings[-1], rtol=1e-6, atol=0.0):
+                raise ValueError(f"level {level}'s cells {tuple(size)} are not level "
+                                 f"{level - 1}'s {tuple(spacings[-1])} over the ratio "
+                                 f"{tuple(ratio)}")
+        spacings.append(size)
+    return np.asarray(spacings, np.float64), np.asarray(origin, np.float64)

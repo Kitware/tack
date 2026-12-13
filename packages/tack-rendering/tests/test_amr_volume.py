@@ -1063,13 +1063,15 @@ def test_ranks_composite_to_one_processs_picture(mpiexec):
     """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by direct
     send, the picture is one process's within 0.01, from four sides, one inside the
     volume (``_amr_volume_mpi.py``): balanced, with cells hidden (their marks sent
-    with the boxes, their values out of the range), and 2^23 cells into the domain."""
+    with the boxes, their values out of the range), 2^23 cells into the domain, and
+    with the finer levels in a corner some regions do not reach; a region no box
+    comes near is refused on every rank."""
     import os
 
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 21, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 26, run.stdout + run.stderr
 
 
 def test_kd_regions_cut_the_domain_by_weight():
@@ -1090,6 +1092,37 @@ def test_kd_regions_cut_the_domain_by_weight():
                 assert not np.all((alo < bhi) & (blo < ahi))
         order = front_to_back(tree, VIEW, np.zeros(3), np.full(3, 1 / 16))
         assert sorted(order) == list(range(parts))
+
+
+def test_kd_cuts_are_the_nearest_to_each_share():
+    """``_nearest_cut`` walks the boxes' faces, not the region's cells, and finds the
+    cut a walk over every cell finds: the lowest whose weight below is nearest the
+    share. A region 2^23 cells long is cut at once."""
+    import time
+
+    from tack.rendering._ranks import _nearest_cut, kd_regions
+
+    rng = np.random.default_rng(7)
+    for _ in range(500):
+        n, length = int(rng.integers(1, 30)), int(rng.integers(4, 60))
+        a = rng.uniform(0, length - 1, n)
+        b = np.minimum(a + rng.uniform(0.25, 15, n), length)
+        w = rng.random(n) * (rng.random(n) < 0.7)
+        if w.sum() == 0:
+            continue
+        share = w.sum() * rng.random()
+        cells = np.arange(1, length)
+        below = (np.clip((cells[:, None] - a) / (b - a), 0, 1) * w).sum(axis=1)
+        distance = np.abs(below - share)
+        c = _nearest_cut(a, b, w, 1, length - 1, share)
+        assert distance[c - 1] <= distance.min() + 1e-9 * w.sum()
+    far = 2 ** 23
+    boxes = np.array([[(far + i % 16, 0, 0), (far + i % 16 + 1, 16, 16)] for i in range(128)],
+                     np.float64)
+    start = time.perf_counter()
+    regions, _ = kd_regions((0, 0, 0), (far + 16, 16, 16), boxes, np.ones(128), 3)
+    assert time.perf_counter() - start < 1.0
+    assert sum(np.prod(hi - lo) for lo, hi in regions) == (far + 16) * 16 * 16
 
 
 def test_measured_weights_follow_what_each_region_took():

@@ -373,9 +373,11 @@ class AMRRenderer(VolumeRenderer):
         self._made_from(tents, hierarchy, host, host["range"], first.device, macrocells, bits)
         self.region = None
 
-    def _made_from(self, tents, hierarchy, host, value_range, device, macrocells, bits):
+    def _made_from(self, tents, hierarchy, host, value_range, device, macrocells, bits,
+                   cell=None):
         """The renderer of ``tents``, made from ``hierarchy`` (``_hierarchy``'s, with its
-        ``host`` facts), over ``value_range``, on ``device``."""
+        ``host`` facts), over ``value_range``, on ``device``, opacity given per ``cell``
+        (by default the finest cell ``hierarchy`` holds)."""
         with device:
             spacings = host["spacings"]
             # The march samples relative to level 0's lattice origin: a hierarchy far
@@ -397,7 +399,8 @@ class AMRRenderer(VolumeRenderer):
                 # The sampler decodes within half a step of each value: the bounds the
                 # skipping trusts must hold the decoded values too.
                 lows, highs = _widened(lows, highs, tents.qstep)
-        VolumeRenderer.__init__(self, marched, host["bounds"], spacings[-1].min(), grid, lows,
+        VolumeRenderer.__init__(self, marched, host["bounds"],
+                                spacings[-1].min() if cell is None else cell, grid, lows,
                                 highs, firsts, lasts, value_range, device, origin,
                                 host["extent"])
         #: The sampler (``Tents``) and the reference it was made from (``_Hierarchy``),
@@ -472,7 +475,10 @@ class AMRRenderer(VolumeRenderer):
         with device:
             hierarchy, host = _hierarchy_of(levels, amr.ratios, spacings, origin, region)
             tents = Tents(hierarchy) if bits == 32 else CodedTents(hierarchy, value_range)
-        self._made_from(tents, hierarchy, host, value_range, device, macrocells, bits)
+        # The unit of opacity is the whole hierarchy's finest cell, not the finest this
+        # rank holds: a region no finest box reaches would draw lighter.
+        self._made_from(tents, hierarchy, host, value_range, device, macrocells, bits,
+                        cell=float(spacings[-1].min()))
         #: This rank's region (level 0's cells), every rank's, and the tree that cut them.
         self.region, self.regions, self.tree = region, regions, tree
         self._lattice = (origin, spacings[0])

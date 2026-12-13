@@ -222,14 +222,15 @@ class _Hierarchy:
                 self.oz + (tack.f32(self.box_lo[3 * box + 2] + k) + 0.5) * sz, sx, sy, sz, level)
 
 
-def _hidden(box, cells):
-    """Per cell of ``box`` (x fastest) whether its marks hide it (``HIDDENCELL``)."""
+def _masked_cells(box, lo, hi, children, ratio):
+    """Cells covered by the selected children or hidden by the input."""
     from tack.dataset.ghosts import Ghosts
 
-    marks = getattr(box.ghosts, "cells", None) if box.ghosts is not None else None
-    if marks is None:
-        return np.zeros(cells, bool)
-    return (np.asarray(marks.numpy()).reshape(-1) & int(Ghosts.HIDDENCELL)) != 0
+    mask = _refined_by(lo, hi, children, ratio).reshape(-1)
+    marks = getattr(box.ghosts, "cells", None)
+    if marks is not None:
+        mask |= (marks.numpy().reshape(-1) & int(Ghosts.HIDDENCELL)) != 0
+    return mask
 
 
 def _refined_by(lo, hi, children, ratio):
@@ -307,7 +308,7 @@ def _lattices(amr, held, base):
 
 def _hierarchy(amr, field, keep=None):
     """A ``_Hierarchy`` of ``amr``'s cell field ``field``, and on the host what it holds:
-    its cells, levels, value range, cell sizes and bounds.
+    its cells, levels, value range, cell sizes, bounds and the extent marched.
 
     ``keep`` says which boxes it holds: per level the indices of its boxes
     (``amr.boxes(level)``'s order), all where None; a level with none ends the
@@ -328,50 +329,76 @@ def _hierarchy(amr, field, keep=None):
         if len(chosen) == 0:
             break
         held.append(chosen)
-    levels = len(held)
-    # The tables measure the boxes from the first cell of the level-0 boxes held, each
+    roots = amr.boxes(0)[held[0]] if held else np.zeros((1, 2, 3), np.int64)
+    spacings, origin = _lattices(amr, held, roots[:, 0].min(axis=0).astype(np.int64))
+    levels = []
+    for level, chosen in enumerate(held):
+        boxes = amr.boxes(level)[chosen]
+        children = amr.boxes(level + 1)[held[level + 1]] if level + 1 < len(held) else ()
+        ratio = amr.ratios[level] if len(children) else 1
+        levels.append((boxes[:, 0], boxes[:, 1],
+                       [_cell_values(pieces[level][index], field) for index in chosen],
+                       [_masked_cells(pieces[level][index], *box, children, ratio)
+                        for index, box in zip(chosen, boxes, strict=True)]))
+    return _hierarchy_of(levels, amr.ratios, spacings, origin, amr.domain)
+
+
+def _cell_scalars(box, field):
+    """The scalar cell array, in box order, validated before any sampling or balancing."""
+    from tack.dataset.spaces import Constant, Values
+
+    data = box.fields[field]
+    space = data.space
+    if not (isinstance(space, Constant) or (isinstance(space, Values) and space.on == "cells")):
+        raise TypeError(f"the AMR volume renderer takes cell data; {field!r} is not")
+    if arrays.width_of(data.values) not in (None, 1):
+        raise TypeError(f"the AMR volume renderer takes a scalar field; {field!r} "
+                        "has components")
+    values = arrays.materialize(data.values)
+    if arrays.width_of(values) == 1:
+        return values.components[0] if values.layout == "soa" else values._scalar_view()
+    return values
+
+
+def _cell_values(box, field):
+    """The scalar cell field as f32 on the host, cells x fastest."""
+    return np.asarray(_cell_scalars(box, field).numpy(), dtype=np.float32).reshape(-1)
+
+
+def _hierarchy_of(levels, ratios, spacings, origin, domain):
+    """``_hierarchy``'s result from what it reads of a hierarchy: per level its boxes'
+    ``(lo, hi, values, masked)`` (cell-index corners, ``(n, 3)`` each; each box's cell
+    values, f32 x fastest; and a boolean mask of hidden or refined cells, or None), the
+    ratios between levels, each level's cell size, the origin of level 0's index 0 and
+    the domain's ``(lo, hi)`` in level 0's cells (the bounds). Masks include cells
+    refined by children outside the local halo."""
+    levels = [(np.asarray(lo, np.int64).reshape(-1, 3), np.asarray(hi, np.int64).reshape(-1, 3),
+               held, masked) for lo, hi, held, masked in levels]
+    nlevels = len(levels)
+    # The tables measure the boxes from the first cell of the level-0 boxes given, each
     # level's from that cell refined: from logical index 0, a hierarchy whose indices
     # start at 16 million sampled coordinates far from its data, and from the domain's
     # corner one 2^23 empty cells before its data did, and lost them in f32.
-    roots = amr.boxes(0)[held[0]] if levels else np.zeros((1, 2, 3), np.int64)
-    base = roots[:, 0].min(axis=0).astype(np.int64)
+    roots_lo, roots_hi = levels[0][:2] if nlevels else (np.zeros((1, 3), np.int64),) * 2
+    base = roots_lo.min(axis=0)
     shift = base
-    spacings, origin = _lattices(amr, held, base)
     box_lo, box_dims, box_values, box_refined, box_level = [], [], [], [], []
     values, refined, shown = [], [], []
     bin_origin, bin_size, bin_dims, bin_base, brick_box = [], [], [], [], []
     at_value = at_word = first = 0
-    for level in range(levels):
-        ratio = np.asarray(amr.ratios[level] if level < len(amr.ratios) else 1, np.int64)
-        boxes = amr.boxes(level)[held[level]] - shift
-        lo, hi = boxes[:, 0], boxes[:, 1]
+    for level, (lo, hi, held, masked) in enumerate(levels):
+        ratio = np.asarray(ratios[level] if level < len(ratios) else 1, np.int64)
+        lo, hi = lo - shift, hi - shift
         shift = shift * ratio
-        finer = amr.boxes(level + 1)[held[level + 1]] if level + 1 < levels else np.zeros(
-            (0, 2, 3), np.int64)
-        finer = finer - shift
-        for index, blo, bhi in zip(held[level], lo, hi, strict=True):
+        for blo, bhi, data, gone in zip(lo, hi, held, masked, strict=True):
             cells = int(np.prod(bhi - blo))
             box_lo.extend(int(v) for v in blo)
             box_dims.extend(int(v) for v in bhi - blo)
             box_values.append(at_value)
             box_refined.append(at_word)
             box_level.append(level)
-            data = pieces[level][index].fields[field]
-            from tack.dataset.spaces import Constant, Values
-
-            space = data.space
-            if not (isinstance(space, Constant)
-                    or (isinstance(space, Values) and space.on == "cells")):
-                raise TypeError(f"the AMR volume renderer takes cell data; {field!r} is not")
-            if arrays.width_of(data.values) not in (None, 1):
-                raise TypeError(f"the AMR volume renderer takes a scalar field; {field!r} "
-                                "has components")
-            values.append(np.asarray(arrays.materialize(data.values).numpy())
-                          .reshape(-1).astype(np.float32))
-            # Cells the input hides (HIDDENCELL) are left out as refined ones are: in
-            # the sampling, the macrocells' ranges and the value range.
-            hidden = _hidden(pieces[level][index], cells)
-            bits = _refined_by(blo, bhi, finer, ratio).reshape(-1) | hidden
+            values.append(np.asarray(data, np.float32).reshape(-1))
+            bits = np.zeros(cells, bool) if gone is None else gone
             # The range (the default table span, and the 16-bit codes' scale) from the
             # cells that can be sampled: refined and hidden ones cannot.
             shown.append(values[-1][~bits])
@@ -399,36 +426,38 @@ def _hierarchy(amr, field, keep=None):
         bin_dims.extend(int(v) for v in dims)
         bin_base.append(sum(len(t) for t in brick_box))
         brick_box.append(table.reshape(-1))
-        first += len(boxes)
+        first += len(lo)
 
     def ints(v):
         return tack.array(np.asarray(v, np.int32))
 
     flat = np.concatenate(values)
+    spacings = np.asarray(spacings, np.float64)
     tables = {
-        "spacing": tack.array(spacings[:levels].astype(np.float32).reshape(-1)),
+        "spacing": tack.array(spacings[:nlevels].astype(np.float32).reshape(-1)),
         "bin_origin": ints(bin_origin), "bin_size": ints(bin_size), "bin_dims": ints(bin_dims),
         "bin_base": ints(bin_base), "brick_box": ints(np.concatenate(brick_box)),
         "box_lo": ints(box_lo), "box_dims": ints(box_dims), "box_values": ints(box_values),
         "box_refined": ints(box_refined), "box_level": ints(box_level),
         "refined": tack.array(np.concatenate(refined)), "values": tack.array(flat),
     }
-    out = _Hierarchy(tables, origin + base * spacings[0], levels, len(box_level))
-    lo, hi = (np.asarray(c, np.float64) for c in amr.domain)
+    out = _Hierarchy(tables, origin + base * spacings[0], nlevels, len(box_level))
+    lo, hi = (np.asarray(c, np.float64) for c in domain)
     bounds = np.empty(6)
     bounds[0::2] = origin + lo * spacings[0]
     bounds[1::2] = origin + hi * spacings[0]
-    # What the march covers: the level-0 boxes held and a cell around them (their
+    # What the march covers: the level-0 boxes given and a cell around them (their
     # outer tents reach half a cell beyond), within the domain; its empty rest shows
     # nothing.
     extent = np.empty(6)
-    extent[0::2] = np.maximum(origin + (roots[:, 0].min(axis=0) - 1) * spacings[0], bounds[0::2])
-    extent[1::2] = np.minimum(origin + (roots[:, 1].max(axis=0) + 1) * spacings[0], bounds[1::2])
+    extent[0::2] = np.maximum(origin + (roots_lo.min(axis=0) - 1) * spacings[0], bounds[0::2])
+    extent[1::2] = np.minimum(origin + (roots_hi.max(axis=0) + 1) * spacings[0], bounds[1::2])
     seen = np.concatenate(shown) if shown else flat
     if not len(seen):
         seen = np.zeros(1, np.float32)          # no cell sampled: nothing to range
-    host = {"cells": len(flat), "levels": levels, "range": (float(seen.min()), float(seen.max())),
-            "spacings": spacings[:levels], "bounds": tuple(float(v) for v in bounds),
+    host = {"cells": len(flat), "levels": nlevels,
+            "range": (float(seen.min()), float(seen.max())),
+            "spacings": spacings[:nlevels], "bounds": tuple(float(v) for v in bounds),
             "extent": tuple(float(v) for v in extent)}
     return out, host
 

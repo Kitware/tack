@@ -25,6 +25,7 @@ import tack
 from tack.rendering._amr import _macro_grid, _sub_grids, amr_tents
 from tack.rendering._march import (
     _rays,
+    _table_range,
     macro_words,
     march,
     ray_coefficients,
@@ -76,19 +77,6 @@ def vtk_table(color, opacity, lo, hi, size=256):
     rgb = np.array([color.GetColor(v) for v in x])
     a = np.array([opacity.GetValue(v) for v in x])
     return np.concatenate([rgb, a[:, None]], axis=1).astype(np.float32)
-
-
-def _table_range(lo, hi):
-    """``[lo, hi]`` as the table spans it. A range of one value (a constant field's,
-    by default) is widened about it, so that value takes the table's middle entry, in
-    the march and in what can show alike: both divide by ``hi - lo``."""
-    lo, hi = float(lo), float(hi)
-    if hi < lo:
-        raise ValueError(f"the table's range runs from lo to hi, not from {lo} to {hi}")
-    if hi == lo:
-        half = max(abs(lo), 1.0) * 1e-3
-        lo, hi = lo - half, hi + half
-    return lo, hi
 
 
 def _frame_shape(name, array, size, channels=None):
@@ -156,6 +144,7 @@ class VolumeRenderer:
         self._marched = sampler
         self.sample_origin = tuple(float(v) for v in sample_origin)
         self.bounds = tuple(float(v) for v in bounds)
+        self._open_upper = 0
         self.extent = self.bounds if extent is None else tuple(float(v) for v in extent)
         self.cell = float(cell)
         self.grid = grid
@@ -218,8 +207,8 @@ class VolumeRenderer:
             starts = tack.empty((count,), tack.vec3(tack.f32))
             dirs = tack.empty((count,), tack.vec3(tack.f32))
             tmaxs = tack.empty((count,), tack.f32)
-            open_upper = sum(1 << axis for axis in range(3)
-                             if box[2 * axis + 1] < self.extent[2 * axis + 1])
+            open_upper = self._open_upper | sum(
+                1 << axis for axis in range(3) if box[2 * axis + 1] < self.extent[2 * axis + 1])
             _rays(tack.array(coefficients), depths, ends, w, h, *relative, open_upper,
                   starts, dirs, tmaxs)
             # Each ray starts at its entry and runs its length from there.
@@ -293,18 +282,54 @@ class VolumeRenderer:
           (``1 << divide`` cells along each axis), -1 not at all;
         - ``region`` ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that
           box, the rays clipped to it (a fragment, to composite pieces in order)."""
-        out = self._march(view, size, table, lo, hi, depth, sample_distance, unit_distance,
-                          min_step, jitter, divide, region)
+        def read_local():
+            out = self._march(view, size, table, lo, hi, depth, sample_distance, unit_distance,
+                              min_step, jitter, divide, region)
+            t = time.perf_counter()
+            with self.device:
+                picture = out.numpy().reshape(int(size[1]), int(size[0]), 4)
+            self.timings["read_ms"] = 1000 * (time.perf_counter() - t)
+            return picture
+
+        if getattr(self, "region", None) is None:
+            return read_local()
+        from tack.dataset.partitioned import _agreed, _attempt
+
+        # A rank with a bad depth buffer or a failed march must report it
+        # before its peers enter the compositor. Keep the pixels on this rank.
+        previous = self.timings, self.truncated
+        picture, error, said = _attempt(read_local)
+        shape = None if error is not None else picture.shape
+        outcomes = self.world._allgather((shape, said))
+        if any(failure is not None for _, failure in outcomes):
+            self.timings, self.truncated = previous
+            _agreed([failure for _, failure in outcomes], error)
+        if any(other != shape for other, _ in outcomes):
+            self.timings, self.truncated = previous
+            raise ValueError("all ranks must render the same picture size")
+        return self._composited(view, size, picture)
+
+    def _composited(self, view, size, picture):
+        """Over ranks, every rank's picture composited front to back on rank 0."""
+        from tack.rendering._ranks import composite, front_to_back, screen_rect
+
         t = time.perf_counter()
-        with self.device:
-            picture = out.numpy().reshape(int(size[1]), int(size[0]), 4)
-        self.timings["read_ms"] = 1000 * (time.perf_counter() - t)
-        return picture
+        rect = screen_rect(view, size, self.bounds)
+        order = front_to_back(self.tree, view, *self._lattice)
+        out = composite(self.world, picture, rect, order, size, self.device)
+        self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
+        return out
 
     def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None, **options):
         """The volume blended over ``frame`` (``(h, w, 4)`` u8, row 0 at the top, drawn
         with ``view``) on the device: ``(h, w, 4)`` u8, alpha by source-over too.
         ``options`` are ``render``'s."""
+        if getattr(self, "region", None) is not None:
+            from tack.dataset.partitioned import agree
+
+            agree(self.world, _frame_shape, "the frame", frame, size, 4)
+            picture = self.render(view, size, table, lo, hi, depth, **options)
+            return None if picture is None else blend(frame, picture)
         _frame_shape("the frame", frame, size, 4)
         out = self._march(view, size, table, lo, hi, depth,
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
@@ -327,12 +352,41 @@ class AMRRenderer(VolumeRenderer):
     (``tack.rendering.Tents``), macrocells ``macrocells`` along the longest axis, the
     values as 32-bit floats or, with ``bits`` 16, as 16-bit codes. ``keep`` holds some
     boxes only (per level their indices; a coarse cell stands in for a finer box left
-    out). Image boxes in 3D, one process, no ghost layers."""
+    out). Image boxes in 3D, no ghost layers.
 
-    def __init__(self, amr, field, macrocells=64, bits=32, keep=None):
+    Over MPI ranks (a hierarchy whose ``world`` has more than one), every rank makes it
+    and calls ``render`` together: each rank renders its region of a kd-tree of the
+    domain from the boxes that reach it, received once here, and the pictures are
+    composited by direct send (``tack.rendering._ranks``); ``render`` gives the picture
+    on rank 0 and ``None`` on the others. The value range and the unit of opacity (the
+    finest cell) are the whole hierarchy's. ``keep`` is for one process.
+
+    The regions balance the boxes' cells, unless ``balance`` is a transfer function
+    ``(table, lo, hi)``: then what a march of it spends, the active cells the table
+    shows, each by its size squared (``_ranks.visible_weights``), so a rank whose
+    region the table mostly hides takes more of the domain. ``rebalance`` cuts the
+    regions again for another table, moving boxes between ranks once."""
+
+    def __init__(self, amr, field, macrocells=64, bits=32, keep=None, balance=None):
+        self.world = amr.world
+        if amr.world.size > 1:
+            self._made = (amr, field, macrocells, bits)
+            self._over_ranks(amr, field, macrocells, bits, keep, balance)
+            return
+        if balance is not None:
+            raise ValueError("balance is for a hierarchy over MPI ranks")
         first = next(iter(amr))[1]
         with first.device:
             tents, hierarchy, host = amr_tents(amr, field, keep, bits)
+        self._made_from(tents, hierarchy, host, host["range"], first.device, macrocells, bits)
+        self.region = None
+
+    def _made_from(self, tents, hierarchy, host, value_range, device, macrocells, bits,
+                   cell=None):
+        """The renderer of ``tents``, made from ``hierarchy`` (``_hierarchy``'s, with its
+        ``host`` facts), over ``value_range``, on ``device``, opacity given per ``cell``
+        (by default the finest cell ``hierarchy`` holds)."""
+        with device:
             spacings = host["spacings"]
             # The march samples relative to level 0's lattice origin: a hierarchy far
             # from the world's origin (10^7) lost its differences in f32 world
@@ -353,14 +407,89 @@ class AMRRenderer(VolumeRenderer):
                 # The sampler decodes within half a step of each value: the bounds the
                 # skipping trusts must hold the decoded values too.
                 lows, highs = _widened(lows, highs, tents.qstep)
-        super().__init__(marched, host["bounds"], spacings[-1].min(), grid, lows, highs,
-                         firsts, lasts, host["range"], first.device, origin, host["extent"])
+        VolumeRenderer.__init__(self, marched, host["bounds"],
+                                spacings[-1].min() if cell is None else cell, grid, lows,
+                                highs, firsts, lasts, value_range, device, origin,
+                                host["extent"])
         #: The sampler (``Tents``) and the reference it was made from (``_Hierarchy``),
         #: in world coordinates, for queries; the march uses copies in its own frame.
         self.sampler = tents
         self.hierarchy = hierarchy
         self.levels = host["levels"]
         self._divided = {}
+
+    def rebalance(self, table=None, lo=None, hi=None, measured=False):
+        """Over MPI ranks, the regions cut again and each rank's boxes received anew
+        (collective): for the transfer function ``table`` over ``[lo, hi]`` (the field's
+        range by default), as ``balance`` cuts them; with ``measured``, the weights
+        the regions were last cut by corrected by each rank's last march
+        (``timings["march_ms"]``, so render a frame first), so that a view whose cost
+        the table alone does not tell is balanced too; ``table`` then may be None."""
+        if getattr(self, "region", None) is None:
+            raise ValueError("rebalance is for a hierarchy over MPI ranks")
+        from tack.rendering._ranks import box_extents, measured_weights
+
+        amr, field, macrocells, bits = self._made
+        weights = None
+        if measured:
+            times = amr.world._allgather(self.timings.get("march_ms"))
+            if any(t is None for t in times):
+                raise ValueError("rebalance(measured=True) needs a frame rendered first")
+            base = self._weights
+            if table is not None:
+                from tack.rendering._ranks import visible_weights
+
+                base = visible_weights(amr, field, table,
+                                       self.range[0] if lo is None else lo,
+                                       self.range[1] if hi is None else hi)
+            if base is None:
+                base = np.array([float(np.prod(np.maximum(b[1] - b[0], 1)))
+                                 for level in range(amr.num_levels)
+                                 for b in amr.boxes(level)])
+            weights = measured_weights(box_extents(amr), base, self.regions, times)
+        elif table is None:
+            raise ValueError("rebalance takes a table, or measured=True")
+        else:
+            from tack.rendering._ranks import visible_weights
+
+            weights = visible_weights(amr, field, table, self.range[0] if lo is None else lo,
+                                      self.range[1] if hi is None else hi)
+        self._over_ranks(amr, field, macrocells, bits, None, weights=weights)
+
+    def _over_ranks(self, amr, field, macrocells, bits, keep, balance=None, weights=None):
+        from tack.rendering._amr import CodedTents, Tents, _hierarchy_of
+        from tack.rendering._ranks import lattices, region_boxes, visible_weights
+
+        if keep is not None:
+            raise NotImplementedError("keep is for a hierarchy in one process")
+        if amr.dimension != 3:
+            raise ValueError("the AMR volume renderer takes a 3D hierarchy")
+        if amr.layers:
+            raise ValueError("the AMR volume renderer takes boxes without ghost layers")
+        if bits not in (16, 32):
+            raise ValueError(f"bits is 16 or 32, not {bits}")
+        spacings, origin = lattices(amr)
+        if balance is not None:
+            table, lo, hi = balance
+            weights = visible_weights(amr, field, table, lo, hi)
+        mine = next(iter(amr), None)
+        device = mine[1].device if mine is not None else tack.get_default_device()
+        region, regions, tree, levels, value_range = region_boxes(amr, field, device, weights)
+        with device:
+            hierarchy, host = _hierarchy_of(levels, amr.ratios, spacings, origin, region)
+            tents = Tents(hierarchy) if bits == 32 else CodedTents(hierarchy, value_range)
+        # The unit of opacity is the whole hierarchy's finest cell, not the finest this
+        # rank holds: a region no finest box reaches would draw lighter.
+        self._made_from(tents, hierarchy, host, value_range, device, macrocells, bits,
+                        cell=float(spacings[-1].min()))
+        self._weights = weights
+        #: This rank's region (level 0's cells), every rank's, and the tree that cut them.
+        self.region, self.regions, self.tree = region, regions, tree
+        # A ray lying in a split plane belongs only to the upper child. Keep
+        # exterior faces closed, including when the data end before the split.
+        self._open_upper = sum(1 << a for a in range(3) if region[1][a] < amr.domain[1][a]
+                               and self.extent[2 * a + 1] == self.bounds[2 * a + 1])
+        self._lattice = (origin, spacings[0])
 
     def divided(self, shift):
         if shift not in self._divided:

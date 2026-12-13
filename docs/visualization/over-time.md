@@ -309,15 +309,24 @@ sort of everything kept, so it waits for `result()`, which can be called at
 any step. The result has point fields of the ids (named as the input's),
 `step`, `time` and the carried fields (`fields=`, all point fields by
 default), and a cell field `particle`, each line's id. Ids may be any
-integer type, AMReX's packed `idcpu` among them. A particle appearing twice
-in a step, as a ghost's or neighbour's copy, counts once. A step longer than
+integer type, AMReX's packed `idcpu` among them. Mixed integer types use a
+lossless common integer type. Carried point fields must agree in type, space
+and unit across pieces and steps. Empty results retain those fields. The output
+reserves `step` and, when every step has a timestamp, `time`. Use `fields=` to
+omit input fields with those names or rename them first. Timestamps use f64
+when every participating device supports it and f32 otherwise.
+
+Point ghost marks exclude duplicate, hidden and refined points. For repeated
+unmarked observations of an ID in one step, the first in rank and input order
+supplies its position and fields. A step longer than
 `max_jump` along an axis, a particle crossing a periodic boundary or a
 moving window's edge, ends its line and starts another. A particle with a
 single point has no line.
 
 Each line's points are consecutive, so `segment_reduce` over a point field
-with the topology's `line_offsets` answers a question per particle on the
-device: its highest energy, its path length, where it started. `select=`
+with the topology's `line_offsets` produces one answer per line on the device.
+For example, it gives the particle's highest energy on each side of a periodic
+jump. `select=`
 keeps only the particles with the ids given, for when every particle over
 every step is too much to keep.
 

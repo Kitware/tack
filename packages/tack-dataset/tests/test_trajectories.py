@@ -21,11 +21,9 @@ from tack.algorithms import segment_reduce
 pytestmark = pytest.mark.quick
 
 
-@pytest.fixture(autouse=True)
-def cpu():
-    tack.set_default_device("cpu")
-    yield
-    tack.set_default_device("cpu")
+def float_type():
+    device = tack.get_default_device()
+    return tack.f64 if tack.f64 in device._backend.supported_dtypes else tack.f32
 
 
 def simulation(n=40, steps=8, seed=0, id_type=np.uint64, wrap=None):
@@ -50,8 +48,9 @@ def simulation(n=40, steps=8, seed=0, id_type=np.uint64, wrap=None):
 
 
 def cloud(ids, x, energy, charge, time, id_name="id"):
-    data = td.point_cloud(x, fields={id_name: ids, "energy": energy, "charge": charge},
-                          dtype=tack.f64, units={"energy": "eV"})
+    dtype = float_type()
+    data = td.point_cloud(x, fields={id_name: ids, "energy": energy.astype(dtype.numpy_dtype),
+                                    "charge": charge}, dtype=dtype, units={"energy": "eV"})
     data.time, data.time_unit = time, "s"
     return data
 
@@ -92,12 +91,12 @@ def check(out, want, id_name="id"):
         assert b - a == len(line)
         assert np.all(ids[a:b] == p) and out.fields["particle"].values.numpy()[c] == p
         assert steps[a:b].tolist() == [s for s, _, _ in line]
-        np.testing.assert_allclose(x[a:b], [xs for _, xs, _ in line], atol=1e-12)
+        np.testing.assert_allclose(x[a:b], [xs for _, xs, _ in line], atol=1e-6 if out.dtype == tack.f32 else 1e-12)
         np.testing.assert_allclose(energy[a:b], [e for _, _, e in line])
 
 
 @pytest.mark.parametrize("id_type", [np.uint64, np.int64, np.int32, np.int16])
-def test_trajectories_join_each_particle_through_the_steps(id_type):
+def test_trajectories_join_each_particle_through_the_steps(id_type, backend):
     steps = simulation(id_type=id_type if id_type != np.int16 else np.int64)
     if id_type in (np.int32, np.int16):         # small ids, of a narrow type
         steps = [(np.searchsorted(np.unique(np.concatenate([s[0] for s in steps])),
@@ -187,8 +186,9 @@ def test_steps_at_other_origins_are_moved_to_the_first_steps():
     steps = simulation()
     trajectories = td.Trajectories()
     for s, (ids, x, energy, charge, time) in enumerate(steps):
-        data = td.point_cloud(x, fields={"id": ids, "energy": energy, "charge": charge},
-                              origin=(s, s, s), dtype=tack.f64)
+        dtype = float_type()
+        data = td.point_cloud(x, fields={"id": ids, "energy": energy.astype(dtype.numpy_dtype),
+                                         "charge": charge}, origin=(s, s, s), dtype=dtype)
         trajectories.update(data)
     check(trajectories.result(), reference(steps))
 
@@ -205,6 +205,115 @@ def test_the_id_field_takes_any_name_and_must_hold_integers():
         td.Trajectories("energy").update(cloud(*steps[0]))
     with pytest.raises(ValueError, match="needs a step first"):
         td.Trajectories().result()
+
+
+def test_duplicate_positions_do_not_move_jump_endpoints(backend):
+    t = td.Trajectories(max_jump=2)
+    for xs in ((0, 90), (1,), (90, 1), (91,)):
+        t.update(td.point_cloud([(x, 0, 0) for x in xs], fields={"id": np.ones(len(xs), np.int32)}))
+    paths = t.result()
+    np.testing.assert_array_equal(paths.world_positions()[:, 0], [0, 1, 90, 91])
+    np.testing.assert_array_equal(paths.topology.line_offsets.numpy(), [0, 2, 4])
+
+
+@pytest.mark.parametrize("chosen", [[], [-1], [2**32], [2**65]])
+def test_empty_selection_keeps_the_schema_without_wrapping_ids(chosen):
+    data = td.point_cloud([(0, 0, 0), (1, 0, 0)], fields={
+        "id": np.array([0, 2**32 - 1], np.uint32), "charge": np.array([1, 2], np.int16)})
+    t = td.Trajectories(select=chosen)
+    t.update(data)
+    t.update(data)
+    out = t.result()
+    assert out.num_points == out.num_cells == 0
+    assert out.fields["id"].values.dtype == out.fields["particle"].values.dtype == tack.u32
+    assert out.fields["charge"].values.dtype == tack.i16
+
+
+def test_exact_packed_id_selection_and_particle_field(backend):
+    largest = 2**64 - 1
+    data = td.point_cloud([(0, 0, 0), (1, 1, 1)],
+                          fields={"particle": np.array([largest, largest - 1], np.uint64)})
+    t = td.Trajectories(ids="particle", select=[-1, largest])
+    t.update(data)
+    t.update(data)
+    out = t.result()
+    for association, count in (("points", 2), ("cells", 1)):
+        ids = out.fields["particle", td.Values(out, association)].values
+        np.testing.assert_array_equal(ids.numpy(), np.full(count, largest, np.uint64))
+
+
+def test_update_validates_associations_and_commits_only_on_success():
+    data = td.point_cloud([(1, 2, 3)], fields={"id": np.array([1]), "p": np.array([7], np.int32)})
+    t = td.Trajectories()
+    data.fields["step"] = data.fields["p"]
+    with pytest.raises(ValueError, match="step"):
+        t.update(data)
+    assert t.steps == 0
+    del data.fields["step"]
+    t.update(data)
+    data.fields["id"] = td.Field(td.Values(data, "cells"), tack.array(np.array([1])))
+    with pytest.raises(TypeError, match="one integer per point"):
+        t.update(data)
+    data.fields["id"] = td.Field(td.Values(data, "points"), tack.array(np.array([1])))
+    point_space = data.fields["p"].space
+    data.fields["p"] = td.Field(td.Values(data, "cells"), tack.array(np.array([8], np.int32)))
+    with pytest.raises(ValueError, match="point fields"):
+        t.update(data)
+    assert t.steps == 1
+    data.fields["p"] = td.Field(point_space, tack.array(np.array([9], np.int32)))
+    t.update(data)
+    np.testing.assert_array_equal(t.result().fields["p"].values.numpy(), [7, 9])
+
+
+def test_rebasing_preserves_small_residuals_and_timestamps(backend):
+    t = td.Trajectories()
+    for i, origin in enumerate((0., 2**27 + .25)):
+        p = td.point_cloud([(0.25, 0, 0)], origin=(origin, 0, 0), dtype=tack.f32,
+                           fields={"id": np.array([1])})
+        p.time = 2**30 + i * .25
+        t.update(p)
+    out = t.result()
+    np.testing.assert_array_equal(out.world_positions()[:, 0], [.25, .25])
+    if float_type() == tack.f64:
+        np.testing.assert_array_equal(out.fields["time"].values.numpy(), [2**30, 2**30 + .25])
+
+
+def test_ghosts_do_not_override_the_owner_and_mixed_integer_ids_promote():
+    from tack.dataset.ghosts import Ghosts
+
+    t = td.Trajectories(select=[7])
+    for index, dtype in enumerate((np.int16, np.uint32)):
+        p = td.point_cloud([(90, 0, 0), (index, 0, 0)], fields={"id": np.full(2, 7, dtype)})
+        p.ghosts = Ghosts(points=tack.array(np.array([Ghosts.DUPLICATEPOINT, 0], np.uint8)))
+        t.update(p)
+    paths = t.result()
+    assert paths.fields["id"].values.dtype == tack.i64
+    np.testing.assert_array_equal(paths.world_positions()[:, 0], [0, 1])
+
+
+def test_input_time_is_carried_when_there_is_no_generated_time():
+    p = td.point_cloud([(0, 0, 0)], fields={"id": np.array([3]), "time": np.array([8.])})
+    t = td.Trajectories()
+    p.time = 0.
+    with pytest.raises(ValueError, match="time"):
+        t.update(p)
+    p.time = None
+    t.update(p)
+    t.update(p)
+    np.testing.assert_array_equal(t.result().fields["time"].values.numpy(), [8., 8.])
+
+
+def test_double_precision_step_can_join_a_single_precision_device(backend):
+    t = td.Trajectories()
+    first = td.point_cloud([(0, 0, 0)], dtype=tack.f32, fields={"id": np.array([1])})
+    t.update(first)
+    with tack.device("cpu"):
+        second = td.point_cloud([(1.25, 0, 0)], origin=(2**27 + .25, 0, 0), dtype=tack.f64,
+                                fields={"id": np.array([1])})
+    t.update(second)
+    paths = t.result()
+    assert paths.device == first.device and paths.dtype == tack.f32
+    np.testing.assert_array_equal(paths.world_positions()[:, 0], [0, 1.25])
 
 
 def trajectories_across(world, steps):
@@ -230,8 +339,8 @@ def trajectories_across(world, steps):
             for a, b in itertools.pairwise(offsets)]
 
 
-def test_trajectories_across_mpi_ranks(mpiexec):
+def test_trajectories_across_mpi_ranks(mpiexec, backend):
     script = os.path.join(os.path.dirname(__file__), "_trajectories_mpi.py")
     for ranks in (2, 3):
-        run = mpiexec(ranks, script)
+        run = mpiexec(ranks, script, backend)
         assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr

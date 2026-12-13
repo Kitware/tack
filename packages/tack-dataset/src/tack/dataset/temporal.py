@@ -25,6 +25,8 @@ state, so every step must bring the same pieces.
 - ``Advection``: particles carried by a velocity field through the steps, new
   ones injected at any time; ``extend_paths`` joins its particles, step after
   step, into paths; ``Pathlines`` and ``Streaklines`` are built on them.
+- ``Trajectories``: particles a simulation gives, joined by their ids over the
+  steps into a polyline each, across ranks.
 """
 
 import math
@@ -38,7 +40,7 @@ from tack.dataset.dataset import DataSet, Field, field_name, is_field_key
 from tack.dataset.partitioned import PartitionedDataSet
 
 __all__ = ["Advection", "Pathlines", "RunningStatistics", "Streaklines", "TimeDerivative",
-           "extend_paths"]
+           "Trajectories", "extend_paths"]
 
 
 def _elapsed(earlier, later, unit=None):
@@ -958,3 +960,370 @@ class Streaklines:
                       {"source": (source[order], None), "release": (release[order], unit),
                        "time": (time[order], unit)})
 
+
+
+@tack.kernel
+def _chosen_ids(ids, chosen, n, flags):
+    # Whether each id is among the sorted ``chosen``: a binary search.
+    for i in range(flags.shape[0]):
+        v = ids[i]
+        lo = tack.i64(0)
+        hi = tack.i64(n)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if chosen[mid] < v:
+                lo = mid + 1
+            else:
+                hi = mid
+        flags[i] = 1 if lo < n and chosen[lo] == v else 0
+
+
+@tack.kernel
+def _shifted(x, dx, dy, dz, out):
+    for i in range(out.shape[0]):
+        out[i] = x[i] + tack.vec3(dx, dy, dz)
+
+
+@tack.kernel
+def _trajectory_starts(ids, steps, x, jx, jy, jz, keep, start):
+    # Points sorted by id, then step: a point is kept unless it repeats its
+    # particle's step (a ghost's or a neighbour's copy), and starts a line where
+    # the id changes or the particle jumped further than (jx, jy, jz).
+    for i in range(keep.shape[0]):
+        k = 1
+        s = 1
+        if i > 0:
+            if ids[i] == ids[i - 1]:
+                s = 0
+                if steps[i] == steps[i - 1]:
+                    k = 0
+                else:
+                    a = x[i]
+                    b = x[i - 1]
+                    if abs(a[0] - b[0]) > jx or abs(a[1] - b[1]) > jy or abs(a[2] - b[2]) > jz:
+                        s = 1
+        keep[i] = k
+        start[i] = s * k
+
+
+@tack.kernel
+def _long_lines(offsets, longs, sizes, points):
+    # A line of two points or more is kept, with its points; one of a point is not.
+    for r in range(longs.shape[0]):
+        first = offsets[r]
+        last = offsets[r + 1]
+        on = 1 if last - first >= 2 else 0
+        longs[r] = on
+        sizes[r] = (last - first) * on
+        for p in range(first, last):
+            points[p] = on
+
+
+def _integer_ids(field, name):
+    """An id field's values, one integer per point, as a sort key (narrow integers
+    widened to i64)."""
+    from tack.lang.types import ScalarType
+
+    values = arrays.materialize(field.values)
+    dtype = values.dtype
+    if not isinstance(dtype, ScalarType) or np.dtype(dtype.numpy_dtype).kind not in "iu":
+        raise TypeError(f"the ids, {name!r}, must be one integer per point, not {dtype}")
+    if dtype not in (tack.i32, tack.u32, tack.i64, tack.u64):
+        values = values.astype(tack.i64)
+    return values
+
+
+class Trajectories:
+    """Particles joined over the steps by their ids: a polyline per particle through
+    its positions in time, as VTK's ``vtkTemporalPathLineFilter`` (ParaView's
+    Temporal Particles To Pathlines), across ranks and on the device.
+
+    Each ``update(data)`` keeps a step's particles: the points of ``data`` (a point
+    cloud, any dataset's points, or a ``PartitionedDataSet`` over ranks), each
+    with its id in the point field ``ids`` (integers of any type; AMReX's packed
+    ``idcpu`` as it is) and the point fields ``fields`` (all of them by
+    default; ``None``, or a name or list of names). ``select`` (integers) keeps
+    only the particles with those ids. ``copy=False`` keeps references to the
+    step's arrays where nothing is selected, if they are not reused.
+
+    ``result()`` joins every step kept so far into trajectories: a dataset of
+    polylines (a ``PartitionedDataSet`` of one piece per rank over ranks), each
+    particle's points in the order of the steps, with point fields of the ids
+    (named ``ids``), ``step`` (the update's number, from 0), ``time`` (each
+    step's, if every step had one) and the carried fields, and a cell field
+    ``particle``, each line's id. Over ranks, every
+    point of a particle is sent to one rank (``tack.communication.sort_by_key``),
+    wherever its particle was at each step, so particles moving between ranks
+    keep one trajectory; ``update`` and ``result`` are collective. A particle
+    appearing twice in a step (a ghost's copy) counts once. A step longer than
+    ``max_jump`` (a distance, or one per axis) along an axis ends a line and
+    starts another: a particle crossing a periodic boundary. A particle with
+    one point (in a line) has no trajectory.
+
+    Each line's points are consecutive and the topology's ``line_points`` count up
+    from zero, so ``tack.algorithms.segment_reduce(values, topology.line_offsets,
+    "max")`` over a point field gives each particle's maximum, in line order.
+    """
+
+    def __init__(self, ids="id", fields=None, select=None, max_jump=None, copy=True):
+        self.ids = ids
+        self.fields = fields
+        self.copy = copy
+        self.select = None if select is None else np.unique(np.asarray(select).ravel())
+        if self.select is not None and self.select.dtype.kind not in "iu":
+            raise TypeError(f"select takes integer ids, not {self.select.dtype}")
+        jumps = np.full(3, np.inf) if max_jump is None else \
+            np.broadcast_to(np.asarray(max_jump, np.float64), (3,)).copy()
+        if np.any(jumps <= 0) or np.any(np.isnan(jumps)):
+            raise ValueError(f"max_jump is a positive distance (or one per axis), not "
+                             f"{max_jump!r}")
+        self.max_jump = jumps
+        self.steps = 0
+        self._kept = []                  # per step: (ids, x, {name: values}) or None
+        self._times = []
+        self._first = None               # the first step's frame, dtype, names, units
+        self._device = None
+        self._world = None
+        self._chosen = None
+
+    def update(self, data):
+        """Keep the particles of the step ``data`` (collective over ranks)."""
+        frame, device = self._frame(data)
+        pieces = list(data) if isinstance(data, PartitionedDataSet) else [data]
+        if self._first is None:
+            self._world = data.world if isinstance(data, PartitionedDataSet) else None
+            self._device = device
+            self._first = {"origin": np.asarray(frame["origin"], np.float64),
+                           "unit": frame["unit"], "time_unit": frame["time_unit"],
+                           "dtype": pieces[0].dtype if pieces else None,
+                           "names": None, "units": {}}
+        first = self._first
+        if (frame["time_unit"] is None) != (first["time_unit"] is None):
+            raise ValueError("the steps' times change from a unit to none, or back")
+        time = frame["time"]
+        if time is not None and frame["time_unit"] is not None and \
+                frame["time_unit"] != first["time_unit"]:
+            factor, offset = units.conversion(frame["time_unit"], first["time_unit"])
+            time = time * factor + offset
+        if frame["unit"] != first["unit"]:
+            raise ValueError(f"the steps' spatial units differ: {first['unit']!r} and "
+                             f"{frame['unit']!r}")
+        shift = np.asarray(frame["origin"], np.float64) - first["origin"]
+        ids_, xs, carried = [], [], {}
+        for piece in pieces:
+            got = self._piece(piece, shift)
+            if got is None:
+                continue
+            ids_.append(got[0])
+            xs.append(got[1])
+            for name, values in got[2].items():
+                carried.setdefault(name, []).append(values)
+        with device:
+            kept = None
+            if ids_:
+                kept = (_joined(ids_), _joined(xs),
+                        {name: _joined(v) for name, v in carried.items()})
+        self._kept.append(kept)
+        self._times.append(time)
+        self.steps += 1
+
+    @staticmethod
+    def _frame(data):
+        """The step's frame and device: over pieces the first piece's, or on a rank
+        with none the others' (collective), the pieces at one origin."""
+        if not isinstance(data, PartitionedDataSet):
+            return data._frame(), data.device
+        from tack.dataset.algorithms._common import _stand_in
+        from tack.dataset.partitioned import common_origin
+
+        nothing = _stand_in(data, common_origin(data, "trajectories over pieces"))
+        first = nothing if nothing is not None else next(iter(data))
+        return first._frame(), first.device
+
+    def _piece(self, piece, shift):
+        """A piece's ids, positions (at the first step's origin) and carried fields,
+        the selected particles' alone; ``None`` for a piece without points."""
+        from tack.dataset.algorithms.voxel_downsample import _on_points
+        from tack.dataset.carry import _point_values, _take, selected
+
+        first = self._first
+        n = piece.num_points
+        if self.ids not in piece.fields:
+            raise KeyError(f"no id field {self.ids!r} on the step's points: it has "
+                           f"{', '.join(map(repr, piece.fields)) or 'no fields'}")
+        if first["dtype"] is None:
+            first["dtype"] = piece.dtype
+        if first["names"] is None:
+            names = [name for name in selected(piece, self.fields)
+                     if name != self.ids and _on_points(piece.fields[name])]
+            first["names"] = names
+            first["units"] = {name: piece.fields[name].unit for name in names}
+        if not n:
+            return None
+        with piece.device:
+            ids = _integer_ids(piece.fields[self.ids], self.ids)
+            x = arrays.materialize(_point_values(piece.geometry.values, n))
+            if x.dtype != tack.vec(3, first["dtype"]):
+                x = x.astype(tack.vec(3, first["dtype"]))
+            if np.any(shift):
+                moved = tack.empty_like(x)
+                _shifted(x, *map(float, shift), moved)
+                x = moved
+            carried = {}
+            for name in first["names"]:
+                if name not in piece.fields:
+                    raise KeyError(f"the step has no field {name!r}, which the first "
+                                   f"step carried")
+                carried[name] = arrays.materialize(_point_values(piece.fields[name].values, n))
+            if self.select is not None:
+                if self._chosen is None or self._chosen.dtype != ids.dtype:
+                    self._chosen = tack.array(self.select.astype(ids.dtype.numpy_dtype),
+                                              ids.dtype)
+                flags = tack.empty((n,), tack.i32)
+                _chosen_ids(ids, self._chosen, int(self._chosen.size), flags)
+                from tack.dataset.algorithms._common import _compact
+
+                _, rows, count = _compact(flags, tack.i64)
+                if not count:
+                    return None
+                return (_take(ids, rows), _take(x, rows),
+                        {name: _take(v, rows) for name, v in carried.items()})
+            return (_kept(ids, self.copy), _kept(x, self.copy),
+                    {name: _kept(v, self.copy) for name, v in carried.items()})
+
+    def result(self):
+        """Every step kept so far joined into trajectories (collective over ranks)."""
+        from tack import communication as tc
+        from tack.algorithms.sort import argsort
+        from tack.dataset.algorithms._common import _compact
+        from tack.dataset.carry import _take
+        from tack.dataset.polyhedra import PolylineTopology
+        from tack.dataset.spaces import H1, Values
+
+        if self._first is None:
+            raise ValueError("Trajectories.result() needs a step first: call update(data)")
+        world = self._world
+        mine = self._kinds()
+        kinds = mine if world is None else next(
+            (k for k in world._allgather(mine) if k is not None), None)
+        with self._device:
+            ids, steps, x, carried = self._joined_steps(kinds)
+            if world is not None and world.size > 1:
+                blocks = tc.Blocks([self._device], world)
+                g = blocks.local.start
+                values = {"step": steps, "x": x, **{"f." + k: v for k, v in carried.items()}}
+                keys, values = tc.sort_by_key(blocks, {g: ids}, {g: values})
+                ids, values = keys[g], values[g]
+                steps, x = values.pop("step"), values.pop("x")
+                carried = {k[2:]: v for k, v in values.items()}
+            columns = {"id": ids, "step": steps, "x": x, **{"f." + k: v for k, v in carried.items()}}
+            n = int(ids.size)
+            if n:
+                for key in ("step", "id"):      # by id, then step: both sorts stable
+                    columns = _take_columns(columns, argsort(columns[key]))
+                keep, start = tack.empty((n,), tack.i32), tack.empty((n,), tack.i32)
+                jx, jy, jz = (float(j) for j in self.max_jump)
+                _trajectory_starts(columns["id"], columns["step"], columns["x"], jx, jy, jz,
+                                   keep, start)
+                columns["start"] = start
+                columns = _take_columns(columns, _compact(keep, tack.i64)[1])
+                n = int(columns["id"].size)
+            start = columns.pop("start", tack.empty((0,), tack.i32))
+            _, firsts, nlines = _compact(start, tack.i64)
+            offsets = _joined([firsts, tack.array(np.array([n], np.int64), tack.i64)], tack.i64)
+            longs, sizes = tack.empty((nlines,), tack.i32), tack.empty((nlines,), tack.i64)
+            on = tack.zeros((n,), tack.i32)
+            if nlines:
+                _long_lines(offsets, longs, sizes, on)
+            columns = _take_columns(columns, _compact(on, tack.i64)[1])
+            n = int(columns["id"].size)
+            _, chosen, _ = _compact(longs, tack.i64)
+            line_offsets = _offsets(_take(sizes, chosen) if chosen.size else
+                                    tack.empty((0,), tack.i64))
+            topology = PolylineTopology(line_offsets, tack.arange(n, dtype=tack.i64),
+                                        num_points=n)
+            x = columns.pop("x")
+            out = DataSet(topology, x, dtype=_scalar(x.dtype),
+                          origin=tuple(self._first["origin"]), unit=self._first["unit"],
+                          time=self._times[-1], time_unit=self._first["time_unit"])
+            ids, steps = columns.pop("id"), columns.pop("step")
+            out.fields[self.ids] = Field(Values(out, "points"), ids)
+            out.fields["step"] = Field(Values(out, "points"), steps)
+            if all(t is not None for t in self._times):
+                times = tack.array(np.asarray(self._times, np.float64).astype(
+                    out.dtype.numpy_dtype), out.dtype)
+                out.fields["time"] = Field(H1(out), _take(times, steps),
+                                           self._first["time_unit"])
+            for key, values in columns.items():
+                name = key[2:]
+                floating = np.dtype(_scalar(values.dtype).numpy_dtype).kind == "f"
+                out.fields[name] = Field(H1(out) if floating else Values(out, "points"),
+                                         values, self._first["units"].get(name))
+            out.fields["particle"] = Field(Values(out, "cells"), _take(ids, _head(line_offsets)))
+        return out if world is None else PartitionedDataSet([out], world=world)
+
+    def _dtype(self):
+        return self._first["dtype"] or tack.get_default_float()
+
+    def _kinds(self):
+        """The element types of what this rank kept -- ids, positions, each carried
+        field's -- or ``None`` if it kept no particle."""
+        kept = next((k for k in self._kept if k is not None), None)
+        if kept is None:
+            return None
+        ids, x, carried = kept
+        return ids.dtype, x.dtype, tuple((name, v.dtype) for name, v in carried.items())
+
+    def _joined_steps(self, kinds):
+        """This rank's kept steps end to end: ids, step numbers, positions and carried
+        fields, of the types ``kinds`` gives (empty arrays of them on a rank that
+        kept nothing)."""
+        if kinds is None:
+            kinds = (tack.i64, tack.vec(3, self._dtype()), ())
+        id_type, x_type, field_types = kinds
+        kept = [(s, k) for s, k in enumerate(self._kept) if k is not None]
+        ids = _joined([k[0] for _, k in kept], id_type)
+        steps = _joined([tack.full((int(k[0].size),), s, tack.i32) for s, k in kept], tack.i32)
+        x = _joined([k[1] for _, k in kept], x_type)
+        carried = {name: _joined([k[2][name] for _, k in kept], dtype)
+                   for name, dtype in field_types}
+        return ids, steps, x, carried
+
+
+def _joined(parts, dtype=None):
+    """Arrays end to end (one of them as it is; ``dtype``'s empty array for none)."""
+    parts = [p for p in parts if p.size] or parts[:1]
+    if not parts:
+        return tack.empty((0,), dtype)
+    return parts[0] if len(parts) == 1 else tack.concat(parts)
+
+
+def _take_columns(columns, rows):
+    """Every column's ``rows``, in that order."""
+    from tack.dataset.carry import _take
+
+    return {name: _take(values, rows) for name, values in columns.items()}
+
+
+def _offsets(sizes):
+    """CSR offsets of ``sizes`` (i64): their exclusive scan and the total."""
+    from tack.algorithms.scan import exclusive_scan
+
+    n = int(sizes.size)
+    out_head = tack.empty((n,), tack.i64)
+    total = exclusive_scan(sizes, out_head, n) if n else 0
+    return _joined([out_head, tack.array(np.array([total], np.int64), tack.i64)], tack.i64) \
+        if n else tack.zeros((1,), tack.i64)
+
+
+def _head(offsets):
+    """CSR offsets' starts: every entry but the last."""
+    from tack.dataset.carry import _take
+
+    n = int(offsets.size) - 1
+    return _take(offsets, tack.arange(n, dtype=tack.i64)) if n > 0 else \
+        tack.empty((0,), offsets.dtype)
+
+
+def _scalar(dtype):
+    return getattr(dtype, "scalar_dtype", dtype)

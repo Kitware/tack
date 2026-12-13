@@ -161,6 +161,8 @@ algorithms that work on them are in [Algorithms](algorithms.md).
 
 ::: tack.dataset.Streaklines
 
+::: tack.dataset.Trajectories
+
 ::: tack.dataset.extend_paths
 
 ## Kernels over meshes

@@ -27,15 +27,35 @@ def _outward_sums(cells, flux, out):
 
 @on_inputs_device
 def net_flux(data, flux):
-    """Each cell's outward sum of ``flux``, values on faces measured out of side 0
-    (``Values(data, "faces", oriented=True)``, or plain face values taken so): a
-    face's value counts plus for its side-0 cell and minus for its side-1 cell.
+    """Sums each cell's outward flux over its faces.
 
-    Given each face's integrated flux (``upwind_flux``, or a normal component times
-    the area), it is the net outflow of each cell, ``V`` times the divergence;
-    ``divergence`` divides by the cells' measure. Nothing is weighted: the
-    values are summed as they are, so face area vectors sum to zero on a closed
-    cell. Cells of a lower dimension than the mesh's have no faces: zero."""
+    A face's value counts plus for its side-0 cell and minus for its side-1
+    cell. Given each face's integrated flux (``upwind_flux``, or a normal
+    component times the area), it is the net outflow of each cell, ``V``
+    times the divergence; ``divergence`` divides by the cells' measure.
+    Nothing is weighted: the values are summed as they are, so face area
+    vectors sum to zero on a closed cell.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    flux : Field or str or tuple
+        Values on faces measured out of side 0
+        (``Values(data, "faces", oriented=True)``, or plain face values taken
+        so), or its key.
+
+    Returns
+    -------
+    Field
+        The sums, a field on cells; zero on cells of a lower dimension than
+        the mesh's, which have no faces.
+
+    Raises
+    ------
+    TypeError
+        If ``flux`` is not a field on faces.
+    """
     flux = _field(data, flux)
     if not _on_faces(data, flux):
         raise TypeError("net_flux sums a field on faces")

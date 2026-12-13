@@ -21,19 +21,32 @@ def _centers(cells, out):
 
 @on_inputs_device
 def cell_centers(data, level=None):
-    """Each cell's center, where the geometry maps its parametric center: a field on cells.
-    That is ``values_at_centers(data, data.geometry)``, and not the centroid on a
-    cell that is not affine; ``cell_geometry(data).centroid`` is the centroid, on
-    every topology, polyhedra included.
+    """Gives each cell's center, where the geometry maps its parametric center.
 
-    A polyhedron, polygon or polyline has no parametric center: its center is its
-    *cell point*, the mean of its distinct points, where its interpolation fans
-    its faces from. That is not the centroid either, unless the points are
-    spread evenly.
+    That is ``values_at_centers(data, data.geometry)``, and not the centroid
+    on a cell that is not affine; ``cell_geometry(data).centroid`` is the
+    centroid, on every topology, polyhedra included. A polyhedron, polygon
+    or polyline has no parametric center: its center is its *cell point*,
+    the mean of its distinct points, where its interpolation fans its faces
+    from. That is not the centroid either, unless the points are spread
+    evenly.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``'s):
-    every box's cells at once, a field on the set's cells, which
-    ``amr.with_field(name, field)`` puts on the boxes."""
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``):
+        every box's cells at once.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        The centers, a field on cells (on the box set's cells for an
+        ``AMRDataSet``, which ``amr.with_field(name, field)`` puts on the
+        boxes).
+    """
     from tack.dataset.box_set import over_box_set
 
     data = over_box_set(data, [], level)

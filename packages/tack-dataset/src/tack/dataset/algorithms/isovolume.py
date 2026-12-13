@@ -24,36 +24,80 @@ _RANGE = "__tack_isovolume__"
 @on_inputs_device
 def isovolume(data, by, lower, upper, fields=None, subdivision=None, tolerance=None,
               exact=True, level=None, level_field=False):
-    """The part of ``data`` where ``by`` -- point data (a field or its name) or an
-    implicit function (``tack.dataset.implicit``) -- lies in ``[lower, upper]``:
-    ParaView's Iso Volume. It is ``clip`` at ``lower`` and then, of what that keeps,
-    ``clip`` below ``upper`` (``inside``), so cells wholly in the range keep their
-    shape, cut cells become the pieces the clip tables list at both ends, and point
-    data is interpolated onto the new points, cell data goes to each piece. A point
-    at either end is kept. Polyhedra are clipped into polyhedra, as ``clip`` does.
-    ``lower`` must be below ``upper``: a range of no width would keep flat cells
-    along the surface where ``by`` takes that value, which ``contour`` gives.
+    """Keeps the part of a dataset where a field or implicit function lies in a range.
 
-    A curved geometry or a field above order 1 (or ``subdivision`` above 1, or a
-    ``tolerance``) is cut through subdivision, as ``clip`` cuts it, and the result
-    is ``PartitionedDataSet([whole, part])``: ``whole`` the cells the field's
-    Bernstein bound keeps entirely within the range, as they are (curved, their
-    fields of any order), and ``part`` the cut of the others that the bound does not
-    drop, in ``subdivision`` lattice steps (by default the largest order of the
-    field and the geometry; with ``tolerance``, in the field's unit, the fewest
-    whose estimated error is within it). With ``exact`` (the default) each crossing
-    on a sub-cell's edge is where the field takes the end's value along it, at both
-    ends, and the fields are evaluated there; with ``exact=False``, where the line
-    between the lattice values does. The second end's crossings are found along the
-    sub-edges the first clip left, between a lattice point and the other or the
-    first end's crossing; one on an edge to a clip's centroid point (an average of
-    crossings, which a hexahedron's, wedge's or pyramid's case may add) is on the
-    straight line, as a single clip's centroid is.
+    It is ParaView's Iso Volume: ``clip`` at ``lower`` and then, of what that
+    keeps, ``clip`` below ``upper`` (``inside``), so cells wholly in the range
+    keep their shape, cut cells become the pieces the clip tables list at both
+    ends, and point data is interpolated onto the new points, cell data goes
+    to each piece. A point at either end is kept. Polyhedra are clipped into
+    polyhedra, as ``clip`` does.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``'s; with
-    ``level_field`` each output cell's level, a cell field ``level``): one dataset,
-    whose cells are the boxes' outputs' cells; over MPI ranks a
-    ``PartitionedDataSet``, one dataset a rank.
+    A curved geometry or a field above order 1 (or ``subdivision`` above 1, or
+    a ``tolerance``) is cut through subdivision, as ``clip`` cuts it: the
+    cells the field's Bernstein bound keeps entirely within the range stay as
+    they are (curved, their fields of any order), and the others that the
+    bound does not drop are cut in ``subdivision`` lattice steps. The second
+    end's crossings are found along the sub-edges the first clip left, between
+    a lattice point and the other or the first end's crossing.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    by : Field or str or tuple or implicit function
+        Point data (a field or its key), or an implicit function
+        (``tack.dataset.implicit``).
+    lower : float
+        The range's lower end.
+    upper : float
+        The range's upper end, above ``lower``: a range of no width would
+        keep flat cells along the surface where ``by`` takes that value,
+        which ``contour`` gives.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    subdivision : int, optional
+        The lattice steps a cell is cut into along each axis; by default the
+        largest order of the field and the geometry.
+    tolerance : float or quantity, optional
+        In the field's unit: the fewest steps whose estimated error is within
+        it, in place of ``subdivision``.
+    exact : bool, optional
+        Whether each crossing on a sub-cell's edge is where the field takes
+        the end's value along it, at both ends, the fields evaluated there
+        (default true), or where the line between the lattice values does.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each output cell its level, a
+        cell field ``level`` (default false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The part in the range. Through subdivision,
+        ``PartitionedDataSet([whole, part])``: the cells kept whole and the cut
+        of the others. Of an ``AMRDataSet``, one dataset whose cells are the
+        boxes' outputs' cells; over MPI ranks a ``PartitionedDataSet``, one
+        dataset a rank.
+
+    Raises
+    ------
+    ValueError
+        If ``lower`` is not below ``upper``, or ``level`` or ``level_field`` is
+        given for a dataset that is not an ``AMRDataSet``.
+    TypeError
+        If ``by`` is not a scalar field.
+    NotImplementedError
+        If the cells are polygons or polylines.
+
+    Notes
+    -----
+    A crossing on an edge to a clip's centroid point (an average of
+    crossings, which a hexahedron's, wedge's or pyramid's case may add) is on
+    the straight line, as a single clip's centroid is.
     """
     from tack.dataset.amr import AMRDataSet
 

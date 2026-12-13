@@ -489,96 +489,139 @@ def _of_hierarchy(algorithm, data, first, args, fields, level, level_field):
 @on_inputs_device
 def contour(data, field, value, merge_points=True, fields=None, dimension=None,
             subdivision=None, tolerance=None, exact=True, level=None, level_field=False):
-    """Where ``field`` crosses ``value``: a surface of a 3D mesh, as triangles
-    (as polygons on polyhedra); lines of a 2D mesh.
+    """Computes where a field crosses a value: surfaces, lines or vertices.
 
-    ``value`` may be a sequence: the surfaces of every value, in one dataset
-    made in one pass over the cells (each cell compared with every value),
-    with each output cell's value in a cell field ``contour_value``. Points
-    are not shared between values.
+    A 3D mesh gives triangles (polygons on polyhedra): each 3D cell
+    contributes the triangles of VTK's case tables for its corner values,
+    interpolated along its edges. A 2D mesh -- triangles, quads, pixels or
+    polygons -- gives line cells from its point values: each cell's
+    crossings, found going round its edges, are joined in pairs, each line
+    with the higher values on its right as the cell winds. A 1D mesh -- lines
+    or polylines -- gives a vertex cell at each crossing of its segments,
+    from its point values, interpolated from the end first by position; a
+    crossing at a point whose value is the level is that point.
 
-    ``field`` is a scalar field with a basis, or its name: ``H1`` of order 1
-    (point data), or ``L2`` (DG, an order per cell too).
+    With ``merge_points``, triangles share their points: by global edge when
+    the field and the geometry are both continuous (an ``H1`` field, or one of
+    a space that declares itself ``continuous``), so the surface is
+    watertight; otherwise only within each cell, so a DG field's surface
+    keeps its jumps and an ``L2`` geometry's its gaps. ``H1`` fields carry
+    onto the surface's points, interpolated along the same edges; cell fields
+    (``Constant``, values on cells) onto its triangles, from the cell each
+    came from. On a 2D mesh lines share their points through the mesh's
+    edges whatever ``merge_points`` says, unless the field or the geometry is
+    ``L2``; on a 1D mesh with ``merge_points`` every crossing is one vertex,
+    taking the cell fields of the first cell to cross there.
 
     On segments, quads, pixels, hexahedra and voxels, and on triangles,
     tetrahedra and wedges (into Freudenthal's sub-simplices, a wedge's in
-    layers), a field above order 1 or a
-    curved geometry is cut on linear sub-cells (``tack.dataset.subdivide``): each
-    cell whose field's Bernstein coefficients can hold a value is cut into
-    ``subdivision`` lattice steps along each axis -- by default the largest
-    order of the field and geometry -- and the surface is the sub-cells'; a
-    lattice point shared by cells is evaluated once, so the surface has no
-    cracks. Each crossing of a sub-cell's edge is where the field itself takes
-    the value along it (``exact``, the default), found from the field's own
-    values on the edge, face or cell holding it, so a vertex lies on the true
-    surface (to rounding) whatever the steps, and neighbouring cells and pieces
-    put it at the same bits; with ``exact=False``, where the line between the
-    lattice values does, as a linear contour of the sub-cells.
-    ``subdivision=1`` with ``exact=False`` is the cut of the cells linearized at
-    their corners. ``tolerance`` (in the field's unit) chooses the fewest steps whose
-    estimated error is within it instead: what linearizing a cell loses is
-    bounded by its Bernstein coefficients' distance from the corners'
-    interpolation, divided by about the square of the steps; a curved
-    geometry's own bend is not counted. Give one or the other. Elsewhere an order-2 ``H1`` field is refused: its cells would
-    need subdividing, and their corner values alone are another, linear field. Each 3D cell contributes the
-    triangles of VTK's case tables for its corner values, interpolated along
-    its edges; in a mesh with 3D cells, cells of lower dimension contribute
-    nothing, and a cell constant has no level set inside its cells.
-
-    ``dimension`` (3, 2 or 1) chooses which cells to contour, by default the
-    mesh's highest: the cells of that dimension alone, as a mesh of their own on
-    the points they use (no cells of it, no contour), so a mesh of tetrahedra
-    and the triangles of its boundary gives the tetrahedra's surface, or with
-    ``dimension=2`` the triangles' lines. Cells of other dimensions are never
-    mixed in.
-
-    A 2D mesh -- triangles, quads, pixels or polygons -- gives line cells from
-    its point values: each cell's crossings, found going round its edges, are
-    joined in pairs, each line with the higher values on its right as the
-    cell winds. Lines share their points through the mesh's faces (its edges),
-    whatever ``merge_points`` says -- unless the field or the geometry is
-    ``L2``: then each cell's lines have their own points, from its own values
-    and corners. No cells give no lines.
-
-    A 1D mesh -- lines or polylines -- gives a vertex cell at each crossing of
-    its segments, from its point values, interpolated from the end first by position;
-    a crossing at a point whose value is the level is that point, and with
-    ``merge_points`` every crossing is one vertex, each taking the cell fields
-    of the first cell to cross there.
-
-    A cell with a NaN among its values gives no surface (nor lines, nor
-    vertices): the surface stops at the cells that hold numbers, and no point
-    is placed on an edge to a missing value.
+    layers), a field above order 1 or a curved geometry is cut on linear
+    sub-cells (``tack.dataset.subdivide``): each cell whose field's Bernstein
+    coefficients can hold a value is cut into ``subdivision`` lattice steps
+    along each axis, and the surface is the sub-cells'; a lattice point
+    shared by cells is evaluated once, so the surface has no cracks. With
+    ``exact``, each crossing of a sub-cell's edge is found from the field's
+    own values on the edge, face or cell holding it, so a vertex lies on the
+    true surface (to rounding) whatever the steps, and neighbouring cells and
+    pieces put it at the same bits. ``subdivision=1`` with ``exact=False`` is
+    the cut of the cells linearized at their corners.
 
     A structured grid of solid cells -- an image, a rectilinear grid or a
     curvilinear one -- with a point field and positions on the points is
-    contoured by flying edges, as VTK's ``vtkFlyingEdges3D`` and Viskores' flying
-    edges: crossings counted along the grid's rows, numbered by a scan and
-    written once, with no per-corner arrays and no sort. Its triangles, points
-    and carried values are the ones the general path makes, up to their order
-    (``algorithms._flying_edges``). On an 11M-cell image at ten values it peaked
-    at 0.32 GB above the input against the general path's 2.24 (CPU, M1 Max).
-    Hidden and refined cells (an AMR box's) are left out in place, where
-    elsewhere the rest are extracted, a structured grid's into unstructured
-    cells, first. A 2D structured grid's lines go by flying edges too, paired in
-    each cell as the general path pairs them: on a 4096^2 image at ten values it
-    peaked at 0.18 GB above the input against 14.1.
+    contoured by flying edges, as VTK's ``vtkFlyingEdges3D`` and Viskores'
+    flying edges: crossings counted along the grid's rows, numbered by a scan
+    and written once, with no per-corner arrays and no sort. Its triangles,
+    points and carried values are the ones the general path makes, up to
+    their order. A 2D structured grid's lines go by flying edges too.
 
-    With ``merge_points``, triangles share their points: by global edge when
-    the field and the geometry are both continuous (an ``H1`` field, or one of a
-    space that declares itself ``continuous``), so the surface is watertight; otherwise only within each cell, so a DG field's surface
-    keeps its jumps and an ``L2`` geometry's its gaps. ``H1`` fields carry
-    onto the surface's points, interpolated along the same edges; cell
-    fields (``Constant``, values on cells) onto its triangles, from the cell
-    each came from.
+    Of an ``AMRDataSet`` (``field`` by name, on points), it runs over the box
+    set (``amr.box_set()``): each group of same-shaped boxes stacked into one
+    structured grid, so flying edges runs on it, the layers between boxes
+    hidden; each box's surface as box by box gives it, no point merged
+    between boxes.
 
-    Of an ``AMRDataSet`` (``field`` by name, on points), over its box set
-    (``amr.box_set()``): each group of same-shaped boxes stacked into one structured
-    grid, so flying edges runs on it, the layers between boxes hidden; one dataset
-    (over MPI ranks, a ``PartitionedDataSet`` of one a rank), each box's surface as
-    box by box gives it, no point merged between boxes. Between levels it does not
-    meet (a point field's contour cracks there). ``level`` takes one level's boxes;
-    ``level_field`` gives each triangle its level, a cell field ``level``.
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        A scalar field with a basis, or its key: ``H1`` of order 1 (point
+        data), ``H1`` above order 1 on the shapes subdivision takes, or ``L2``
+        (DG, an order per cell too).
+    value : float or sequence of float
+        The value, or values: the surfaces of every value, in one dataset
+        made in one pass over the cells, with each output cell's value in a
+        cell field ``contour_value``. Points are not shared between values.
+    merge_points : bool, optional
+        Whether triangles share their points (default true).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    dimension : int, optional
+        The cells to contour, 3, 2 or 1; by default the mesh's highest. The
+        cells of that dimension alone are contoured, as a mesh of their own
+        on the points they use (no cells of it, no contour), so a mesh of
+        tetrahedra and the triangles of its boundary gives the tetrahedra's
+        surface, or with ``dimension=2`` the triangles' lines.
+    subdivision : int, optional
+        The lattice steps a cell is cut into along each axis; by default the
+        largest order of the field and the geometry.
+    tolerance : float or quantity, optional
+        In the field's unit: the fewest steps whose estimated error is within
+        it, in place of ``subdivision``.
+    exact : bool, optional
+        Whether a crossing on a sub-cell's edge is where the field itself
+        takes the value along it (default true), or where the line between
+        the lattice values does.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each output cell its level, a
+        cell field ``level`` (default false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The contour. Of an ``AMRDataSet``, one dataset; over MPI ranks a
+        ``PartitionedDataSet`` of one a rank.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is empty, ``dimension`` is not 3, 2 or 1, ``level`` or
+        ``level_field`` is given for a dataset that is not an
+        ``AMRDataSet``, or polyhedra's iso-polygons do not close.
+    TypeError
+        If the field is not a scalar floating field with a basis on the
+        cells, a polyhedral topology's field is not point data, or an
+        ``AMRDataSet``'s field is not given by name.
+    NotImplementedError
+        If an ``H1`` field above order 1 is on cells subdivision does not
+        take, or a 1D mesh's field is not point data on positions on the
+        points.
+
+    Notes
+    -----
+    A cell with a NaN among its values gives no surface (nor lines, nor
+    vertices): the surface stops at the cells that hold numbers, and no
+    point is placed on an edge to a missing value. In a mesh with 3D cells,
+    cells of lower dimension contribute nothing, and a cell constant has no
+    level set inside its cells.
+
+    With ``tolerance``, what linearizing a cell loses is bounded by its
+    Bernstein coefficients' distance from the corners' interpolation, divided
+    by about the square of the steps; a curved geometry's own bend is not
+    counted. Give ``subdivision`` or ``tolerance``, not both.
+
+    Flying edges hides hidden and refined cells (an AMR box's) in place,
+    where elsewhere the rest are extracted, a structured grid's into
+    unstructured cells, first. On an 11M-cell image at ten values it peaked
+    at 0.32 GB above the input against the general path's 2.24 (CPU, M1 Max);
+    on a 4096^2 image at ten values, 0.18 GB against 14.1.
+
+    A hierarchy's contour does not meet between levels (a point field's
+    contour cracks there).
     """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology

@@ -23,9 +23,19 @@ __all__ = ['Integrals', 'integrate']
 
 
 class Integrals(NamedTuple):
-    """``integrate``'s answer: ``measure`` (the total volume, area or length, in
-    ``measure_unit``) and, per field, its integral (a float, or a tuple for a vector
-    field) in ``values`` and that integral's unit in ``units``."""
+    """Holds ``integrate``'s answer.
+
+    Parameters
+    ----------
+    measure : float
+        The total volume, area or length.
+    measure_unit : str or None
+        The measure's unit.
+    values : dict
+        Each field's integral by name: a float, or a tuple for a vector field.
+    units : dict
+        Each integral's unit by name.
+    """
 
     measure: float
     measure_unit: object
@@ -942,26 +952,52 @@ def _piece(data, names):
 
 @on_inputs_device
 def integrate(data, fields=None):
-    """The measure of ``data`` -- its cells' total volume, area or length -- and the
-    integral over it of each of ``fields`` (names; a mapping of names to field
-    arguments, each integral under its name; by default every field with a basis
-    or on the cells), as VTK's ``vtkIntegrateAttributes`` gives them:
-    ``Integrals(measure, measure_unit, values, units)``, ``values[name]`` a float or
-    a tuple for a vector field.
+    """Computes a dataset's measure and the integral over it of each field.
 
-    Each cell is integrated by Gauss quadrature in its reference element through
-    its own map (``quadrature``: collapsed onto simplices and wedges), with enough
-    points for the field's order and the geometry's, so a curved geometry and a
-    field of any order (``H1``, ``L2``, point and cell data) integrate exactly, to
-    rounding. An evaluated field (an expression's) is integrated through its view
-    in the same way, with points for its space's ``integration_order``: exact where
-    the field is a polynomial of that order, a quadrature approximation where it
-    is not. Polyhedra, polygons and polylines take their measure from
-    ``cell_geometry`` and integrate cell data and point data, which is linear on
-    their pieces (sub-tetrahedra, triangles, segments), exactly. Only the cells of the mesh's dimension count, as in VTK: a volume's
-    integrals leave out its surfaces, lines and vertices. Only owned cells count
-    (ghost marks), and a ``PartitionedDataSet`` sums its pieces over every rank, in
-    the pieces' order."""
+    It gives them as VTK's ``vtkIntegrateAttributes`` does.
+
+    Each cell is integrated by Gauss quadrature in its reference element
+    through its own map (``quadrature``: collapsed onto simplices and wedges),
+    with enough points for the field's order and the geometry's, so a curved
+    geometry and a field of any order (``H1``, ``L2``, point and cell data)
+    integrate exactly, to rounding. An evaluated field (an expression's) is
+    integrated through its view in the same way, with points for its space's
+    ``integration_order``: exact where the field is a polynomial of that
+    order, a quadrature approximation where it is not. Polyhedra, polygons
+    and polylines take their measure from ``cell_geometry`` and integrate
+    cell data and point data, which is linear on their pieces
+    (sub-tetrahedra, triangles, segments), exactly.
+
+    Only the cells of the mesh's dimension count, as in VTK: a volume's
+    integrals leave out its surfaces, lines and vertices. Only owned cells
+    count (ghost marks), and a ``PartitionedDataSet`` sums its pieces over
+    every rank, in the pieces' order.
+
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet
+        The dataset.
+    fields : sequence of str or dict, optional
+        Names, or a mapping of names to field arguments, each integral under
+        its name; by default every field with a basis or on the cells.
+
+    Returns
+    -------
+    Integrals
+        ``(measure, measure_unit, values, units)``.
+
+    Raises
+    ------
+    TypeError
+        If a ``Field`` is given unnamed, a field is not given by name over
+        pieces, or an evaluated field's space gives no
+        ``integration_order``.
+    ValueError
+        If the pieces do not have the same fields to integrate.
+    NotImplementedError
+        If a field other than point or cell data is on cells without a
+        reference element.
+    """
     from tack.dataset.algorithms._common import _measure_unit
     from tack.dataset.partitioned import PartitionedDataSet, agree
 

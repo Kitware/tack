@@ -22,17 +22,40 @@ def _at_centers(cells, u, out):
 
 @on_inputs_device
 def values_at_centers(data, field, level=None):
-    """``field`` evaluated at each cell's parametric center, through its basis.
+    """Evaluates a field at each cell's parametric center, through its basis.
 
-    On a polyhedron, polygon or polyline, which have no reference element, the
-    center is the cell point (see ``cell_centers``) and point data (``H1``)
-    takes its value there, the mean of the cell's distinct points' values: the
-    value of the cell's interpolant, linear on tetrahedra fanned from that
-    point. Cell data (``Constant``) is its own value.
+    On a polyhedron, polygon or polyline, which have no reference element,
+    the center is the cell point (see ``cell_centers``) and point data
+    (``H1``) takes its value there, the mean of the cell's distinct points'
+    values: the value of the cell's interpolant, linear on tetrahedra fanned
+    from that point. Cell data (``Constant``) is its own value.
 
-    Of an ``AMRDataSet`` (``field`` by name), over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        The field, or its key (by name on an ``AMRDataSet``).
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        The values, a field on cells.
+
+    Raises
+    ------
+    NotImplementedError
+        If a field on polyhedra, polygons or polylines is neither point data
+        (``H1``, order 1) nor cell data (``Constant``).
+
+    Notes
+    -----
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

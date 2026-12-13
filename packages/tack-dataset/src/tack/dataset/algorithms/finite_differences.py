@@ -335,45 +335,72 @@ def _hidden(data, field):
 
 @on_inputs_device
 def finite_differences(data, field, order=2, derivative=1):
-    """The gradient (``derivative=1``) or the second derivatives (``derivative=2``) of
-    ``field`` -- point or cell data, scalar or vector -- on a structured grid: an
-    image, a rectilinear or a curvilinear grid. Each is taken by finite differences
-    along the grid's index axes, of the field and of the positions alike, and
-    turned to world axes by the inverse of the positions' derivatives, so one rule
-    serves every kind of grid; cell data is differenced over the cells' centers.
+    """Computes a field's gradient or second derivatives on a structured grid by finite differences.
 
-    ``order`` is the differences' order of accuracy: 2 (three points along each
-    axis), 4 (five) or 6 (seven); on a smooth field the error falls as the
-    spacing to that power. At order 2 the edges take the narrowest stencils, a
-    first derivative from two points, as VTK's vtkGradientFilter does on images,
-    rectilinear and curvilinear grids, so that the gradient is VTK's (and first
-    order at the edges); orders 4 and 6 take one-sided stencils of their own order
-    there. An axis shorter than a stencil takes every point it has. Mixed second
-    derivatives take the derivative along one axis of the derivatives along the
-    other.
+    Each is taken by finite differences along the grid's index axes, of the
+    field and of the positions alike, and turned to world axes by the inverse
+    of the positions' derivatives, so one rule serves images, rectilinear and
+    curvilinear grids; cell data is differenced over the cells' centers. On a
+    smooth field the error falls as the spacing to the power ``order``. At
+    order 2 the edges take the narrowest stencils, a first derivative from two
+    points, as VTK's vtkGradientFilter does, so that the gradient is VTK's
+    (and first order at the edges); orders 4 and 6 take one-sided stencils of
+    their own order there. Mixed second derivatives take the derivative along
+    one axis of the derivatives along the other.
 
+    This differs from ``gradients(at="points")``, which averages each cell's
+    derivative of the field's interpolant at the point: that is right for
+    finite element data, these for data sampled on a grid.
+
+    Parameters
+    ----------
+    data : DataSet
+        A structured grid: an image, a rectilinear or a curvilinear grid.
+    field : Field or str or tuple
+        Point or cell data, scalar or vector, or its key.
+    order : int, optional
+        The differences' order of accuracy: 2 (three points along each axis;
+        the default), 4 (five) or 6 (seven).
+    derivative : int, optional
+        1 for the gradient (the default), 2 for the second derivatives.
+
+    Returns
+    -------
+    Field
+        In the field's space. The gradient of a scalar is a 3-vector per point
+        (or cell); of a vector of ``k`` components ``3k`` values,
+        ``d(u_i)/d(x_j)`` at ``3 * i + j``, the layout of ``gradients``, so
+        ``flow_quantities`` takes it. The second derivatives are ``9`` values
+        per component, ``d2(u_i)/(d(x_j) d(x_k))`` at ``9 * i + 3 * j + k``:
+        the Hessian, symmetric.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` or ``derivative`` is none of its values.
+    TypeError
+        If ``data`` is not a structured grid.
+    NotImplementedError
+        If the field is not point or cell data.
+
+    Notes
+    -----
     Hidden points (``Ghosts.HIDDENPOINT``, for point data) and hidden cells
-    (``HIDDENCELL``, for cell data) hold no values: they bound the stencils as the
-    grid's edges do, so a point beside one takes a one-sided stencil and a point
-    between two along an axis has no derivative along it, as in VTK; their own
-    derivatives are NaN (VTK writes 0). Other marks hide nothing: ghost layers
-    widen the stencils at a piece's boundary, and the cells of an AMR box that a
-    finer level covers (``REFINEDCELL``) hold values and are differenced like the
-    rest.
+    (``HIDDENCELL``, for cell data) hold no values: they bound the stencils as
+    the grid's edges do, so a point beside one takes a one-sided stencil and a
+    point between two along an axis has no derivative along it, as in VTK;
+    their own derivatives are NaN (VTK writes 0). Other marks hide nothing:
+    ghost layers widen the stencils at a piece's boundary, and the cells of an
+    AMR box that a finer level covers (``REFINEDCELL``) hold values and are
+    differenced like the rest. An axis shorter than a stencil takes every
+    point it has.
 
-    The gradient of a scalar is a 3-vector per point (or cell); of a vector of
-    ``k`` components ``3k`` values, ``d(u_i)/d(x_j)`` at ``3 * i + j``, the layout
-    of ``gradients``, so ``flow_quantities`` takes it. The second derivatives are
-    ``9`` values per component, ``d2(u_i)/(d(x_j) d(x_k))`` at ``9 * i + 3 * j +
-    k``: the Hessian, symmetric. On a curvilinear grid they include the grid's
-    curvature (the chain rule's second term), so they are those of the field in
-    the world, not along the grid's lines.
-
-    A grid of two dimensions (or one) gives derivatives in its plane (along its
-    line). Where the positions' derivatives are singular the derivatives are zero,
-    as VTK leaves them. This differs from ``gradients(at="points")``, which
-    averages each cell's derivative of the field's interpolant at the point: that
-    is right for finite element data, these for data sampled on a grid."""
+    On a curvilinear grid the second derivatives include the grid's curvature
+    (the chain rule's second term), so they are those of the field in the
+    world, not along the grid's lines. A grid of two dimensions (or one)
+    gives derivatives in its plane (along its line). Where the positions'
+    derivatives are singular the derivatives are zero, as VTK leaves them.
+    """
     if order not in _ORDERS:
         raise ValueError(f"finite_differences' order is 2, 4 or 6, not {order!r}")
     if derivative not in (1, 2):

@@ -45,30 +45,65 @@ def _above(values, limit, marks):
 @on_inputs_device
 def outliers(data, radius=None, min_neighbors=None, k=None, deviations=1.0, periodic=None,
              locator=None):
-    """``data`` with each point marked an outlier or not: ``outlier``, a u8 point
-    field, 1 for an outlier. Two tests, as VTK's two filters:
+    """Marks each point an outlier or not, by a radius test or a statistical one.
 
-    - **radius** (``radius`` and ``min_neighbors``): fewer than ``min_neighbors``
-      other points within ``radius``, as vtkRadiusOutlierRemoval; ``neighbors``
-      gives each point's count.
-    - **statistical** (``k`` and ``deviations``): a mean distance
-      to its ``k`` nearest other points more than ``deviations`` standard
-      deviations above the mean of those means, as PCL; ``mean_distance`` gives
-      each point's. vtkStatisticalOutlierRemoval also removes the points that
-      many deviations below it (in dense spots, duplicates); the two agree on
-      the mean distances. The mean and deviation are taken in double precision
-      on the host.
+    The two tests are VTK's two filters:
+
+    - **radius** (``radius`` and ``min_neighbors``): fewer than
+      ``min_neighbors`` other points within ``radius``, as
+      vtkRadiusOutlierRemoval; ``neighbors`` gives each point's count.
+    - **statistical** (``k`` and ``deviations``): a mean distance to its ``k``
+      nearest other points more than ``deviations`` standard deviations above
+      the mean of those means, as PCL; ``mean_distance`` gives each point's.
+      vtkStatisticalOutlierRemoval also removes the points that many
+      deviations below it (in dense spots, duplicates); the two agree on the
+      mean distances.
 
     The points are marked, not removed, as PDAL marks them (class 7):
-    ``threshold_points(out, "outlier", 0, 0)`` keeps the rest. ``periodic`` (a
-    box) measures across its faces. ``locator`` reuses a ``PointLocator`` of
-    ``data``.
-
-    Over a ``PartitionedDataSet`` of point clouds, each piece is searched with
-    the copies of the other pieces' points it needs (``ghost_points``: within
+    ``threshold_points(out, "outlier", 0, 0)`` keeps the rest. Over a
+    ``PartitionedDataSet`` of point clouds, each piece is searched with the
+    copies of the other pieces' points it needs (``ghost_points``: within
     ``radius``, or its points' ``k`` nearest), and the statistical test's mean
     and deviation are over every piece's points: each point gets the whole's
-    answer. The pieces come back without the copies."""
+    answer. The pieces come back without the copies.
+
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet
+        The points, with an ``H1`` geometry.
+    radius : float or quantity, optional
+        The radius test's distance, at least zero.
+    min_neighbors : int, optional
+        The radius test's fewest neighbours.
+    k : int, optional
+        The statistical test's number of nearest points.
+    deviations : float, optional
+        The statistical test's standard deviations (default 1).
+    periodic : box, optional
+        A periodic box to measure across, as ``PointLocator`` takes it.
+    locator : PointLocator, optional
+        A ``PointLocator`` of ``data`` to reuse; not over pieces.
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        ``data`` with ``outlier``, a u8 point field, 1 for an outlier, and
+        ``neighbors`` or ``mean_distance``.
+
+    Raises
+    ------
+    ValueError
+        If neither test (or both) is asked for, the radius test lacks
+        ``min_neighbors`` or has a negative radius, or ``locator`` is given
+        over pieces or built for another topology, geometry or box.
+    TypeError
+        If the geometry is not ``H1``.
+
+    Notes
+    -----
+    The statistical test's mean and deviation are taken in double precision
+    on the host.
+    """
     radius = _length(data, radius, "outliers's radius")
     periodic = _length(data, periodic, "outliers's periodic box")
     radial = radius is not None or min_neighbors is not None

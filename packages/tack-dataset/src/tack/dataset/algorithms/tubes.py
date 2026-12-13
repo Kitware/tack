@@ -97,17 +97,44 @@ def _chains(topology):
 
 @on_inputs_device
 def tubes(data, radius, sides=12, radius_by=None, fields=None):
-    """``data``'s lines -- polylines (``streamlines``' paths) or line cells
-    (``extract_edges``', ``feature_edges``') -- as tubes of ``radius`` (in the
-    spatial unit, or a quantity), times ``radius_by`` (a scalar point field, or
-    its name) where given: as VTK's ``vtkTubeFilter``. Each point of a line gets a
-    ring of ``sides`` points in the plane across the line, and consecutive rings
-    are joined by quads, wound outward. The ring's frame is carried along the
-    line, its part along each new direction taken out, so a tube does not twist
-    about its line. The output's point fields are each ring's line point's, its
-    cell fields each quad's line's, and ``normals`` (dimensionless, Values on
-    points) is each ring point's outward direction, for shading. A line of one
-    point gets a ring and no quads; tubes are open at their ends."""
+    """Draws a dataset's lines as tubes, as VTK's ``vtkTubeFilter``.
+
+    Each point of a line gets a ring of ``sides`` points in the plane across
+    the line, and consecutive rings are joined by quads, wound outward. The
+    ring's frame is carried along the line, its part along each new direction
+    taken out, so a tube does not twist about its line. A line of one point
+    gets a ring and no quads; tubes are open at their ends.
+
+    Parameters
+    ----------
+    data : DataSet
+        Lines with their positions at the points: polylines (``streamlines``'
+        paths) or line cells (``extract_edges``', ``feature_edges``').
+    radius : float or quantity
+        The tubes' radius, in the spatial unit, or a quantity.
+    sides : int, optional
+        The points round a ring, at least 3 (default 12).
+    radius_by : str or Field, optional
+        A scalar point field, or its name, scaling the radius.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The tubes: point fields each ring's line point's, cell fields each
+        quad's line's, and ``normals`` (dimensionless, values on points) each
+        ring point's outward direction, for shading.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not lines with positions at the points, or
+        ``radius_by`` is not a scalar point field.
+    ValueError
+        If ``sides`` is below 3.
+    """
     from tack.dataset.ghosts import visible
 
     data = visible(data)

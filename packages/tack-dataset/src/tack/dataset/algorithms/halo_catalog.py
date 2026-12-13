@@ -276,40 +276,78 @@ def _pruned(u, m, first, n, g, eps2, phi, dtype):
 @on_inputs_device
 def halo_catalog(particles, region="point_region", mass=1.0, velocity=None, center="mbp",
                  softening=0.0, G=1.0, periodic=None):
-    """The halos of ``particles`` -- the groups of ``region``, a point field of
-    halo labels (``connected_components``' ``point_region``: friends-of-
-    friends with ``radius`` the linking length; -1 for no halo) -- as a point
-    cloud of one point per halo, ported from Viskores' cosmotools and ParaView's
-    LANL halo finder. Each halo's fields:
+    """Catalogues the halos of labelled particles, one point per halo.
 
-    - ``halo``, its label; ``count``; ``mass``, the sum of its particles'
-      (``mass`` a point field or one number for all, as Viskores takes it);
+    It is ported from Viskores' cosmotools and ParaView's LANL halo finder.
+    Each halo's fields:
+
+    - ``halo``, its label; ``count``; ``mass``, the sum of its particles';
     - ``com``, its centre of mass;
     - ``mbp``, its most bound particle (the index of the particle of least
       potential ``-G sum m_j / sqrt(r^2 + softening^2)`` over the halo), and
       ``potential``, that least potential;
-    - with ``velocity`` (a 3-vector point field): ``velocity``, the mass-
-      weighted mean, and ``dispersion``, the one-dimensional velocity
-      dispersion ``sqrt(sum m |v - mean|^2 / 3M)``;
+    - with ``velocity``: ``velocity``, the mass-weighted mean, and
+      ``dispersion``, the one-dimensional velocity dispersion
+      ``sqrt(sum m |v - mean|^2 / 3M)``;
     - ``radius``, the farthest particle from the halo's point.
-
-    The point is the MBP's position (``center="mbp"``) or the centre of mass
-    (``"com"``). In a ``periodic`` box (a side, three, or corners, as
-    ``PointLocator`` takes it) each halo is unwrapped about its first particle
-    before anything is summed, so a halo across a face is whole, and its points
-    are put back in the box. Positions are relative to the particles' origin,
-    which the catalogue shares. Every sum runs in particle order, so the
-    result has the same bits from run to run; counts and masses are the same
-    on every backend, the other sums agree to rounding (a GPU may fuse a
-    multiply-add), and so the most bound particle can differ between
-    backends only where two potentials tie to rounding.
 
     Over a ``PartitionedDataSet`` (labels numbered across the pieces, as
     ``connected_components`` numbers them), each halo's owned particles are
-    brought to one block by a sort over the blocks, in order of piece and then
-    index, and catalogued there: a ``PartitionedDataSet`` of catalogues, the
-    halos in order of label across them, each ``mbp`` an index in the piece
-    ``mbp_piece`` (a global piece id)."""
+    brought to one block by a sort over the blocks, in order of piece and
+    then index, and catalogued there.
+
+    Parameters
+    ----------
+    particles : DataSet or PartitionedDataSet
+        The particles, with an ``H1`` geometry.
+    region : str or tuple or Field, optional
+        A point field of halo labels, or its key (default ``"point_region"``,
+        ``connected_components``' friends-of-friends labels with ``radius``
+        the linking length); -1 for no halo. By name over pieces.
+    mass : float or str or Field, optional
+        A point field, or one number for all, as Viskores takes it (default
+        1).
+    velocity : str or Field, optional
+        A 3-vector point field.
+    center : str, optional
+        Where a halo's point is: ``"mbp"`` (default), the most bound
+        particle's position, or ``"com"``, the centre of mass.
+    softening : float, optional
+        The potential's softening length (default 0).
+    G : float, optional
+        The gravitational constant (default 1).
+    periodic : box, optional
+        A periodic box (a side, three, or corners, as ``PointLocator`` takes
+        it): each halo is unwrapped about its first particle before anything
+        is summed, so a halo across a face is whole, and its points are put
+        back in the box.
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The catalogue, a point cloud on the particles' origin. Over pieces, a
+        ``PartitionedDataSet`` of catalogues, the halos in order of label
+        across them, each ``mbp`` an index in the piece ``mbp_piece`` (a
+        global piece id).
+
+    Raises
+    ------
+    ValueError
+        If ``center`` is neither value.
+    TypeError
+        If the geometry is not ``H1``, or over pieces a field is not given by
+        name.
+    KeyError
+        If a piece lacks a field.
+
+    Notes
+    -----
+    Every sum runs in particle order, so the result has the same bits from
+    run to run; counts and masses are the same on every backend, the other
+    sums agree to rounding (a GPU may fuse a multiply-add), and so the most
+    bound particle can differ between backends only where two potentials tie
+    to rounding.
+    """
     softening = _length(particles, softening, "the softening")
     periodic = _length(particles, periodic, "the periodic box")
     # One mass for every particle may bring its unit ("1e10 Msun", (1e10, "Msun")).

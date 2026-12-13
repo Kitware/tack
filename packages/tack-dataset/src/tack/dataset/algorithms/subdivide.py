@@ -1402,15 +1402,41 @@ def _taken(field, parent, refined):
 
 @on_inputs_device
 def subdivide(data, level=None, fields=None):
-    """``data``'s cells cut into ``level`` steps along each parametric axis -- linear
-    hexahedra, quads or lines on each cell's lattice -- and its fields evaluated at
-    the lattice points: a curved or high-order dataset as a linear one, as VTK's
-    ``vtkCellGridToUnstructuredGrid`` gives one (for export, rendering, or a filter
-    that takes only linear cells). ``level`` is by default the largest order of the
-    geometry and fields. A lattice point shared by cells is one point, its value
-    computed once (on an ``L2`` geometry each cell's points are its own). ``H1`` and ``L2`` fields become point data (an ``L2`` field's
-    value at a shared point from one of its cells); cell fields go to every
-    sub-cell of their cell. Segments, quads, pixels, hexahedra and voxels."""
+    """Cuts a dataset's cells into linear sub-cells, its fields evaluated at their points.
+
+    It gives a curved or high-order dataset as a linear one, as VTK's
+    ``vtkCellGridToUnstructuredGrid`` gives one (for export, rendering, or a
+    filter that takes only linear cells): linear hexahedra, quads or lines,
+    ``level`` steps along each parametric axis. A lattice point shared by
+    cells is one point, its value computed once (on an ``L2`` geometry each
+    cell's points are its own). ``H1`` and ``L2`` fields become point data (an
+    ``L2`` field's value at a shared point from one of its cells); cell fields
+    go to every sub-cell of their cell.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, of segments, quads, pixels, hexahedra or voxels.
+    level : int, optional
+        The steps along each axis, at least 1; by default the largest order
+        of the geometry and fields.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The linear dataset.
+
+    Raises
+    ------
+    ValueError
+        If ``level`` is below 1.
+    NotImplementedError
+        If the cells are of a shape subdivision does not take, or of more
+        than one dimension.
+    """
     names = selected(data, fields)
     level = default_level(data, *(data.fields[name] for name in names)) if level is None \
         else int(level)

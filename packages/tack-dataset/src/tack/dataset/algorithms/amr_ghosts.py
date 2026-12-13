@@ -1541,18 +1541,37 @@ def amr_update_ghosts(amr, names):
 # -- fine onto coarse -----------------------------------------------------------------
 
 def average_down(amr, field):
-    """Put the finer levels' data into the coarse cells and points they cover, in
-    place, as AMReX's ``average_down``: each refined coarse cell (``REFINEDCELL``)
-    takes the volume-weighted average of the fine cells over it, each refined
-    coarse point (``REFINEDPOINT``) the value of the fine point at its location.
-    ``field`` names a floating-point point or cell field every box has; finest
-    level first, so a value reaches the coarsest level in one call.
+    """Puts the finer levels' data into the coarse cells and points they cover.
 
-    An extensive field (``Field.kind.extent``: a mass, a count) is summed onto each
-    refined coarse cell instead, integers too (a count stays exact). On points it
-    is refused: a coarse point taking the fine point's value there would lose the
-    amounts of the fine points between, so give such a field as a density, or on
-    cells. Every box's field must agree on whether it is extensive."""
+    It works in place, as AMReX's ``average_down``.
+
+    Each refined coarse cell (``REFINEDCELL``) takes the volume-weighted
+    average of the fine cells over it, each refined coarse point
+    (``REFINEDPOINT``) the value of the fine point at its location; finest
+    level first, so a value reaches the coarsest level in one call. An
+    extensive field (``Field.kind.extent``: a mass, a count) is summed onto
+    each refined coarse cell instead, integers too (a count stays exact).
+
+    Parameters
+    ----------
+    amr : AMRDataSet
+        The hierarchy.
+    field : str
+        A floating-point point or cell field every box has, or an extensive
+        cell field of any type.
+
+    Raises
+    ------
+    TypeError
+        If ``amr`` is not an ``AMRDataSet``, the field is not a point or cell
+        field of explicit floating-point arrays (or integers, if extensive),
+        or the boxes disagree on whether it is extensive.
+    ValueError
+        If the field is an extensive point field: a coarse point taking the
+        fine point's value there would lose the amounts of the fine points
+        between, so give such a field as a density, or on cells. Or if a
+        refinement ratio gives a coarse cell too many fine cells.
+    """
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if not isinstance(amr, AMRDataSet):

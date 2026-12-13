@@ -544,55 +544,81 @@ def _pyramid_tables(dtype):
 
 @on_inputs_device
 def cell_quality(data, measures=None, level=None):
-    """How well shaped each cell is: a dict of cell fields, one per measure named in
-    ``measures`` (all of ``MEASURES`` by default). Each is 1 on the ideal cell of its
-    shape (equilateral; a cube, a regular tetrahedron, an equilateral wedge and
-    pyramid), as Verdict (VTK's ``vtkMeshQuality``) defines it where it does:
+    """Measures how well shaped each cell is, as Verdict (VTK's ``vtkMeshQuality``) does.
 
-    - ``scaled_jacobian``: the least, over the cell's corners (and a hexahedron's
-      center), of the determinant of its edges there, each scaled to unit length,
-      relative to the ideal cell's: 1 ideal, 0 degenerate (an edge of no length
-      at a corner, or a flat cell; Verdict gives its largest value for such a
-      hexahedron), negative inverted.
-    - ``jacobian_ratio``: the least corner determinant over the greatest; 1 for a
-      cell whose Jacobian is constant (every simplex), 0 where every corner is
-      degenerate, negative where one corner is inverted.
+    Each measure is 1 on the ideal cell of its shape (equilateral; a cube, a
+    regular tetrahedron, an equilateral wedge and pyramid), as Verdict defines
+    it where it does:
+
+    - ``scaled_jacobian``: the least, over the cell's corners (and a
+      hexahedron's center), of the determinant of its edges there, each scaled
+      to unit length, relative to the ideal cell's: 1 ideal, 0 degenerate (an
+      edge of no length at a corner, or a flat cell), negative inverted.
+    - ``jacobian_ratio``: the least corner determinant over the greatest; 1
+      for a cell whose Jacobian is constant (every simplex), 0 where every
+      corner is degenerate, negative where one corner is inverted.
     - ``condition``: the greatest, over the corners, condition number of the
-      corner's edges against the ideal cell's (``|T| |T^-1| / d``, ``T = A W^-1``,
-      Frobenius norms): 1 ideal, growing as the cell distorts, infinite (the
-      largest float) where a corner is degenerate or inverted.
+      corner's edges against the ideal cell's (``|T| |T^-1| / d``,
+      ``T = A W^-1``, Frobenius norms): 1 ideal, growing as the cell
+      distorts, infinite (the largest float) where a corner is degenerate or
+      inverted.
     - ``edge_ratio``: the longest edge over the shortest.
-    - ``min_edge``, ``max_edge``: the shortest and longest edge, in the spatial
-      unit.
+    - ``min_edge``, ``max_edge``: the shortest and longest edge, in the
+      spatial unit.
 
-    The corners' edges are the geometry's Jacobian there applied to the reference
-    cell's edge directions, so an order-2 (curved) cell is measured along its
-    curved edges at its corners. A pyramid, which has no Jacobian at its apex, is
-    measured as Verdict does, by its four tetrahedra over both base diagonals.
-    Polyhedra and polygons, which have no reference cell, are measured by the fan
-    tetrahedra and triangles Tack evaluates them in, each against the regular
-    tetrahedron or equilateral triangle, except that a polygon of three or four
-    points is measured as the triangle or quad it is. Their Jacobian measures
-    (scaled Jacobian, Jacobian ratio, condition) are therefore on the fan's
-    scale, not the shapes': a cube as a polyhedron has a scaled Jacobian of 0.58
-    and a condition of 1.29 where the hexahedron has 1 and 1, and no polyhedron
-    has an ideal to score 1 against. Read them as a validity check -- a positive
-    scaled Jacobian when every fan tetrahedron is upright (the cell star-shaped
-    from its points' mean), zero or negative when one is flat or inverted -- and
-    compare polyhedra with each other, not with shaped cells. The edge measures
-    mean the same on every cell. Lines and vertices have no Jacobian measures
-    (NaN); a line's edges are its segments. Hidden cells are measured like the
-    rest.
+    The corners' edges are the geometry's Jacobian there applied to the
+    reference cell's edge directions, so an order-2 (curved) cell is measured
+    along its curved edges at its corners. A pyramid, which has no Jacobian
+    at its apex, is measured as Verdict does, by its four tetrahedra over
+    both base diagonals.
 
-    Matched to VTK 9.7.1's ``vtkMeshQuality`` to rounding for the scaled Jacobian
-    of every linear shape, the condition number of triangles, quads, tetrahedra
-    and hexahedra, and the edge ratio of triangles, quads, tetrahedra and wedges.
-    VTK's wedge condition number and hexahedron edge ratio differ (see the
-    tests).
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    measures : str or sequence of str, optional
+        The measures, names from ``MEASURES``; all of them by default.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    Returns
+    -------
+    dict
+        A cell field per measure, by name.
+
+    Raises
+    ------
+    ValueError
+        If a measure is not in ``MEASURES``.
+
+    Notes
+    -----
+    Polyhedra and polygons, which have no reference cell, are measured by the
+    fan tetrahedra and triangles Tack evaluates them in, each against the
+    regular tetrahedron or equilateral triangle, except that a polygon of
+    three or four points is measured as the triangle or quad it is. Their
+    Jacobian measures are therefore on the fan's scale, not the shapes': a
+    cube as a polyhedron has a scaled Jacobian of 0.58 and a condition of
+    1.29 where the hexahedron has 1 and 1, and no polyhedron has an ideal to
+    score 1 against. Read them as a validity check -- a positive scaled
+    Jacobian when every fan tetrahedron is upright (the cell star-shaped from
+    its points' mean), zero or negative when one is flat or inverted -- and
+    compare polyhedra with each other, not with shaped cells. The edge
+    measures mean the same on every cell. Lines and vertices have no Jacobian
+    measures (NaN); a line's edges are its segments. Hidden cells are
+    measured like the rest. Verdict gives its largest value for a flat
+    hexahedron's scaled Jacobian where Tack gives 0.
+
+    It matches VTK 9.7.1's ``vtkMeshQuality`` to rounding for the scaled
+    Jacobian of every linear shape, the condition number of triangles, quads,
+    tetrahedra and hexahedra, and the edge ratio of triangles, quads,
+    tetrahedra and wedges. VTK's wedge condition number and hexahedron edge
+    ratio differ (see the tests).
+
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

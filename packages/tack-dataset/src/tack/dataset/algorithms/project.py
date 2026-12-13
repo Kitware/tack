@@ -414,43 +414,79 @@ def _one_value_a_cell(space):
 
 @on_inputs_device
 def project(data, field, space, *, average="integral", level=None):
-    """``field`` (a ``Field`` or a name) in ``space``, a space of the same topology:
-    a new field. Values on points or cells count as order-1 ``H1`` and
-    ``Constant``, both as source and as target.
+    """Projects a field into another space of the same topology.
 
-    Into ``H1``, each node takes the mean of the source evaluated there by the
-    cells around it: the source's own value wherever it is continuous (so a
-    continuous field of lower order comes across exactly), and an average where
-    cells disagree -- a cell field's, as vtkCellDataToPointData takes it, or a DG
-    field's corner values. Into ``Constant`` (or order-0 ``L2``), each cell takes
-    the source's average over it, its integral divided by the cell's measure, by
-    quadrature through the cell's own map: exact for any order, basis and curved
-    geometry. ``average="nodes"`` takes instead the mean of the source's own
-    values in the cell (its ``NODES``), as vtkPointDataToCellData and Viskores'
-    CellAverage do: the same on a linear field over a tetrahedron or a box, not
-    on a pyramid, a distorted cell or a field of higher order. Into order-1
-    ``L2``, each cell takes the source's values at its corners, exactly whatever
-    the source's order is up to 1. Into ``SideTraces``, each face side the
-    source's values from its cell (``traces``). Sums run in a fixed order, so
-    results do not vary from run to run.
+    Values on points or cells count as order-1 ``H1`` and ``Constant``, both
+    as source and as target. Into ``H1``, each node takes the mean of the
+    source evaluated there by the cells around it: the source's own value
+    wherever it is continuous (so a continuous field of lower order comes
+    across exactly), and an average where cells disagree -- a cell field's,
+    as vtkCellDataToPointData takes it, or a DG field's corner values. Into
+    ``Constant`` (or order-0 ``L2``), each cell takes the source's average
+    over it, its integral divided by the cell's measure, by quadrature
+    through the cell's own map: exact for any order, basis and curved
+    geometry. Into order-1 ``L2``, each cell takes the source's values at its
+    corners, exactly whatever the source's order is up to 1. Into
+    ``SideTraces``, each face side the source's values from its cell
+    (``traces``).
 
-    Values on faces or edges have no basis to project, and are refused as a
-    source or target. On polyhedra, polygons and polylines -- no reference
-    element -- only cell values and point values project, one into the other:
-    a cell's average is its integral, linear on the pieces the cell is cut
-    into, over its measure (``average="nodes"``: the mean over its distinct
-    points). The values must be floating point, scalars or vectors, except from
-    order-1 ``H1`` into order-1 ``L2``, which copies them and takes integers too.
+    On polyhedra, polygons and polylines -- no reference element -- only cell
+    values and point values project, one into the other: a cell's average is
+    its integral, linear on the pieces the cell is cut into, over its
+    measure (``average="nodes"``: the mean over its distinct points).
 
-    Of an ``AMRDataSet`` (``field`` by name), over its box set (``amr.box_set()``, or
-    one ``level``'s): ``space`` a space of that box set, or a space's class (``H1``,
-    ``Constant``), made on it. Cell values go to points across box faces within
-    each level (``_amr_faces``): a point's cells are found in its level, in its own
-    box or a sibling (on another rank through a halo), so boxes sharing a point give
-    it one value, a ghost layer's projection's where every cell around it is in its
-    level; at a coarse-fine face only the level's own cells count. Point values go
-    to cells by their corners' mean, each box's own. ``amr.with_field`` puts the
-    result on the boxes, so ``contour`` can take it.
+    Of an ``AMRDataSet``, it runs over the box set. Cell values go to points
+    across box faces within each level: a point's cells are found in its
+    level, in its own box or a sibling (on another rank through a halo), so
+    boxes sharing a point give it one value, a ghost layer's projection's
+    where every cell around it is in its level; at a coarse-fine face only
+    the level's own cells count. Point values go to cells by their corners'
+    mean, each box's own. ``amr.with_field`` puts the result on the boxes, so
+    ``contour`` can take it.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        The field, or its key (by name on an ``AMRDataSet``): floating point,
+        scalars or vectors, except from order-1 ``H1`` into order-1 ``L2``,
+        which copies them and takes integers too. Not values on faces or
+        edges, which have no basis.
+    space : Space or type
+        A space of the same topology, not of values on faces or edges; of an
+        ``AMRDataSet``, a space of its box set, or a space's class (``H1``,
+        ``Constant``), made on it.
+    average : str, optional
+        Into ``Constant``: ``"integral"`` (default), the integral over the
+        measure, or ``"nodes"``, the mean of the source's own values in the
+        cell (its ``NODES``), as vtkPointDataToCellData and Viskores'
+        CellAverage do: the same on a linear field over a tetrahedron or a
+        box, not on a pyramid, a distorted cell or a field of higher order.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        The field in ``space``.
+
+    Raises
+    ------
+    ValueError
+        If ``average`` is none of its values or given for another target, the
+        space is of another topology (or of an ``AMRDataSet``'s, not its box
+        set's), or ``level`` is given for a dataset that is not an
+        ``AMRDataSet``.
+    TypeError
+        If the source or target has no basis and is not values on points or
+        cells, the field is a field of traces, or its values are not floating
+        point where they must be.
+
+    Notes
+    -----
+    Sums run in a fixed order, so results do not vary from run to run.
     """
     from tack.dataset.amr import AMRDataSet
 

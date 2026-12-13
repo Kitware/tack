@@ -28,7 +28,17 @@ def _flow_quantities(g, divergence, vorticity, q):
 
 
 class FlowQuantities(NamedTuple):
-    """``flow_quantities``' fields, each in the gradient's space."""
+    """Holds ``flow_quantities``' fields, each in the gradient's space.
+
+    Parameters
+    ----------
+    divergence : Field
+        The divergence, a scalar.
+    vorticity : Field
+        The vorticity, a 3-vector.
+    q_criterion : Field
+        The Q-criterion, a scalar.
+    """
 
     divergence: Field
     vorticity: Field
@@ -37,14 +47,37 @@ class FlowQuantities(NamedTuple):
 
 @on_inputs_device
 def flow_quantities(data, gradient, level=None):
-    """Divergence, vorticity and the Q-criterion from the gradient of a 3-vector field
-    (``gradients`` of it: 9 values per entity), in the gradient's space, as VTK's
-    vtkGradientFilter and Viskores' Gradient compute them, as ``FlowQuantities``:
-    ``divergence``, ``vorticity`` and ``q_criterion``.
+    """Computes divergence, vorticity and the Q-criterion from a 3-vector field's gradient.
 
-    Of an ``AMRDataSet`` (``gradient`` by name, one ``with_field`` put there), over
-    its box set (``amr.box_set()``, or one ``level``'s): each entity's own, so each
-    box's, bit for bit.
+    They are computed as VTK's vtkGradientFilter and Viskores' Gradient
+    compute them.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    gradient : Field or str or tuple
+        The gradient (``gradients`` of a 3-vector field: 9 values per entity),
+        or its key; by name on an ``AMRDataSet``, one ``with_field`` put there.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    FlowQuantities
+        ``(divergence, vorticity, q_criterion)``, in the gradient's space.
+
+    Raises
+    ------
+    TypeError
+        If the gradient does not have 9 values per entity.
+
+    Notes
+    -----
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

@@ -583,73 +583,117 @@ def _set_kind(scanned, kind, starts):
 @on_inputs_device
 def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, tolerance=None,
          exact=True, level=None, level_field=False):
-    """The part of ``data`` where ``by`` -- point data (a field or its name) or an
-    implicit function (``tack.dataset.implicit``) -- is at or above ``value``, or
-    with ``inside`` below it: Viskores' ClipWithField and (``value`` 0)
-    ClipWithImplicitFunction, by its case tables. Cells wholly kept keep their
-    shape; cut cells become the pieces their case lists. Points are the kept
-    corners, the crossings on cut edges (merged across cells) and centroid
-    points; point data is interpolated onto them, cell data goes to each piece.
+    """Keeps the part of a dataset where a field or an implicit function is at or above a value.
 
-    A corner within a millionth of its cell's span of the value (the farthest
-    corner's distance from it; 1e-12 for f64 values, so clip and ``contour`` agree
-    near mesh points but within that) is at the value, above it on either side, so the
-    two sides of a clip fill each cell between them. A cell with no corner
-    strictly on the kept side but one on the other only touches the value and is
-    dropped; one with nothing strictly on the other side is kept whole, and one
-    all at the value is kept either way. So a clip through a plane of mesh
-    points -- a symmetry plane, whose nodes round-off puts 1e-16 to either side
-    -- keeps whole cells on one side and drops those on the other, where VTK's
+    It is Viskores' ClipWithField and (``value`` 0) ClipWithImplicitFunction,
+    by its case tables. Cells wholly kept keep their shape; cut cells become
+    the pieces their case lists. Points are the kept corners, the crossings
+    on cut edges (merged across cells) and centroid points; point data is
+    interpolated onto them, cell data goes to each piece.
+
+    A polyhedral topology is clipped cell by cell into polyhedra: each cut
+    cell becomes the polyhedron of its kept part, its faces clipped (each
+    face once, so faces two cells share stay one face) and its iso-polygons
+    -- as ``contour`` traces them, by López's method -- as caps wound out of
+    it; the output is a ``PolyhedralTopology``. Polyhedra beside shapes (a
+    mixed ``UnstructuredTopology``) are clipped the same way, and so is every
+    cut shape beside them, since a shape's pieces would split faces a
+    polyhedron holds whole; a shape kept whole stays as it is, so the output
+    is mixed too, its whole shapes first.
+
+    A curved geometry, a field above order 1 or any ``L2`` field (or
+    ``subdivision`` above 1, or a ``tolerance``) is clipped through
+    subdivision, as ``contour`` cuts it: the cells the field's Bernstein
+    bound keeps entirely stay as they are (curved, their fields of any
+    order), and the others that the bound does not drop are cut into
+    ``subdivision`` lattice steps. The two meet at the lattice points of the
+    faces between them, where a linear sub-face lies against a curved face.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    by : Field or str or tuple or implicit function
+        Point data (a field or its key), or an implicit function: Tack's
+        (``tack.dataset.implicit``, such as ``td.Plane``) or one with a
+        ``value`` method.
+    value : float, optional
+        The value (default 0).
+    inside : bool, optional
+        Whether to keep the part below ``value`` instead (default false).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    subdivision : int, optional
+        The lattice steps a cell is cut into along each axis; by default the
+        largest order of the field and the geometry.
+    tolerance : float or quantity, optional
+        In the field's unit: the fewest steps whose estimated error is within
+        it, in place of ``subdivision``.
+    exact : bool, optional
+        Whether a crossing on a sub-cell's edge is where the field itself
+        takes the value along it (default true), or where the line between
+        the lattice values does.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each output cell its level, a
+        cell field ``level`` (default false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The clipped dataset. Through subdivision,
+        ``PartitionedDataSet([whole, part])``: the cells kept whole and the
+        clip of the cut ones. Of an ``AMRDataSet``, one dataset whose cells are
+        the boxes' outputs' cells; over MPI ranks a ``PartitionedDataSet``,
+        one dataset a rank.
+
+    Raises
+    ------
+    ValueError
+        If ``level`` or ``level_field`` is given for a dataset that is not an
+        ``AMRDataSet``.
+    TypeError
+        If ``by`` is not a scalar field of point data or an implicit
+        function, or the geometry is not ``H1``.
+    NotImplementedError
+        If the cells are polygons or polylines, or of a shape with no table.
+
+    Notes
+    -----
+    A corner within a millionth of its cell's span of the value (the
+    farthest corner's distance from it; 1e-12 for f64 values, so clip and
+    ``contour`` agree near mesh points but within that) is at the value,
+    above it on either side, so the two sides of a clip fill each cell
+    between them. A cell with no corner strictly on the kept side but one on
+    the other only touches the value and is dropped; one with nothing
+    strictly on the other side is kept whole, and one all at the value is
+    kept either way. So a clip through a plane of mesh points -- a symmetry
+    plane, whose nodes round-off puts 1e-16 to either side -- keeps whole
+    cells on one side and drops those on the other, where VTK's
     ``vtkTableBasedClipDataSet`` cuts a cell through a corner a hair on the
     dropped side and keeps pieces of no volume, with points twice.
 
-    A cut through a cell's corner at the value (a plane through mesh points but
-    oblique to the cells) crosses the edges from it at the corner itself, as
-    ``contour`` and ``slice`` make such a crossing the point
+    A cut through a cell's corner at the value (a plane through mesh points
+    but oblique to the cells) crosses the edges from it at the corner itself,
+    as ``contour`` and ``slice`` make such a crossing the point
     (``edge_crossing``): the pieces that lose their volume are dropped and the
-    others are the shape they now are (``_clip_snap_tables``), so no point lies
-    on top of a corner and clipped pieces match their points by position as
-    they are. A hexahedral piece that loses an edge is no shape and stays a
-    hexahedron, a corner named twice, as VTK writes a collapsed hexahedron; its
-    collapsed face is a quadrilateral naming a point twice, which the faces
-    derived from the topology read as the triangle it is, matching the one its
-    neighbour has there.
-    VTK's clip names each such crossing by its edge instead: a point on top of
-    the corner and pieces of no volume, some inside out, for ``vtkCleanGrid``
-    to merge.
+    others are the shape they now are, so no point lies on top of a corner
+    and clipped pieces match their points by position as they are. A
+    hexahedral piece that loses an edge is no shape and stays a hexahedron, a
+    corner named twice, as VTK writes a collapsed hexahedron; its collapsed
+    face is a quadrilateral naming a point twice, which the faces derived
+    from the topology read as the triangle it is. VTK's clip names each such
+    crossing by its edge instead: a point on top of the corner and pieces of
+    no volume, some inside out, for ``vtkCleanGrid`` to merge.
 
-    A polyhedral topology is clipped cell by cell into polyhedra: each cut cell
-    becomes the polyhedron of its kept part, its faces clipped (each face once,
-    so faces two cells share stay one face) and its iso-polygons -- as
-    ``contour`` traces them, by López's method -- as caps wound out of it; the
-    output is a ``PolyhedralTopology``. A point at exactly ``value`` is kept on
-    either side (``inside`` keeps at or below). Polygons and polylines are not
-    clipped yet. Polyhedra beside shapes (a mixed ``UnstructuredTopology``) are
-    clipped the same way, and so is every cut shape beside them, since a shape's
-    pieces would split faces a polyhedron holds whole; a shape kept whole stays
-    as it is, so the output is mixed too, its whole shapes first. There too a cell
-    is kept only if a point is strictly above ``value`` (below, with ``inside``):
-    a cell that touches it from the other side is dropped, as the shapes' are
-    (VTK's keep a piece of it of no volume).
-
-    A curved geometry, a field above order 1 or any ``L2`` field (or ``subdivision``
-    above 1, or a ``tolerance``) is clipped through subdivision, as ``contour`` cuts it,
-    and the
-    result is ``PartitionedDataSet([whole, part])``: ``whole`` the cells the field's
-    Bernstein bound keeps entirely, as they are (curved, their fields of any order),
-    and ``part`` the clip of the others that the bound does not drop, cut into
-    ``subdivision`` lattice steps (by default the largest order of the field and the
-    geometry; with ``tolerance``, in the field's unit, the fewest whose estimated
-    error is within it). The two meet at the lattice points of the faces between
-    them, where a linear sub-face lies against a curved face. The cut's points
-    on sub-cells' edges are where the field takes the value along them
-    (``exact``, as ``contour``'s), or with ``exact=False`` where the line
-    between the lattice values does.
-
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``'s; with
-    ``level_field`` each output cell's level, a cell field ``level``): one dataset,
-    whose cells are the boxes' outputs' cells; over MPI ranks a
-    ``PartitionedDataSet``, one dataset a rank.
+    On polyhedra a point at exactly ``value`` is kept on either side
+    (``inside`` keeps at or below), and a cell is kept only if a point is
+    strictly above ``value`` (below, with ``inside``): a cell that touches it
+    from the other side is dropped, as the shapes' are (VTK's keep a piece of
+    it of no volume).
     """
     from tack.dataset.amr import AMRDataSet
 

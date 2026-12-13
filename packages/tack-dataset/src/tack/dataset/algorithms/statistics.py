@@ -85,10 +85,46 @@ def _weighted_powers(values, weights, mean, p2, p3, p4):
 
 
 class Statistics(NamedTuple):
-    """What ``statistics`` returns: Python numbers, by name (``s.mean``), and the
-    field's ``unit`` and the weights' (``weight_unit``: ``"dimensionless"``
-    without weights, a measure's unit for ``"volume"``); ``unit_of(name)`` gives
-    each number's."""
+    """Holds what ``statistics`` returns: Python numbers, by name (``s.mean``).
+
+    Parameters
+    ----------
+    n : int
+        The number of values.
+    min : float
+        The least value.
+    max : float
+        The greatest value.
+    sum : float
+        The (weighted) sum.
+    mean : float
+        The (weighted) mean.
+    m2 : float
+        The second central moment sum.
+    m3 : float
+        The third central moment sum.
+    m4 : float
+        The fourth central moment sum.
+    sample_variance : float
+        The sample variance.
+    population_variance : float
+        The population variance.
+    sample_stddev : float
+        The sample standard deviation.
+    population_stddev : float
+        The population standard deviation.
+    skewness : float
+        The skewness.
+    kurtosis : float
+        The kurtosis (not the excess).
+    weight : float, optional
+        The sum of the weights: ``n`` without them.
+    unit : str, optional
+        The values' unit (``Field.unit``), or ``None`` if unknown.
+    weight_unit : str, optional
+        The weights' unit: ``"dimensionless"`` without weights, a measure's
+        unit for ``"volume"``.
+    """
     n: int
     min: float
     max: float
@@ -111,13 +147,29 @@ class Statistics(NamedTuple):
     weight_unit: Optional[str] = None
 
     def unit_of(self, name):
-        """The unit of the statistic ``name`` (``"mean"``, ``"sum"``, ...), or
-        ``None`` if unknown: ``min``, ``max`` and ``mean`` are in the values'
-        unit, ``sum`` in it times the weights', the moment sums ``m2`` ... ``m4``
-        in its powers times the weights', the variances in its square and the
-        standard deviations in it (a difference of degrees Celsius is in
-        kelvin), ``skewness``, ``kurtosis`` and ``n`` pure numbers, ``weight``
-        in the weights' unit."""
+        """Gives the unit of a statistic.
+
+        ``min``, ``max`` and ``mean`` are in the values' unit, ``sum`` in it
+        times the weights', the moment sums ``m2`` ... ``m4`` in its powers times
+        the weights', the variances in its square and the standard deviations in
+        it (a difference of degrees Celsius is in kelvin), ``skewness``,
+        ``kurtosis`` and ``n`` pure numbers, ``weight`` in the weights' unit.
+
+        Parameters
+        ----------
+        name : str
+            The statistic's name (``"mean"``, ``"sum"``, ...).
+
+        Returns
+        -------
+        str or None
+            The unit, or ``None`` if unknown.
+
+        Raises
+        ------
+        KeyError
+            If there is no statistic of that name.
+        """
         from tack.dataset import units
 
         u, w = self.unit, self.weight_unit
@@ -418,34 +470,63 @@ def _summary(n, weight, weight2, low, high, total, mean, m2, m3, m4):
 
 @on_inputs_device
 def statistics(data, field, weights=None, level=None):
-    """Descriptive statistics of a scalar field's values, as Viskores' Statistics
-    filter gives them: a ``Statistics`` of ``n``, ``min``, ``max``, ``sum``, ``mean``, the
-    central moment sums ``m2``, ``m3``, ``m4``, ``sample_variance``
-    (``m2 / (n - 1)``), ``population_variance`` (``m2 / n``), their standard
-    deviations, ``skewness`` (``sqrt(n) m3 / m2^1.5``) and ``kurtosis``
-    (``n m4 / m2^2``, not the excess), the last two 0 for a constant field.
-    Moments are taken about the mean, in a second pass. Ghosts are left out:
-    cells and points ``data.ghosts`` marks a duplicate (another piece owns
-    them) or hidden.
+    """Computes descriptive statistics of a scalar field's values.
 
-    Over a ``PartitionedDataSet``, ``field`` names a field every piece has: each
-    piece's moments, over what it owns, are taken on its own device and
-    combined pairwise, in the order of the pieces over every rank of
-    ``data.world`` -- the same result however the pieces are shared out. Where
-    every shared cell and point has one owner, the result is the whole's up to
-    rounding. Over an ``AMRDataSet``, the same over every box of every level:
-    refined cells and points are left out, so each region of space counts
-    once, at its finest level. Over an ``OctreeDataSet``, its leaves (or the
-    nodes of one ``level``), every rank's.
+    They are as Viskores' Statistics filter gives them.
 
-    ``weights`` weighs each value: ``"volume"``, each cell's measure (a cell
-    field's), or a scalar field on the same entities, by name (a density, for
-    mass-weighted moments). Then ``mean`` is ``sum(w x) / W``, ``sum`` is ``sum(w
-    x)``, the moments are ``sum(w (x - mean)^k)``, ``weight`` is ``W``, the sum of
-    the weights, the population variance ``m2 / W``, the sample variance
-    ``m2 / (W - sum(w^2) / W)`` (reliability weights, NumPy's ``aweights``), and
-    skewness and kurtosis take ``W`` for ``n``. Cells of different sizes -- an
-    AMR hierarchy's levels, an octree's leaves -- then count by their size."""
+    The statistics are ``n``, ``min``, ``max``, ``sum``, ``mean``, the central
+    moment sums ``m2``, ``m3``, ``m4``, ``sample_variance`` (``m2 / (n - 1)``),
+    ``population_variance`` (``m2 / n``), their standard deviations,
+    ``skewness`` (``sqrt(n) m3 / m2^1.5``) and ``kurtosis`` (``n m4 / m2^2``,
+    not the excess), the last two 0 for a constant field. Moments are taken
+    about the mean, in a second pass. Ghosts are left out: cells and points
+    ``data.ghosts`` marks a duplicate (another piece owns them) or hidden.
+
+    Over a ``PartitionedDataSet``, each piece's moments, over what it owns,
+    are taken on its own device and combined pairwise, in the order of the
+    pieces over every rank of ``data.world`` -- the same result however the
+    pieces are shared out. Where every shared cell and point has one owner,
+    the result is the whole's up to rounding. Over an ``AMRDataSet``, the
+    same over every box of every level: refined cells and points are left
+    out, so each region of space counts once, at its finest level. Over an
+    ``OctreeDataSet``, its leaves (or the nodes of one ``level``), every
+    rank's.
+
+    With weights, ``mean`` is ``sum(w x) / W``, ``sum`` is ``sum(w x)``, the
+    moments are ``sum(w (x - mean)^k)``, ``weight`` is ``W``, the sum of the
+    weights, the population variance ``m2 / W``, the sample variance
+    ``m2 / (W - sum(w^2) / W)`` (reliability weights, NumPy's ``aweights``),
+    and skewness and kurtosis take ``W`` for ``n``. Cells of different sizes
+    -- an AMR hierarchy's levels, an octree's leaves -- then count by their
+    size.
+
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet, AMRDataSet or OctreeDataSet
+        The data.
+    field : Field or str or tuple
+        A scalar field, or its key; a name every piece or box has.
+    weights : str or Field, optional
+        ``"volume"``, each cell's measure (for a cell field), or a scalar
+        field on the same entities, by name (a density, for mass-weighted
+        moments).
+    level : int, optional
+        Of an ``OctreeDataSet``, one level's nodes in place of its leaves.
+
+    Returns
+    -------
+    Statistics
+        The statistics, with the field's and the weights' units.
+
+    Raises
+    ------
+    TypeError
+        If the field is not scalar, the weights are not on the field's
+        entities (or ``"volume"`` with a point field), or ``level`` is given
+        for data that is not an ``OctreeDataSet``.
+    ValueError
+        If there are no values, or the weights' sum is not positive.
+    """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.octree import OctreeDataSet
 

@@ -16,11 +16,33 @@ __all__ = ['extract_points']
 
 @on_inputs_device
 def extract_points(data, function, inside=True, fields=None):
-    """The points inside ``function``'s region (at or below zero), or outside it
-    (above), as vertex cells. Needs an ``H1`` geometry: one position per point.
+    """Extracts the points inside, or outside, an implicit function's region, as vertex cells.
 
-    The point twin of ``extract_geometry``: the points as vertex cells, with point fields
-    carried and cell fields left behind (a vertex cell has no cell of the input)."""
+    It is the point twin of ``extract_geometry``: point fields are carried and
+    cell fields left behind (a vertex cell has no cell of the input).
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, with an ``H1`` geometry: one position per point.
+    function : implicit function
+        The region, at or below zero.
+    inside : bool, optional
+        Whether to keep the points at or below zero (default true), or above.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The points kept, as vertex cells.
+
+    Raises
+    ------
+    TypeError
+        If the geometry is not ``H1``.
+    """
 
     if not isinstance(data.geometry.space, H1):
         raise TypeError("extract_points needs an H1 geometry: one position per point")

@@ -21,9 +21,31 @@ def _flag_ids(ids, flags):
 
 @on_inputs_device
 def extract_cells(data, cells, fields=None):
-    """The cells with the given ids (a host array, an integer field, or a cell
-    ``Set`` or its name in ``data.sets``), with only the points they use; cells
-    keep their order, not the order given."""
+    """Extracts the cells with the given ids, with only the points they use.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    cells : array_like or Field or Set or str
+        The ids: a host array, an integer field, or a cell ``Set`` or its name
+        in ``data.sets``.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The cells, in their order in ``data``, not the order given.
+
+    Raises
+    ------
+    ValueError
+        If the set is not a set of this dataset's cells.
+    TypeError
+        If the ids are not integers.
+    """
     from tack.dataset.sets import Set
 
     if isinstance(cells, str):

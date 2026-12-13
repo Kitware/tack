@@ -81,22 +81,45 @@ def _like(data):
 
 
 def voxelize(data, grid, fields=None, samples=4):
-    """``data`` on the voxels (cells) of ``grid``, an image (``uniform_grid``): the
-    image with ``fraction``, the share of each voxel's volume the data covers, and
-    each of ``fields``' mean over that share (point and cell fields with a basis,
-    all by default), as cell data -- what a simulation's fields are on a uniform
-    grid for analysis or learning. A voxel the data does not reach is hidden
-    (``HIDDENCELL``), its means 0.
+    """Samples a dataset on an image's voxels: the share each covers and fields' means.
 
-    Each voxel is sampled at ``samples`` points along each axis it spans
-    (``samples ** 3`` in 3D, ``** 2`` on a 2D image), evenly, at the centres of
-    its sub-voxels; a sample is inside where ``probe`` finds a cell holding it,
-    and takes ``probe``'s value there. So ``fraction`` is right to about one
-    sample's share, and a mean is the samples' mean, not an integral; more
-    samples cost more probes. ``data`` is anything ``probe`` takes: a dataset,
-    pieces over MPI ranks, an AMR hierarchy (its finest level at each sample)
-    or an octree. The image keeps its fields; the result is on its device, at
-    its origin and time. ``data``'s and ``grid``'s spatial units must agree."""
+    It is what a simulation's fields are on a uniform grid for analysis or
+    learning. Each voxel is sampled at ``samples`` points along each axis it
+    spans (``samples ** 3`` in 3D, ``** 2`` on a 2D image), evenly, at the
+    centres of its sub-voxels; a sample is inside where ``probe`` finds a
+    cell holding it, and takes ``probe``'s value there. So ``fraction`` is
+    right to about one sample's share, and a mean is the samples' mean, not
+    an integral; more samples cost more probes.
+
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet, AMRDataSet or OctreeDataSet
+        Anything ``probe`` takes: a dataset, pieces over MPI ranks, an AMR
+        hierarchy (its finest level at each sample) or an octree.
+    grid : DataSet
+        An image (``uniform_grid``), in ``data``'s spatial unit.
+    fields : sequence, optional
+        The point and cell fields with a basis to average, by key; all by
+        default.
+    samples : int, optional
+        The samples along each axis of a voxel, at least 1 (default 4).
+
+    Returns
+    -------
+    DataSet
+        The image, keeping its fields, with ``fraction``, the share of each
+        voxel's volume the data covers, and each field's mean over that
+        share, as cell data, on the image's device, at its origin and time.
+        A voxel the data does not reach is hidden (``HIDDENCELL``), its means
+        0.
+
+    Raises
+    ------
+    TypeError
+        If ``grid`` is not an image.
+    ValueError
+        If ``samples`` is below 1, or the two spatial units differ.
+    """
     from tack.dataset.algorithms._extract import _vertices
     from tack.dataset.algorithms.probe import probe
     from tack.dataset.ghosts import Ghosts, keep_marks

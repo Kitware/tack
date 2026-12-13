@@ -11,30 +11,55 @@ __all__ = ['tetrahedralize']
 
 @on_inputs_device
 def tetrahedralize(data, fields=None):
-    """Every 3D cell as tetrahedra that meet face to face: two cells sharing a face
-    split it along one diagonal, as VTK's vtkDataSetTriangleFilter does. A
-    structured grid's hexahedra take 5 each, the two mirror splits alternating
-    with the parity of (i, j, k) in the whole grid (the topology's ``offset``
-    added); any other cell is the cone from its corner of smallest point id --
-    global id, where ``data`` has global ids -- over the faces without it, each
+    """Splits every 3D cell into tetrahedra that meet face to face.
+
+    It is VTK's vtkDataSetTriangleFilter.
+
+    Two cells sharing a face split it along one diagonal. A structured grid's
+    hexahedra take 5 each, the two mirror splits alternating with the parity
+    of (i, j, k) in the whole grid (the topology's ``offset`` added); any
+    other cell is the cone from its corner of smallest point id -- global id,
+    where ``data`` has global ids -- over the faces without it, each
     quadrilateral face split from its own smallest corner (a hexahedron or
     voxel in 6, a wedge in 3, a pyramid in 2), which fills a convex cell. So
-    the pieces of a partitioned dataset split the faces they share alike too. Other cells are left out. The
-    points are the same; cell fields go to each cell's tetrahedra.
+    the pieces of a partitioned dataset split the faces they share alike too.
+    Other cells are left out. The points are the same; cell fields go to each
+    cell's tetrahedra.
 
-    Polyhedra beside the shapes (a mixed topology) are cones from a point each
-    adds at its points' mean, over its faces: a triangle as it is, a quad split
-    from its corner of smallest rank as the shapes split theirs (so a shape
-    beside it splits the face alike), a face of five points or more fanned from
-    a point at its points' mean, which both its cells add once. These are the
-    tetrahedra Tack's polyhedral interpolation is linear on, apart from the
-    quads' split; the added points come after the input's, their values the
-    means of the points they average.
+    Polyhedra beside the shapes (a mixed topology) are cones from a point
+    each adds at its points' mean, over its faces: a triangle as it is, a
+    quad split from its corner of smallest rank as the shapes split theirs
+    (so a shape beside it splits the face alike), a face of five points or
+    more fanned from a point at its points' mean, which both its cells add
+    once. These are the tetrahedra Tack's polyhedral interpolation is linear
+    on, apart from the quads' split; the added points come after the input's,
+    their values the means of the points they average.
 
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, of linear shapes (and polyhedra beside them).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The tetrahedra.
+
+    Raises
+    ------
+    NotImplementedError
+        If the cells are not of the linear shapes.
+
+    Notes
+    -----
     Hidden and refined cells make no tetrahedra, and the others split as they
     would without them: an AMR box's hexahedra in 5, as its finer and coarser
-    neighbours'. The points stay all of ``data``'s, those only hidden cells use
-    included."""
+    neighbours'. The points stay all of ``data``'s, those only hidden cells
+    use included.
+    """
     if not getattr(data.topology, "reference_cells", True) and not data.topology.mixed:
         raise NotImplementedError("tetrahedralize takes cells of the linear shapes")
     return _split(data, "tetrahedra", fields)

@@ -56,32 +56,65 @@ _HOME = 13
 
 def ghost_points(data, radius=None, k=None, periodic=None, around=None, fields=None,
                  world=None):
-    """``data``'s pieces, point clouds (``point_cloud``: one vertex cell per point),
-    each with copies of the other pieces' points it needs appended as ghosts: a
-    new ``PartitionedDataSet``.
+    """Appends to each point-cloud piece copies of the other pieces' points it needs.
 
-    With ``radius``, every point within ``radius`` of the piece's box: a filter
-    over the points within ``radius`` (``outliers``' radius test,
+    With ``radius``, a piece gains every point within ``radius`` of its box: a
+    filter over the points within ``radius`` (``outliers``' radius test,
     ``point_normals``, ``sph_density``, ``sph_interpolate`` with its kernel's
-    reach) then gives each owned point the whole's answer. ``around`` (a
-    ``PartitionedDataSet`` with a piece for each of ``data``'s) widens each
-    piece's box to its own piece's points too: the targets ``sph_interpolate``
-    resamples onto there. With ``k``, every point among an owned
-    point's ``k`` nearest, wherever it is: ``point_normals`` and ``outliers``
-    by the ``k`` nearest then see the whole's neighbours.
+    reach) then gives each owned point the whole's answer. With ``k``, every
+    point among an owned point's ``k`` nearest, wherever it is:
+    ``point_normals`` and ``outliers`` by the ``k`` nearest then see the
+    whole's neighbours.
 
     Each copy is a vertex cell marked ``DUPLICATECELL`` at a point marked
     ``DUPLICATEPOINT``, owned by the piece it came from, after the piece's own
-    points, which keep their order. Point and cell fields come along
-    (``fields`` choosing, as filters do), sets keep their members, and global
-    ids come along where every piece has them. ``update_ghosts`` refreshes a
-    field's copies from their owners, after a per-piece filter that is right
-    only on what a piece owns (``sph_density`` before ``sph_interpolate``).
+    points, which keep their order. Point and cell fields come along, sets
+    keep their members, and global ids come along where every piece has them.
+    ``update_ghosts`` refreshes a field's copies from their owners, after a
+    per-piece filter that is right only on what a piece owns (``sph_density``
+    before ``sph_interpolate``).
 
-    In a ``periodic`` box (as ``PointLocator`` takes it) a copy across a face is
-    an image, moved by the box's side: run filters on the result without
-    ``periodic``. ``data`` holds this rank's pieces, on any devices, in
-    ``world`` (``data.world`` by default), on one origin, without ghosts."""
+    Parameters
+    ----------
+    data : PartitionedDataSet
+        This rank's pieces, point clouds (``point_cloud``: one vertex cell per
+        point) with an ``H1`` geometry, on any devices, on one origin, without
+        ghosts.
+    radius : float or quantity, optional
+        The distance, in the spatial unit; give it or ``k``.
+    k : int, optional
+        The number of nearest points; give it or ``radius``.
+    periodic : box, optional
+        A periodic box, as ``PointLocator`` takes it: a copy across a face is
+        an image, moved by the box's side, so filters run on the result
+        without ``periodic``.
+    around : PartitionedDataSet, optional
+        A piece for each of ``data``'s, whose points widen each piece's box
+        too: the targets ``sph_interpolate`` resamples onto there. With
+        ``radius`` only.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    world : tack.communication.World, optional
+        The world the pieces live in; ``data.world`` by default.
+
+    Returns
+    -------
+    PartitionedDataSet
+        The pieces with their ghost points.
+
+    Raises
+    ------
+    ValueError
+        If neither or both of ``radius`` and ``k`` are given, ``radius`` is
+        negative or reaches half the periodic box (or the ``k`` nearest do),
+        ``around`` is given with ``k`` or has the wrong pieces, a piece
+        already has ghost points, or there are more pieces than identities can
+        number.
+    TypeError
+        If ``data`` is not a ``PartitionedDataSet``, or a piece is not a point
+        cloud with an ``H1`` geometry.
+    """
     radius = _length(data, radius, "ghost_points' radius")
     periodic = _length(data, periodic, "ghost_points' periodic box")
     ghosted = _ghosted(data, radius, k, periodic, around, fields, world)

@@ -28,14 +28,13 @@ from tack.dataset.topology import StructuredTopology, UnstructuredTopology
 __all__ = ["merge_pieces"]
 
 def merge_pieces(data, root=0, fields=None, device=None, tolerance=0.0):
-    """``data``'s pieces as one dataset: every cell a piece owns, once, and every point
-    once, with the point and cell fields (``fields`` choosing them as filters
-    do), as VTK's vtkMergeBlocks after vtkRemoveGhosts.
+    """Merges pieces into one dataset, as VTK's vtkMergeBlocks after vtkRemoveGhosts.
 
-    Copies of a point several pieces hold become one point, matched as
-    ``generate_global_ids`` matches them (the ghost marks' owners, else exact
-    positions, or positions at most ``tolerance`` apart); ghost cells are left out, and hidden cells kept, marked. The
-    points and cells are numbered as ``generate_global_ids`` numbers them:
+    Every cell a piece owns comes once, and every point once, with the point
+    and cell fields. Copies of a point several pieces hold become one point,
+    matched as ``generate_global_ids`` matches them (the ghost marks' owners,
+    else positions); ghost cells are left out, and hidden cells kept, marked.
+    The points and cells are numbered as ``generate_global_ids`` numbers them:
     each piece's owned ones after the pieces before it. The pieces' own global
     ids, if they have them, come along as the result's.
 
@@ -44,18 +43,50 @@ def merge_pieces(data, root=0, fields=None, device=None, tolerance=0.0):
     input back -- with its offset and its coordinates (uniform, rectilinear
     or explicit); other pieces give an unstructured dataset. Polyhedra beside
     shapes come along with their faces, matched again by their points, so a
-    face two pieces' polyhedra share is one face.
+    face two pieces' polyhedra share is one face. Fields of higher order come
+    along at their order: an ``H1`` field above order 1, an ``L2`` field and
+    a curved (``H1``) geometry travel as each owned cell's nodes and are
+    placed through the merged mesh's own numbering, so a node two pieces hold
+    is one value, as a point is.
 
-    Fields of higher order come along at their order: an ``H1`` field above
-    order 1, an ``L2`` field and a curved (``H1``) geometry travel as each owned
-    cell's nodes and are placed through the merged mesh's own numbering, so a
-    node two pieces hold is one value, as a point is. Every piece must hold a
-    field in the same space (its family, order and basis).
+    Parameters
+    ----------
+    data : PartitionedDataSet
+        This rank's pieces, structured or unstructured, with ``H1``
+        geometries.
+    root : int, optional
+        The rank the result is on (default 0).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none. Every piece must hold a field in the same space (its
+        family, order and basis).
+    device : str or tack.Device, optional
+        The result's device; by default the device of the root rank's first
+        piece.
+    tolerance : float or quantity, optional
+        The farthest apart, in the spatial unit, two copies of a point may be;
+        by default their positions must be exactly equal.
 
-    Across MPI ranks every rank passes its pieces and the result is on the
-    ``root`` rank (``None`` elsewhere), on ``device`` (by default the device
-    of the root rank's first piece). A root with no pieces gets the merge made
-    on the first rank that has some, moved to it (on its default device)."""
+    Returns
+    -------
+    DataSet or None
+        The merged dataset on the ``root`` rank, ``None`` elsewhere. A root
+        with no pieces gets the merge made on the first rank that has some,
+        moved to it (on its default device).
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a ``PartitionedDataSet``, a piece is neither
+        structured nor unstructured, or a field is not one it carries.
+    ValueError
+        If ``root`` is not a rank, no rank has pieces, or a field (or the
+        geometry) is in different spaces on different pieces.
+    KeyError
+        If a piece lacks a field.
+    NotImplementedError
+        If a geometry is not ``H1``.
+    """
     if not isinstance(data, PartitionedDataSet):
         raise TypeError(f"merge_pieces takes a PartitionedDataSet, not {type(data).__name__}")
     _kind = field_kind

@@ -21,25 +21,21 @@ __all__ = ["generate_global_ids"]
 
 
 def generate_global_ids(data, world=None, tolerance=0.0):
-    """``data``'s pieces numbered across every piece, as VTK's
-    ``vtkGenerateGlobalIds``: a new ``PartitionedDataSet`` of the same pieces with
-    ``global_ids`` (``tack.dataset.GlobalIds``), every point and cell one id,
-    the same on every piece holding it.
+    """Numbers the points and cells of pieces across every piece.
+
+    It is VTK's ``vtkGenerateGlobalIds``.
 
     Each piece numbers what it owns in its own order, after the pieces before
-    it -- piece 0's owned points from 0, then piece 1's -- and copies take their
-    owner's ids. Owners come from the ghost marks where pieces have them (a
-    copy marked ``DUPLICATEPOINT`` or ``DUPLICATECELL`` is another piece's);
-    a point several pieces hold unmarked, as pieces without ghost cells share
-    their boundary points, belongs to the lowest of them, and is marked
-    ``DUPLICATEPOINT`` in the others, as VTK marks it. Points are copies of
-    each other when their positions are exactly equal -- or, with
-    ``tolerance``, at most that far apart (in the spatial unit, or a
-    quantity), chains of them too, for pieces whose copies of a shared point
-    differ in their last bits -- and cells when their points' global ids are;
-    pieces from ``ghost_cells`` reuse the exchanges it kept instead of
-    matching again. Points a piece repeats within itself stay apart:
-    ``merge_points`` merges them first.
+    it -- piece 0's owned points from 0, then piece 1's -- and copies take
+    their owner's ids. Owners come from the ghost marks where pieces have
+    them (a copy marked ``DUPLICATEPOINT`` or ``DUPLICATECELL`` is another
+    piece's); a point several pieces hold unmarked, as pieces without ghost
+    cells share their boundary points, belongs to the lowest of them, and is
+    marked ``DUPLICATEPOINT`` in the others, as VTK marks it. Points are copies
+    of each other when their positions match, and cells when their points'
+    global ids are equal; pieces from ``ghost_cells`` reuse the exchanges it
+    kept instead of matching again. Points a piece repeats within itself stay
+    apart: ``merge_points`` merges them first.
 
     A filter's output from pieces whose marks it could not carry (pieces
     without ghost cells; see ``owned_values``) is marked here exactly: every
@@ -49,8 +45,33 @@ def generate_global_ids(data, world=None, tolerance=0.0):
     matched by its points' ids, the lowest piece's again. The output then has
     marks, and reductions take it.
 
-    ``data`` holds this rank's pieces, on any devices; ``world`` is the
-    ``tack.communication.World`` they live in (``data.world`` by default).
+    Parameters
+    ----------
+    data : PartitionedDataSet
+        This rank's pieces, on any devices.
+    world : tack.communication.World, optional
+        The world the pieces live in; ``data.world`` by default.
+    tolerance : float or quantity, optional
+        The farthest apart, in the spatial unit, two copies of a shared point
+        may be (chains of them too), for pieces whose copies differ in their
+        last bits; by default they must be exactly equal.
+
+    Returns
+    -------
+    PartitionedDataSet
+        The same pieces with ``global_ids`` (``tack.dataset.GlobalIds``), every
+        point and cell one id, the same on every piece holding it.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a ``PartitionedDataSet``.
+    NotImplementedError
+        If pieces without ghosts are meshes of lines, whose faces are not
+        derived.
+
+    Notes
+    -----
     The matching runs on the host and the exchanges on the pieces' devices.
     """
     if not isinstance(data, PartitionedDataSet):

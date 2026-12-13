@@ -1299,6 +1299,44 @@ class CUDABackend(GPUBackend):
                 _check(driver.cuStreamSynchronize(stream))
             _free_dropped(self._token)
 
+    def device_memory(self):
+        """``cuMemGetInfo``'s free and total bytes, in this backend's context."""
+        with _in_context(self._token_or_none):
+            err, free, total = driver.cuMemGetInfo()
+        _check(err)
+        return int(free), int(total)
+
+    def memory_cached(self) -> int:
+        """What the device's memory pool reserves beyond what it hands out: freed
+        arrays' memory it keeps (the release threshold is set to keep it all)."""
+        if not _has_memory_pools(self.ordinal):
+            return 0
+        err, pool = driver.cuDeviceGetDefaultMemPool(self._device)
+        _check(err)
+        attributes = driver.CUmemPool_attribute
+        err, reserved = driver.cuMemPoolGetAttribute(
+            pool, attributes.CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT)
+        _check(err)
+        err, used = driver.cuMemPoolGetAttribute(pool, attributes.CU_MEMPOOL_ATTR_USED_MEM_CURRENT)
+        _check(err)
+        return max(int(reserved) - int(used), 0)
+
+    @property
+    def integrated(self) -> bool:
+        """``CU_DEVICE_ATTRIBUTE_INTEGRATED``: a GPU sharing the host's memory, such
+        as the DGX Spark's GB10."""
+        flag = self.__dict__.get("_integrated")
+        if flag is None:
+            try:
+                err, value = driver.cuDeviceGetAttribute(
+                    driver.CUdevice_attribute.CU_DEVICE_ATTRIBUTE_INTEGRATED, self._device)
+                _check(err)
+                flag = bool(value)
+            except Exception:
+                flag = False
+            self._integrated = flag
+        return flag
+
     def async_marker(self):
         """An event after the work queued so far in this context, for
         `tack.sync_async` to wait on in a worker thread."""

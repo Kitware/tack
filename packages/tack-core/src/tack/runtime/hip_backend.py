@@ -996,6 +996,33 @@ class HIPBackend(GPUBackend):
         if queue is not None and queue.cache is not None:
             queue.cache.clear()
 
+    def memory_cached(self) -> int:
+        """The bytes of dropped arrays' buffers this device's cache holds."""
+        queue = getattr(self, "_queue", None)
+        return int(queue.cache.held) if queue is not None and queue.cache is not None else 0
+
+    def device_memory(self):
+        """``hipMemGetInfo``'s free and total bytes."""
+        with self._device_scope():
+            err, free, total = hip.hipMemGetInfo()
+        _check_hip(err)
+        return int(free), int(total)
+
+    @property
+    def integrated(self) -> bool:
+        """``hipDeviceAttributeIntegrated``: an APU such as the MI300A."""
+        flag = self.__dict__.get("_integrated")
+        if flag is None:
+            try:
+                err, value = hip.hipDeviceGetAttribute(
+                    hip.hipDeviceAttribute_t.hipDeviceAttributeIntegrated, self._device)
+                _check_hip(err)
+                flag = bool(value)
+            except Exception:
+                flag = False
+            self._integrated = flag
+        return flag
+
     def mpi_direct(self, buffer) -> bool:
         """Pool memory (``hipMallocAsync``) is not for a GPU-aware MPI: HSA calls it
         ``HSA_EXT_POINTER_TYPE_HSA_VMEM``, and MVAPICH-Plus 4.1's UCX took it for

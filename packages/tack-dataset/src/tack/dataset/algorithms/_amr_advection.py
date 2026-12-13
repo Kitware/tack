@@ -226,11 +226,14 @@ def hierarchy_mesh(amr, field, locator=None):
 _HALO = 1
 
 
-def _widths(spacings, reach):
-    """Per level the cells (at least ``_HALO``) that ``reach``, a distance, spans: the
-    halo a step of that reach needs at that level."""
-    return np.maximum(np.ceil(reach / np.asarray(spacings, np.float64).min(axis=1) - 1e-9),
-                      _HALO).astype(np.int64)
+def _widths(spacings, reach, dimension=3):
+    """Per level the cells (at least ``_HALO``) that ``reach``, a distance either way,
+    spans along the level's finest live axis: the halo a step of that reach needs at
+    that level. A 2D hierarchy's third spacing is no axis's."""
+    live = np.asarray(spacings, np.float64)[:, :dimension]
+    finest = np.where(live > 0, live, np.inf).min(axis=1)
+    cells = np.ceil(abs(float(reach)) / finest - 1e-9)
+    return np.maximum(np.nan_to_num(cells, nan=_HALO, posinf=_HALO), _HALO).astype(np.int64)
 
 
 @tack.kernel
@@ -768,6 +771,12 @@ class _AcrossRanks:
             elif isinstance(space, Constant) or (isinstance(space, Values)
                                                 and space.on == "cells"):
                 kind = "cells"
+        # A box without the field fails every rank alike, none left in the gather.
+        missing = [k for k, box in enumerate(boxes) if field not in box.fields.keys()]
+        lost = [m for m in world._allgather(missing[0] if missing else None) if m is not None]
+        if lost:
+            rank = next(r for r, m in enumerate(world._allgather(bool(missing))) if m)
+            raise KeyError(f"box {lost[0]} of rank {rank} has no field {field!r}")
         devices = {_box_device(box) for box in boxes}
         every_box = amr.__dict__.get("_advection_boxes")
         images = None
@@ -800,8 +809,10 @@ class _AcrossRanks:
         # The values and marks are the boxes' as Tack last wrote them: kept, with the
         # fastest speed among them and the halo received for them, until any rank's
         # change (one gather to agree).
-        token = arrays._revision([[box.ghosts.cells, box.fields[field].values]
-                                  for box in boxes])
+        read = [[box.ghosts.cells, box.fields[field].values] for box in boxes]
+        # Written outside Tack, no revision tells: nothing derived from them is kept.
+        outside = any(world._allgather(bool(arrays._outside(read))))
+        token = object() if outside else arrays._revision(read)
         speeds = amr.__dict__.setdefault("_advection_speeds", {})
         if speeds.get(field, (None,))[0] != token:
             with device:
@@ -812,20 +823,24 @@ class _AcrossRanks:
         # so every whole step from this rank's leaves is one process's.
         fastest = max(world._allgather(speeds[field][1]))
         reach = float(longest) * (fastest if unit == "time" else 1.0)
-        widths = _widths(every_box.spacings, reach)
-        layouts = amr.__dict__.setdefault("_advection_layouts", {})
-        layout = layouts.get(tuple(widths))
-        if layout is None:
-            layout = layouts[tuple(widths)] = _Layout(amr, every_box, boxes, dtype, device,
-                                                      widths)
-        key = (field, tuple(widths))
-        kept = amr.__dict__.setdefault("_advection_values", {}).get(key)
-        if all(world._allgather(kept is not None and kept[0] == token)):
+        widths = _widths(every_box.spacings, reach, amr.dimension)
+        # The layout and the halo of the last widths alone (a field's): another step
+        # or speed makes them again rather than keeping every one.
+        layout = amr.__dict__.get("_advection_layout")
+        if layout is None or layout[0] != tuple(widths):
+            amr._advection_layout = (tuple(widths), _Layout(amr, every_box, boxes, dtype,
+                                                            device, widths))
+        layout = amr._advection_layout[1]
+        values = amr.__dict__.setdefault("_advection_values", {})
+        kept = values.get(field)
+        if all(world._allgather(kept is not None and kept[0] == (token, tuple(widths)))):
             mesh, velocity, joined_marks = kept[1]
         else:
+            values.pop(field, None)
             mesh, velocity, joined_marks = self._values(layout, boxes, field, kind, dtype,
                                                         device)
-            amr._advection_values[key] = (token, (mesh, velocity, joined_marks))
+            if not outside:
+                values[field] = ((token, tuple(widths)), (mesh, velocity, joined_marks))
         owner_on = layout.owner_on
 
         def holds(g, x):

@@ -364,8 +364,11 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     members = None
     route = None
     if through is not None:
-        # The longest step a particle may take, for the reach of a halo.
-        longest = max_step if integrator == "rk45" and max_step else step_size
+        # The longest step a particle may take, for the reach of a halo: RK45's
+        # max_step, by default twice step_size (_adaptive's), either way along a path.
+        longest = abs(float(step_size))
+        if integrator == "rk45":
+            longest = abs(float(max_step)) if max_step else 2 * longest
         route = through(origin, nothing, longest, unit)
         pieces, fields = route.pieces, route.fields
     elif nothing is not None:

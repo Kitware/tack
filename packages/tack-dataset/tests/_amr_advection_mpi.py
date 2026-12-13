@@ -30,33 +30,39 @@ def main():
     tack.set_default_device(device)
     # One process's paths are compared on the same device and in the same precision.
     set_default_float(tack.f64 if device._backend.supports_f64 else tack.f32)
-    for on in ("points", "cells"):
-        for deal in ("blocks", "cards", "idle", "wide"):
-            stretches, ends = case.amr_across(tc.World(comm), on, deal)
-            gathered = comm.gather((stretches, ends), root=0)
-            if comm.rank == 0:
-                alone_stretches, alone_ends = case.amr_across(tc.World(), on, deal)
-                every, finished = {}, {}
-                for s, e in gathered:
-                    for seed, parts in s.items():
-                        every.setdefault(seed, []).extend(parts)
-                    assert not set(e) & set(finished), "a particle on two ranks"
-                    finished.update(e)
-                got, expected = case.joined(every), case.joined(alone_stretches)
-                assert sorted(got) == sorted(expected), (sorted(got), sorted(expected))
-                assert finished.keys() == alone_ends.keys()
-                segments = sum(len(v) for v in every.values())
-                if on == "cells" and deal == "cards":
-                    # A stage on a face between siblings takes the lower box's cell, and
-                    # boxes are numbered rank by rank: dealt in turn, that is another
-                    # box than one process's, whose cell velocity differs.
-                    print(f"ok: {on}, {deal}, {comm.size} ranks, {len(got)} paths in "
-                          f"{segments} stretches (ties by the ranks' box order)", flush=True)
-                    continue
-                assert all(got[s] == expected[s] for s in got), (on, deal)
-                assert finished == alone_ends, (on, deal)
-                print(f"ok: {on}, {deal}, {comm.size} ranks on {device}, {len(got)} paths in "
-                      f"{segments} stretches, bit for bit", flush=True)
+    cases = [(on, deal, None) for on in ("points", "cells")
+             for deal in ("blocks", "cards", "idle", "wide")]
+    # Steps past a one-cell halo: RK45's default max_step, and steps backward.
+    cases += [(on, case.FAR_STEPS[far][0], far) for on in ("points", "cells")
+              for far in case.FAR_STEPS]
+    for on, deal, far in cases:
+        options = case.FAR_STEPS[far][1] if far else {}
+        stretches, ends = case.amr_across(tc.World(comm), on, deal, **options)
+        gathered = comm.gather((stretches, ends), root=0)
+        if comm.rank == 0:
+            alone_stretches, alone_ends = case.amr_across(tc.World(), on, deal, **options)
+            every, finished = {}, {}
+            for s, e in gathered:
+                for seed, parts in s.items():
+                    every.setdefault(seed, []).extend(parts)
+                assert not set(e) & set(finished), "a particle on two ranks"
+                finished.update(e)
+            got, expected = case.joined(every), case.joined(alone_stretches)
+            assert sorted(got) == sorted(expected), (sorted(got), sorted(expected))
+            assert finished.keys() == alone_ends.keys()
+            segments = sum(len(v) for v in every.values())
+            if on == "cells" and deal == "cards":
+                # A stage on a face between siblings takes the lower box's cell, and
+                # boxes are numbered rank by rank: dealt in turn, that is another
+                # box than one process's, whose cell velocity differs.
+                print(f"ok: {on}, {deal}, {comm.size} ranks, {len(got)} paths in "
+                      f"{segments} stretches (ties by the ranks' box order)", flush=True)
+                continue
+            assert all(got[s] == expected[s] for s in got), (on, deal)
+            assert finished == alone_ends, (on, deal)
+            print(f"ok: {on}, {deal}{', ' + far if far else ''}, {comm.size} ranks on "
+                  f"{device}, {len(got)} paths in "
+                  f"{segments} stretches, bit for bit", flush=True)
 
 
 if __name__ == "__main__":

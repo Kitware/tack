@@ -45,10 +45,10 @@ def _swirl(x):
     return np.column_stack([-r[:, 1], r[:, 0], 0.05 * np.ones(len(x))])
 
 
-def _with_velocity(box, on):
+def _with_velocity(box, on, velocity=None):
     x = (td.cell_centers(box).values.numpy().reshape(-1, 3) if on == "cells"
          else box.positions())
-    v = _swirl(x.astype(np.float64)).astype(box.dtype.numpy_dtype)
+    v = (velocity or _swirl)(x.astype(np.float64)).astype(box.dtype.numpy_dtype)
     space = td.Constant(box) if on == "cells" else td.H1(box)
     box.fields["v"] = td.Field(space, tack.array(v, tack.vec3(box.dtype)))
     return box
@@ -176,12 +176,30 @@ def _cut(lo, cells, most=2):
     return out
 
 
-def amr_across(world, on, deal="blocks"):
+def _uniform(x):
+    """A velocity along x, one cell of level 0 a unit of time."""
+    return np.column_stack([np.ones(len(x)), np.zeros(len(x)), np.zeros(len(x))])
+
+
+#: Streamlines whose steps reach past a one-cell halo, each with its deal: RK45 with
+#: its default ``max_step`` (twice ``step_size``), and long steps backward along the
+#: swirl, whose halo was a cell (the reach's sign).
+FAR_STEPS = {
+    "rk45": ("blocks", {"velocity": _uniform, "step": 0.9, "steps": 12, "integrator": "rk45",
+                        "seeds": np.array([[0.5, 0.5, 0.5], [0.3, 3.5, 3.5], [0.7, 0.5, 3.5],
+                                           [0.2, 3.5, 0.5]])}),
+    "backward": ("wide", {"step": -1.3, "steps": 8}),
+}
+
+
+def amr_across(world, on, deal="blocks", velocity=_swirl, seeds=SEEDS, step=STEP,
+               steps=STEPS, **options):
     """Streamlines and advect through SPEC's hierarchy cut into boxes of two cells a
     side, each level's boxes dealt to the ranks (``"blocks"``: in runs, so the global
     order is one process's; ``"cards"``: in turn; ``"idle"``: in runs to every rank but
     the last, which holds none; ``"wide"``: boxes of four cells a side, in runs, so a
-    halo holds parts of boxes), from this rank's share of SEEDS:
+    halo holds parts of boxes), from this rank's share of ``seeds``, ``velocity`` on
+    the boxes, by ``steps`` of ``step`` (``options`` the rest of advect's):
     each seed's path (its stretches joined) and where advect leaves it, by seed."""
     from tack.dataset.partitioned import PartitionedDataSet
 
@@ -195,10 +213,10 @@ def amr_across(world, on, deal="blocks"):
                       if world.rank < world.size - 1 else np.zeros(0, np.int64))
         else:
             chosen = np.arange(len(boxes))[world.rank::world.size]
-        levels.append([_with_velocity(image(*boxes[i], h), on) for i in chosen])
+        levels.append([_with_velocity(image(*boxes[i], h), on, velocity) for i in chosen])
     amr = amr_of(levels, [2, 2], world=world)
-    seeds = np.array_split(SEEDS, world.size)[world.rank]
-    lines = td.streamlines(amr, "v", seeds, STEP, STEPS)
+    seeds = np.array_split(seeds, world.size)[world.rank]
+    lines = td.streamlines(amr, "v", seeds, step, steps, **options)
     stretches = {}
     for part in (lines if isinstance(lines, PartitionedDataSet) else [lines]):
         x = part.geometry.values.numpy().reshape(-1, 3)
@@ -209,10 +227,11 @@ def amr_across(world, on, deal="blocks"):
         for c, s in enumerate(part.fields["seed"].values.numpy().tolist()):
             stretches.setdefault(s, []).append(
                 (int(segment[c]), x[points[offsets[c]:offsets[c + 1]]].tolist()))
-    moved = td.advect(amr, "v", seeds, STEP, STEPS)
-    layout = next(iter(amr.__dict__.get("_advection_layouts", {}).values()), None)
-    if deal == "wide" and layout is not None and layout.receives:
-        # The halo is parts of boxes: fewer cells than the boxes they are parts of.
+    moved = td.advect(amr, "v", seeds, step, steps, **options)
+    layout = amr.__dict__.get("_advection_layout", (None, None))[1]
+    if deal == "wide" and step == STEP and layout is not None and layout.receives:
+        # The halo is parts of boxes: fewer cells than the boxes they are parts of
+        # (steps long enough reach across whole boxes).
         _, level_of, lo, hi = _finest_boxes(amr)
         whole = sum(int(np.prod(np.maximum(hi[g] - lo[g], 1)))
                     for ids in layout.receives.values() for g in ids)
@@ -255,7 +274,7 @@ def test_amr_advection_across_mpi_ranks(mpiexec):
     script = os.path.join(os.path.dirname(__file__), "_amr_advection_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script, get_backend().name)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 8, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 12, run.stdout + run.stderr
 
 
 def test_a_rank_needs_the_finer_boxes_near_its_leaves_only():

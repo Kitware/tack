@@ -50,6 +50,10 @@ class _HierarchySearch(_MeshSearch):
 
     #: 3: solid boxes (hexahedra); 2: sheets (quads). An instance's, compiled in.
     DIMENSION = 3
+    #: 0: of two cells holding a point alike, the lower box's, then the lower cell's
+    #: (probe's, as the pieces' probe ranks them); 1: the first in lattice order, the
+    #: same however the boxes are numbered (advection over ranks, ``for_advection``).
+    #: An instance's, compiled in.
     LATTICE_TIES = 0
 
     def __init__(self, tables, dimension, dtype, device):

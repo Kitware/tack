@@ -37,11 +37,32 @@ __all__ = ["AMRRenderer", "VolumeRenderer", "blend", "perspective", "vtk_table",
 
 
 def perspective(position, focal_point, view_up, view_angle, aspect, near, far):
-    """The world-to-clip matrix of a perspective camera at ``position`` looking at
-    ``focal_point``, ``view_up`` up, seeing ``view_angle`` degrees vertically through a
-    viewport ``aspect`` wide over high, clipped to ``near`` and ``far`` from the camera:
-    ``(4, 4)`` f64, depth 0 at ``near`` and 1 at ``far``. VTK's camera of those settings
-    gives the same matrix (``vtk_view``)."""
+    """Computes the world-to-clip matrix of a perspective camera.
+
+    VTK's camera of the same settings gives the same matrix (``vtk_view``).
+
+    Parameters
+    ----------
+    position : array_like
+        The camera's position, three coordinates.
+    focal_point : array_like
+        The point the camera looks at.
+    view_up : array_like
+        The direction that is up in the picture.
+    view_angle : float
+        The vertical field of view, in degrees.
+    aspect : float
+        The viewport's width over its height.
+    near : float
+        Distance from the camera to the near clipping plane.
+    far : float
+        Distance from the camera to the far clipping plane.
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``(4, 4)`` f64 matrix, depth 0 at ``near`` and 1 at ``far``.
+    """
     eye = np.asarray(position, np.float64)
     forward = np.asarray(focal_point, np.float64) - eye
     forward /= np.linalg.norm(forward)
@@ -62,16 +83,46 @@ def perspective(position, focal_point, view_up, view_angle, aspect, near, far):
 
 
 def vtk_view(camera, aspect):
-    """A ``vtkCamera``'s world-to-clip matrix for a viewport ``aspect`` wide over high,
-    depth 0 at the near clipping plane and 1 at the far (VTK is not imported)."""
+    """Computes a ``vtkCamera``'s world-to-clip matrix, without importing VTK.
+
+    Parameters
+    ----------
+    camera : vtkCamera
+        The camera.
+    aspect : float
+        The viewport's width over its height.
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``(4, 4)`` f64 matrix, depth 0 at the near clipping plane and 1 at
+        the far.
+    """
     m = camera.GetCompositeProjectionTransformMatrix(aspect, 0, 1)
     return np.array([[m.GetElement(i, j) for j in range(4)] for i in range(4)])
 
 
 def vtk_table(color, opacity, lo, hi, size=256):
-    """VTK's transfer functions (a ``vtkColorTransferFunction`` and a
-    ``vtkPiecewiseFunction``) sampled over ``[lo, hi]``: ``(size, 4)`` f32 RGBA, the
-    table ``render`` takes."""
+    """Samples VTK's transfer functions into the table ``render`` takes.
+
+    Parameters
+    ----------
+    color : vtkColorTransferFunction
+        The colour transfer function.
+    opacity : vtkPiecewiseFunction
+        The opacity transfer function.
+    lo : float
+        Value at the table's first entry.
+    hi : float
+        Value at the table's last entry.
+    size : int, optional
+        Number of entries (default 256).
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``(size, 4)`` f32 RGBA table.
+    """
     x = np.linspace(lo, hi, size)
     rgb = np.array([color.GetColor(v) for v in x])
     a = np.array([opacity.GetValue(v) for v in x])
@@ -103,8 +154,26 @@ def _frame_shape(name, array, size, channels=None):
 
 
 def blend(frame, picture):
-    """``picture`` (premultiplied f32 RGBA, ``render``'s) over ``frame`` (u8 RGBA, the
-    same rows, row 0 at the top): u8 RGBA, on the host, alpha by source-over too."""
+    """Blends a picture over a frame on the host, source over in all four channels.
+
+    Parameters
+    ----------
+    frame : numpy.ndarray
+        The ``(h, w, 4)`` u8 RGBA frame, row 0 at the top.
+    picture : numpy.ndarray
+        The ``(h, w, 4)`` premultiplied f32 RGBA picture, as ``render`` gives
+        it.
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``(h, w, 4)`` u8 RGBA blend.
+
+    Raises
+    ------
+    ValueError
+        If the frame and the picture differ in shape or are not RGBA.
+    """
     _frame_shape("the picture", picture, np.shape(frame)[1::-1], 4)
     _frame_shape("the frame", frame, np.shape(picture)[1::-1], 4)
     under = frame.astype(np.float32) / 255
@@ -124,30 +193,48 @@ def _blend(volume, frame, out):
 
 
 class VolumeRenderer:
-    """A volume as the march draws it.
+    """Holds a volume as the march draws it: a sampler and its macrocells.
 
-    - ``sampler``: a device class with ``sample(p, first, stop)``: the value at
-      ``p``, the size of the data there (the march's step is ``sample_distance`` of
-      it), and 1 where any data reaches ``p`` (0 in empty space, which shows nothing);
-    - ``bounds``: the volume's box, ``(x0, x1, y0, y1, z0, z1)``;
-    - ``cell``: the finest cell's size, the unit opacity is given per
-      (``unit_distance`` of them);
-    - ``grid``: the macrocells, ``{"origin", "size", "dims"}``;
-    - ``lows``, ``highs``: per macrocell the least and greatest value a sample there
-      can take (f32; greatest below least where none);
-    - ``firsts``, ``lasts``: per macrocell the levels reaching it (i32), handed to
-      ``sample`` as ``first`` and ``stop = last + 1``; None gives every macrocell
-      level 0 alone (``first`` 0, ``stop`` 1);
-    - ``value_range``: the field's, the default ``[lo, hi]`` of a table;
-    - ``device``: the device of the sampler's arrays (the default device if None);
-    - ``sample_origin``: the point the sampler and ``grid`` measure from (their
-      coordinates are the world's less it), so that a volume far from the world's
-      origin is marched in small numbers; ``bounds`` and a render's region stay the
-      world's;
-    - ``extent``: the box the march covers, within ``bounds`` (``bounds`` if None):
-      where the data is, when ``bounds`` reaches far into empty space.
+    A subclass may divide macrocells again (``divided``), for finer skipping.
 
-    A subclass may divide macrocells again (``divided``), for finer skipping."""
+    Parameters
+    ----------
+    sampler : object
+        A device class with ``sample(p, first, stop)``, which returns the
+        value at ``p``, the size of the data there (the march's step is
+        ``sample_distance`` of it), and 1 where any data reaches ``p`` (0 in
+        empty space, which shows nothing).
+    bounds : tuple of float
+        The volume's box, ``(x0, x1, y0, y1, z0, z1)``.
+    cell : float
+        The finest cell's size, the unit opacity is given per
+        (``unit_distance`` of them).
+    grid : dict
+        The macrocells, ``{"origin", "size", "dims"}``.
+    lows : tack.Array
+        Per macrocell the least value a sample there can take (f32; above
+        ``highs`` where none).
+    highs : tack.Array
+        Per macrocell the greatest value a sample there can take (f32).
+    firsts : tack.Array, optional
+        Per macrocell the first level reaching it (i32), handed to ``sample``
+        as ``first``; by default level 0 alone.
+    lasts : tack.Array, optional
+        Per macrocell the last level reaching it (i32), handed to ``sample``
+        as ``stop = last + 1``; by default level 0 alone.
+    value_range : tuple of (float, float), optional
+        The field's range, the default ``[lo, hi]`` of a table.
+    device : tack.Device, optional
+        The device of the sampler's arrays; by default the default device.
+    sample_origin : tuple of float, optional
+        The point the sampler and ``grid`` measure from (their coordinates are
+        the world's less it), so that a volume far from the world's origin is
+        marched in small numbers; ``bounds`` and a render's region stay the
+        world's. By default the origin.
+    extent : tuple of float, optional
+        The box the march covers, within ``bounds``, where the data is when
+        ``bounds`` reaches far into empty space; by default ``bounds``.
+    """
 
     def __init__(self, sampler, bounds, cell, grid, lows, highs, firsts=None, lasts=None,
                  value_range=None, device=None, sample_origin=(0.0, 0.0, 0.0), extent=None):
@@ -175,10 +262,20 @@ class VolumeRenderer:
         self.timings = {}
 
     def divided(self, shift):
-        """The macrocells divided again, ``1 << shift`` cells along each axis: a dict of
-        ``index`` (per macrocell its place among the divided, or -1; host i32),
-        ``lows``, ``highs`` (per cell of those) and ``shift``; None where there are
-        none. The base renderer divides none."""
+        """Divides the macrocells again, ``1 << shift`` cells along each axis.
+
+        Parameters
+        ----------
+        shift : int
+            The division's power of two.
+
+        Returns
+        -------
+        dict or None
+            ``index`` (per macrocell its place among the divided, or -1; host
+            i32), ``lows``, ``highs`` (per cell of those) and ``shift``; or
+            ``None`` where there are none. The base renderer divides none.
+        """
         return
 
     def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
@@ -280,19 +377,51 @@ class VolumeRenderer:
 
     def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
                unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None):
-        """The volume seen through ``view`` (a world-to-clip matrix, ``perspective``) at
-        ``size`` (w, h): ``(h, w, 4)`` f32 RGBA, premultiplied, row 0 at the top.
+        """Renders the volume seen through a view.
 
-        - ``table``: ``(n, 4)`` RGBA over ``[lo, hi]`` (the field's range by default),
-          opacity per ``unit_distance`` finest cells;
-        - ``depth``: the frame's depth buffer (``(h, w)``, row 0 at the top, 0 the near
-          plane), each ray ending at the surface drawn there;
-        - steps of ``sample_distance`` local cells, at least ``min_step``; ``jitter``
-          (0 to 1) shortens each ray's first step by a hash of its pixel;
-        - ``divide``: how finely macrocells are divided to skip what cannot show
-          (``1 << divide`` cells along each axis), -1 not at all;
-        - ``region`` ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that
-          box, the rays clipped to it (a fragment, to composite pieces in order)."""
+        Parameters
+        ----------
+        view : numpy.ndarray
+            The ``(4, 4)`` world-to-clip matrix (``perspective``, ``vtk_view``).
+        size : tuple of (int, int)
+            The picture's ``(w, h)``.
+        table : numpy.ndarray
+            The transfer function, ``(n, 4)`` RGBA over ``[lo, hi]``, opacity per
+            ``unit_distance`` finest cells (``vtk_table`` makes one).
+        lo : float, optional
+            Value at the table's first entry; by default the field's least.
+        hi : float, optional
+            Value at the table's last entry; by default the field's greatest.
+        depth : numpy.ndarray, optional
+            The frame's ``(h, w)`` depth buffer, row 0 at the top, 0 at the near
+            plane; each ray ends at the surface drawn there.
+        sample_distance : float, optional
+            Step length in local cells (default 0.5).
+        unit_distance : float, optional
+            Number of finest cells the table's opacity is per (default 1.0).
+        min_step : float, optional
+            The shortest step (default 0.0).
+        jitter : float, optional
+            From 0 (default) to 1: how much a hash of each ray's pixel shortens
+            its first step.
+        divide : int, optional
+            How finely macrocells are divided to skip what cannot show
+            (``1 << divide`` cells along each axis; default 3), -1 not at all.
+        region : tuple of float, optional
+            ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that box,
+            the rays clipped to it (a fragment, to composite pieces in order).
+
+        Returns
+        -------
+        numpy.ndarray
+            The ``(h, w, 4)`` f32 RGBA picture, premultiplied, row 0 at the top.
+
+        Raises
+        ------
+        ValueError
+            If ``lo`` and ``hi`` are needed and not given, the range is reversed,
+            ``depth`` is not ``(h, w)``, or no step is positive.
+        """
         out = self._march(view, size, table, lo, hi, depth, sample_distance, unit_distance,
                           min_step, jitter, divide, region)
         t = time.perf_counter()
@@ -302,9 +431,42 @@ class VolumeRenderer:
         return picture
 
     def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None, **options):
-        """The volume blended over ``frame`` (``(h, w, 4)`` u8, row 0 at the top, drawn
-        with ``view``) on the device: ``(h, w, 4)`` u8, alpha by source-over too.
-        ``options`` are ``render``'s."""
+        """Renders the volume blended over a frame, on the device.
+
+        Parameters
+        ----------
+        frame : numpy.ndarray
+            The ``(h, w, 4)`` u8 RGBA frame, row 0 at the top, drawn with
+            ``view``.
+        view : numpy.ndarray
+            The ``(4, 4)`` world-to-clip matrix (``perspective``, ``vtk_view``).
+        size : tuple of (int, int)
+            The picture's ``(w, h)``.
+        table : numpy.ndarray
+            The transfer function, ``(n, 4)`` RGBA over ``[lo, hi]``, opacity per
+            ``unit_distance`` finest cells (``vtk_table`` makes one).
+        lo : float, optional
+            Value at the table's first entry; by default the field's least.
+        hi : float, optional
+            Value at the table's last entry; by default the field's greatest.
+        depth : numpy.ndarray, optional
+            The frame's ``(h, w)`` depth buffer, row 0 at the top, 0 at the near
+            plane; each ray ends at the surface drawn there.
+        **options
+            ``render``'s other options.
+
+        Returns
+        -------
+        numpy.ndarray
+            The ``(h, w, 4)`` u8 RGBA blend, source over in all four channels.
+
+        Raises
+        ------
+        TypeError
+            If an option is not ``render``'s.
+        ValueError
+            As ``render``, or if the frame is not ``(h, w, 4)``.
+        """
         _frame_shape("the frame", frame, size, 4)
         out = self._march(view, size, table, lo, hi, depth,
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
@@ -323,11 +485,37 @@ class VolumeRenderer:
 
 
 class AMRRenderer(VolumeRenderer):
-    """An ``AMRDataSet``'s cell field ``field`` as a volume: tents across levels
-    (``tack.rendering.Tents``), macrocells ``macrocells`` along the longest axis, the
-    values as 32-bit floats or, with ``bits`` 16, as 16-bit codes. ``keep`` holds some
-    boxes only (per level their indices; a coarse cell stands in for a finer box left
-    out). Image boxes in 3D, one process, no ghost layers."""
+    """Renders an ``AMRDataSet``'s cell field as a volume.
+
+    The field is sampled by tents across levels (``tack.rendering.Tents``),
+    continuous where levels meet.
+
+    Parameters
+    ----------
+    amr : tack.dataset.AMRDataSet
+        The hierarchy: image boxes in 3D, in one process, without ghost
+        layers.
+    field : str
+        Name of a scalar cell field.
+    macrocells : int, optional
+        Number of macrocells along the longest axis (default 64).
+    bits : int, optional
+        32 (default) to keep the values as 32-bit floats, 16 to keep them as
+        16-bit codes.
+    keep : sequence of sequence of int, optional
+        Per level, the indices of the boxes to keep; a coarse cell stands in
+        for a finer box left out. By default every box.
+
+    Raises
+    ------
+    ValueError
+        If the hierarchy is not 3D, has ghost layers or boxes off its
+        lattice, or ``bits`` is neither 16 nor 32.
+    TypeError
+        If a box is not an image, or the field is not a scalar cell field.
+    NotImplementedError
+        If the hierarchy is spread over processes.
+    """
 
     def __init__(self, amr, field, macrocells=64, bits=32, keep=None):
         first = next(iter(amr))[1]

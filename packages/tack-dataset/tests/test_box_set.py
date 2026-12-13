@@ -944,6 +944,53 @@ def test_mask_points_of_a_hierarchy_gives_each_vertex_its_level():
     assert out.fields["level"].values.numpy().tolist() == levels.tolist()
 
 
+@pytest.mark.parametrize("inside", [True, False])
+def test_extract_points_of_a_hierarchy_gives_each_vertex_its_level(inside, backend):
+    """``extract_points(..., level_field=True)``: each vertex the level of its point's
+    box, as ``mask_points`` gives it (#599: the set's ``level`` is a cell field, which
+    vertices do not carry, so it was lost)."""
+    from tack.dataset.implicit import Plane
+
+    amr = hierarchy(3)
+    plane = Plane((1.3, 0.0, 0.0), (1.0, 0.0, 0.0))
+    out = td.extract_points(amr, plane, inside=inside, fields=[], level_field=True)
+    x = np.concatenate([b.world_positions() for _, b in amr])
+    levels = np.concatenate([np.full(b.num_points, lv) for lv, b in amr])
+    kept = (x[:, 0] <= 1.3) == inside
+    assert 0 < kept.sum() < len(kept)
+    assert out.fields["level"].values.numpy().tolist() == levels[kept].tolist()
+    np.testing.assert_allclose(out.world_positions(), x[kept])
+    assert "level" not in td.extract_points(amr, plane, fields=[]).fields
+
+
+def test_point_filter_levels_on_a_nondefault_device():
+    """A selected level's points, fields and vertex labels stay on the boxes' device."""
+    from test_amr import _SecondCPU
+
+    from tack.dataset.implicit import Plane
+    from tack.runtime import dispatch
+
+    second = dispatch.as_device(_SecondCPU())
+    boxes = [[image(lo, cells, h).to_device(second) for lo, cells in specs]
+             for specs, h in zip(SPECS[2], (1.0, 0.5, 0.25))]
+    amr = amr_of(boxes, [2, 2])
+    n = sum(box.num_points for box in boxes[1])
+    plane = Plane((20, 0, 0), (1, 0, 0))
+    for select, arg, count in ((td.mask_points, 3, (n + 2) // 3), (td.extract_points, plane, n)):
+        out = select(amr, arg, fields=iter(["p", ("level", td.Constant)]),
+                     level=1, level_field=True)
+        labels = out.fields["level", td.Constant].values
+        assert out.device == labels.device == second
+        assert out.num_cells == out.num_points == count
+        np.testing.assert_array_equal(labels.numpy(), np.ones(count, np.int32))
+        assert set(out.fields) == {"p", "level"}
+        with pytest.raises(KeyError, match="level"):
+            select(amr, arg, fields=("level", td.H1), level_field=True)
+    empty = td.extract_points(amr, plane, inside=False, level=1, level_field=True)
+    assert empty.fields["level", td.Constant].values.shape == (0,)
+    assert empty.device == second
+
+
 def test_field_selectors_of_a_hierarchy_are_as_a_datasets():
     """A field's name selects that field, as for a dataset (not its letters); a field
     of the boxes called ``level`` is carried as any other without ``level_field``,

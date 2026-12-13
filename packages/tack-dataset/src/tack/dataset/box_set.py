@@ -190,10 +190,15 @@ class _BoxSetPoints(_Implicit):
                 self.origin[3 * b + 2] + at[2] * self.spacing[3 * b + 2]]
 
     @tack.func
-    def get(self, p):
+    def box_of(self, p):
         b = self.first[p >> self.shift]
         while self.starts[b + 1] <= p:
             b += 1
+        return b
+
+    @tack.func
+    def get(self, p):
+        b = self.box_of(p)
         local = p - self.starts[b]
         nx = self.dims[3 * b]
         ny = self.dims[3 * b + 1]
@@ -223,6 +228,23 @@ class _BoxValues(_Implicit):
         while self.starts[b + 1] <= e:
             b += 1
         return self.values[b]
+
+
+@tack.kernel
+def _point_levels(indices, positions, levels, out, count):
+    for i in range(count):
+        out[i] = levels[positions.box_of(indices[i])]
+
+
+def levels_at_points(data, indices):
+    """Label selected vertices using the box set's point lookup and existing level table."""
+    count = indices.shape[0]
+    out = tack.empty((count,), tack.i32, device=data.device)
+    if count:
+        # The generated cell field stores one value per box.
+        cell_levels = data.fields["level"].values
+        _point_levels(indices, data.geometry.values, cell_levels.values, out, count)
+    return out
 
 
 def _buckets(starts, shift):
@@ -514,7 +536,7 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
 
 def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
     """Build this rank's dataset using only local operations."""
-    from tack.dataset.dataset import DataSet, Field
+    from tack.dataset.dataset import DataSet, Field, _fits, _split_key
     from tack.dataset.ghosts import Ghosts
     from tack.dataset.spaces import H1, Constant, Values
 
@@ -524,10 +546,17 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                          "already: rename theirs, or leave level_field off")
     with device:
         data = DataSet(topology, positions, dtype=dtype, **frame)
+        if level_field and fields is not None:
+            # A request for the generated field can name its space as well.
+            from_boxes = []
+            for key in fields:
+                name, selector = _split_key(key)
+                if name != "level" or not _fits(Constant(data), selector):
+                    from_boxes.append(key)
+            fields = from_boxes
         if not boxes:
             if fields is not None:
-                schema = [_schema_entry(data, schema, key) for key in fields
-                          if not (level_field and key == "level")]
+                schema = [_schema_entry(data, schema, key) for key in fields]
             if level_field:
                 schema = [e for e in schema if e[0] != "level"]
             _add_empty_fields(data, schema)
@@ -538,8 +567,6 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
             return data
         first = boxes[0]
         names = list(first.fields) if fields is None else list(fields)
-        if level_field:
-            names = [n for n in names if n != "level"]      # made below
         joined = amr.__dict__.setdefault("_box_set_joined", {})
         for name in names:
             if not all(name in box.fields for box in boxes):

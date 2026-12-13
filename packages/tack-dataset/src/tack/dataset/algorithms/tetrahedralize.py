@@ -10,7 +10,7 @@ __all__ = ['tetrahedralize']
 
 
 @on_inputs_device
-def tetrahedralize(data, fields=None):
+def tetrahedralize(data, fields=None, level=None, level_field=False):
     """Splits every 3D cell into tetrahedra that meet face to face.
 
     It is VTK's vtkDataSetTriangleFilter.
@@ -35,21 +35,35 @@ def tetrahedralize(data, fields=None):
     on, apart from the quads' split; the added points come after the input's,
     their values the means of the points they average.
 
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or one
+    ``level``'s): each box's hexahedra in 5 by the parity of their place in
+    the box's level, as the box alone splits them.
+
     Parameters
     ----------
-    data : DataSet
+    data : DataSet or AMRDataSet
         The dataset, of linear shapes (and polyhedra beside them).
     fields : sequence, optional
         The fields to carry, by key: ``None`` (default) for all, an empty
         list for none.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each tetrahedron its cell's
+        level, a cell field ``level`` (default false).
 
     Returns
     -------
-    DataSet
-        The tetrahedra.
+    DataSet or PartitionedDataSet
+        The tetrahedra. Of an ``AMRDataSet``, one dataset; over MPI ranks one
+        a rank.
 
     Raises
     ------
+    ValueError
+        If ``level`` or ``level_field`` is given for a dataset that is not an
+        ``AMRDataSet``.
     NotImplementedError
         If the cells are not of the linear shapes.
 
@@ -60,6 +74,14 @@ def tetrahedralize(data, fields=None):
     neighbours'. The points stay all of ``data``'s, those only hidden cells
     use included.
     """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        from tack.dataset.algorithms.contour import _of_hierarchy
+
+        return _of_hierarchy(tetrahedralize, data, None, (), fields, level, level_field)
+    if level is not None or level_field:
+        raise ValueError("level and level_field are for an AMRDataSet")
     if not getattr(data.topology, "reference_cells", True) and not data.topology.mixed:
         raise NotImplementedError("tetrahedralize takes cells of the linear shapes")
     return _split(data, "tetrahedra", fields)

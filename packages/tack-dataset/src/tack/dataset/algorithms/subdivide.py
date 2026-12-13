@@ -1401,7 +1401,7 @@ def _taken(field, parent, refined):
 
 
 @on_inputs_device
-def subdivide(data, level=None, fields=None):
+def subdivide(data, level=None, fields=None, level_field=False):
     """Cuts a dataset's cells into linear sub-cells, its fields evaluated at their points.
 
     It gives a curved or high-order dataset as a linear one, as VTK's
@@ -1413,30 +1413,46 @@ def subdivide(data, level=None, fields=None):
     ``L2`` field's value at a shared point from one of its cells); cell fields
     go to every sub-cell of their cell.
 
+    Of an ``AMRDataSet``, each box is cut as it is alone and the results
+    joined into one dataset, box after box (a box set has no faces to number
+    shared lattice points by).
+
     Parameters
     ----------
-    data : DataSet
+    data : DataSet or AMRDataSet
         The dataset, of segments, quads, pixels, hexahedra or voxels.
     level : int, optional
         The steps along each axis, at least 1; by default the largest order
-        of the geometry and fields.
+        of the geometry and fields. Of an ``AMRDataSet`` too it is the
+        subdivision's, not a hierarchy level.
     fields : sequence, optional
         The fields to carry, by key: ``None`` (default) for all, an empty
         list for none.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each new cell its box's level, a
+        cell field ``level`` (default false).
 
     Returns
     -------
-    DataSet
-        The linear dataset.
+    DataSet or PartitionedDataSet
+        The linear dataset. Of an ``AMRDataSet``, one dataset; over MPI ranks
+        one a rank.
 
     Raises
     ------
     ValueError
-        If ``level`` is below 1.
+        If ``level`` is below 1, or ``level_field`` is given for a dataset that
+        is not an ``AMRDataSet``.
     NotImplementedError
         If the cells are of a shape subdivision does not take, or of more
         than one dimension.
     """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        return _subdivided_hierarchy(data, level, fields, level_field)
+    if level_field:
+        raise ValueError("level_field is for an AMRDataSet")
     names = selected(data, fields)
     level = default_level(data, *(data.fields[name] for name in names)) if level is None \
         else int(level)
@@ -1563,3 +1579,37 @@ def split_by_range(data, field, lower, upper, subdivision, tolerance, fields, cu
         part.fields.pop(name, None)
     part = _seam_marked(part)
     return PartitionedDataSet([_keep_cells(data, whole, fields), part])
+
+
+def _subdivided_hierarchy(amr, level, fields, level_field):
+    """``subdivide`` of each of the hierarchy's boxes, joined box after box
+    (``box_set.appended``: one frame, the boxes' marks), each new cell's level a cell
+    field ``level`` on request; one dataset a rank, a rank without boxes an empty one
+    made as the others' are (``box_set.like_others``). The boxes are cut inside
+    ``partitioned.agree``, which also gathers each rank's layout: an error on one rank
+    (a field another rank's boxes have) is raised on every rank, none left waiting."""
+    from tack.dataset.box_set import appended, field_keys, layout_of, like_others
+    from tack.dataset.dataset import Field
+    from tack.dataset.partitioned import PartitionedDataSet, agree
+    from tack.dataset.spaces import Constant
+
+    keys = field_keys(fields)
+    made = {}
+
+    def cut():
+        if level_field and any("level" in box.fields for _, box in amr):
+            raise ValueError("level_field adds a cell field 'level', which the boxes have "
+                             "already: rename theirs, or leave level_field off")
+        pieces = []
+        for box_level, box in amr:
+            piece = subdivide(box, level, keys)
+            if level_field:
+                piece.fields["level"] = Field(Constant(piece), tack.full(
+                    (piece.num_cells,), box_level, tack.i32, device=piece.device))
+            pieces.append(piece)
+        made["out"] = appended(pieces)
+        return layout_of(made["out"])
+
+    layouts = agree(amr.world, cut)
+    out = like_others(made["out"], layouts)
+    return PartitionedDataSet([out], amr.world) if amr.world.size > 1 else out

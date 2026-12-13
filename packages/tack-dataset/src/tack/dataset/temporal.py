@@ -1029,9 +1029,41 @@ class Pathlines:
         self.paths = None
 
     def inject(self, points, time=None):
+        """Releases particles at world points, as ``Advection.inject`` does.
+
+        Parameters
+        ----------
+        points : array_like
+            An ``(n, 3)`` array of world positions.
+        time : float, optional
+            The release time, in the steps' time unit; by default the last
+            step's, or the first step's before any.
+
+        Raises
+        ------
+        ValueError
+            If ``time`` is before the last step's.
+        """
         self.advection.inject(points, time)
 
     def update(self, data):
+        """Carries the particles to a step's time and extends their paths.
+
+        Parameters
+        ----------
+        data : DataSet or PartitionedDataSet
+            The step, with its time.
+
+        Returns
+        -------
+        DataSet or PartitionedDataSet
+            The pathlines so far, as the class describes them.
+
+        Raises
+        ------
+        ValueError
+            If a step has no time, or the times do not increase.
+        """
         self.paths = extend_paths(self.paths, self.advection.update(data))
         return self.paths
 
@@ -1078,6 +1110,23 @@ class Streaklines:
         self.advection = Advection(field, None, integrator, step_size, copy)
 
     def update(self, data):
+        """Releases this step's particles, carries every particle and gives the lines.
+
+        Parameters
+        ----------
+        data : DataSet or PartitionedDataSet
+            The step, with its time.
+
+        Returns
+        -------
+        DataSet or PartitionedDataSet
+            The streaklines at the step's time, as the class describes them.
+
+        Raises
+        ------
+        ValueError
+            If a step has no time, or the times do not increase.
+        """
         adv = self.advection
         t1 = adv._stream_time(data)
         sources = np.arange(len(self.seeds))

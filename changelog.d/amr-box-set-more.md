@@ -1,0 +1,37 @@
+### Added
+
+- `tetrahedralize`, `subdivide`, `mask` and `mask_points` take an AMR hierarchy:
+  `tetrahedralize` over its box set, each box's hexahedra in 5 by their parity in
+  the box's level as the box alone splits them; `subdivide` box by box, joined;
+  `mask` and `mask_points` every n-th cell or point of the box set (of each rank's,
+  over MPI), not of each box.
+- `gradients` at the points of a 2D hierarchy's point data, across box faces, as
+  in 3D.
+
+### Changed
+
+- `extract_surface` of a structured grid with hidden or refined cells (an AMR
+  box set's groups) counts and writes its faces a batch of cells at a time on the
+  CPU, not a cell at a time: the same faces, on AMR-Wind's box set 1.56 s to
+  1.22 s.
+- `AMRDataSet.with_field` no longer waits for the device's queued work.
+
+### Fixed
+
+- `box_set(level_field=True)` of boxes that have a field `level` refuses it,
+  naming the clash, where it replaced theirs. A filter of a hierarchy over MPI
+  ranks finds the clash, and the fields a rank without boxes makes, from what the
+  boxes have when it runs, not when their box set was first made.
+- A hierarchy whose boxes have a point field and a cell field of one name runs
+  over MPI ranks: what a box set tells other ranks of its fields could not be sent.
+  A rank without boxes makes both of two such `Values` fields, and either may be
+  asked for.
+- AMR filters report missing or ambiguous field names and inconsistent field
+  layouts on every MPI rank before starting a halo exchange. Empty ranks honor
+  concrete field spaces, including `H1`, `Constant`, and point or cell `Values`.
+- `amr.box_set(fields=...)` accepts a single-pass iterator on first and cached calls.
+- `AMRDataSet.with_field` replacing a field by name replaces every field of the
+  name, on a rank without boxes too.
+- A hierarchy's box set places a box with an origin of its own where it is, in
+  the set's frame: filters over it (`mask`, `tetrahedralize`, the cuts) put such a
+  box over the first's.

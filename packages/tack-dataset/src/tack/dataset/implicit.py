@@ -18,6 +18,9 @@ anew. ``algorithms.implicit_values`` evaluates one on a dataset's geometry;
 ``Union``, ``Intersection`` and ``Difference`` combine them, as VTK's
 ``vtkImplicitBoolean`` does (the smaller value, the larger, the first's or the
 second's negated), on the device: a kernel inlines the whole tree.
+``Transformed`` evaluates one at positions moved by an affine map, as VTK's
+``SetTransform`` does, and ``SelectionLoop`` is VTK's
+``vtkImplicitSelectionLoop``, the prism over a closed loop of points.
 
 Parameters are positions in world coordinates. On a dataset with an origin
 (``DataSet.origin``) a filter evaluates the function at the geometry's values
@@ -39,7 +42,8 @@ import numpy as np
 
 import tack
 
-__all__ = ["Box", "Cylinder", "Difference", "Intersection", "Plane", "Planes", "Sphere", "Union"]
+__all__ = ["Box", "Cylinder", "Difference", "Intersection", "Plane", "Planes", "SelectionLoop",
+           "Sphere", "Transformed", "Union"]
 
 
 def relative_to(function, origin):
@@ -55,10 +59,10 @@ def relative_to(function, origin):
     return _Shifted(function, origin)
 
 
-def _copy(function, **values):
-    """A copy of ``function`` with some instance values replaced."""
-    out = object.__new__(type(function))
-    out.__dict__.update(function.__dict__)
+def _copy(original, **values):
+    """A copy of ``original`` with some instance values replaced."""
+    out = object.__new__(type(original))
+    out.__dict__.update(original.__dict__)
     out.__dict__.update(values)
     return out
 
@@ -324,10 +328,216 @@ class Planes:
         return most
 
 
+@tack.device_class
+class SelectionLoop:
+    """Gives the infinite prism over a closed loop of points, as VTK's ``vtkImplicitSelectionLoop``.
+
+    The value is the position projected onto the loop's plane, its distance
+    there to the nearest side, negative where the projection is inside the
+    loop (by winding number, or on a side within VTK's tolerance and the
+    loop's bounds). The plane passes through the points' mean. The loop is
+    projected onto it once, in double precision; like ``Planes``, it follows
+    the data's precision and device in a filter.
+
+    Parameters
+    ----------
+    points : array_like
+        The loop, three or more finite points, an ``(n, 3)`` array.
+    normal : sequence of float, optional
+        The plane's normal; by default the loop's own (Newell's).
+
+    Raises
+    ------
+    ValueError
+        If there are fewer than three points or one is not finite, or the
+        normal is zero.
+
+    Notes
+    -----
+    VTK first tests the projection against the loop's bounds, and a loop in
+    a plane of two axes has bounds of no thickness, which the projection's
+    rounding may miss: VTK then reads the whole prism as outside. Tack tests
+    the bounds only on the axes the loop spans, so there it differs from VTK,
+    and is right.
+    """
+
+    def __init__(self, points, normal=None):
+        points = np.array(points, float).reshape(-1, 3)      # a copy: kept to move
+        if len(points) < 3 or not np.isfinite(points).all():
+            raise ValueError("a selection loop needs three or more finite points")
+        origin = points.mean(axis=0)
+        if normal is None:
+            # Newell's: the sides' cross products about the mean, a fan's area.
+            d = points - origin
+            normal = np.cross(d, np.roll(d, -1, axis=0)).sum(axis=0)
+        n = _unit(normal, "the loop's normal")
+        # vtkPlane::ProjectPoint: each point less its height above the plane.
+        projected = points - np.outer((points - origin) @ n, n)
+        lo, hi = projected.min(axis=0), projected.max(axis=0)
+        # vtkPolygon::PointInPolygon's tolerance, squared twice as there.
+        tol2 = 1e-8 * float(((hi - lo) ** 2).sum())
+        tol2 = tol2 * tol2 or float(np.finfo(np.float32).eps)
+        # The winding plane: the coordinates the normal's largest component leaves.
+        a = np.abs(n)
+        if a[0] > a[1]:
+            axes = (1, 2) if a[0] > a[2] else (0, 1)
+        else:
+            axes = (0, 2) if a[1] > a[2] else (0, 1)
+        self._points, self._normal = points, n
+        self.ox, self.oy, self.oz = map(float, origin)
+        self.nx, self.ny, self.nz = map(float, n)
+        self.tol2 = tol2
+        self.axis0, self.axis1 = axes
+        self.axis2 = 3 - axes[0] - axes[1]
+        self.lox, self.loy, self.loz = map(float, lo)
+        self.hix, self.hiy, self.hiz = map(float, hi)
+        # The count as a run-time value: the loop's shape read in the kernel would
+        # compile a variant per length.
+        self.count = len(points)
+        self._rows = projected.reshape(-1)
+        self._kept = {}
+        self.loop = self._stored(tack.f32, None)
+
+    def _stored(self, dtype, device):
+        loop = tack.empty((self._rows.size,), dtype, device=device)
+        tack.copyto(loop, self._rows.astype(dtype.numpy_dtype))
+        return loop
+
+    def _relative_to(self, origin):
+        return SelectionLoop(self._points - origin, self._normal)
+
+    def _matching(self, dtype, device):
+        """This loop in ``dtype`` on ``device``: itself, or a copy made once."""
+        if self.loop.dtype is dtype and self.loop.device == device:
+            return self
+        key = (dtype, device)
+        if key not in self._kept:
+            self._kept[key] = _copy(self, loop=self._stored(dtype, device))
+        return self._kept[key]
+
+    @tack.func
+    def value(self, p):
+        # The position projected onto the plane (vtkPlane::ProjectPoint).
+        hx = (p[0] - self.ox) * self.nx
+        hy = (p[1] - self.oy) * self.ny
+        hz = (p[2] - self.oz) * self.nz
+        t = hx + hy + hz
+        sx = t * self.nx
+        sy = t * self.ny
+        sz = t * self.nz
+        qx = p[0] - sx
+        qy = p[1] - sy
+        qz = p[2] - sz
+        # The coordinate the normal leaves out of the winding plane, from the
+        # plane's equation: the height subtracted far along the prism leaves the
+        # projection off the plane by its rounding, which a side's distance reads.
+        gx = (qx - self.ox) * self.nx
+        gy = (qy - self.oy) * self.ny
+        gz = (qz - self.oz) * self.nz
+        if self.axis2 == 2:
+            rest = gx + gy
+            qz = self.oz - rest / self.nz
+        elif self.axis2 == 1:
+            rest = gx + gz
+            qy = self.oy - rest / self.ny
+        else:
+            rest = gy + gz
+            qx = self.ox - rest / self.nx
+        qa = qx if self.axis0 == 0 else qy
+        qb = qy if self.axis1 == 1 else qz
+        # VTK's test against the loop's bounds, on the axes the loop spans: a loop
+        # in an axis plane is flat there, which a projected position misses by
+        # its rounding. It only limits the sides' tolerance: outside the bounds
+        # the winding number is 0 anyway.
+        within = 1
+        if self.hix > self.lox and (qx < self.lox or qx > self.hix):
+            within = 0
+        if self.hiy > self.loy and (qy < self.loy or qy > self.hiy):
+            within = 0
+        if self.hiz > self.loz and (qz < self.loz or qz > self.hiz):
+            within = 0
+        on_side = 0
+        winding = 0
+        nearest = 0.0
+        for k in range(self.count):
+            b = 3 * k
+            e = 3 * ((k + 1) % self.count)
+            ax = self.loop[b]
+            ay = self.loop[b + 1]
+            az = self.loop[b + 2]
+            bx = self.loop[e]
+            by = self.loop[e + 1]
+            bz = self.loop[e + 2]
+            ex = bx - ax
+            ey = by - ay
+            ez = bz - az
+            dx = qx - ax
+            dy = qy - ay
+            dz = qz - az
+            # vtkLine::DistanceToLine: the nearest point of the side, a side of
+            # no length (against VTK_TOL) its first end.
+            ux = ex * dx
+            uy = ey * dy
+            uz = ez * dz
+            num = ux + uy + uz
+            ee = ex * ex
+            ff = ey * ey
+            gg = ez * ez
+            den = ee + ff + gg
+            s = 0.0
+            if num != 0.0:
+                if den < 1.0e-5 * abs(num):
+                    s = 3.0e38 if num > 0.0 else -3.0e38
+                else:
+                    s = num / den
+            c = min(max(s, 0.0), 1.0)
+            cx = c * ex
+            cy = c * ey
+            cz = c * ez
+            rx = dx - cx
+            ry = dy - cy
+            rz = dz - cz
+            xx = rx * rx
+            yy = ry * ry
+            zz = rz * rz
+            d2 = xx + yy + zz
+            if k == 0 or d2 < nearest:
+                nearest = d2
+            # vtkPolygon::PointInPolygon: on a corner or a side within tolerance.
+            vx = dx * dx
+            vy = dy * dy
+            vz = dz * dz
+            if vx + vy + vz <= self.tol2 or (d2 <= self.tol2 and s > 0.0 and s < 1.0):
+                on_side = 1
+            # Its winding number in the plane the normal's largest component leaves.
+            pa = ax if self.axis0 == 0 else ay
+            pb = ay if self.axis1 == 1 else az
+            end = by if self.axis1 == 1 else bz
+            da = ex if self.axis0 == 0 else ey
+            db = ey if self.axis1 == 1 else ez
+            l1 = da * (qb - pb)
+            l2 = (qa - pa) * db
+            left = l1 - l2
+            if pb <= qb:
+                if end > qb and left > 0.0:
+                    winding += 1
+            elif end <= qb and left < 0.0:
+                winding -= 1
+        distance = sqrt(nearest)
+        inside = winding != 0 or (on_side == 1 and within == 1)
+        return -distance if inside else distance
+
+
 def _operand(function):
     if not callable(getattr(function, "value", None)):
         raise TypeError(f"an implicit function has a value(p): {function!r} has none")
     return function
+
+
+def _matched(function, dtype, device):
+    """``function`` at ``dtype`` on ``device``, where it holds arrays."""
+    matching = getattr(type(function), "_matching", None)
+    return matching(function, dtype, device) if matching is not None else function
 
 
 class _Boolean:
@@ -344,11 +554,7 @@ class _Boolean:
 
     def _matching(self, dtype, device):
         """The operands at ``dtype`` on ``device`` (a ``Planes`` holds arrays)."""
-        def matched(f):
-            m = getattr(type(f), "_matching", None)
-            return m(f, dtype, device) if m is not None else f
-
-        a, b = matched(self.a), matched(self.b)
+        a, b = _matched(self.a, dtype, device), _matched(self.b, dtype, device)
         return self if a is self.a and b is self.b else _copy(self, a=a, b=b)
 
 
@@ -436,6 +642,91 @@ class Difference(_Boolean):
     @tack.func
     def value(self, p):
         return max(self.a.value(p), -self.b.value(p))
+
+
+def _affine(matrix):
+    """``matrix`` (3x4, or 4x4 with a last row of ``0 0 0 1``) as its 3x4 rows."""
+    m = np.asarray(matrix, float)
+    if m.shape == (4, 4):
+        if not (m[3] == (0, 0, 0, 1)).all():
+            raise ValueError(f"a transform's last row must be 0 0 0 1, not {m[3]}")
+        m = m[:3]
+    if m.shape != (3, 4) or not np.isfinite(m).all():
+        raise ValueError(f"a transform is a 3x4 or 4x4 matrix of finite numbers, not "
+                         f"{matrix!r}")
+    return m
+
+
+@tack.device_class
+class Transformed:
+    """Gives an implicit function at each position moved by an affine map.
+
+    The value at ``p`` is ``function`` of ``A p + b``, ``matrix`` being
+    ``[A | b]``. As VTK's ``SetTransform`` on an implicit function, the map
+    takes world positions into the function's frame: to place a function,
+    give the inverse of its placement, so a function that follows
+    ``transform(data, m)`` is ``Transformed(function, inv(m))``. The values
+    are the function's in that frame (not scaled back).
+
+    Parameters
+    ----------
+    function : implicit function
+        The function: an object with a ``value(p)`` method.
+    matrix : array_like
+        A 3x4 matrix, or a 4x4 one with a last row of ``0 0 0 1``, of finite
+        numbers.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is not 3x4 or 4x4, its last row is not ``0 0 0 1``, or
+        it holds a number that is not finite.
+    TypeError
+        If ``function`` has no ``value`` method.
+
+    Notes
+    -----
+    The translation ``b`` moves the function in double precision where it
+    can be moved (Tack's functions, which have ``_relative_to``, as
+    ``relative_to`` says); a function of one's own without ``_relative_to`` is
+    given ``A p + b`` on the device instead, in the data's precision, where a
+    large ``b`` loses the digits a small ``A p`` adds: give it ``_relative_to``
+    to keep them.
+    """
+
+    def __init__(self, function, matrix):
+        m = _affine(matrix)
+        self._source, self._linear, self._shift = _operand(function), m[:, :3], m[:, 3]
+        self.m00, self.m01, self.m02 = map(float, m[0, :3])
+        self.m10, self.m11, self.m12 = map(float, m[1, :3])
+        self.m20, self.m21, self.m22 = map(float, m[2, :3])
+        # f(A p + b): the function moved by b, in double precision, sees A p alone,
+        # so a large translation loses nothing.
+        self.function = relative_to(self._source, tuple(map(float, self._shift)))
+
+    def _relative_to(self, origin):
+        # f(A (p + o) + b) = f(A p + c), c = A o + b: the function moved by c.
+        c = self._linear @ np.asarray(origin, float) + self._shift
+        return _copy(self, function=relative_to(self._source, tuple(map(float, c))))
+
+    def _matching(self, dtype, device):
+        """The function at ``dtype`` on ``device`` (a ``Planes`` holds arrays)."""
+        function = _matched(self.function, dtype, device)
+        return self if function is self.function else _copy(self, function=function)
+
+    @tack.func
+    def value(self, p):
+        # VTK's vtkLinearTransform::TransformPoint, each product named.
+        a0 = self.m00 * p[0]
+        a1 = self.m01 * p[1]
+        a2 = self.m02 * p[2]
+        b0 = self.m10 * p[0]
+        b1 = self.m11 * p[1]
+        b2 = self.m12 * p[2]
+        c0 = self.m20 * p[0]
+        c1 = self.m21 * p[1]
+        c2 = self.m22 * p[2]
+        return self.function.value([a0 + a1 + a2, b0 + b1 + b2, c0 + c1 + c2])
 
 
 @tack.device_class

@@ -1331,7 +1331,7 @@ class DataSet:
         incidence : sequence of str, optional
             ``"faces"`` (``face_id``, ``face_side``, ...) and ``"edges"``
             (``edge_id``, ``edge_sign``).
-        **extra_attributes
+        **extra_attributes : object
             Attributes to set on the view.
 
         Returns

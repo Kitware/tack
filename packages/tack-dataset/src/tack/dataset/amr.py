@@ -282,7 +282,13 @@ class AMRDataSet:
         if on not in ("cells", "points"):
             raise NotImplementedError(f"with_field takes a field on cells or points, not "
                                       f"on {on}")
-        starts = (topology.cell_start if on == "cells" else topology.point_start).numpy()
+        # From the boxes' sizes on the host: reading the set's starts from the device
+        # waits for every launch queued before (on a GPU, the filter that made the
+        # field), which is not with_field's to wait for.
+        live = np.arange(3) < self.dimension
+        sizes = (np.prod(topology.box_cells, axis=1) if on == "cells" else
+                 np.prod(np.where(live, topology.box_cells + 1, 1), axis=1))
+        starts = np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(np.int64)
         values = field.values
         levels = [[] for _ in range(self.num_levels)]
         for k, (level, box) in enumerate(self):
@@ -293,7 +299,9 @@ class AMRDataSet:
             else:
                 target = Constant(box) if on == "cells" else H1(box)
             share = Field._assembled(target, values[start:start + count], field.unit)
-            kept = [(n, f) for n, f in box.fields.items() if n != name]
+            # Every field of that name goes, whatever its space: the new one is the
+            # name's (a point field replaced by a cell field leaves none on points).
+            kept = [(n, f) for n, f in box.fields.entries() if n != name]
             made = DataSet._assembled(box.topology, box.geometry, [*kept, (name, share)],
                                       box.ghosts, box.global_ids, box.origin, box.time,
                                       box.time_unit)
@@ -306,10 +314,11 @@ class AMRDataSet:
         # The same boxes make the same set; what a rank without boxes knows of the
         # fields gains this one.
         parts = _parts(self)
-        schema = dict(parts[5])
-        schema[name] = (on, arrays.dtype_of(values), arrays.width_of(values), field.unit,
-                        on if isinstance(space, Values) else None)
-        out._box_set_parts = {None: (*parts[:5], schema)}
+        entry = (name, on, arrays.dtype_of(values), arrays.width_of(values), field.unit,
+                 on if isinstance(space, Values) else None)
+        # Every field of that name is replaced, as on the boxes.
+        schema = [e for e in parts[5] if e[0] != name]
+        out._box_set_parts = {None: (*parts[:5], [*schema, entry])}
         out.levels = tuple(PartitionedDataSet(pieces, self.world) for pieces in levels)
         return out
 

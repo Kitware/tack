@@ -455,7 +455,7 @@ class AMRDataSet:
             spacings = np.array([np.asarray(entry[0], np.float64) for entry in lattices])
             origins = np.array([np.asarray(entry[1], np.float64) for entry in lattices])
             ref_spacing, ref_origin = spacings[0], origins[0]
-            tolerance = 1e-6 * float(np.max(ref_spacing))
+            tolerance = 1e-6 * float(np.max(np.abs(ref_spacing)))
             # ``np.allclose`` of each against the first, every box at once.
             same = (np.abs(spacings - ref_spacing) <= 1e-9 * np.abs(ref_spacing)).all(axis=1) \
                 & (np.abs(origins - ref_origin) <= tolerance).all(axis=1)

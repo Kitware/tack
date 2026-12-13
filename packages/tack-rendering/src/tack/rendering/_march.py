@@ -45,6 +45,19 @@ LEVELS = 15
 DIVIDED = (1 << 17) - 1
 
 
+def _table_range(lo, hi):
+    """``[lo, hi]`` as the table spans it. A range of one value (a constant field's,
+    by default) is widened about it, so that value takes the table's middle entry, in
+    the march and in what can show alike: both divide by ``hi - lo``."""
+    lo, hi = float(lo), float(hi)
+    if hi < lo:
+        raise ValueError(f"the table's range runs from lo to hi, not from {lo} to {hi}")
+    if hi == lo:
+        half = max(abs(lo), 1.0) * 1e-3
+        lo, hi = lo - half, hi + half
+    return lo, hi
+
+
 def transfer_table(table):
     """``table`` as the march and ``visible`` read it: ``(n, 4)`` f32 RGBA, n at least
     2. One row is a constant transfer function, its row twice (interpolation reads two

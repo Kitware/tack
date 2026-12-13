@@ -113,6 +113,16 @@ class Field:
         self.gradient = gradient
         self._kind = _checked_kind(kinds.coerce(kind), space, values, self._unit)
 
+    def _moved_to(self, topology, target, values=None):
+        """This field on a transferred topology, optionally using values already copied."""
+        space = self.space._rebuilt_on(topology)
+        if values is None:
+            values = self.values.to_device(target)
+        if isinstance(space, L2) and space.layout != self.space.layout:
+            values = _relaid(values, self.space, space)
+        gradient = None if self.gradient is None else self.gradient._moved_to(topology, target)
+        return Field(space, values, self.unit, gradient=gradient, kind=self.kind)
+
     @classmethod
     def _assembled(cls, space, values, unit=None):
         """``Field(space, values, unit)`` without its checks: ``values`` an array of
@@ -1028,20 +1038,12 @@ class DataSet:
             return self
         topology = self.topology.to_device(target)
 
-        def moved(field):
-            space = field.space._rebuilt_on(topology)
-            values = field.values.to_device(target)
-            if isinstance(space, L2) and space.layout != field.space.layout:
-                values = _relaid(values, field.space, space)      # "auto" chose another
-            gradient = None if field.gradient is None else moved(field.gradient)
-            return Field(space, values, field.unit, gradient=gradient, kind=field.kind)
-
         sets = {name: Set._from_sorted_ids(topology, s.on, s.ids.to_device(target))
                 for name, s in self.sets.items()}
         ghosts = None if self.ghosts is None else self.ghosts.to_device(target)
         global_ids = None if self.global_ids is None else self.global_ids.to_device(target)
-        out = DataSet(topology, moved(self.geometry),
-                      {name: moved(field) for name, field in self.fields.items()},
+        out = DataSet(topology, self.geometry._moved_to(topology, target),
+                      {name: field._moved_to(topology, target) for name, field in self.fields.items()},
                       sets, dtype=self.dtype, ghosts=ghosts, global_ids=global_ids,
                       **self._frame())
         out._ghosts_lost = self._ghosts_lost

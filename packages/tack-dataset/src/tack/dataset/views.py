@@ -66,6 +66,27 @@ class _Cells:
         return c
 
 
+class _OffsetCells(_Cells):
+    """``_Cells`` whose rows and ids are ``offset`` and ``id_offset`` from the topology's
+    own: a piece made of views of a piece set reads the set's rows and cell ids (its
+    stored connectivity where the cells are of one shape, its gathered rows by shape
+    otherwise), less where the piece's points and cells start, with no rows of its own
+    (``UnstructuredTopology._gathered``, ``_piece_set.on_device``)."""
+
+    def __init__(self, connectivity, ids, num_cells, offset, id_offset=0):
+        super().__init__(connectivity, ids, num_cells)
+        self.offset = offset
+        self.id_offset = id_offset
+
+    @tack.func
+    def point_id(self, c, j):
+        return self.connectivity[c, j] + self.offset
+
+    @tack.func
+    def entity_id(self, c):
+        return self.ids[c] + self.id_offset
+
+
 class _SelectedCells(_Cells):
     """Some of a group's cells: those a field's spaces put in one subgroup.
 

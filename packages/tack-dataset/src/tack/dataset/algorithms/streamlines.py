@@ -58,12 +58,16 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
 
     Each seed's positions after every step, the seed first, make one
     polyline per seed. Over a ``PartitionedDataSet``, paths cross from piece
-    to piece, each piece holding the stretches it traced. Of an
-    ``AMRDataSet`` (image boxes, one process, no ghost layers), the particles
-    go through every level at once, each step's velocity the finest box's at
+    to piece, each piece holding the stretches it traced.
+
+    Of an ``AMRDataSet`` (image boxes, no ghost layers), the particles go
+    through every level at once, each step's velocity the finest box's at
     that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it: one
-    launch, with no handoff from box to box (for a hierarchy across ranks or
-    with ghost layers, advect ``amr._as_pieces()``).
+    launch, with no handoff from box to box. Over MPI ranks each rank
+    advects through its own boxes and a halo of the others' (received once,
+    while their values are unchanged), and a particle goes to the rank of
+    the finest box holding it, the path one process's wherever a step stays
+    within the halo. With ghost layers, advect ``amr._as_pieces()``.
 
     Parameters
     ----------
@@ -117,7 +121,8 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
     DataSet or PartitionedDataSet
         The paths, a ``PolylineTopology``, with ``seed`` (which seed's path) on
         the cells and ``time`` on the points. A seed that takes no step has a
-        point and no line.
+        point and no line. Over pieces, or an ``AMRDataSet`` over ranks, each
+        rank's stretches, as a ``PartitionedDataSet``.
 
     Raises
     ------
@@ -132,9 +137,10 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
         geometry is not ``H1``, or an ``AMRDataSet``'s velocity is not given
         by name.
     NotImplementedError
-        If the topology is of polylines or lines, or an ``AMRDataSet`` spans
-        ranks, has ghost layers, has boxes other than images on one device,
-        or a velocity other than on points (linear) or cells.
+        If the topology is of polylines or lines, or an ``AMRDataSet`` has
+        ghost layers, boxes other than axis-aligned images on one device (a
+        rank), or a velocity other than on points (linear) or cells, or (over
+        ranks) boxes of more than one element type, origin or unit.
     """
     # A step as a time ("0.5 s") is in the spatial unit over the velocity's; as
     # a length ("1 mm"), in the spatial unit.
@@ -152,6 +158,21 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
     mesh = by_id = None
     from tack.dataset.amr import AMRDataSet
 
+    if isinstance(data, AMRDataSet) and data.world.size > 1:
+        # Over ranks, each rank through its boxes and a halo of the others', particles
+        # routed to the rank of the finest leaf holding them (_amr_advection).
+        from tack.dataset.algorithms._amr_advection import across_ranks
+        from tack.dataset.algorithms._particles import streamlines_pieces
+
+        # The rounds check the velocity and resolve the step on one box a rank; the
+        # hierarchy's boxes are checked alike by across_ranks.
+        first = next(iter(data), None)
+        one = PartitionedDataSet([] if first is None else [first[1]], data.world)
+        return streamlines_pieces(
+            one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
+            through=across_ranks(data, field, locator), tolerance=tolerance,
+            min_step=min_step, max_step=max_step, max_length=max_length,
+            terminal_speed=terminal_speed)
     if isinstance(data, AMRDataSet):
         # Through every level at once (_amr_advection): the hierarchy's search finds
         # the finest leaf holding each point, the velocity read from the joined

@@ -107,6 +107,34 @@ class Routing:
             self.destination[g] = destination
         self._arrivals = None
 
+    def moved(self, gid, rows, positions, destination):
+        """Records that some of a block's points moved, and where they now go.
+
+        It updates the routing in place, as routing every point again would
+        leave it, since a point's destination depends on it alone. Call it
+        before ``send``.
+
+        Parameters
+        ----------
+        gid : int
+            The block, on this rank.
+        rows : array_like of int
+            The indices of the points that moved, among the block's.
+        positions : array_like of float
+            Their new positions, ``(len(rows), 3)``.
+        destination : array_like of int
+            The block holding each new position, another ``Routing``'s answer
+            for them.
+        """
+        rows = np.asarray(rows, np.int64)
+        if len(rows):
+            # The original positions can be a caller-owned, read-only NumPy array.
+            updated = self._positions[gid].copy()
+            updated[rows] = _points(positions)
+            self.destination[gid][rows] = np.asarray(destination, np.int64)
+            self._positions[gid] = updated
+            self._arrivals = None
+
     def send(self, values=None):
         """Moves values with the points to their destinations.
 

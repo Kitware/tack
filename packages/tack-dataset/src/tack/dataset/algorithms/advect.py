@@ -25,12 +25,16 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     Over a ``PartitionedDataSet`` particles cross from piece to piece, in
     rounds: each goes to the lowest piece one of whose own cells (not a
     ghost) holds it, steps until it leaves that piece, and is handed on,
-    until none is in flight on any rank. Of an ``AMRDataSet`` (image boxes,
-    one process, no ghost layers), the particles go through every level at
-    once, each step's velocity the finest box's at that point, as VTK's
-    ``vtkAMRInterpolatedVelocityField`` takes it: one launch, with no handoff
-    from box to box (for a hierarchy across ranks or with ghost layers,
-    advect ``amr._as_pieces()``).
+    until none is in flight on any rank.
+
+    Of an ``AMRDataSet`` (image boxes, no ghost layers), the particles go
+    through every level at once, each step's velocity the finest box's at
+    that point, as VTK's ``vtkAMRInterpolatedVelocityField`` takes it: one
+    launch, with no handoff from box to box. Over MPI ranks each rank
+    advects through its own boxes and a halo of the others' (received once,
+    while their values are unchanged), and a particle goes to the rank of
+    the finest leaf holding it. With ghost layers, advect
+    ``amr._as_pieces()``.
 
     Parameters
     ----------
@@ -44,8 +48,9 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         field expression does.
     seeds : numpy.ndarray, tack.Array or DataSet
         The starting positions: an ``(n, 3)`` array, or a Tack array of
-        3-vectors; or, but over a ``PartitionedDataSet``, what ``advect``
-        returned, whose particles go on from where they stopped.
+        3-vectors; or, but over a ``PartitionedDataSet`` or an ``AMRDataSet``
+        over ranks, what ``advect`` returned, whose particles go on from
+        where they stopped.
     step_size : float or quantity
         The step, in ``step_unit``; RK45's first step.
     steps : int
@@ -87,11 +92,13 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
 
     Returns
     -------
-    DataSet
+    DataSet or PartitionedDataSet
         The particles where they stopped, one vertex cell each, with
         ``steps`` (taken, the earlier calls' too for seeds ``advect``
         returned), ``time`` and ``status`` (``ParticleStatus`` bits). A
-        ``seed`` point field on the seeds comes along.
+        ``seed`` point field on the seeds comes along. Of an ``AMRDataSet``
+        over ranks, each rank's holds the endpoints its leaves own and the
+        particles that left the domain from that rank.
 
     Raises
     ------
@@ -107,9 +114,10 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         geometry is not ``H1``, or an ``AMRDataSet``'s velocity is not given
         by name.
     NotImplementedError
-        If the topology is of polylines or lines, or an ``AMRDataSet`` spans
-        ranks, has ghost layers, has boxes other than images on one device,
-        or a velocity other than on points (linear) or cells.
+        If the topology is of polylines or lines, or an ``AMRDataSet`` has
+        ghost layers, boxes other than axis-aligned images on one device (a
+        rank), or a velocity other than on points (linear) or cells, or (over
+        ranks) boxes of more than one element type, origin or unit.
 
     Notes
     -----
@@ -134,6 +142,21 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
     mesh = by_id = None
     from tack.dataset.amr import AMRDataSet
 
+    if isinstance(data, AMRDataSet) and data.world.size > 1:
+        # Over ranks, each rank through its boxes and a halo of the others', particles
+        # routed to the rank of the finest leaf holding them (_amr_advection).
+        from tack.dataset.algorithms._amr_advection import across_ranks
+        from tack.dataset.algorithms._particles import advect_pieces
+
+        # The rounds check the velocity and resolve the step on one box a rank; the
+        # hierarchy's boxes are checked alike by across_ranks.
+        first = next(iter(data), None)
+        one = PartitionedDataSet([] if first is None else [first[1]], data.world)
+        return advect_pieces(
+            one, field, seeds, step_size, steps, integrator, step_unit, neighbors,
+            through=across_ranks(data, field, locator), tolerance=tolerance,
+            min_step=min_step, max_step=max_step, max_length=max_length,
+            terminal_speed=terminal_speed)
     if isinstance(data, AMRDataSet):
         # Through every level at once, as streamlines goes: a box stands for the
         # frame, the element type and the units.

@@ -19156,8 +19156,8 @@ ghost layers, advect <code>amr._as_pieces()</code>.) <code>locator</code> does n
 carried and cell fields left behind (a vertex cell has no cell of the input).</p>
 <p>Of an <code>AMRDataSet</code>, over its box set (<code>amr.box_set()</code>, or one <code>level</code>'s): each
 box's points, as the boxes give them (a point on a face boxes share, each box's);
-one dataset (one a rank over MPI), each point's level on request
-(<code>level_field=True</code>).</p>
+one dataset (one a rank over MPI). With <code>level_field=True</code>, the cell field
+<code>level</code> gives each output vertex the level of its source box.</p>
 
 
             <details class="mkdocstrings-source">
@@ -19176,25 +19176,7 @@ one dataset (one a rank over MPI), each point's level on request
 <span class="normal">28</span>
 <span class="normal">29</span>
 <span class="normal">30</span>
-<span class="normal">31</span>
-<span class="normal">32</span>
-<span class="normal">33</span>
-<span class="normal">34</span>
-<span class="normal">35</span>
-<span class="normal">36</span>
-<span class="normal">37</span>
-<span class="normal">38</span>
-<span class="normal">39</span>
-<span class="normal">40</span>
-<span class="normal">41</span>
-<span class="normal">42</span>
-<span class="normal">43</span>
-<span class="normal">44</span>
-<span class="normal">45</span>
-<span class="normal">46</span>
-<span class="normal">47</span>
-<span class="normal">48</span>
-<span class="normal">49</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">31</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">extract_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">function</span><span class="p">,</span> <span class="n">inside</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
                    <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;The points inside ``function``&#39;s region (at or below zero), or outside it</span>
@@ -19205,28 +19187,10 @@ one dataset (one a rank over MPI), each point's level on request
 
 <span class="sd">    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``&#39;s): each</span>
 <span class="sd">    box&#39;s points, as the boxes give them (a point on a face boxes share, each box&#39;s);</span>
-<span class="sd">    one dataset (one a rank over MPI), each point&#39;s level on request</span>
-<span class="sd">    (``level_field=True``).</span>
+<span class="sd">    one dataset (one a rank over MPI). With ``level_field=True``, the cell field</span>
+<span class="sd">    ``level`` gives each output vertex the level of its source box.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
-
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.contour</span><span class="w"> </span><span class="kn">import</span> <span class="n">_of_hierarchy</span>
-
-        <span class="k">return</span> <span class="n">_of_hierarchy</span><span class="p">(</span><span class="n">extract_points</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">(</span><span class="n">function</span><span class="p">,</span> <span class="n">inside</span><span class="p">),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
-
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">space</span><span class="p">,</span> <span class="n">H1</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;extract_points needs an H1 geometry: one position per point&quot;</span><span class="p">)</span>
-    <span class="n">values</span> <span class="o">=</span> <span class="n">_point_values</span><span class="p">(</span><span class="n">implicit_values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">function</span><span class="p">)</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">)</span>
-    <span class="c1"># Outside is what is not inside: &quot;above zero&quot; as a range would need a bound</span>
-    <span class="c1"># between zero and the smallest positive value, which f32 kernels (and GPUs</span>
-    <span class="c1"># that flush denormals) do not keep.</span>
-    <span class="n">flags</span> <span class="o">=</span> <span class="n">_point_flags</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">inside</span><span class="p">:</span>
-        <span class="n">_complement</span><span class="p">(</span><span class="n">flags</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">_keep_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flags</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_select_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">_inside</span><span class="p">,</span> <span class="p">(</span><span class="n">function</span><span class="p">,</span> <span class="n">inside</span><span class="p">),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -19314,7 +19278,8 @@ Viskores' <code>MaskPoints</code>.</p>
 carried and cell fields left behind (a vertex cell has no cell of the input).</p>
 <p>Of an <code>AMRDataSet</code>, over its box set (<code>amr.box_set()</code>, or one <code>level</code>'s):
 every <code>stride</code>-th point of the set, its boxes' points end to end -- not of each
-box; one dataset, over MPI ranks one a rank.</p>
+box. The result is one dataset per rank. With <code>level_field=True</code>, the cell
+field <code>level</code> gives each output vertex the level of its source box.</p>
 
 
             <details class="mkdocstrings-source">
@@ -19332,20 +19297,7 @@ box; one dataset, over MPI ranks one a rank.</p>
 <span class="normal">23</span>
 <span class="normal">24</span>
 <span class="normal">25</span>
-<span class="normal">26</span>
-<span class="normal">27</span>
-<span class="normal">28</span>
-<span class="normal">29</span>
-<span class="normal">30</span>
-<span class="normal">31</span>
-<span class="normal">32</span>
-<span class="normal">33</span>
-<span class="normal">34</span>
-<span class="normal">35</span>
-<span class="normal">36</span>
-<span class="normal">37</span>
-<span class="normal">38</span>
-<span class="normal">39</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">26</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">mask_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Every ``stride``-th point (0, stride, 2 * stride, ...) as vertex cells, as</span>
 <span class="sd">    Viskores&#39; ``MaskPoints``.</span>
@@ -19355,23 +19307,10 @@ box; one dataset, over MPI ranks one a rank.</p>
 
 <span class="sd">    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``&#39;s):</span>
 <span class="sd">    every ``stride``-th point of the set, its boxes&#39; points end to end -- not of each</span>
-<span class="sd">    box; one dataset, over MPI ranks one a rank.</span>
+<span class="sd">    box. The result is one dataset per rank. With ``level_field=True``, the cell</span>
+<span class="sd">    field ``level`` gives each output vertex the level of its source box.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
-
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.contour</span><span class="w"> </span><span class="kn">import</span> <span class="n">_of_hierarchy</span>
-
-        <span class="k">return</span> <span class="n">_of_hierarchy</span><span class="p">(</span><span class="n">_with_levels</span> <span class="k">if</span> <span class="n">level_field</span> <span class="k">else</span> <span class="n">mask_points</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span>
-                             <span class="p">(</span><span class="n">stride</span><span class="p">,),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
-    <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;stride must be at least 1, not </span><span class="si">{</span><span class="n">stride</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
-    <span class="n">flags</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">:</span>
-        <span class="n">_every</span><span class="p">(</span><span class="n">flags</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">))</span>
-    <span class="k">return</span> <span class="n">_keep_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flags</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_select_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">_stride_flags</span><span class="p">,</span> <span class="p">(</span><span class="n">stride</span><span class="p">,),</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

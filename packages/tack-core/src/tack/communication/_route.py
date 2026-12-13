@@ -12,22 +12,36 @@ from ._kernels import gather, scatter
 
 
 class Routing:
-    """Where each point goes: the lowest block that holds it.
+    """Sends each point to the block that holds it best.
 
-    ``positions`` is ``{gid: points}`` for every block on this rank, an
-    ``(n, d)`` host array of coordinates each (``n`` may be 0); ``boxes``
-    ``{gid: (lower, upper)}`` for every block on this rank, ``None`` for a block
-    that holds nothing. A point is asked of every block whose box holds it (with
-    a relative slack of 1e-6), and ``holds(gid, points)`` -- called by the block
-    asked, with the points it was asked about as an ``(m, d)`` float64 host
-    array -- says how well it holds each: 0 not at all, or a rank (``True`` is
-    1). The point goes to the block of the highest rank, the lowest such block
-    on a tie: a locator that holds a point beats one only within its tolerance. Coordinates travel as their f64 bits in ``u64`` arrays, which
-    every device stores, so a block decides on exactly the points it was given.
+    A point is asked of every block whose box holds it (with a relative
+    slack of 1e-6), and that block's ``holds`` says how well it holds each.
+    The point goes to the block of the highest rank, the lowest such block on
+    a tie: a locator that holds a point beats one only within its tolerance.
+    Coordinates travel as their f64 bits in ``u64`` arrays, which every
+    device stores, so a block decides on exactly the points it was given.
+    ``destination`` is ``{gid: array}``, each point's block, or -1 where no
+    block holds it.
 
-    ``destination`` is ``{gid: array}``, each point's block, or -1 where no block
-    holds it. ``send`` moves values with the points to their destinations, and
-    ``reply`` returns values from there to where the points came from.
+    Parameters
+    ----------
+    blocks : Blocks
+        The blocks.
+    positions : dict of int to numpy.ndarray
+        ``{gid: points}`` for every block on this rank, an ``(n, d)`` host
+        array of coordinates each (``n`` may be 0).
+    boxes : dict of int to tuple of (array_like, array_like) or None
+        ``{gid: (lower, upper)}`` for every block on this rank, ``None`` for a
+        block that holds nothing.
+    holds : callable
+        ``holds(gid, points)``, called by the block asked with the points it
+        was asked about as an ``(m, d)`` float64 host array; it returns, per
+        point, 0 for not at all or a rank (``True`` is 1).
+
+    Raises
+    ------
+    ValueError
+        If a block on this rank has no positions or box.
     """
 
     def __init__(self, blocks, positions, boxes, holds):
@@ -94,12 +108,26 @@ class Routing:
         self._arrivals = None
 
     def send(self, values=None):
-        """Move ``values`` (``{gid: {name: array}}``, an element per point, on the
-        block's device; may be omitted) with the points to their destinations.
-        Returns ``{gid: (positions, {name: array})}`` for every block on this
-        rank: what arrived there, the points as an ``(m, d)`` host array and the
-        values on the block's device, in order of origin block and then of the
-        points there. ``reply`` answers in that order."""
+        """Moves values with the points to their destinations.
+
+        Parameters
+        ----------
+        values : dict of int to dict of str to tack.Array, optional
+            ``{gid: {name: array}}``, an element per point, on the block's device.
+
+        Returns
+        -------
+        dict of int to tuple of (numpy.ndarray, dict of str to tack.Array)
+            ``{gid: (positions, values)}`` for every block on this rank: the
+            points that arrived as an ``(m, d)`` host array and their values on
+            the block's device, in order of origin block and then of the points
+            there. ``reply`` answers in that order.
+
+        Raises
+        ------
+        TypeError
+            If a value is not a Tack array.
+        """
         blocks = self.blocks
         values = values or {g: {} for g in blocks.local}
         outgoing, self._order = {}, {}
@@ -134,12 +162,28 @@ class Routing:
         return arrived
 
     def reply(self, values, like):
-        """Send ``values`` -- ``{gid: {name: array}}``, an element for each point
-        that arrived at the block (``send``'s order) -- back to where the points
-        came from. Returns ``{gid: {name: array}}`` for the blocks on this rank,
-        an element per point of the block's ``positions``, zero where the point
-        had no destination. ``like`` is ``{name: element type}``, for blocks
-        none of whose points were taken."""
+        """Sends values back to where the points came from.
+
+        Parameters
+        ----------
+        values : dict of int to dict of str to tack.Array
+            ``{gid: {name: array}}``, an element for each point that arrived at
+            the block, in ``send``'s order.
+        like : dict of str to tack.ScalarType or tack.ElementType
+            ``{name: element type}``, for blocks none of whose points were taken.
+
+        Returns
+        -------
+        dict of int to dict of str to tack.Array
+            ``{gid: {name: array}}`` for the blocks on this rank, an element per
+            point of the block's ``positions``, zero where the point had no
+            destination.
+
+        Raises
+        ------
+        ValueError
+            If ``send`` has not run.
+        """
         if self._arrivals is None:
             raise ValueError("Routing.reply() answers what Routing.send() delivered: "
                              "send first")

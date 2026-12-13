@@ -15,23 +15,50 @@ _KEY_TYPES = (tack.i32, tack.u32, tack.i64, tack.u64)
 
 
 def sort_by_key(blocks, keys, values=None, samples=16):
-    """Sort the keys of every block, carrying ``values`` along: block 0 ends with the
-    smallest keys, the last block with the largest, each block's ascending.
+    """Sorts the keys of every block, carrying values along.
 
-    ``keys`` is ``{gid: array}`` and ``values`` ``{gid: {name: array}}``, for every
-    block on this rank: one-dimensional ``i32``, ``u32``, ``i64`` or ``u64`` keys of
-    one type on every block, and values of the keys' length, each name of one
-    element type everywhere, all on the block's device. Returns ``(keys,
-    values)`` in the same form (``values`` None if not given), on the same
-    devices.
+    Block 0 ends with the smallest keys, the last block with the largest,
+    each block's ascending. Every copy of a key ends on one block, so equal
+    keys can be grouped where they land. The sort is stable: equal keys keep
+    the order of their blocks, then their order within a block.
 
-    Every copy of a key ends on one block, so equal keys can be grouped where
-    they land; heavily repeated keys can leave blocks uneven. The sort is
-    stable: equal keys keep the order of their blocks, then their order within
-    a block. A sample sort, as DIY's: each block sorts its own keys and sends
-    ``samples`` of them, weighted by its count, from which every block finds the
-    same ``count - 1`` splitters; each block sends each range to its block, and
-    sorts what arrives.
+    Parameters
+    ----------
+    blocks : Blocks
+        The blocks.
+    keys : dict of int to tack.Array
+        ``{gid: keys}`` for every block on this rank: one-dimensional i32,
+        u32, i64 or u64 keys of one type on every block, on the block's
+        device.
+    values : dict of int to dict of str to tack.Array, optional
+        ``{gid: {name: array}}`` for every block on this rank, of the keys'
+        length, each name of one element type everywhere.
+    samples : int, optional
+        Keys each block samples to choose the splitters (default 16).
+
+    Returns
+    -------
+    keys : dict of int to tack.Array
+        The sorted keys, in the same form, on the same devices.
+    values : dict of int to dict of str to tack.Array or None
+        The values in the keys' order, or ``None`` without ``values``.
+
+    Raises
+    ------
+    TypeError
+        If the keys are not one-dimensional integers of one type on every
+        block, or the values differ in type across blocks.
+    ValueError
+        If keys or values are on another device, or values are not one
+        element per key.
+
+    Notes
+    -----
+    A sample sort, as DIY's: each block sorts its own keys and sends
+    ``samples`` of them, weighted by its count, from which every block finds
+    the same ``count - 1`` splitters; each block sends each range to its
+    block, and sorts what arrives. Heavily repeated keys can leave blocks
+    uneven.
     """
     blocks._every_local(keys, "sort_by_key()")
     given = values is not None

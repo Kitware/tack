@@ -270,11 +270,21 @@ def _store(host, dtype, device=None):
 
 @tack.device_class
 class ConstantArray(_Implicit):
-    """``size`` copies of ``value``: a scalar, or a vector (a sequence of components),
-    as VTK's constant arrays of several components. ``dtype`` defaults to i32 for
-    integers and the default float type (``tack.get_default_float()``) otherwise; the value is kept in a one-element field of it,
-    so it is exactly that type in the kernel, on ``device`` (by default the
-    default device)."""
+    """Repeats one value ``size`` times, as VTK's constant arrays.
+
+    Parameters
+    ----------
+    value : int or float or sequence of them
+        The value: a scalar, or a vector given as its components.
+    size : int
+        Number of values.
+    dtype : tack.ScalarType, optional
+        Component type; by default i32 for integers and the default float
+        type (``tack.get_default_float()``) otherwise. The value is kept in a
+        one-element array of this type, so the kernel reads exactly it.
+    device : str or tack.Device, optional
+        Device of that one-element array; by default the default device.
+    """
 
     def __init__(self, value, size, dtype=None, device=None):
         host = np.asarray(value)
@@ -291,9 +301,20 @@ class ConstantArray(_Implicit):
 
 @tack.device_class
 class CountingArray(_Implicit):
-    """``start + step * index`` for ``index < size`` (VTK's affine array): integers are
-    ``dtype``, by default i32 unless a value needs i64 (ids past ``2**31 - 1``),
-    else the default float type."""
+    """Computes ``start + step * index`` for ``index < size``, as VTK's affine array.
+
+    Parameters
+    ----------
+    size : int
+        Number of values.
+    start : int or float, optional
+        The first value (default 0).
+    step : int or float, optional
+        The difference between consecutive values (default 1).
+    dtype : tack.ScalarType, optional
+        Value type; by default i32 for integers, unless a value needs i64
+        (ids past ``2**31 - 1``), and the default float type otherwise.
+    """
 
     def __init__(self, size, start=0, step=1, dtype=None):
         self.start = start
@@ -341,9 +362,25 @@ class _UnsignedCounting(CountingArray):
 
 @tack.device_class
 class CartesianProduct(_Implicit):
-    """The points of a grid whose lines run along the axes: ``(x[i], y[j], z[k])`` at
-    index ``i + nx * (j + ny * k)``. Only the three axes are stored, host axes in
-    ``dtype`` (by default the default float type)."""
+    """Computes the points of a grid whose lines run along the axes.
+
+    The point at index ``i + nx * (j + ny * k)`` is ``(x[i], y[j], z[k])``;
+    only the three axes are stored.
+
+    Parameters
+    ----------
+    x : tack.Array or array_like
+        Coordinates along x.
+    y : tack.Array or array_like, optional
+        Coordinates along y (default ``(0.0,)``).
+    z : tack.Array or array_like, optional
+        Coordinates along z (default ``(0.0,)``).
+    dtype : tack.ScalarType, optional
+        Type of the axes given on the host; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the axes given on the host; by default that of the axes
+        given as Tack arrays, else the default device.
+    """
 
     def __init__(self, x, y=(0.0,), z=(0.0,), dtype=None, device=None):
         dtype = tack.get_default_float() if dtype is None else dtype
@@ -366,7 +403,7 @@ class CartesianProduct(_Implicit):
 
     @property
     def point_dims(self):
-        """``dims`` without trailing ones: the dimensions of the grid of cells."""
+        """Gives ``dims`` without trailing ones: the dimensions of the grid of cells."""
         return _point_dims(self.dims)
 
     def __repr__(self):
@@ -426,13 +463,35 @@ def _identity(dtype, device):
 
 @tack.device_class
 class UniformCoordinates(_Implicit):
-    """The points of an image: ``origin + direction @ ((i, j, k) * spacing)`` at index
-    ``i + nx * (j + ny * k)``, as VTK's image data (with its direction matrix) and
-    Viskores' uniform point coordinates. Nothing per point is stored.
+    """Computes the points of an image, storing nothing per point.
 
-    ``dims`` has one to three sizes; ``origin`` and ``spacing`` as many values
-    or three, the rest taken as 0 and 1, and ``direction`` is 3 x 3 or, for a
-    2D image, 2 x 2. Positions are ``dtype``, by default the default float type."""
+    The point at index ``i + nx * (j + ny * k)`` is
+    ``origin + direction @ ((i, j, k) * spacing)``, as VTK's image data (with
+    its direction matrix) and Viskores' uniform point coordinates.
+
+    Parameters
+    ----------
+    dims : sequence of int
+        One to three sizes.
+    origin : sequence of float, optional
+        As many values as ``dims``, or three; missing ones are 0.
+    spacing : sequence of float, optional
+        As many values as ``dims``, or three; missing ones are 1.
+    direction : array_like, optional
+        A 3 x 3 matrix, or 2 x 2 for a 2D image; by default the identity.
+    dtype : tack.ScalarType, optional
+        Type of the positions; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the direction matrix; by default the default device.
+
+    Raises
+    ------
+    ValueError
+        If ``dims``, ``origin`` or ``spacing`` has more than three values, or
+        ``direction`` has the wrong shape.
+    TypeError
+        If a size is not an integer.
+    """
 
     ORIENTED = 0                              # compile-time: apply ``direction``
 
@@ -495,9 +554,12 @@ class UniformCoordinates(_Implicit):
 
     @property
     def index_to_world(self):
-        """``(origin, steps)`` in f64 on the host: the point at index coordinates
-        ``(i, j, k)`` is ``origin + steps @ (i, j, k)``, column ``a`` of ``steps``
-        (3 x 3, ``direction`` times ``diag(spacing)``) one step along index axis ``a``."""
+        """Gives ``(origin, steps)`` in f64 on the host.
+
+        The point at index coordinates ``(i, j, k)`` is
+        ``origin + steps @ (i, j, k)``; column ``a`` of ``steps`` (3 x 3,
+        ``direction`` times ``diag(spacing)``) is one step along index axis ``a``.
+        """
         return (np.array(self._origin, float),
                 np.asarray(self._matrix, float) @ np.diag(np.asarray(self._spacing, float)))
 
@@ -530,9 +592,23 @@ class UniformCoordinates(_Implicit):
 
 @tack.device_class
 class Permutation(_Implicit):
-    """``base[ids[k]]``: ``base``'s values in the order ``ids`` (integers, explicit or
-    not) gives, as VTK's indexed array. Ids of any other kind are refused: with the
-    arguments reversed, floats were used as ids and read past the end (#376)."""
+    """Reads ``base[ids[k]]``: another array's values in the order ``ids`` gives.
+
+    It is VTK's indexed array.
+
+    Parameters
+    ----------
+    ids : tack.Array or tack.arrays implicit array
+        Integer indices into ``base``.
+    base : tack.Array or tack.arrays implicit array
+        Values to read.
+
+    Raises
+    ------
+    TypeError
+        If ``ids`` are not integers, as when the arguments are given in the
+        other order.
+    """
 
     def __init__(self, ids, base):
         self.ids, self.base = _operands(ids, base)
@@ -573,7 +649,25 @@ class _Concatenation(_Implicit):
 
 
 def Concatenate(*arrays):
-    """The arrays end to end, as VTK's composite array: of one width and type."""
+    """Joins arrays end to end, as VTK's composite array.
+
+    Parameters
+    ----------
+    *arrays : tack.Array or tack.arrays implicit array
+        Arrays of one width and one type.
+
+    Returns
+    -------
+    implicit array
+        The arrays' values in order; the first array itself when there is one.
+
+    Raises
+    ------
+    ValueError
+        If no array is given.
+    TypeError
+        If the arrays differ in width or type.
+    """
     if not arrays:
         raise ValueError("Concatenate needs at least one array")
     parts = _operands(*arrays)
@@ -588,8 +682,27 @@ def Concatenate(*arrays):
 
 @tack.device_class
 class Strided(_Implicit):
-    """``values[offset + stride * k]`` of a scalar device array, as VTK's strided array:
-    one column of interleaved data, or every n-th value."""
+    """Reads ``values[offset + stride * k]`` of a scalar array, as VTK's strided array.
+
+    It gives one column of interleaved data, or every ``stride``-th value.
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        Scalar values to read.
+    stride : int
+        Distance between consecutive values read.
+    offset : int, optional
+        Index of the first value read (default 0).
+    size : int, optional
+        Number of values; by default as many as fit in ``values``.
+
+    Raises
+    ------
+    TypeError
+        If ``values`` are vectors (``ExtractComponent`` reads those), or
+        ``stride`` or ``offset`` is not an integer.
+    """
 
     def __init__(self, values, stride, offset=0, size=None):
         values = _operand(values)
@@ -612,7 +725,22 @@ class Strided(_Implicit):
 
 @tack.device_class
 class View(_Implicit):
-    """``base[start + k]`` for ``k < size``: a stretch of another array."""
+    """Reads ``base[start + k]`` for ``k < size``: a stretch of another array.
+
+    Parameters
+    ----------
+    base : tack.Array or tack.arrays implicit array
+        Array to read.
+    start : int
+        Index in ``base`` of the first value.
+    size : int
+        Number of values.
+
+    Raises
+    ------
+    TypeError
+        If ``start`` is not an integer.
+    """
 
     def __init__(self, base, start, size):
         self.base = _operand(base)
@@ -630,7 +758,20 @@ class View(_Implicit):
 
 @tack.device_class
 class ExtractComponent(_Implicit):
-    """Component ``c`` of a vector array's values."""
+    """Reads one component of a vector array's values.
+
+    Parameters
+    ----------
+    base : tack.Array or tack.arrays implicit array
+        Vector values to read.
+    component : int
+        Index of the component.
+
+    Raises
+    ------
+    ValueError
+        If ``component`` is outside the vectors' width.
+    """
 
     COMPONENT = 0                             # compile-time: the component read
 
@@ -694,8 +835,27 @@ class _Components4(_Implicit):
 
 
 def Components(*arrays):
-    """Two to four scalar arrays as the components of a vector array, as Viskores'
-    composite vector."""
+    """Joins two to four scalar arrays as the components of a vector array.
+
+    It is Viskores' composite vector.
+
+    Parameters
+    ----------
+    *arrays : tack.Array or tack.arrays implicit array
+        Two to four scalar arrays of one size and one type.
+
+    Returns
+    -------
+    implicit array
+        The vector array.
+
+    Raises
+    ------
+    TypeError
+        If not two to four scalar arrays are given, or they differ in type.
+    ValueError
+        If the arrays differ in size.
+    """
     parts = _operands(*arrays)
     if not 2 <= len(parts) <= 4 or any(width_of(p) for p in parts):
         raise TypeError("Components takes two to four scalar arrays")
@@ -720,10 +880,26 @@ def _device_function(func):
 
 @tack.device_class
 class Function(_Implicit):
-    """``func(k)`` for ``k < size``: any ``@tack.func`` of the index, as VTK's
-    ``vtkStdFunctionArray`` -- but evaluated in the kernel, on every backend. Its
-    values are ``dtype`` (and vectors of ``width``) as the function returns them, by
-    default the default float type."""
+    """Computes ``func(k)`` for ``k < size``, in the kernel.
+
+    It is VTK's ``vtkStdFunctionArray``, evaluated on every backend.
+
+    Parameters
+    ----------
+    func : tack.lang.func.Func
+        A ``@tack.func`` of the index.
+    size : int
+        Number of values.
+    dtype : tack.ScalarType, optional
+        Type of the function's results; by default the default float type.
+    width : int, optional
+        Width of the function's vector results; by default scalars.
+
+    Raises
+    ------
+    TypeError
+        If ``func`` is not a ``@tack.func``.
+    """
 
     def __init__(self, func, size, dtype=None, width=None):
         dtype = tack.get_default_float() if dtype is None else dtype
@@ -737,8 +913,24 @@ class Function(_Implicit):
 
 @tack.device_class
 class Transform(_Implicit):
-    """``func(base[k])``: another array's values through a ``@tack.func``. ``dtype``
-    and ``width`` are the function's results, by default ``base``'s."""
+    """Computes ``func(base[k])``: another array's values through a device function.
+
+    Parameters
+    ----------
+    func : tack.lang.func.Func
+        A ``@tack.func`` of one value.
+    base : tack.Array or tack.arrays implicit array
+        Values to transform.
+    dtype : tack.ScalarType, optional
+        Type of the function's results; by default ``base``'s.
+    width : int, optional
+        Width of the function's vector results; by default ``base``'s.
+
+    Raises
+    ------
+    TypeError
+        If ``func`` is not a ``@tack.func``.
+    """
 
     def __init__(self, func, base, dtype=None, width=None):
         self.func = _device_function(func)
@@ -807,7 +999,25 @@ _CASTS = {tack.i8: _to_i8, tack.u8: _to_u8, tack.i16: _to_i16, tack.u16: _to_u16
 
 
 def Cast(base, dtype):
-    """``base``'s values converted to ``dtype``, component by component."""
+    """Converts another array's values to a type, component by component.
+
+    Parameters
+    ----------
+    base : tack.Array or tack.arrays implicit array
+        Values to convert.
+    dtype : tack.ScalarType
+        The type to convert to.
+
+    Returns
+    -------
+    implicit array
+        The converted values.
+
+    Raises
+    ------
+    TypeError
+        If ``dtype`` is not a scalar type Tack converts to.
+    """
     if dtype not in _CASTS:
         raise TypeError(f"Cast converts to {', '.join(t.name for t in _CASTS)}")
     return Transform(_CASTS[dtype], base, dtype=dtype)
@@ -815,9 +1025,27 @@ def Cast(base, dtype):
 
 @tack.device_class
 class RandomUniform(_Implicit):
-    """``size`` uniform draws in ``[low, high)``, value ``k`` a pure function of ``k``
-    and ``seed`` (``tack.random``: the same on every backend, and from
-    ``tack.random.np_uniform`` on the host). Indices repeat past ``2**32``."""
+    """Draws ``size`` values uniformly distributed in ``[low, high)``.
+
+    Value ``k`` is a pure function of ``k`` and ``seed`` (``tack.random``):
+    the same on every backend, and from ``tack.random.np_uniform`` on the
+    host.
+
+    Parameters
+    ----------
+    size : int
+        Number of values.
+    seed : int, optional
+        The stream to draw from (default 0).
+    low : float, optional
+        Lower bound (default 0.0).
+    high : float, optional
+        Upper bound, excluded (default 1.0).
+
+    Notes
+    -----
+    Indices repeat past ``2**32``.
+    """
 
     def __init__(self, size, seed=0, low=0.0, high=1.0):
         self.seed = int(seed)
@@ -832,7 +1060,19 @@ class RandomUniform(_Implicit):
 
 @tack.device_class
 class RandomNormal(_Implicit):
-    """``size`` normal draws of ``mean`` and ``stddev``, as ``RandomUniform``."""
+    """Draws ``size`` values from a normal distribution, as ``RandomUniform``.
+
+    Parameters
+    ----------
+    size : int
+        Number of values.
+    seed : int, optional
+        The stream to draw from (default 0).
+    mean : float, optional
+        Mean of the distribution (default 0.0).
+    stddev : float, optional
+        Standard deviation of the distribution (default 1.0).
+    """
 
     def __init__(self, size, seed=0, mean=0.0, stddev=1.0):
         self.seed = int(seed)
@@ -940,19 +1180,52 @@ def _joined(parts):
 
 
 def size_of(values):
-    """The number of values."""
+    """Counts the values of an array.
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        The array.
+
+    Returns
+    -------
+    int
+        The number of values (vectors for a vector array).
+    """
     return values.size
 
 
 def width_of(values):
-    """Components per value: 3 for 3-vectors, None for scalars."""
+    """Gives the number of components per value of an array.
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        The array.
+
+    Returns
+    -------
+    int or None
+        The vectors' width, or ``None`` for scalars.
+    """
     if isinstance(values, _Implicit):
         return values.width
     return getattr(values, "_vector_n", None)
 
 
 def dtype_of(values):
-    """The type of each component."""
+    """Gives the type of each component of an array's values.
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        The array.
+
+    Returns
+    -------
+    tack.ScalarType
+        The component type.
+    """
     return values.scalar_dtype if isinstance(values, _DeviceArray) else values.dtype
 
 
@@ -966,7 +1239,18 @@ def element_type(values):
 
 
 def to_host(values):
-    """The values as a host array: ``(size,)`` for scalars, ``(size, width)`` for vectors."""
+    """Copies an array's values to the host.
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        The array.
+
+    Returns
+    -------
+    numpy.ndarray
+        Of shape ``(size,)`` for scalars, ``(size, width)`` for vectors.
+    """
     return values.numpy()
 
 
@@ -984,7 +1268,19 @@ def _fill(array, out):
 
 
 def materialize(values):
-    """``values`` as a device array: itself if it is one, else computed by a kernel."""
+    """Stores an array's values in a device array.
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        The array.
+
+    Returns
+    -------
+    tack.Array
+        ``values`` itself if it is a stored array, else a new array a kernel
+        computed.
+    """
     if not isinstance(values, _Implicit):
         return values
     if isinstance(values, _Explicit):

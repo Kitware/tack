@@ -493,20 +493,53 @@ def _identity(op, kind, empty):
 
 @on_inputs_device
 def segment_reduce(values, offsets, op="sum", out=None, empty=None, ordered=False):
-    """Each segment's reduction: ``out[k]`` is the sum (``op="min"``, ``"max"``,
-    ``"mean"``: the least, the greatest, the sum over the count) of
-    ``values[offsets[k]:offsets[k + 1]]``, for the ``size(offsets) - 1`` segments,
-    in ``values``' element type (a vector's componentwise). An empty segment
-    gets ``empty``: by default 0 for a sum, NaN for a floating mean, and the
-    type's greatest or least -- an infinity for floats -- for min and max;
-    ``empty="keep"`` leaves its ``out`` as it is (a point with no cells keeps
-    what the caller put there).
+    """Reduces each segment of an array to one value.
 
+    ``out[k]`` is the reduction of ``values[offsets[k]:offsets[k + 1]]``, for
+    the ``size(offsets) - 1`` segments, in ``values``' element type (a
+    vector's componentwise).
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        Values to reduce.
+    offsets : tack.Array or tack.arrays implicit array
+        CSR offsets of the segments, i32 or i64, non-decreasing within
+        ``[0, size(values)]``.
+    op : str, optional
+        ``"sum"`` (default), ``"min"``, ``"max"`` or ``"mean"`` (the sum over
+        the count).
+    out : tack.Array, optional
+        Array to write, of at least one element per segment; by default a new
+        one.
+    empty : int or float or str, optional
+        Value an empty segment gets: by default 0 for a sum, NaN for a
+        floating mean, and the type's greatest or least -- an infinity for
+        floats -- for min and max. ``"keep"`` leaves an empty segment's
+        ``out`` element as it is.
+    ordered : bool, optional
+        Whether to sum each segment in element order, one thread a segment,
+        as ``reduce_by_key`` does (default ``False``).
+
+    Returns
+    -------
+    tack.Array
+        ``out``, holding one value per segment.
+
+    Raises
+    ------
+    ValueError
+        If ``op`` is unknown, ``offsets`` are empty or out of order, or
+        ``out`` is too short.
+    TypeError
+        If ``offsets`` are neither i32 nor i64.
+
+    Notes
+    -----
     Floating sums group by chunks of 256 elements, the same on every backend
-    and run; ``ordered=True`` sums each segment in element order, one thread a
-    segment, as ``reduce_by_key`` does (a long segment is then one thread's
-    loop). Integer sums wrap at the values' width; min and max are exact either
-    way. Returns ``out`` (made if not given)."""
+    and run; with ``ordered`` a long segment is one thread's loop. Integer
+    sums wrap at the values' width; min and max are exact either way.
+    """
     if op not in _OPS:
         raise ValueError(f"op is one of {', '.join(_OPS)}, not {op!r}")
     nseg = _segments(offsets)
@@ -541,13 +574,46 @@ def segment_reduce(values, offsets, op="sum", out=None, empty=None, ordered=Fals
 
 @on_inputs_device
 def segment_scan(values, offsets, op="sum", inclusive=True, out=None):
-    """Each segment's prefix sums (``op="min"``, ``"max"``: running least or
-    greatest), restarting at every segment: ``out[i]`` for ``i`` in segment ``k`` is
-    the reduction of ``values[offsets[k]:i + 1]`` (``inclusive``), or of
-    ``values[offsets[k]:i]`` with zero at the segment's first element (an
-    exclusive sum; exclusive is for sums). Elements outside every segment are
-    left as they are. ``out`` may be ``values``. Floating sums group by chunks of
-    256 elements, the same on every backend and run. Returns ``out``."""
+    """Computes each segment's running reduction, restarting at every segment.
+
+    ``out[i]`` for ``i`` in segment ``k`` is the reduction of
+    ``values[offsets[k]:i + 1]`` (inclusive), or of ``values[offsets[k]:i]``
+    with zero at the segment's first element (exclusive).
+
+    Parameters
+    ----------
+    values : tack.Array or tack.arrays implicit array
+        Values to scan.
+    offsets : tack.Array or tack.arrays implicit array
+        CSR offsets of the segments, i32 or i64, non-decreasing within
+        ``[0, size(values)]``.
+    op : str, optional
+        ``"sum"`` (default), ``"min"`` or ``"max"``.
+    inclusive : bool, optional
+        Whether each element's own value is included (default ``True``); an
+        exclusive scan needs ``op="sum"``.
+    out : tack.Array, optional
+        Array to write, of at least ``size(values)`` elements; by default a
+        new one. It may be ``values``.
+
+    Returns
+    -------
+    tack.Array
+        ``out``, holding the running reductions.
+
+    Raises
+    ------
+    ValueError
+        If ``op`` is unknown, an exclusive scan is not a sum, ``offsets`` are
+        empty or out of order, or ``out`` is too short.
+    TypeError
+        If ``offsets`` are neither i32 nor i64.
+
+    Notes
+    -----
+    Elements outside every segment are left as they are. Floating sums group
+    by chunks of 256 elements, the same on every backend and run.
+    """
     if op not in _OPS:
         raise ValueError(f"op is one of {', '.join(_OPS)}, not {op!r}")
     if not inclusive and op != "sum":
@@ -572,10 +638,41 @@ def segment_scan(values, offsets, op="sum", inclusive=True, out=None):
 
 @on_inputs_device
 def segment_broadcast(segment_values, offsets, n, out=None):
-    """Each segment's value spread over its elements: ``out[i] = segment_values[k]``
-    for every ``i`` in segment ``k``, ``out`` of ``n`` elements (elements outside
-    every segment left as they are). The inverse of ``segment_reduce``'s
-    placement: per-segment results back to the elements. Returns ``out``."""
+    """Spreads each segment's value over the segment's elements.
+
+    ``out[i] = segment_values[k]`` for every ``i`` in segment ``k``: the
+    inverse of ``segment_reduce``'s placement, per-segment results back to
+    the elements.
+
+    Parameters
+    ----------
+    segment_values : tack.Array or tack.arrays implicit array
+        One value per segment.
+    offsets : tack.Array or tack.arrays implicit array
+        CSR offsets of the segments, i32 or i64, non-decreasing within
+        ``[0, n]``.
+    n : int
+        Number of elements.
+    out : tack.Array, optional
+        Array of ``n`` elements to write; by default a new one.
+
+    Returns
+    -------
+    tack.Array
+        ``out``, holding each element's segment value.
+
+    Raises
+    ------
+    ValueError
+        If ``segment_values`` has not one value per segment, or ``offsets``
+        are empty or out of order.
+    TypeError
+        If ``offsets`` are neither i32 nor i64.
+
+    Notes
+    -----
+    Elements outside every segment are left as they are.
+    """
     nseg = _segments(offsets)
     _check(offsets, nseg, n)
     if size_of(segment_values) < nseg:
@@ -588,8 +685,32 @@ def segment_broadcast(segment_values, offsets, n, out=None):
 
 @on_inputs_device
 def segment_ids(offsets, n, dtype=None):
-    """Each element's segment: ``ids[i] = k`` for ``i`` in segment ``k``, -1 outside
-    every segment, in ``dtype`` (by default ``offsets``' type)."""
+    """Gives each element the index of its segment.
+
+    ``ids[i] = k`` for ``i`` in segment ``k``, and -1 outside every segment.
+
+    Parameters
+    ----------
+    offsets : tack.Array or tack.arrays implicit array
+        CSR offsets of the segments, i32 or i64, non-decreasing within
+        ``[0, n]``.
+    n : int
+        Number of elements.
+    dtype : tack.ScalarType, optional
+        Element type of the result; by default ``offsets``' type.
+
+    Returns
+    -------
+    tack.Array
+        A new array of ``n`` segment indices.
+
+    Raises
+    ------
+    ValueError
+        If ``offsets`` are empty or out of order.
+    TypeError
+        If ``offsets`` are neither i32 nor i64.
+    """
     nseg = _segments(offsets)
     _check(offsets, nseg, n)
     ids = tack.full((n,), -1, dtype or element_type(offsets)) if n else \

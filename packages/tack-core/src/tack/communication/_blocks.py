@@ -21,13 +21,21 @@ _OPS = {
 
 
 class Blocks:
-    """This rank's blocks, one per entry of ``devices`` (a `tack.Device` or a spec
-    such as ``"cuda:1"`` each), in a `World` (``World()``, this process alone, if
-    not given).
+    """Holds this rank's blocks, one per device given, in a ``World``.
 
-    Global ids run over every rank's blocks, contiguous by rank: rank 0's first,
-    then rank 1's, as VTK numbers a partitioned dataset's pieces across ranks.
-    ``local`` is the range of this rank's.
+    Global ids run over every rank's blocks, contiguous by rank: rank 0's
+    first, then rank 1's, as VTK numbers a partitioned dataset's pieces
+    across ranks. ``local`` is the range of this rank's, and ``count`` the
+    number of blocks over every rank.
+
+    Parameters
+    ----------
+    devices : sequence of str or tack.Device
+        One device per block on this rank, a ``tack.Device`` or a spec such
+        as ``"cuda:1"``.
+    world : World, optional
+        The processes the blocks live in; by default ``World()``, this
+        process alone.
     """
 
     def __init__(self, devices, world=None):
@@ -43,14 +51,44 @@ class Blocks:
         return f"Blocks({self.count} blocks, {len(self.local)} on rank {self.world.rank})"
 
     def rank_of(self, gid):
-        """The rank holding block ``gid``, any block's: global ids run over rank 0's
-        blocks, then rank 1's, and so on."""
+        """Finds the rank holding a block.
+
+        Parameters
+        ----------
+        gid : int
+            The block's global id, any rank's.
+
+        Returns
+        -------
+        int
+            The rank.
+
+        Raises
+        ------
+        ValueError
+            If ``gid`` is not a block id.
+        """
         self._check_gid(gid, "block")
         return int(np.searchsorted(self._starts, gid, side="right")) - 1
 
     def device(self, gid):
-        """The `tack.Device` of block ``gid``, one of this rank's: where its arrays
-        are, sent and received. ``ValueError`` for another rank's block."""
+        """Gives the device of one of this rank's blocks: where its arrays are, sent and received.
+
+        Parameters
+        ----------
+        gid : int
+            The block's global id.
+
+        Returns
+        -------
+        tack.Device
+            The block's device.
+
+        Raises
+        ------
+        ValueError
+            If the block is another rank's.
+        """
         return as_device(self._backend(gid))
 
     def _backend(self, gid):
@@ -77,15 +115,33 @@ class Blocks:
                              f"blocks {missing} have none")
 
     def exchange(self, outgoing):
-        """Send messages between blocks and return what each block received.
+        """Sends messages between blocks and returns what each block received.
 
-        ``outgoing`` is ``{source: {destination: message}}``: for blocks on this
-        rank, a message, a dict of names to Tack arrays on the source block's
-        device, for any block. The result is ``{destination: {source: message}}``
-        for every block on this rank, in order of global id, with an empty dict
-        where nothing came; each message's arrays are on the destination block's
-        device.
+        Parameters
+        ----------
+        outgoing : dict of int to dict of int to dict of str to tack.Array
+            ``{source: {destination: message}}`` for blocks on this rank, to any
+            block: a message is a dict of names to Tack arrays on the source
+            block's device.
 
+        Returns
+        -------
+        dict of int to dict of int to dict of str to tack.Array
+            ``{destination: {source: message}}`` for every block on this rank, in
+            order of global id, with an empty dict where nothing came; each
+            message's arrays are on the destination block's device.
+
+        Raises
+        ------
+        TypeError
+            If a message is not a dict of names to Tack arrays, or holds a
+            structure of arrays.
+        ValueError
+            If a source is not on this rank, or an array is not on its source
+            block's device.
+
+        Notes
+        -----
         A message's arrays belong to the receiver afterwards: where the
         destination's device addresses the source's memory, they are the sent
         arrays themselves, so a sender must not write to what it sent.
@@ -105,10 +161,25 @@ class Blocks:
         return {gid: dict(sorted(received.items())) for gid, received in incoming.items()}
 
     def all_gather(self, values):
-        """Every block's value, a list indexed by global id, on every rank.
+        """Gathers every block's value on every rank.
 
-        ``values`` is ``{gid: value}`` for every block on this rank; the values
-        are small Python objects (over MPI they are pickled)."""
+        Parameters
+        ----------
+        values : dict of int to object
+            ``{gid: value}`` for every block on this rank; small Python objects,
+            which MPI pickles.
+
+        Returns
+        -------
+        list
+            Every block's value, indexed by global id.
+
+        Raises
+        ------
+        ValueError
+            If a block on this rank has no value, or a key is not one of its
+            blocks.
+        """
         self._every_local(values, "all_gather()")
         gathered = {}
         for part in self.world._allgather({gid: values[gid] for gid in self.local}):
@@ -116,12 +187,32 @@ class Blocks:
         return [gathered[gid] for gid in range(self.count)]
 
     def all_reduce(self, values, op="sum"):
-        """``values`` (``{gid: number or NumPy array}``, every block on this rank)
-        combined over every block by ``op`` (``"sum"``, ``"min"`` or ``"max"``).
+        """Combines every block's value by an operation.
 
+        Parameters
+        ----------
+        values : dict of int to (int or float or numpy.ndarray)
+            ``{gid: value}`` for every block on this rank.
+        op : str, optional
+            ``"sum"`` (default), ``"min"`` or ``"max"``.
+
+        Returns
+        -------
+        int or float or numpy.ndarray
+            The combined value, the same on every rank.
+
+        Raises
+        ------
+        ValueError
+            If ``op`` is unknown, there are no blocks, or a block on this rank
+            has no value.
+
+        Notes
+        -----
         Values combine in order of global id, the same order whichever rank
-        holds which block, so a floating-point sum has the same bits however
-        the blocks are assigned."""
+        holds which block, so a floating-point sum has the same bits however the
+        blocks are assigned.
+        """
         if op not in _OPS:
             raise ValueError(f"all_reduce() takes op 'sum', 'min' or 'max', not {op!r}")
         every = self.all_gather(values)
@@ -136,10 +227,28 @@ class Blocks:
         return result
 
     def exclusive_scan(self, counts):
-        """Each block's offset, the sum of the counts of the blocks before it:
-        ``({gid: offset}, total)`` for the blocks on this rank, from ``counts``
-        (``{gid: int}``, every block on this rank) -- where each block's share of
-        a global numbering starts."""
+        """Computes each block's offset, the sum of the counts of the blocks before it.
+
+        It gives where each block's share of a global numbering starts.
+
+        Parameters
+        ----------
+        counts : dict of int to int
+            ``{gid: count}`` for every block on this rank, each at least 0.
+
+        Returns
+        -------
+        offsets : dict of int to int
+            ``{gid: offset}`` for the blocks on this rank.
+        total : int
+            The sum of every block's count.
+
+        Raises
+        ------
+        ValueError
+            If a count is negative or not an integer, or a block on this rank has
+            none.
+        """
         every = self.all_gather(counts)
         for gid, count in enumerate(every):
             if not isinstance(count, (int, np.integer)) or count < 0:
@@ -149,14 +258,32 @@ class Blocks:
         return {gid: int(starts[gid]) for gid in self.local}, int(starts[-1])
 
     def link_by_bounds(self, boxes, margin=0.0):
-        """Each block's neighbours: ``{gid: [other gids]}`` for the blocks on this
-        rank, every block whose box overlaps or touches its box grown by
-        ``margin`` on every side.
+        """Finds each block's neighbours by their boxes.
 
-        ``boxes`` is ``{gid: (lower, upper)}`` for every block on this rank, two
-        corners of equal length. Blocks that share a face touch, so a margin of
-        0 finds the neighbours of a decomposition into abutting pieces; a margin
-        of ``r`` finds every block within ``r``."""
+        A neighbour is every block whose box overlaps or touches the block's box
+        grown by ``margin`` on every side. Blocks that share a face touch, so a
+        margin of 0 finds the neighbours of a decomposition into abutting
+        pieces; a margin of ``r`` finds every block within ``r``.
+
+        Parameters
+        ----------
+        boxes : dict of int to tuple of (array_like, array_like)
+            ``{gid: (lower, upper)}`` for every block on this rank, two corners of
+            equal length.
+        margin : float, optional
+            How far to grow each box (default 0.0).
+
+        Returns
+        -------
+        dict of int to list of int
+            ``{gid: [other gids]}`` for the blocks on this rank.
+
+        Raises
+        ------
+        ValueError
+            If ``margin`` is negative, a box's corners differ in length or are
+            out of order, or the boxes differ in dimension.
+        """
         if margin < 0:
             raise ValueError(f"link_by_bounds() takes a margin of at least 0, not {margin}")
         for gid, box in boxes.items():

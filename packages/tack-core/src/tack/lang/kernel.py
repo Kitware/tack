@@ -132,7 +132,11 @@ def _retire_class(token):
 
 
 class Kernel:
-    """A captured kernel function, ready for AST transformation and compilation."""
+    """Holds a captured kernel function, which compiles on its first call.
+
+    ``@tack.kernel`` makes one; calling it with arguments runs it on the
+    device of its arrays (see ``dispatch.launch_backend``).
+    """
 
     def __init__(self, func, funcdef=None):
         self.func = func
@@ -158,9 +162,24 @@ class Kernel:
         self._result_arrays = threading.local()
 
     def get_ir(self, vector_arrays=None, template_args=None, texture_arrays=None, debug=False):
-        """Get IR, re-transforming if vector/texture array or template metadata is provided.
+        """Gives the kernel's lowered IR for a specialization.
 
-        ``debug`` lowers with bounds checks (see ``ir_bounds``), cached apart.
+        Parameters
+        ----------
+        vector_arrays : dict, optional
+            Vector width (or matrix shape) of each vector array parameter, by
+            name.
+        template_args : dict, optional
+            Device-class objects passed for template parameters, by name.
+        texture_arrays : dict, optional
+            Texture parameters, by name.
+        debug : bool, optional
+            Whether to lower with bounds checks (default ``False``), cached apart.
+
+        Returns
+        -------
+        tack.lang.ir.IRFunction
+            The pristine IR template, which callers must not change.
         """
         if template_args:
             key = self._make_cache_key(vector_arrays, template_args, texture_arrays, debug)
@@ -306,7 +325,18 @@ class Kernel:
 
 
 def kernel(func):
-    """Decorator that marks a Python function as a GPU kernel."""
+    """Marks a Python function as a kernel.
+
+    Parameters
+    ----------
+    func : callable
+        The kernel function, whose body holds one parallel ``for`` loop.
+
+    Returns
+    -------
+    Kernel
+        The kernel, which compiles on its first call.
+    """
     return Kernel(func)
 
 

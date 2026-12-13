@@ -17,33 +17,50 @@ _TAG = 7
 
 
 class World:
-    """The processes blocks live in, and how messages move between them.
+    """Holds the processes blocks live in, and moves messages between them.
 
     ``World()`` is this process alone (rank 0 of 1): its blocks may be on any
     of its devices, and a message reaches its destination as copies of its
     arrays on the destination block's device -- the arrays themselves when
     that device can already address them.
 
-    ``World(comm)`` spans the ranks of ``comm``, an mpi4py communicator (or
-    anything with its ``Dup``, ``Get_rank``, ``Get_size``, ``allgather``,
-    ``alltoall``, ``Isend`` and ``Irecv``). Tack communicates on a duplicate,
-    so its messages never meet the application's; make one ``World`` for a
-    run. Messages between ranks are staged through host memory, or with
-    ``gpu_aware=True`` passed to MPI as the arrays themselves (through DLPack),
-    for an MPI that reads and writes device memory. Where a backend says the
-    MPI may not take an array's memory as it is (the stream-ordered pools of
-    CUDA and HIP, which Cray MPICH cannot export and MVAPICH-Plus's UCX takes
-    for host memory), the array goes as a device
-    copy in memory the MPI does take, and arrives in such memory. Tack imports
-    no MPI module: the caller makes the communicator.
+    ``World(comm)`` spans the ranks of an MPI communicator. Tack communicates
+    on a duplicate, so its messages never meet the application's; make one
+    ``World`` for a run. Messages between ranks are staged through host
+    memory, or with ``gpu_aware=True`` passed to MPI as the arrays
+    themselves (through DLPack). Tack imports no MPI module: the caller makes
+    the communicator.
+
+    Parameters
+    ----------
+    comm : mpi4py.MPI.Comm, optional
+        The communicator, or anything with its ``Dup``, ``Get_rank``,
+        ``Get_size``, ``allgather``, ``alltoall``, ``Isend`` and ``Irecv``;
+        by default this process alone.
+    gpu_aware : bool, optional
+        Whether the MPI reads and writes device memory, so arrays go to it
+        without staging (default ``False``).
+
+    Raises
+    ------
+    ValueError
+        If ``gpu_aware`` is given without a communicator.
+
+    Notes
+    -----
+    Where a backend says the MPI may not take an array's memory as it is
+    (the stream-ordered pools of CUDA and HIP, which Cray MPICH cannot export
+    and MVAPICH-Plus's UCX takes for host memory), the array goes as a
+    device copy in memory the MPI does take, and arrives in such memory.
 
     A GPU-aware MPI uses the device that is current when MPI starts. Make the
     rank's device first, with ``tack.device("cuda:N")``, and only then import
     ``mpi4py.MPI``, which starts MPI. A rank that moves to another device
     afterwards loses Cray MPICH's CUDA IPC between ranks on a node (7 GB/s a
     rank against 22 on Perlmutter's A100s), or fails across nodes. CUDA IPC
-    also needs every rank to see its node's GPUs (Slurm's ``--gpu-bind=none``,
-    not ``--gpus-per-task=1``), each rank taking its own by local rank.
+    also needs every rank to see its node's GPUs (Slurm's
+    ``--gpu-bind=none``, not ``--gpus-per-task=1``), each rank taking its own
+    by local rank.
     """
 
     def __init__(self, comm=None, *, gpu_aware=False):

@@ -226,7 +226,7 @@ def _scan(src, dst, n, inclusive, want_total=True, close=False):
 
 @on_inputs_device
 def exclusive_scan(input_array, output_array, n, total=True, close=False):
-    """Compute the exclusive prefix sum on the inputs' device.
+    """Computes the exclusive prefix sum on the inputs' device.
 
     Writes ``output[i] = sum(input[0..i-1])``, with ``output[0] = 0``. The
     scan runs in the output array's dtype; input values convert to it on the
@@ -289,7 +289,7 @@ def exclusive_scan(input_array, output_array, n, total=True, close=False):
 
 @on_inputs_device
 def inclusive_scan(input_array, output_array, n, total=True):
-    """Compute the inclusive prefix sum on the inputs' device.
+    """Computes the inclusive prefix sum on the inputs' device.
 
     Writes ``output[i] = sum(input[0..i])``. The scan runs in the output
     array's dtype; input values convert to it on the copy, so any dtype the

@@ -18,10 +18,6 @@
 
 ### Fixed
 
-- `gradients` at points and `project` to points of an AMR hierarchy with ghost
-  layers (`ghost_cells`) read each box's stored values from its own corner, not
-  its grown one, so values across box faces were other points' (in 3D every
-  point's gradient was wrong): they are now the one grid's.
 - `box_set(level_field=True)` of boxes that have a field `level` refuses it,
   naming the clash, where it replaced theirs. A filter of a hierarchy over MPI
   ranks finds the clash, and the fields a rank without boxes makes, from what the
@@ -39,6 +35,3 @@
 - A hierarchy's box set places a box with an origin of its own where it is, in
   the set's frame: filters over it (`mask`, `tetrahedralize`, the cuts) put such a
   box over the first's.
-- Gradients at points and projections of a hierarchy with ghost layers over MPI
-  ranks read around each box's grown extent from its neighbours on other ranks,
-  where they read around its own and missed values at the grown faces.

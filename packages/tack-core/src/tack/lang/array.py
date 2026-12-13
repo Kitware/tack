@@ -1022,8 +1022,8 @@ class Array:
         Raises
         ------
         ValueError
-            If the new shape holds another number of elements, or more than one
-            dimension is ``-1``.
+            If the new shape holds another number of elements, more than one
+            dimension is ``-1``, or a dimension is negative but ``-1``.
         TypeError
             If a dimension is not an integer.
         """
@@ -1204,8 +1204,9 @@ def soa(*components, dtype=None) -> SoaArray:
     ``tack.soa(x, y, z)`` is an array of ``vec3`` elements whose element
     ``i`` is ``(x[i], y[i], z[i])``: the structure-of-arrays layout, for
     data that arrives that way, such as a simulation's coordinate arrays or
-    another library's tensors. Kernels read and write it as they do any
-    vector array, and writes go to the component arrays.
+    another library's tensors (``from_dlpack``, ``array_from_ptr``). Kernels
+    read and write it as they do any vector array, and writes go to the
+    component arrays.
 
     Parameters
     ----------
@@ -1227,7 +1228,8 @@ def soa(*components, dtype=None) -> SoaArray:
         If no components are given, one is not a Tack array of scalars, or
         ``dtype`` does not match the components' number and type.
     ValueError
-        If the components differ in type or shape.
+        If the components differ in type or shape, or are in different
+        devices' memory.
     """
     if len(components) == 1 and isinstance(components[0], (list, tuple)):
         components = tuple(components[0])
@@ -1347,9 +1349,10 @@ def empty(shape, dtype=None, *, device=None, exportable=False, layout="aos") -> 
     ----------
     shape : int or tuple of int
         The array's dimensions, counting elements.
-    dtype : tack.ScalarType or ElementType, optional
-        Type of one element; by default the default float type (f32 unless
-        ``set_default_float`` changed it).
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type (f32
+        unless ``set_default_float`` changed it).
     device : str or tack.Device, optional
         Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
         by default the default device.
@@ -1368,10 +1371,12 @@ def empty(shape, dtype=None, *, device=None, exportable=False, layout="aos") -> 
     Raises
     ------
     TypeError
-        If the shape is not integers, the element type is not a Tack type, or
-        the device does not support it.
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
     ValueError
-        If a dimension is negative, or ``layout`` is unknown.
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
 
     Notes
     -----
@@ -1513,9 +1518,10 @@ def zeros(shape, dtype=None, *, device=None, layout="aos") -> Array:
     ----------
     shape : int or tuple of int
         The array's dimensions, counting elements.
-    dtype : tack.ScalarType or ElementType, optional
-        Type of one element; by default the default float type (f32 unless
-        ``set_default_float`` changed it).
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type (f32
+        unless ``set_default_float`` changed it).
     device : str or tack.Device, optional
         Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
         by default the default device.
@@ -1531,10 +1537,12 @@ def zeros(shape, dtype=None, *, device=None, layout="aos") -> Array:
     Raises
     ------
     TypeError
-        If the shape is not integers, the element type is not a Tack type, or
-        the device does not support it.
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
     ValueError
-        If a dimension is negative, or ``layout`` is unknown.
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
     """
     a = empty(shape, dtype, device=device, layout=layout)
     if not a._starts_zeroed:
@@ -1549,9 +1557,10 @@ def ones(shape, dtype=None, *, device=None, layout="aos") -> Array:
     ----------
     shape : int or tuple of int
         The array's dimensions, counting elements.
-    dtype : tack.ScalarType or ElementType, optional
-        Type of one element; by default the default float type (f32 unless
-        ``set_default_float`` changed it).
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type (f32
+        unless ``set_default_float`` changed it).
     device : str or tack.Device, optional
         Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
         by default the default device.
@@ -1567,10 +1576,12 @@ def ones(shape, dtype=None, *, device=None, layout="aos") -> Array:
     Raises
     ------
     TypeError
-        If the shape is not integers, the element type is not a Tack type, or
-        the device does not support it.
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
     ValueError
-        If a dimension is negative, or ``layout`` is unknown.
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
     """
     a = empty(shape, dtype, device=device, layout=layout)
     a.fill(1)
@@ -1587,10 +1598,11 @@ def full(shape, fill_value, dtype=None, *, device=None, layout="aos") -> Array:
     fill_value : int or float or sequence of them
         The value; a sequence fills vector or matrix elements and needs an
         element ``dtype``.
-    dtype : tack.ScalarType or ElementType, optional
-        Type of one element; by default the default float type for a Python
-        float (f32 unless ``set_default_float`` changed it), and i32 for an
-        int (i64 if it needs it).
+    dtype : tack.ScalarType or ElementType or numpy.dtype, optional
+        Type of one element, a Tack type or anything NumPy reads as a dtype
+        (``np.float32``, ``"int64"``); by default the default float type for a
+        Python float (f32 unless ``set_default_float`` changed it), and i32
+        for an int (i64 if it needs it).
     device : str or tack.Device, optional
         Device of the array, a ``tack.Device`` or a spec such as ``"cuda"``;
         by default the default device.
@@ -1606,10 +1618,12 @@ def full(shape, fill_value, dtype=None, *, device=None, layout="aos") -> Array:
     Raises
     ------
     TypeError
-        If the shape is not integers, the element type is not a Tack type, or
-        the device does not support it.
+        If the shape is not integers, the element type has no Tack
+        counterpart (``float16``) or the device does not support it, or
+        ``layout`` is ``"soa"`` with a scalar type.
     ValueError
-        If a dimension is negative, or ``layout`` is unknown.
+        If a dimension is negative, ``layout`` is unknown, or ``device`` is
+        not a device.
     """
     if dtype is None:
         dtype = _host_dtype(np.asarray(fill_value), fill_value)
@@ -1910,8 +1924,10 @@ def copyto(dst: Array, src):
     TypeError
         If ``dst`` is not a Tack array.
     ValueError
-        If a Tack ``src`` differs from ``dst`` in shape or element type, or
-        host data does not broadcast to ``dst``'s values.
+        If a Tack ``src`` differs from ``dst`` in shape or in the number of
+        components an element has (component types are converted), or is in
+        another device's memory, or host data does not broadcast to
+        ``dst``'s values.
     RuntimeError
         If ``dst`` is read-only.
 
@@ -2073,7 +2089,7 @@ def concat(arrays) -> Array:
     Raises
     ------
     ValueError
-        If no array is given.
+        If no array is given, or the arrays are in different devices' memory.
     TypeError
         If the arrays differ in element type.
     """
@@ -2123,6 +2139,13 @@ def from_dlpack(x, *, device=None, copy: bool = False) -> Array:
     ------
     RuntimeError
         If ``device`` cannot wrap the tensor.
+    ValueError
+        If the capsule was already consumed, the tensor has a null pointer, is
+        not C-contiguous, or is on a DLPack device type Tack cannot import
+        (``kDLMetal`` among them).
+    TypeError
+        If the tensor's element type has no Tack counterpart, or is a
+        vectorized type.
 
     Notes
     -----
@@ -2157,9 +2180,17 @@ def memory_space(ptr, *, device=None) -> str:
     Returns
     -------
     str
-        ``'cpu'`` for unregistered host memory; ``'cuda'``, ``'cuda_pinned'``
-        or ``'cuda_managed'`` for CUDA device, pinned host or unified memory;
-        ``'hip'``, ``'hip_pinned'`` or ``'hip_managed'`` for HIP's.
+        One of:
+
+        - ``'cpu'``: unregistered host memory (``malloc``, ``new``)
+        - ``'cuda'``: CUDA device memory (``cudaMalloc``)
+        - ``'cuda_pinned'``: CUDA pinned host memory (``cudaMallocHost``)
+        - ``'cuda_managed'``: CUDA unified memory (``cudaMallocManaged``)
+        - ``'hip'``: HIP device memory (``hipMalloc``)
+        - ``'hip_pinned'``: HIP pinned host memory (``hipHostMalloc``)
+        - ``'hip_managed'``: HIP unified memory (``hipMallocManaged``)
+        - ``'level_zero'``: Level Zero device or shared memory
+          (``zeMemAllocDevice``, ``zeMemAllocShared``)
     """
     return _target(device).memory_space(ptr)
 

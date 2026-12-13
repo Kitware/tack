@@ -80,7 +80,8 @@ def nodes(family, order):
     ----------
     family : str
         The node family: ``"gauss_lobatto"``, ``"equispaced"``,
-        ``"gauss_legendre"`` or ``"bernstein"``.
+        ``"gauss_legendre"``, ``"bernstein"`` or ``"serendipity"`` (whose 1D
+        nodes are the equispaced ones).
     order : int
         The polynomial order, at least 0.
 
@@ -133,7 +134,8 @@ def weights(family, order):
     ----------
     family : str
         The node family: ``"gauss_lobatto"``, ``"equispaced"``,
-        ``"gauss_legendre"`` or ``"bernstein"``.
+        ``"gauss_legendre"``, ``"bernstein"`` or ``"serendipity"`` (whose 1D
+        nodes are the equispaced ones).
     order : int
         The polynomial order, at least 0.
 
@@ -172,7 +174,8 @@ def bernstein(family, order):
     ----------
     family : str
         The node family: ``"gauss_lobatto"``, ``"equispaced"``,
-        ``"gauss_legendre"`` or ``"bernstein"``.
+        ``"gauss_legendre"``, ``"bernstein"`` or ``"serendipity"`` (whose 1D
+        nodes are the equispaced ones).
     order : int
         The polynomial order, at least 0.
 

@@ -224,8 +224,8 @@ class VolumeRenderer:
         as ``stop = last + 1``; by default level 0 alone.
     value_range : tuple of (float, float), optional
         The field's range, the default ``[lo, hi]`` of a table.
-    device : tack.Device, optional
-        The device of the sampler's arrays; by default the default device.
+    device : str or tack.Device, optional
+        The device of the sampler's arrays; by default ``lows``' device.
     sample_origin : tuple of float, optional
         The point the sampler and ``grid`` measure from (their coordinates are
         the world's less it), so that a volume far from the world's origin is

@@ -146,12 +146,13 @@ def select(mask, a, b):
     a : scalar or vector
         Value taken where ``mask`` is true; a scalar stands for every component.
     b : scalar or vector
-        Value taken where ``mask`` is false, of the same shape as ``a``.
+        Value taken where ``mask`` is false; a scalar stands for every component.
 
     Returns
     -------
     scalar or vector
-        The selected value, of the shape of ``a`` and ``b``.
+        The selected value, of the shape of ``mask``, ``a`` or ``b``, whichever
+        are vectors (vectors among them have one shape).
 
     Raises
     ------

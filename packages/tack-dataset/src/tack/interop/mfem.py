@@ -431,10 +431,11 @@ def mfem_grid_function(data, field, mesh, fes=None):
     Parameters
     ----------
     data : DataSet
-        The dataset ``mfem_to_dataset`` made from ``mesh``, of quads or
-        hexahedra.
-    field : Field or str
-        An ``H1`` or ``L2`` field of ``data``, or its name.
+        The dataset ``mfem_to_dataset`` made from ``mesh``, its cells of one
+        family: tensor shapes (segments, quads, hexahedra), simplices
+        (triangles, tetrahedra) or wedges.
+    field : Field
+        An ``H1`` or ``L2`` field of ``data``.
     mesh : mfem.Mesh
         The MFEM mesh.
     fes : mfem.FiniteElementSpace, optional
@@ -453,9 +454,10 @@ def mfem_grid_function(data, field, mesh, fes=None):
     Raises
     ------
     NotImplementedError
-        If the field's space or the cells' shapes have no MFEM space here, or
-        the field is ``L2`` of corner values (order 0 and 1), which has no
-        MFEM basis of its own: project it into ``L2`` on Gauss-Legendre nodes.
+        If the field's space or the cells' shapes have no MFEM space here, the
+        cells are of more than one family, or the field is ``L2`` of corner
+        values (order 0 and 1), which has no MFEM basis of its own: project it
+        into ``L2`` on Gauss-Legendre nodes.
     ValueError
         If ``fes``'s nodes are not the field's.
     """

@@ -57,6 +57,10 @@ def extract_cells(data, cells, fields=None, level=None, level_field=False):
         ``level_field`` is given for a dataset that is not an ``AMRDataSet``.
     TypeError
         If the ids are not integers.
+    IndexError
+        If an id is outside the dataset's cells.
+    KeyError
+        If ``cells`` names no set in ``data.sets``.
     """
     from tack.dataset.amr import AMRDataSet
 

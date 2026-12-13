@@ -48,6 +48,9 @@ def dot(data, a, b, level=None):
     ------
     TypeError
         If the fields are not vectors of one width, or differ in type.
+    ValueError
+        If the fields are in different spaces, or ``level`` is given
+        for a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

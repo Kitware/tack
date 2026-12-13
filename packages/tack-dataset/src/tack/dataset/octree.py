@@ -269,7 +269,9 @@ class OctreeDataSet:
     ValueError
         If the roots are not 2D or 3D, the nodes are not one tree, level and
         key each, a level or tree is out of range, a key is too large for its
-        level, or a node's ancestors are missing.
+        level, a node is given twice, a node's ancestors are missing, a
+        refined node has fewer than ``2**d`` children, or a field has not one
+        value per node.
     KeyError
         If ``units`` names a field not given.
     """

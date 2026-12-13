@@ -46,6 +46,11 @@ def cell_centers(data, level=None):
         The centers, a field on cells (on the box set's cells for an
         ``AMRDataSet``, which ``amr.with_field(name, field)`` puts on the
         boxes).
+
+    Raises
+    ------
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
     """
     from tack.dataset.box_set import over_box_set
 

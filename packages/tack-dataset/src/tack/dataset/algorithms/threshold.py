@@ -33,7 +33,7 @@ def _keep_by_corners(cells, u, lower, upper, all_points, keep):
 @on_inputs_device
 def threshold(data, field, lower, upper, all_points=True, fields=None, subdivision=None,
               tolerance=None, level=None, level_field=False):
-    """Keeps the cells whose field lies in a range, with only the points they use.
+    """Keeps the cells whose field lies in ``[lower, upper]``, with only the points they use.
 
     A cell field (``Constant``, values on cells) keeps a cell by its value; a
     field with a basis (``H1``, ``L2``) or values on points by its values at
@@ -68,9 +68,9 @@ def threshold(data, field, lower, upper, all_points=True, fields=None, subdivisi
     field : Field or str or tuple
         A scalar field on the points or cells, or its key.
     lower : float
-        The range's lower end.
+        The range's lower end, itself in the range.
     upper : float
-        The range's upper end.
+        The range's upper end, itself in the range.
     all_points : bool, optional
         Whether all of a cell's corner values must be in range (default
         true), or any (VTK's ``AllScalars`` off).
@@ -102,7 +102,7 @@ def threshold(data, field, lower, upper, all_points=True, fields=None, subdivisi
     ------
     ValueError
         If ``level`` or ``level_field`` is given for a dataset that is not an
-        ``AMRDataSet``.
+        ``AMRDataSet``, or ``subdivision`` and ``tolerance`` are both given.
     TypeError
         If the field is not scalar, or not on the points or cells.
     """

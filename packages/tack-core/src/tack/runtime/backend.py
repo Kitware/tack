@@ -310,9 +310,15 @@ class Backend:
     def synchronize(self):
         """Waits until every kernel launched so far has finished.
 
-        ``tack.sync()`` calls it, for a caller timing kernels or handing memory
-        to a library Tack cannot see. Backends whose launches complete before
-        ``execute`` returns need not override it.
+        Backends whose launches complete before ``execute`` returns need not
+        override it.
+
+        Notes
+        -----
+        Metal (as CUDA, HIP and Level Zero) queues launches and waits only when
+        the host touches array memory, so ``tack.sync()``, which calls this, is
+        how a caller timing kernels, or handing memory to a library Tack cannot
+        see, waits.
         """
 
     def async_marker(self):

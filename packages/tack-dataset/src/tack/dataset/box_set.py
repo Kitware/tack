@@ -246,7 +246,7 @@ class BoxSetTopology(_Topology):
         (a 2D box's third is 1).
     dimension : int
         The boxes' dimension, 2 or 3.
-    device : str or tack.Device
+    device : tack.Device
         Device of the topology.
 
     Raises

@@ -653,7 +653,8 @@ def cell_quality(data, measures=None, level=None):
     Raises
     ------
     ValueError
-        If a measure is not in ``MEASURES``.
+        If a measure is not in ``MEASURES``, or ``level`` is given for
+        a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

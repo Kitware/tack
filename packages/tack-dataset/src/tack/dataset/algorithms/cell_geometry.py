@@ -268,6 +268,11 @@ def cell_geometry(data, level=None):
         ``(measure, centroid)``, fields on cells (on the box set's cells for
         an ``AMRDataSet``, which ``amr.with_field`` puts on the boxes).
 
+    Raises
+    ------
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
+
     Notes
     -----
     The fields are kept with the mesh (``mesh_kept``): computed once a mesh,

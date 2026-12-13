@@ -109,13 +109,15 @@ def constant(value, dtype=None):
     takes the narrowest of i32, i64 and u64 that holds it, and a float is
     weak, taking the precision of what it meets. With ``dtype`` it has that
     type, as ``tack.u32(747796405)`` or ``tack.f64(0.1)`` written in the
-    kernel would.
+    kernel would: ``tack.constant(747796405, tack.u32)`` multiplies in
+    wrapping u32 arithmetic, and ``tack.constant(0.1, tack.f64)`` is the
+    exact double.
 
     Parameters
     ----------
-    value : int, float, or tuple or numpy.ndarray of them
-        The constant's value; a tuple (or tuple of tuples) makes a vector (or
-        matrix) constant.
+    value : int, float, or tuple, list or numpy.ndarray of them
+        The constant's value; a tuple or list (or one of them) makes a vector
+        (or matrix) constant.
     dtype : tack.ScalarType, optional
         The constant's type; by default that of the literal.
 
@@ -127,10 +129,12 @@ def constant(value, dtype=None):
     Raises
     ------
     TypeError
-        If ``dtype`` is not a Tack scalar type, or an integer type is given a
-        floating value.
+        If ``dtype`` is not a Tack scalar type, an integer type is given a
+        floating value, ``value`` is not a number or a tuple of them, or a
+        tuple mixes numbers and rows or nests more than two levels.
     ValueError
-        If the value does not fit its type.
+        If the value does not fit its type, a tuple is empty, or a matrix's
+        rows differ in length.
 
     Notes
     -----

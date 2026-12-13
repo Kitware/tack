@@ -593,7 +593,8 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     ValueError
         If ``value`` is empty, ``dimension`` is not 3, 2 or 1, ``level`` or
         ``level_field`` is given for a dataset that is not an
-        ``AMRDataSet``, or polyhedra's iso-polygons do not close.
+        ``AMRDataSet``, ``subdivision`` and ``tolerance`` are both given, or polyhedra's iso-polygons do not
+        close.
     TypeError
         If the field is not a scalar floating field with a basis on the
         cells, a polyhedral topology's field is not point data, or an

@@ -50,6 +50,8 @@ def values_at_centers(data, field, level=None):
     NotImplementedError
         If a field on polyhedra, polygons or polylines is neither point data
         (``H1``, order 1) nor cell data (``Constant``).
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

@@ -587,8 +587,9 @@ def dlpack_to_array(source, writable=True, device=None):
         If ``device`` cannot wrap the tensor, such as CUDA memory imported onto
         the CPU device.
     ValueError
-        If the capsule was already consumed, the tensor has a null pointer or
-        is not C-contiguous.
+        If the capsule was already consumed, the tensor has a null pointer, is
+        not C-contiguous, or is on a DLPack device type Tack cannot import
+        (``kDLMetal`` among them).
     TypeError
         If the tensor's element type has no Tack counterpart, or is a
         vectorized type.

@@ -41,6 +41,11 @@ def implicit_values(data, function, level=None):
         A field in the geometry's space and type, negative inside the
         function's region; on an ``H1`` geometry one value per point.
 
+    Raises
+    ------
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
+
     Notes
     -----
     Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or

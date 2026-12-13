@@ -80,7 +80,9 @@ def convert(data, unit, field=None):
         integer field's conversion is not a relabelling (``"1000*m"`` to
         ``"km"``).
     ValueError
-        If the positions' unit is not a length with a zero.
+        If ``unit`` is ``None`` or not a unit, the field's (or the positions')
+        unit is unknown or of another dimension than ``unit``, or the
+        positions' unit is not a length with a zero.
     KeyError
         If the dataset has no such field.
 

@@ -325,7 +325,8 @@ class PointLocator:
     TypeError
         If the geometry is not ``H1``.
     ValueError
-        If ``bin_size`` is not positive.
+        If ``bin_size`` is not positive, or ``periodic`` is not a side, three
+        sides or two corners of positive, finite sides.
     """
 
     @on_inputs_device

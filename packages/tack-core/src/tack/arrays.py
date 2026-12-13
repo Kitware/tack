@@ -487,8 +487,8 @@ class UniformCoordinates(_Implicit):
     Raises
     ------
     ValueError
-        If ``dims``, ``origin`` or ``spacing`` has more than three values, or
-        ``direction`` has the wrong shape.
+        If ``dims``, ``origin`` or ``spacing`` has no values or more than
+        three, or ``direction`` has the wrong shape.
     TypeError
         If a size is not an integer.
     """
@@ -659,7 +659,8 @@ def Concatenate(*arrays):
     Returns
     -------
     implicit array
-        The arrays' values in order; the first array itself when there is one.
+        The arrays' values in order. Given one array, it is that array if
+        implicit, or a ``tack.Array`` wrapped as an implicit one.
 
     Raises
     ------
@@ -701,7 +702,7 @@ class Strided(_Implicit):
     ------
     TypeError
         If ``values`` are vectors (``ExtractComponent`` reads those), or
-        ``stride`` or ``offset`` is not an integer.
+        ``stride``, ``offset`` or ``size`` is not an integer.
     """
 
     def __init__(self, values, stride, offset=0, size=None):
@@ -739,7 +740,7 @@ class View(_Implicit):
     Raises
     ------
     TypeError
-        If ``start`` is not an integer.
+        If ``start`` or ``size`` is not an integer.
     """
 
     def __init__(self, base, start, size):
@@ -770,7 +771,9 @@ class ExtractComponent(_Implicit):
     Raises
     ------
     ValueError
-        If ``component`` is outside the vectors' width.
+        If ``base`` is scalar, or ``component`` is outside the vectors' width.
+    TypeError
+        If ``component`` is not an integer.
     """
 
     COMPONENT = 0                             # compile-time: the component read

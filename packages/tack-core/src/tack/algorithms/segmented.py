@@ -529,8 +529,9 @@ def segment_reduce(values, offsets, op="sum", out=None, empty=None, ordered=Fals
     Raises
     ------
     ValueError
-        If ``op`` is unknown, ``offsets`` are empty or out of order, or
-        ``out`` is too short.
+        If ``op`` is unknown, ``offsets`` are empty or (in debug mode,
+        ``tack.set_debug``) out of order or outside the values, or ``out`` is
+        too short.
     TypeError
         If ``offsets`` are neither i32 nor i64.
 
@@ -605,7 +606,8 @@ def segment_scan(values, offsets, op="sum", inclusive=True, out=None):
     ------
     ValueError
         If ``op`` is unknown, an exclusive scan is not a sum, ``offsets`` are
-        empty or out of order, or ``out`` is too short.
+        empty or (in debug mode, ``tack.set_debug``) out of order or outside
+        the values, or ``out`` is too short.
     TypeError
         If ``offsets`` are neither i32 nor i64.
 
@@ -647,7 +649,7 @@ def segment_broadcast(segment_values, offsets, n, out=None):
     Parameters
     ----------
     segment_values : tack.Array or tack.arrays implicit array
-        One value per segment.
+        One value per segment; values past the last segment are ignored.
     offsets : tack.Array or tack.arrays implicit array
         CSR offsets of the segments, i32 or i64, non-decreasing within
         ``[0, n]``.
@@ -664,8 +666,9 @@ def segment_broadcast(segment_values, offsets, n, out=None):
     Raises
     ------
     ValueError
-        If ``segment_values`` has not one value per segment, or ``offsets``
-        are empty or out of order.
+        If ``segment_values`` has fewer values than there are segments, or
+        ``offsets`` are empty or (in debug mode, ``tack.set_debug``) out of
+        order or outside ``[0, n]``.
     TypeError
         If ``offsets`` are neither i32 nor i64.
 
@@ -707,7 +710,8 @@ def segment_ids(offsets, n, dtype=None):
     Raises
     ------
     ValueError
-        If ``offsets`` are empty or out of order.
+        If ``offsets`` are empty or (in debug mode, ``tack.set_debug``) out
+        of order or outside ``[0, n]``.
     TypeError
         If ``offsets`` are neither i32 nor i64.
     """

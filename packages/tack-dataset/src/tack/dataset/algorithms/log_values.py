@@ -54,7 +54,8 @@ def log_values(data, field, base=math.e, min_value=None, level=None):
         If the field is not scalar.
     ValueError
         If the field has a unit with dimensions or a scale (a logarithm of
-        metres is refused), or the base is not positive or is 1.
+        metres is refused), the base is not positive or is 1, or
+        ``level`` is given for a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

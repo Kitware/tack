@@ -92,8 +92,11 @@ class AMRDataSet:
         level 0 reaches outside ``domain``, boxes of a level overlap, a box of
         level ``l + 1``, coarsened, is not within level ``l``'s boxes (proper
         nesting), image boxes of a level are not on one lattice (one spacing,
-        one origin, axis-aligned: VTK's model), or a box has ghost cells
-        (``DUPLICATECELL``).
+        one origin, axis-aligned: VTK's model), a box has ghost cells
+        (``DUPLICATECELL``), or boxes' geometries are in different known units
+        or the boxes are at different times.
+    TypeError
+        If a box is not a ``DataSet`` of a ``StructuredTopology``.
     """
 
     def __init__(self, levels, ratios=(), domain=None, world=None):
@@ -225,9 +228,10 @@ class AMRDataSet:
         Raises
         ------
         NotImplementedError
-            If the boxes are not axis-aligned images, a rank's on one device, a
-            field asked for is not on cells or points, or ``layers`` is given
-            with ``level``, ``level_field`` or ``refined``.
+            If the boxes are not axis-aligned images, a rank's boxes are not
+            all on one device, a field asked for is not on cells or points, or
+            ``layers`` is given with ``level``, ``level_field`` or
+            ``refined``.
         ValueError
             If ``level`` is not a level, ``refined`` is given without ``level``,
             or a field differs between boxes.

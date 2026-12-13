@@ -42,8 +42,9 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         a ``PartitionedDataSet`` or an ``AMRDataSet`` by name, or (over
         pieces) an object whose ``on(piece)`` gives each piece's field, as a
         field expression does.
-    seeds : numpy.ndarray, Field or DataSet
-        An ``(n, 3)`` array or a field of 3-vectors; or what ``advect``
+    seeds : numpy.ndarray, tack.Array or DataSet
+        The starting positions: an ``(n, 3)`` array, or a Tack array of
+        3-vectors; or, but over a ``PartitionedDataSet``, what ``advect``
         returned, whose particles go on from where they stopped.
     step_size : float or quantity
         The step, in ``step_unit``; RK45's first step.
@@ -98,9 +99,17 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         If ``integrator`` or ``step_unit`` is none of its values; the RK45
         parameters are given to another integrator or are out of order; or
         ``steps``, ``max_length`` or ``terminal_speed`` is out of range;
-        or seeds given as a dataset lack ``steps``, ``time`` or ``status``.
+        seeds given as a dataset lack ``steps``, ``time`` or ``status``; or
+        ``locator`` is given with an ``AMRDataSet`` or was built for another
+        topology or geometry.
     TypeError
-        If the velocity is not a field of 3-vectors that advection reads.
+        If the velocity is not a field of 3-vectors that advection reads, the
+        geometry is not ``H1``, or an ``AMRDataSet``'s velocity is not given
+        by name.
+    NotImplementedError
+        If the topology is of polylines or lines, or an ``AMRDataSet`` spans
+        ranks, has ghost layers, has boxes other than images on one device,
+        or a velocity other than on points (linear) or cells.
 
     Notes
     -----

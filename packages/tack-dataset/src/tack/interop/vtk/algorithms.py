@@ -774,6 +774,11 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     **parameters : object
         The filter's other parameters by name, each also a property.
 
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+
     Notes
     -----
     ``OUTPUT`` names the output's VTK type for a dataset input: a VTK class
@@ -1500,6 +1505,11 @@ class Contour(_OfAComponent):
         The algorithm's parameters by name, each also a property:
         ``td.contour``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -1522,6 +1532,11 @@ class SlicePlane(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.slice_plane``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -1545,6 +1560,11 @@ class Clip(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.clip``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "surfaces"
@@ -1570,6 +1590,11 @@ class Isovolume(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.isovolume``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "surfaces"
@@ -1599,6 +1624,11 @@ class Threshold(_OfAComponent):
         The algorithm's parameters by name, each also a property:
         ``td.threshold``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "threshold"
@@ -1623,6 +1653,11 @@ class ExtractSurface(_Whole):
         The algorithm's parameters by name, each also a property:
         ``td.extract_surface``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -1642,6 +1677,11 @@ class Tetrahedralize(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.tetrahedralize``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "tetrahedralize"
@@ -1660,6 +1700,11 @@ class SurfaceNormals(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.surface_normals``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -1687,6 +1732,11 @@ class ConnectedComponents(_Whole):
         ``td.connected_components``'s arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = None
@@ -1757,6 +1807,11 @@ class Streamlines(_Seeded):
         The algorithm's parameters by name, each also a property:
         ``td.streamlines``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -1791,6 +1846,11 @@ class Probe(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.probe``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "structure"
@@ -1861,6 +1921,11 @@ class Gradients(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.gradients``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "gradients"
@@ -1888,6 +1953,11 @@ class FiniteDifferences(_FieldAlgorithm):
         ``td.finite_differences``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "finite_differences"
@@ -1915,6 +1985,11 @@ class Elevation(_FieldAlgorithm):
         ``td.point_elevation``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "point_elevation"
@@ -1940,6 +2015,11 @@ class CellQuality(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.cell_quality``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "cell_quality"
@@ -1993,6 +2073,11 @@ class ExtractCells(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.extract_cells``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "extract_cells"
@@ -2010,6 +2095,11 @@ class ExtractGeometry(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.extract_geometry``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "extract_geometry"
@@ -2029,6 +2119,11 @@ class ExtractExtent(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.extract_extent``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "structure"
@@ -2047,6 +2142,11 @@ class Mask(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.mask``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "mask"
@@ -2066,6 +2166,11 @@ class Slice(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.slice``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2088,6 +2193,11 @@ class BoundaryFaces(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.boundary_faces``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2111,6 +2221,11 @@ class ExtractEdges(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.extract_edges``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2129,6 +2244,11 @@ class FeatureEdges(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.feature_edges``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2149,6 +2269,11 @@ class Tubes(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.tubes``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2173,6 +2298,11 @@ class Glyphs(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.glyphs``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2197,6 +2327,11 @@ class CheckWinding(_FieldAlgorithm):
         ``td.check_winding``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "check_winding"
@@ -2223,6 +2358,11 @@ class MergePoints(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.merge_points``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "surfaces"
@@ -2243,6 +2383,11 @@ class Triangulate(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.triangulate``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2260,6 +2405,11 @@ class AsPolyhedra(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.as_polyhedra``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "as_polyhedra"
@@ -2276,6 +2426,11 @@ class AsPolygons(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.as_polygons``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2295,6 +2450,11 @@ class Shrink(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.shrink``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "shrink"
@@ -2317,6 +2477,11 @@ class Subdivide(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.subdivide``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "subdivide"
@@ -2352,6 +2517,11 @@ class Transform(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.transform``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "structure"
@@ -2408,6 +2578,11 @@ class Warp(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.warp``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "points"
@@ -2427,6 +2602,11 @@ class Cylindrical(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.cylindrical``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "points"
@@ -2445,6 +2625,11 @@ class Spherical(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.spherical``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "points"
@@ -2465,6 +2650,11 @@ class CellGeometry(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.cell_geometry``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "cell_geometry"
@@ -2481,6 +2671,11 @@ class FaceGeometry(_OnFaces):
         The algorithm's parameters by name, each also a property:
         ``td.face_geometry``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2502,6 +2697,11 @@ class CellCenters(_FieldAlgorithm):
         ``td.cell_centers``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "cell_centers"
@@ -2523,6 +2723,11 @@ class FaceCenters(_OnFaces):
         ``td.face_centers``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2545,6 +2750,11 @@ class EdgeLengths(_OnFaces):
         ``td.edge_lengths``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2570,6 +2780,11 @@ class ImplicitValues(_FieldAlgorithm):
         ``td.implicit_values``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "implicit_values"
@@ -2595,6 +2810,11 @@ class CellIds(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.cell_ids``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "cell_ids"
@@ -2616,6 +2836,11 @@ class PointIds(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.point_ids``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "point_ids"
@@ -2637,6 +2862,11 @@ class FlowQuantities(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.flow_quantities``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "flow_quantities"
@@ -2675,6 +2905,11 @@ class Project(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.project``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "project"
@@ -2705,6 +2940,11 @@ class ValuesAtCenters(_FieldAlgorithm):
         ``td.values_at_centers``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "values_at_centers"
@@ -2730,6 +2970,11 @@ class Interpolate(_FieldAlgorithm):
         ``td.interpolate``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "interpolate"
@@ -2767,6 +3012,11 @@ class Calculator(_FieldAlgorithm):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     expression = Parameter(None, "the expression, as vtkArrayCalculator writes it "
@@ -2799,6 +3049,11 @@ class Magnitude(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.magnitude``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "magnitude"
@@ -2821,6 +3076,11 @@ class Dot(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.dot``'s other arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "dot"
@@ -2843,6 +3103,11 @@ class Cross(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.cross``'s other arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "cross"
@@ -2859,12 +3124,21 @@ class Composite(_FieldAlgorithm):
 
     Parameters
     ----------
+    fields : sequence of str or tuple
+        The scalar fields, in component order, each a name or ``(name,
+        "points")`` or ``(name, "cells")``. Required: running without them
+        raises ``ValueError``.
     name : str, optional
         The new array's name. Default ``'composite'``.
     **parameters : object
         The algorithm's parameters by name, each also a property:
         ``td.composite``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "composite"
@@ -2892,6 +3166,11 @@ class LogValues(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.log_values``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "log_values"
@@ -2912,6 +3191,11 @@ class Convert(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.convert``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "structure"
@@ -2934,6 +3218,11 @@ class Jump(_OnFaces):
         The algorithm's parameters by name, each also a property:
         ``td.jump``'s other arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2958,6 +3247,11 @@ class UpwindFlux(_OnFaces):
         ``td.upwind_flux``'s other arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -2982,6 +3276,11 @@ class Voxelize(_Whole):
         The algorithm's parameters by name, each also a property:
         ``td.voxelize``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkImageData"
@@ -3004,6 +3303,11 @@ class Advect(_Seeded):
         The algorithm's parameters by name, each also a property:
         ``td.advect``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3028,6 +3332,11 @@ class ExtractPoints(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.extract_points``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3047,6 +3356,11 @@ class ThresholdPoints(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.threshold_points``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3066,6 +3380,11 @@ class MaskPoints(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.mask_points``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3085,6 +3404,11 @@ class PointNormals(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.point_normals``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "point_normals"
@@ -3108,6 +3432,11 @@ class Outliers(_Whole):
         The algorithm's parameters by name, each also a property:
         ``td.outliers``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3126,6 +3455,11 @@ class VoxelDownsample(_Whole):
         The algorithm's parameters by name, each also a property:
         ``td.voxel_downsample``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3148,6 +3482,11 @@ class Deposit(_Whole):
         The algorithm's parameters by name, each also a property:
         ``td.deposit``'s other arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkImageData"
@@ -3180,6 +3519,11 @@ class SphDensity(_FieldAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.sph_density``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "sph_density"
@@ -3200,6 +3544,11 @@ class SphInterpolate(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.sph_interpolate``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "structure"
@@ -3233,6 +3582,11 @@ class HaloCatalog(_Whole):
         The algorithm's parameters by name, each also a property:
         ``td.halo_catalog``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3253,6 +3607,11 @@ class Split(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.split``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "split"
@@ -3273,6 +3632,11 @@ class RemoveGhosts(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.remove_ghosts``'s arguments but the data, with its defaults;
         and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "structure"
@@ -3316,6 +3680,11 @@ class GhostCells(_OverPieces):
         The algorithm's parameters by name, each also a property:
         ``td.ghost_cells``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     AMR_PORTS = (0,)
@@ -3339,6 +3708,11 @@ class GenerateGlobalIds(_OverPieces):
         ``td.generate_global_ids``'s arguments but the data, with its
         defaults; and ``device`` and ``world``, as every algorithm takes
         them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "generate_global_ids"
@@ -3362,6 +3736,11 @@ class MergePieces(_OverPieces):
         The algorithm's parameters by name, each also a property:
         ``td.merge_pieces``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     FUNCTION = "merge_pieces"
@@ -3406,6 +3785,11 @@ class GhostPoints(_OverPieces):
         The algorithm's parameters by name, each also a property:
         ``td.ghost_points``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -3430,6 +3814,11 @@ class AverageDown(TackAlgorithm):
         The algorithm's parameters by name, each also a property:
         ``td.average_down``'s arguments but the data, with its defaults; and
         ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = None
@@ -3637,6 +4026,11 @@ class Statistics(_Reduction):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     NAMES = ("n", "min", "max", "sum", "mean", "m2", "m3", "m4", "sample_variance",
@@ -3683,6 +4077,11 @@ class Entropy(_Reduction):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     bins = Parameter(10, "the number of equal bins over the values' range")
@@ -3721,6 +4120,11 @@ class Integrate(_Reduction):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkUnstructuredGrid"
@@ -4182,6 +4586,11 @@ class RunningStatistics(_Temporal):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = None
@@ -4233,6 +4642,11 @@ class TimeDerivative(_Temporal):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = None
@@ -4344,6 +4758,11 @@ class Advection(_Particles):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -4421,6 +4840,11 @@ class Pathlines(_Particles):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"
@@ -4470,6 +4894,11 @@ class Streaklines(_Particles):
     **parameters : object
         The algorithm's parameters by name, each also a property: ``device``
         and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
     """
 
     OUTPUT = "vtkPolyData"

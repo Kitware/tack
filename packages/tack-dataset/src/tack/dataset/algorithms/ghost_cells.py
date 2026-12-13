@@ -138,15 +138,20 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
     Raises
     ------
     ValueError
-        If ``layers`` is below 1, or there are more pieces than identities
-        can number.
+        If ``layers`` is below 1, ``tolerance`` is negative, there are more
+        pieces than identities can number, or a piece already has ghost cells.
     TypeError
-        If ``data`` is not a ``PartitionedDataSet`` or an ``AMRDataSet``, or
-        its pieces are of two kinds -- the default reading's polyhedra beside
-        shapes and ``polyhedral="all"``'s -- (``as_polyhedra`` makes the
-        shaped ones polyhedral).
+        If ``data`` is not a ``PartitionedDataSet`` or an ``AMRDataSet``, a
+        piece's topology is not unstructured, polyhedral or structured, its
+        pieces are of more than one kind (structured, unstructured,
+        polyhedral; or the default reading's polyhedra beside shapes and
+        ``polyhedral="all"``'s: ``as_polyhedra`` makes the shaped ones
+        polyhedral), or a field is not one ``ghost_cells`` carries.
+    KeyError
+        If a piece has no field of a name in ``fields``.
     NotImplementedError
-        If a geometry is not one ``ghost_cells`` carries.
+        If a piece is a mesh of lines, or a geometry is not one
+        ``ghost_cells`` carries.
     """
     if isinstance(layers, bool) or not isinstance(layers, (int, np.integer)) or layers < 1:
         raise ValueError(f"ghost_cells makes one or more layers, not {layers!r}")

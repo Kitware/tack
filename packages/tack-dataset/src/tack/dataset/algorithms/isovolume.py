@@ -86,8 +86,9 @@ def isovolume(data, by, lower, upper, fields=None, subdivision=None, tolerance=N
     Raises
     ------
     ValueError
-        If ``lower`` is not below ``upper``, or ``level`` or ``level_field`` is
-        given for a dataset that is not an ``AMRDataSet``.
+        If ``lower`` is not below ``upper``, ``level`` or ``level_field`` is
+        given for a dataset that is not an ``AMRDataSet``, or
+        ``subdivision`` and ``tolerance`` are both given.
     TypeError
         If ``by`` is not a scalar field.
     NotImplementedError

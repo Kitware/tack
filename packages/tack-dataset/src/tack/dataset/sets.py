@@ -210,7 +210,7 @@ class Set:
 
         Parameters
         ----------
-        data : DataSet or topology
+        data : DataSet
             What the set selects from.
         cells : array_like of int
             The cells.

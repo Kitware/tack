@@ -269,8 +269,14 @@ def array_to_vtk(array, n_components=None, name=None):
     Raises
     ------
     ValueError
-        If ``n_components`` contradicts the array's shape or does not divide
-        its size, or the array has more than 2 dimensions.
+        If ``n_components`` is below 1, contradicts the array's shape or does
+        not divide its size, or the array has more than 2 dimensions.
+    TypeError
+        If the array is a structure of arrays (``layout="soa"``).
+    RuntimeError
+        If the array is Level Zero memory and VTK is not in Tack's Level Zero
+        context (see ``init_level_zero``), or this VTK has no
+        ``vtkmodules.util.dlpack_support``.
     """
     # Work out the layout before reaching for VTK, so a shape mistake
     # reports itself rather than being masked by a missing-VTK error.
@@ -1320,11 +1326,16 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
         beside other cells; a cell type is not a shape Tack has; a structured
         grid's dimensions do not match its coordinates; an AMR block has
         ghost layers or does not fit its box; a hyper tree grid's branching
-        factor is not 2; or polyhedra are inconsistently wound without
-        ``orient``.
+        factor is not 2; polyhedra are inconsistently wound without
+        ``orient``; the grid's arrays are on devices of two kinds; or a
+        ``vtkCellGrid`` has no shape attribute.
     NotImplementedError
         If higher-order cells stand beside linear ones they cannot be read
-        with.
+        with, or a ``vtkCellGrid`` has cell types Tack has no shape for, a
+        shape attribute other than a shared ``HGRAD`` one with a
+        connectivity, curved pyramids other than ``C2``, cell types keeping
+        their points in different arrays, or cells without a cell spec whose
+        corners cannot be read.
 
     Notes
     -----
@@ -2974,7 +2985,7 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
         serendipity, ``VTK_QUADRATIC_TRIANGLE`` and ``_TETRA`` from the full
         order-2 space); ``True`` chooses Bezier cells when the geometry or an
         ``H1`` field is in a Bernstein basis, quadratic cells when a field is
-        serendipity, else Lagrange cells. ``vtk_to_dataset`` reads each back
+        serendipity and the largest order is 2, else Lagrange cells. ``vtk_to_dataset`` reads each back
         into those spaces.
     cell_grid : bool, optional
         Whether to write a ``vtkCellGrid`` (VTK's discontinuous-Galerkin
@@ -3004,8 +3015,9 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
     Raises
     ------
     ValueError
-        If ``higher_order`` is none of its values, or two fields of one name
-        would be two VTK arrays of one kind.
+        If ``higher_order`` is none of its values, is ``"quadratic"`` and the
+        largest order is not 2, or two fields of one name would be two VTK
+        arrays of one kind.
     TypeError
         If the topology and coordinates have no VTK dataset, or a ``dict``
         entry is not a ``PartitionedDataSet``.

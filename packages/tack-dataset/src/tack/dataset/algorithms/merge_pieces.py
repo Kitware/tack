@@ -80,8 +80,9 @@ def merge_pieces(data, root=0, fields=None, device=None, tolerance=0.0):
         If ``data`` is not a ``PartitionedDataSet``, a piece is neither
         structured nor unstructured, or a field is not one it carries.
     ValueError
-        If ``root`` is not a rank, no rank has pieces, or a field (or the
-        geometry) is in different spaces on different pieces.
+        If ``root`` is not a rank, no rank has pieces, ``tolerance`` is
+        negative, or a field (or the geometry) is in different spaces on
+        different pieces.
     KeyError
         If a piece lacks a field.
     NotImplementedError

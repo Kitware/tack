@@ -161,7 +161,9 @@ def point_normals(data, k=None, radius=None, viewpoint=None, direction=(0.0, 0.0
     Raises
     ------
     ValueError
-        If neither ``k`` nor ``radius`` is given, or ``radius`` is negative.
+        If not exactly one of ``k`` and ``radius`` is given, ``k`` is below
+        1, ``radius`` is negative, or ``locator`` was built for another
+        topology, geometry or periodic box, or its positions have changed.
     TypeError
         If the geometry is not ``H1``.
 

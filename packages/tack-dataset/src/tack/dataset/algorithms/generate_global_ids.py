@@ -66,6 +66,9 @@ def generate_global_ids(data, world=None, tolerance=0.0):
     ------
     TypeError
         If ``data`` is not a ``PartitionedDataSet``.
+    ValueError
+        If ``tolerance`` is negative, or points or cells have no owner to
+        number them.
     NotImplementedError
         If pieces without ghosts are meshes of lines, whose faces are not
         derived.

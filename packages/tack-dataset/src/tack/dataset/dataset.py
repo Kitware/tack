@@ -84,7 +84,8 @@ class Field:
         If ``space`` is not a ``Space``, ``values`` are not an array, or
         ``gradient`` is not a ``Field``.
     ValueError
-        If ``values`` are not one per degree of freedom, the gradient is on
+        If ``values`` are not one per degree of freedom or on another device
+        than the space's topology, ``unit`` is not a unit, the gradient is on
         another topology or of the wrong width, or the kind does not fit the
         unit or the values.
     """
@@ -903,8 +904,9 @@ class DataSet:
     TypeError
         If the geometry is not 3-vectors in ``H1`` or ``L2``.
     ValueError
-        If a part is on another topology or another device, or the geometry's
-        unit is not ``unit``.
+        If a part (the geometry or a field) is on another topology or another
+        device, the geometry's unit is not ``unit``, ``time`` is not finite,
+        or ``time_unit`` is not a unit of time.
     """
 
     @on_inputs_device
@@ -1514,11 +1516,13 @@ class DataSet:
         Raises
         ------
         ValueError
-            If the space needs positions per point and the geometry is ``L2``.
-        TypeError
             If the space is not on this topology.
+        TypeError
+            If the space holds values on faces or edges.
         NotImplementedError
-            If the geometry is curved in a way nodes cannot be placed on.
+            If the space's nodes are shared by cells and the geometry is ``L2``,
+            or the space has nodes other than points on polyhedra, polygons,
+            polylines or cells with a collapsed face.
 
         Notes
         -----

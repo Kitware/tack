@@ -182,8 +182,9 @@ def device(spec="cpu", **options) -> Device:
     among the first Level Zero driver's devices). A bare ``"cuda"`` or
     ``"hip"`` is the device the calling thread already uses: the one of a
     CUDA context another library made current, HIP's current device, else
-    device 0. ``"level_zero"`` is device 0. ``with tack.device("cuda"):``
-    makes it the default device in the block.
+    device 0. ``"level_zero"`` is device 0; ``device_count`` says how many
+    devices of a type there are. ``with tack.device("cuda"):`` makes it the
+    default device in the block.
 
     Parameters
     ----------
@@ -203,10 +204,11 @@ def device(spec="cpu", **options) -> Device:
     Raises
     ------
     TypeError
-        If ``spec`` is neither a string nor a ``Device``.
+        If ``spec`` is neither a string nor a ``Device``, or options are given
+        with a ``Device``.
     ValueError
-        If ``spec`` names no device type, or the backend does not accept an
-        option.
+        If ``spec`` names no device type or a bad number (``"cpu:1"``,
+        ``"cuda:x"``), or the backend does not accept an option.
     RuntimeError
         If the device cannot start: a missing dependency, or no such device.
 
@@ -335,10 +337,11 @@ def set_default_device(spec="cpu", **options) -> Device:
     Raises
     ------
     TypeError
-        If ``spec`` is neither a string nor a ``Device``.
+        If ``spec`` is neither a string nor a ``Device``, or options are given
+        with a ``Device``.
     ValueError
-        If ``spec`` names no device type, or the backend does not accept an
-        option.
+        If ``spec`` names no device type or a bad number (``"cpu:1"``,
+        ``"cuda:x"``), or the backend does not accept an option.
     RuntimeError
         If the device cannot start: a missing dependency, or no such device.
 

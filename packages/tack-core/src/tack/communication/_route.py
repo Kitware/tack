@@ -12,7 +12,7 @@ from ._kernels import gather, scatter
 
 
 class Routing:
-    """Sends each point to the block that holds it best.
+    """Finds the block that holds each point best; ``send`` and ``reply`` move values.
 
     A point is asked of every block whose box holds it (with a relative
     slack of 1e-6), and that block's ``holds`` says how well it holds each.

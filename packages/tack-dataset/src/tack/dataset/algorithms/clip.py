@@ -654,7 +654,7 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
     ------
     ValueError
         If ``level`` or ``level_field`` is given for a dataset that is not an
-        ``AMRDataSet``.
+        ``AMRDataSet``, or ``subdivision`` and ``tolerance`` are both given.
     TypeError
         If ``by`` is not a scalar field of point data or an implicit
         function, or the geometry is not ``H1``.

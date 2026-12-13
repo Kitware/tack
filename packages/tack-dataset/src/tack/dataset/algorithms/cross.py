@@ -47,6 +47,9 @@ def cross(data, a, b, level=None):
     ------
     TypeError
         If a field is not of 3-vectors, or the two differ in type.
+    ValueError
+        If the fields are in different spaces, or ``level`` is given
+        for a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

@@ -360,8 +360,9 @@ class PolyhedralTopology(_Topology):
     ------
     ValueError
         If the offsets do not have one entry more than there are faces or
-        cells, ``cell_face_sides`` is not one per ``cell_faces`` entry, or an
-        entry names no face or a bad side.
+        cells, ``cell_face_sides`` is not one per ``cell_faces`` entry, or (in
+        debug mode) the ids are out of order or out of range or a side is
+        neither 0 nor 1.
     """
 
     #: No reference element: spaces needing one refuse a polyhedral topology.

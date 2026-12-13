@@ -551,7 +551,7 @@ class Advection:
     Raises
     ------
     ValueError
-        If ``integrator`` is neither.
+        If ``integrator`` is neither, or ``step_size`` is not positive.
 
     Notes
     -----
@@ -1021,7 +1021,7 @@ class Pathlines:
     Raises
     ------
     ValueError
-        If ``integrator`` is neither.
+        If ``integrator`` is neither, or ``step_size`` is not positive.
     """
 
     def __init__(self, field, seeds=None, integrator="rk4", step_size=None, copy=True):
@@ -1098,7 +1098,8 @@ class Streaklines:
     Raises
     ------
     ValueError
-        If ``releases`` is below 1, or ``integrator`` is neither.
+        If ``releases`` is below 1, ``integrator`` is neither, or
+        ``step_size`` is not positive.
     """
 
     def __init__(self, field, seeds, releases=1, integrator="rk4", step_size=None,

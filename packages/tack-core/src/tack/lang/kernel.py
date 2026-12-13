@@ -135,7 +135,8 @@ class Kernel:
     """Holds a captured kernel function, which compiles on its first call.
 
     ``@tack.kernel`` makes one; calling it with arguments runs it on the
-    device of its arrays (see ``dispatch.launch_backend``).
+    default device if that device can address every array argument, else on
+    the arrays' own device (see ``dispatch.launch_backend``).
     """
 
     def __init__(self, func, funcdef=None):

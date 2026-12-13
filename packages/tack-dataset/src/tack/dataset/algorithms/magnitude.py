@@ -44,6 +44,8 @@ def magnitude(data, field, level=None):
     ------
     TypeError
         If the field is not a vector field.
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

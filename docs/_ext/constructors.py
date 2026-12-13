@@ -17,6 +17,14 @@ Tack are called with parameters their ``__init__`` does not spell out:
 
 For each this adds an ``__init__`` with those parameters, which
 ``merge_init_into_class`` folds into the class's signature.
+
+It reads the source, not the classes Python makes, so a wrapper's signature
+shows only the ``Parameter`` attributes its class (or a base) declares, not
+the function arguments ``__init_subclass__`` adds at import (``Contour``
+shows ``field`` and ``value``, which it redeclares, and leaves the rest to
+``**parameters``); and a required parameter shows its placeholder default,
+``None``. It needs ``tack.dataset`` loaded into ``tack``, so it runs after
+``tack_namespace.py``'s extension (``mkdocs.yml`` lists them in that order).
 """
 
 from __future__ import annotations
@@ -43,15 +51,18 @@ def _classes(obj: griffe.Object):
             yield from _classes(member)
 
 
-def _from_new(members) -> list[griffe.Parameter] | None:
+def _from_new(cls: griffe.Class, members) -> list[griffe.Parameter] | None:
     new = members.get("__new__")
     if new is None or not new.is_function:
         return None
     parameters = list(new.parameters)[1:]           # without cls
     own = members.get("_params")
-    if own is not None and own.is_function and len(own.parameters) > 1 and any(
-            p.kind is griffe.ParameterKind.var_positional for p in parameters):
-        # Space.__new__(cls, where, *args, **kwargs) hands the rest to _params.
+    # Space.__new__(cls, where, *args, **kwargs) hands the rest to _params, so a
+    # subclass is called with _params' parameters: none for Constant. The class
+    # that defines __new__ keeps its *args and **kwargs, which stand for its
+    # subclasses' parameters.
+    if (own is not None and own.is_function and new.canonical_path != f"{cls.path}.__new__"
+            and any(p.kind is griffe.ParameterKind.var_positional for p in parameters)):
         parameters = parameters[:1] + list(own.parameters)[1:]
     return [_copied(p) for p in parameters]
 
@@ -66,6 +77,8 @@ def _from_fields(cls: griffe.Class) -> list[griffe.Parameter] | None:
 
 
 def _from_parameter_attributes(members, keywords: griffe.Parameter) -> list[griffe.Parameter]:
+    # A default is Parameter's first positional argument: every use in Tack
+    # passes it so; a keyword form (Parameter(default=1)) would need reading here.
     named = []
     for name, member in members.items():
         value = member.value if member.is_attribute else None    # a base's too
@@ -104,7 +117,7 @@ class Constructors(griffe.Extension):
                 parameters = _from_parameter_attributes(members, keywords)
                 mark = {"keywords": keywords}
             elif init is None or made:
-                parameters = _from_fields(cls) or _from_new(members)
+                parameters = _from_fields(cls) or _from_new(cls, members)
                 mark = {"made": True}
             else:
                 continue

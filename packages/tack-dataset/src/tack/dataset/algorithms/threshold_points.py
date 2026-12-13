@@ -15,7 +15,7 @@ __all__ = ['threshold_points']
 
 @on_inputs_device
 def threshold_points(data, field, lower, upper, fields=None):
-    """Keeps the points whose field lies in a range, as vertex cells.
+    """Keeps the points whose field lies in ``[lower, upper]``, as vertex cells.
 
     It is the point twin of ``threshold``: point fields are carried and cell
     fields left behind (a vertex cell has no cell of the input).
@@ -27,9 +27,9 @@ def threshold_points(data, field, lower, upper, fields=None):
     field : Field or str or tuple
         A scalar point field (``H1``, values on points), or its key.
     lower : float
-        The range's lower end.
+        The range's lower end, itself in the range.
     upper : float
-        The range's upper end.
+        The range's upper end, itself in the range.
     fields : sequence, optional
         The fields to carry, by key: ``None`` (default) for all, an empty
         list for none.

@@ -58,9 +58,10 @@ def warp(data, direction, scale=1.0, scale_by=None, fields=None):
     data : DataSet
         The dataset.
     direction : Field or str or tuple or sequence of float
-        A 3-vector field in the geometry's space (values on points are that
-        space when the geometry is order-1 ``H1``: ``surface_normals``'
-        normals), or its key, or one 3-vector for every point.
+        A 3-vector or 2-vector field in the geometry's space (values on
+        points are that space when the geometry is order-1 ``H1``:
+        ``surface_normals``' normals), or its key, or one 3-vector for every
+        point.
     scale : float, optional
         The scale (default 1).
     scale_by : Field or str or tuple, optional
@@ -77,9 +78,9 @@ def warp(data, direction, scale=1.0, scale_by=None, fields=None):
     Raises
     ------
     ValueError
-        If ``direction`` is neither a 3-vector field in the geometry's space
-        (or a higher-order ``H1`` one) nor three numbers, or ``scale_by`` is not
-        a scalar field in the geometry's space.
+        If ``direction`` is neither a 3-vector or 2-vector field in the
+        geometry's space (or a higher-order ``H1`` one) nor three numbers, or
+        ``scale_by`` is not a scalar field in the geometry's space.
     """
     geometry = data.geometry
     dtype = data.dtype

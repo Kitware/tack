@@ -193,6 +193,11 @@ def var(data, n=None):
         The variance, formed in the data's precision (f64 for f64 data,
         otherwise f32).
 
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
+
     Notes
     -----
     Two passes over the elements: the mean by ``Array.sum()``, then the
@@ -228,6 +233,11 @@ def std(data, n=None):
     -------
     float
         The square root of ``var(data, n)``.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
     """
     from math import sqrt
     return sqrt(var(data, n))
@@ -262,7 +272,7 @@ def norm(data, ord=2, n=None):
     Raises
     ------
     ValueError
-        If ``ord`` is not 1, 2 or ``inf``.
+        If ``ord`` is not 1, 2 or ``inf``, or ``n`` is outside ``[0, size]``.
 
     Notes
     -----
@@ -297,6 +307,11 @@ def absmax(data, n=None):
     float
         The greatest absolute value.
 
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
+
     Notes
     -----
     An empty range gives 0.0.
@@ -319,6 +334,11 @@ def count_nonzero(data, n=None):
     -------
     int
         The number of nonzero elements.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]``.
 
     Notes
     -----
@@ -352,6 +372,12 @@ def dot(a, b, n=None):
     -------
     float
         The dot product, in f64 if either array is f64, otherwise f32.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` is outside ``[0, size]`` for either array, or the arrays are
+        vectors of different widths.
 
     Notes
     -----

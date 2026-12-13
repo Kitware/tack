@@ -56,7 +56,8 @@ def point_elevation(data, low_point=(0, 0, 0), high_point=(0, 0, 1), range=(0.0,
     Raises
     ------
     ValueError
-        If the two points are the same.
+        If the two points are the same, or ``level`` is given for a
+        dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

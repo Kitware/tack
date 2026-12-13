@@ -137,8 +137,8 @@ class Blocks:
             If a message is not a dict of names to Tack arrays, or holds a
             structure of arrays.
         ValueError
-            If a source is not on this rank, or an array is not on its source
-            block's device.
+            If a source is not on this rank, a destination is not a block's
+            global id, or an array is not on its source block's device.
 
         Notes
         -----

@@ -72,6 +72,8 @@ def flow_quantities(data, gradient, level=None):
     ------
     TypeError
         If the gradient does not have 9 values per entity.
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
 
     Notes
     -----

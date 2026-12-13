@@ -93,9 +93,9 @@ def outliers(data, radius=None, min_neighbors=None, k=None, deviations=1.0, peri
     Raises
     ------
     ValueError
-        If neither test (or both) is asked for, the radius test lacks
-        ``min_neighbors`` or has a negative radius, or ``locator`` is given
-        over pieces or built for another topology, geometry or box.
+        If neither test (or both) is asked for, ``k`` is below 1, the radius
+        test lacks ``min_neighbors`` or has a negative radius, or ``locator``
+        is given over pieces or built for another topology, geometry or box.
     TypeError
         If the geometry is not ``H1``.
 

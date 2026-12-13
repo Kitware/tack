@@ -1059,7 +1059,7 @@ def test_levels_are_compared_where_the_data_starts():
     np.testing.assert_allclose(padded, plain, atol=1e-6)
 
 
-def test_ranks_composite_to_one_processs_picture(mpiexec):
+def test_ranks_composite_to_one_processs_picture(mpiexec, backend):
     """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by direct
     send, the picture is one process's within 0.01, from four sides, one inside the
     volume (``_amr_volume_mpi.py``): balanced, with cells hidden (their marks sent
@@ -1070,7 +1070,7 @@ def test_ranks_composite_to_one_processs_picture(mpiexec):
 
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
-        run = mpiexec(ranks, script)
+        run = mpiexec(ranks, script, backend)
         assert run.returncode == 0 and run.stdout.count("ok:") == 26, run.stdout + run.stderr
 
 
@@ -1092,6 +1092,22 @@ def test_kd_regions_cut_the_domain_by_weight():
                 assert not np.all((alo < bhi) & (blo < ahi))
         order = front_to_back(tree, VIEW, np.zeros(3), np.full(3, 1 / 16))
         assert sorted(order) == list(range(parts))
+
+
+@pytest.mark.parametrize(("shape", "ranks"), [((4, 1, 1), 4), ((3, 3, 1), 8),
+                                           ((3, 3, 3), 26)])
+def test_kd_cuts_leave_room_for_each_rank(shape, ranks):
+    from tack.rendering._ranks import kd_regions
+
+    boxes = np.array([[(0, 0, 0), shape], [np.subtract(shape, 1), shape]])
+    for weights in ([1, 1000], [0, 0]):
+        regions, _ = kd_regions((0, 0, 0), shape, boxes, weights, ranks)
+        coverage = np.zeros(shape, int)
+        assert len(regions) == ranks
+        for lo, hi in regions:
+            assert (hi > lo).all()
+            coverage[tuple(slice(a, b) for a, b in zip(lo, hi))] += 1
+        assert (coverage == 1).all()
 
 
 def test_kd_cuts_are_the_nearest_to_each_share():

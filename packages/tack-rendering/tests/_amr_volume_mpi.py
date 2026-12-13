@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
+import pytest
 import test_amr_volume as case
 from mpi4py import MPI
 
@@ -83,10 +84,96 @@ def hierarchy(world, field, hide=False, far=False, corner=False):
     return td.AMRDataSet(levels, ratios=[2, 2], world=world, domain=domain)
 
 
+def _shared_faces(world):
+    # Distribute four boxes over two input ranks, leaving the third rank (if
+    # present) to render on its configured device. The final level is empty.
+    boxes = []
+    for i in range(4):
+        if world.size > 1 and i // 2 != world.rank:
+            continue
+        box = case._box((2 * i, 0, 0), (2 * i + 2, 4, 4), 1., lambda p: np.ones(len(p)))
+        if i % 2:
+            box.fields["f"] = td.Field(td.Constant(box), tack.array(np.ones(box.num_cells, np.int32)))
+        boxes.append(box)
+    return td.AMRDataSet([boxes, []], ratios=[2], world=world)
+
+
+def check_faces_and_balance(world):
+    amr = _shared_faces(world)
+    table = np.array([[1, 1, 1, 0], [1, 1, 1, 1]], np.float32)
+    renderer = tr.AMRRenderer(amr, "f", balance=(table, 1, 1))
+    # The constant uses the table's middle (visible); every box has 32 cells.
+    np.testing.assert_allclose(renderer._weights, np.full(4, 32.032))
+    assert renderer.cell == 1.0 and renderer.device == tack.get_default_device()
+    renderer.rebalance(np.array([[1, 1, 1, 0]], np.float32))
+    np.testing.assert_allclose(renderer._weights, np.full(4, .032))
+    alone = tr.AMRRenderer(_shared_faces(tc.World()), "f") if world.rank == 0 else None
+    axis, cut, _, _ = renderer.tree[0]
+    assert axis == 0
+    # A bad input on one rank must not strand its peers in compositing.
+    bad_depth = np.ones((2, 1), np.float32) if world.rank == 1 else None
+    with pytest.raises(ValueError, match="depth must be"):
+        renderer.render(case.VIEW, (1, 1), table, depth=bad_depth)
+    with pytest.raises(ValueError, match="frame rendered first"):
+        renderer.rebalance(measured=True)
+    frame = np.zeros((2 if world.rank == 1 else 1, 1, 4), np.uint8)
+    with pytest.raises(ValueError, match="frame must be"):
+        renderer.render_over(frame, case.VIEW, (1, 1), table)
+    for x in (cut - .01, cut, cut + .01, 8.0):
+        view = case._orthographic((x, 2, 8), (x, 2, 0), (0, 1, 0), -.25, .25, -.25, .25, 1, 12)
+        rgba = case._flat_table(.12)
+        got = renderer.render(view, (1, 1), rgba)
+        if world.rank == 0:
+            expected = alone.render(view, (1, 1), rgba)
+            assert expected[0, 0, 3] > .3
+            np.testing.assert_allclose(got, expected, atol=1e-6)
+    before = renderer.timings.copy()
+    with pytest.raises(ValueError, match="same picture size"):
+        renderer.render(view, (2 if world.rank == 1 else 1, 1), rgba)
+    assert renderer.timings == before
+    # Every rank must see the error before any can enter the box exchange.
+    if world.rank == 1:
+        del next(iter(amr))[1].fields["f"]
+    with pytest.raises(KeyError, match="f"):
+        tr.AMRRenderer(amr, "f")
+    with pytest.raises(KeyError, match="f"):
+        renderer.rebalance(table)
+
+
+def check_refined_halo(world):
+    # The hot coarse cell is refined by a child outside the left region's halo.
+    # Its tent would make a transparent pixel nearly opaque there.
+    def hierarchy(w):
+        coarse, fine = [], []
+        if w.rank == 0:
+            def hot(p):
+                return (np.floor(p) == (4, 2, 2)).all(axis=1)
+            coarse.append(case._box((0, 0, 0), (8, 4, 4), 1., hot))
+        if w.rank == w.size - 1:
+            fine = [case._box((x, 8, 8), (x + 1, 9, 9), .25, lambda p: np.zeros(len(p)))
+                    for x in (12, 19)]
+        return td.AMRDataSet([coarse, fine], ratios=[4], world=w)
+
+    renderer = tr.AMRRenderer(hierarchy(world), "f")
+    assert renderer.tree[0][:2] == (0, 4)
+    view = case._orthographic((3.9, 2.5, 8), (3.9, 2.5, 0), (0, 1, 0),
+                              -.25, .25, -.25, .25, 1, 12)
+    table = np.array([[1, 1, 1, 0], [1, 1, 1, 1]], np.float32)
+    got = renderer.render(view, (1, 1), table, 0, 1, sample_distance=.1)
+    if world.rank == 0:
+        alone = tr.AMRRenderer(hierarchy(tc.World()), "f")
+        expected = alone.render(view, (1, 1), table, 0, 1, sample_distance=.1)
+        assert not expected.any()
+        np.testing.assert_array_equal(got, expected)
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
     world = tc.World(comm)
+    check_faces_and_balance(world)
+    if world.size == 2:
+        check_refined_halo(world)
     for name, field, table in (("blobs", case._blobs, case._ramp_table()),
                                ("constant", case._constant, case._flat_table(0.05))):
         ranks = tr.AMRRenderer(hierarchy(world, field), "f")

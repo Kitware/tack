@@ -34,8 +34,11 @@ band of the image's rows, composites what the others send it front to back in th
 tree's order for the view, and rank 0 gathers the bands. The value range (of the
 cells a sample reaches: neither refined nor hidden) and the unit of opacity are the
 whole hierarchy's, so the picture is one process's up to where the samples fall
-along each ray (within 0.01 in the tests). Every rank calls `render` with the same
-view.
+along each ray (within 0.01 in the tests). A ray on an internal split plane belongs
+to one region. Each box carries the cells masked by refinement across the whole
+hierarchy, including children outside the receiving rank's region. Every rank
+calls `render` with the same view and picture size. A rank with no input boxes
+uses its configured default device.
 
 By default the regions balance the boxes' cells, but what a rank marches depends on
 what the transfer function shows: a region whose values the table hides costs little.

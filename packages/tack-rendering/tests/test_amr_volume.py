@@ -486,8 +486,11 @@ def test_a_constant_fields_default_range_is_the_tables_middle():
     table[1] = (1.0, 0.5, 0.25, 0.05)           # only the middle shows
     picture = renderer.render(VIEW, SIZE, table)
     assert np.isfinite(picture).all() and picture[..., 3].max() > 0.5
+    # The widened span puts 0.5 at the middle entry only to f32 rounding (0.4995 and
+    # 0.5005 are not exact), and GPUs contract the march's arithmetic differently:
+    # CUDA and HIP differ from the [0, 1] picture by up to 2.3e-5.
     np.testing.assert_allclose(picture, renderer.render(VIEW, SIZE, table, 0.0, 1.0),
-                               atol=1e-5)
+                               atol=1e-4)
     with pytest.raises(ValueError, match="from lo to hi"):
         renderer.render(VIEW, SIZE, table, 1.0, 0.0)
 

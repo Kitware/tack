@@ -68,6 +68,20 @@ def check_field_selection(world):
     with pytest.raises(ValueError, match="interrupted field selection"):
         amr.box_set(interrupted_selection(), level=0)
 
+    # Both vertex filters return a typed level field on the empty ranks too.
+    from tack.dataset.implicit import Plane
+
+    plane = Plane((1, 0, 0), (1, 0, 0))
+    for select, arg in ((td.extract_points, plane), (td.mask_points, 2)):
+        part = next(iter(select(amr, arg, fields=iter(["p", ("level", td.Constant)]),
+                                level_field=True)))
+        assert part.num_points == part.num_cells == (8 if world.rank == 0 else 0)
+        np.testing.assert_array_equal(part.fields["level", td.Constant].values.numpy(),
+                                      np.zeros(part.num_cells, np.int32))
+        assert set(part.fields) == {"level", "p"}
+        with pytest.raises(ValueError, match="interrupted field selection"):
+            select(amr, arg, fields=interrupted_selection(), level_field=True)
+
     # A populated rank on either side of the interface; extra ranks are idle.
     boxes = [image((3 * world.rank, 0), (3, 3), 1.)] if world.rank < 2 else []
     amr = td.AMRDataSet([boxes], [], world=world)

@@ -5,7 +5,7 @@
 
 import numpy as np
 
-from tack.dataset.algorithms._extract import _complement, _keep_points, _point_flags
+from tack.dataset.algorithms._extract import _complement, _point_flags, _select_points
 from tack.dataset.algorithms.implicit_values import implicit_values
 from tack.dataset.carry import _point_values
 from tack.dataset.spaces import H1
@@ -25,28 +25,13 @@ def extract_points(data, function, inside=True, fields=None, level=None,
 
     Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``'s): each
     box's points, as the boxes give them (a point on a face boxes share, each box's);
-    one dataset (one a rank over MPI), each point's level on request
-    (``level_field=True``).
+    one dataset (one a rank over MPI). With ``level_field=True``, the cell field
+    ``level`` gives each output vertex the level of its source box.
     """
-    from tack.dataset.amr import AMRDataSet
-
-    if isinstance(data, AMRDataSet):
-        from tack.dataset.algorithms.contour import _of_hierarchy
-
-        return _of_hierarchy(_with_levels if level_field else extract_points, data, None,
-                             (function, inside), fields, level, level_field)
-    if level is not None or level_field:
-        raise ValueError("level and level_field are for an AMRDataSet")
-    return _extracted(data, function, inside, fields)
+    return _select_points(data, _inside, (function, inside), fields, level, level_field)
 
 
-def _with_levels(data, function, inside=True, fields=None):
-    """``extract_points`` of a hierarchy's box set ``data`` (``level_field``): each
-    vertex's level a cell field ``level``, its point's box's."""
-    return _extracted(data, function, inside, fields, levels=True)
-
-
-def _extracted(data, function, inside, fields, levels=False):
+def _inside(data, function, inside):
     if not isinstance(data.geometry.space, H1):
         raise TypeError("extract_points needs an H1 geometry: one position per point")
     values = _point_values(implicit_values(data, function).values, data.num_points)
@@ -56,4 +41,4 @@ def _extracted(data, function, inside, fields, levels=False):
     flags = _point_flags(data, values, -np.inf, 0.0)
     if not inside:
         _complement(flags)
-    return _keep_points(data, flags, fields, levels)
+    return flags

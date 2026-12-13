@@ -4,7 +4,7 @@
 """``mask_points``: every ``stride``-th point (0, stride, 2 * stride, ...) as vertex cells, as Viskores' ``MaskPoints``."""
 
 import tack
-from tack.dataset.algorithms._extract import _every, _keep_points
+from tack.dataset.algorithms._extract import _every, _select_points
 from tack.runtime.dispatch import on_inputs_device
 
 __all__ = ['mask_points']
@@ -20,32 +20,16 @@ def mask_points(data, stride, fields=None, level=None, level_field=False):
 
     Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one ``level``'s):
     every ``stride``-th point of the set, its boxes' points end to end -- not of each
-    box; one dataset, over MPI ranks one a rank.
+    box. The result is one dataset per rank. With ``level_field=True``, the cell
+    field ``level`` gives each output vertex the level of its source box.
     """
-    from tack.dataset.amr import AMRDataSet
+    return _select_points(data, _stride_flags, (stride,), fields, level, level_field)
 
-    if isinstance(data, AMRDataSet):
-        from tack.dataset.algorithms.contour import _of_hierarchy
 
-        return _of_hierarchy(_with_levels if level_field else mask_points, data, None,
-                             (stride,), fields, level, level_field)
-    if level is not None or level_field:
-        raise ValueError("level and level_field are for an AMRDataSet")
+def _stride_flags(data, stride):
     if int(stride) < 1:
         raise ValueError(f"stride must be at least 1, not {stride!r}")
     flags = tack.empty((data.num_points,), tack.i32)
     if data.num_points:
         _every(flags, int(stride))
-    return _keep_points(data, flags, fields)
-
-
-def _with_levels(data, stride, fields=None):
-    """``mask_points`` of a hierarchy's box set ``data`` (``level_field``): each vertex's
-    level a cell field ``level``, its point's box's (a cell field of the set is not
-    carried to vertices)."""
-    if int(stride) < 1:
-        raise ValueError(f"stride must be at least 1, not {stride!r}")
-    flags = tack.empty((data.num_points,), tack.i32)
-    if data.num_points:
-        _every(flags, int(stride))
-    return _keep_points(data, flags, fields, levels=True)
+    return flags

@@ -15781,6 +15781,7 @@ in the order given. Axes a box does not have are <code>[0, 1)</code>.</p>
     <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
     <span class="n">refined</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">layers</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
 
@@ -15809,7 +15810,17 @@ and <code>with_field</code> puts a field of it back on the boxes.</p>
 <span class="normal">165</span>
 <span class="normal">166</span>
 <span class="normal">167</span>
-<span class="normal">168</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">box_set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">refined</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="normal">168</span>
+<span class="normal">169</span>
+<span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span>
+<span class="normal">174</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">box_set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">refined</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+            <span class="n">layers</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;This rank&#39;s boxes as one ``DataSet`` (``tack.dataset.box_set``): every box&#39;s</span>
 <span class="sd">    cells and points end to end, the fields ``fields`` (all by default) and marks</span>
 <span class="sd">    joined, refined and hidden cells masked; one ``level``&#39;s boxes alone (with</span>
@@ -15820,6 +15831,14 @@ and <code>with_field</code> puts a field of it back on the boxes.</p>
 <span class="sd">    and ``with_field`` puts a field of it back on the boxes.&quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_set</span>
 
+    <span class="k">if</span> <span class="n">layers</span><span class="p">:</span>
+        <span class="c1"># Prototype: the box set of ghost_cells(self, layers), made as one dataset.</span>
+        <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level_field</span> <span class="ow">or</span> <span class="n">refined</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">&quot;a grown box set takes every level, no &quot;</span>
+                                      <span class="s2">&quot;level_field or refined&quot;</span><span class="p">)</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.amr_ghosts</span><span class="w"> </span><span class="kn">import</span> <span class="n">amr_ghost_box_set</span>
+
+        <span class="k">return</span> <span class="n">amr_ghost_box_set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">layers</span><span class="p">),</span> <span class="n">fields</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">box_set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">,</span> <span class="n">refined</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -15849,16 +15868,7 @@ shared.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">170</span>
-<span class="normal">171</span>
-<span class="normal">172</span>
-<span class="normal">173</span>
-<span class="normal">174</span>
-<span class="normal">175</span>
-<span class="normal">176</span>
-<span class="normal">177</span>
-<span class="normal">178</span>
-<span class="normal">179</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">179</span>
 <span class="normal">180</span>
 <span class="normal">181</span>
 <span class="normal">182</span>
@@ -15915,7 +15925,16 @@ shared.</p>
 <span class="normal">233</span>
 <span class="normal">234</span>
 <span class="normal">235</span>
-<span class="normal">236</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_field</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
+<span class="normal">236</span>
+<span class="normal">237</span>
+<span class="normal">238</span>
+<span class="normal">239</span>
+<span class="normal">240</span>
+<span class="normal">241</span>
+<span class="normal">242</span>
+<span class="normal">243</span>
+<span class="normal">244</span>
+<span class="normal">245</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_field</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;This hierarchy with ``field`` added to every box as ``name``: a field on its</span>
 <span class="sd">    box set (``box_set()``, every level), as ``magnitude`` or ``cell_centers`` of</span>
 <span class="sd">    the hierarchy give one, each box&#39;s share a view of its values, so nothing is</span>

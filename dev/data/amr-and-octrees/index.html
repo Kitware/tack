@@ -5954,6 +5954,11 @@ what it gives box by box:</p>
   <code>implicit_values</code>, <code>point_elevation</code>, <code>values_at_centers</code>, <code>cell_centers</code>,
   <code>cell_geometry</code>, <code>cell_quality</code>, <code>project</code>, <code>gradients</code>, <code>flow_quantities</code>.
   Each gives a field on the box set, which <code>amr.with_field</code> puts on the boxes.</li>
+<li><strong>Finite differences:</strong> <code>finite_differences</code> of point or cell data, orders 2, 4
+  and 6, first and second derivatives, over the box set grown by <code>order // 2</code>
+  ghost cells (<code>amr.box_set(layers=n)</code>, the hierarchy's ghost layer as one box
+  set), so the stencils cross box faces instead of turning one-sided there: each
+  box's points as the box grown by <code>ghost_cells</code> gives them.</li>
 <li><strong>Integrals:</strong> <code>integrate</code>, each region counted once, at its finest level (the
   box set masks refined cells); over MPI ranks the ranks' sums added.</li>
 <li><strong>New geometry:</strong> <code>threshold</code>, <code>contour</code>, <code>slice</code>, <code>slice_plane</code>, <code>clip</code>,

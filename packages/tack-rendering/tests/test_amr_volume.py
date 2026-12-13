@@ -1097,6 +1097,8 @@ def test_kd_regions_cut_the_domain_by_weight():
 @pytest.mark.parametrize(("shape", "ranks"), [((4, 1, 1), 4), ((3, 3, 1), 8),
                                            ((3, 3, 3), 26)])
 def test_kd_cuts_leave_room_for_each_rank(shape, ranks):
+    """A domain of nearly as many cells as ranks is cut into nonempty regions that
+    fill it once, with or without weight to cut by."""
     from tack.rendering._ranks import kd_regions
 
     boxes = np.array([[(0, 0, 0), shape], [np.subtract(shape, 1), shape]])

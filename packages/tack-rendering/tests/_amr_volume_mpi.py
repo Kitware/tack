@@ -85,8 +85,9 @@ def hierarchy(world, field, hide=False, far=False, corner=False):
 
 
 def _shared_faces(world):
-    # Distribute four boxes over two input ranks, leaving the third rank (if
-    # present) to render on its configured device. The final level is empty.
+    """Four boxes in a row, an int field of ones on every other, dealt to the first two
+    ranks (a third renders on its default device with no boxes), and an empty finer
+    level."""
     boxes = []
     for i in range(4):
         if world.size > 1 and i // 2 != world.rank:
@@ -99,6 +100,10 @@ def _shared_faces(world):
 
 
 def check_faces_and_balance(world):
+    """Balancing by a table counts each box's visible cells; a ray in a split plane
+    belongs to one region (one process's picture either side of it and on it); a bad
+    depth, frame or picture size on one rank, or a missing field, fails every rank
+    before any message, the timings left as they were."""
     amr = _shared_faces(world)
     table = np.array([[1, 1, 1, 0], [1, 1, 1, 1]], np.float32)
     renderer = tr.AMRRenderer(amr, "f", balance=(table, 1, 1))
@@ -141,8 +146,9 @@ def check_faces_and_balance(world):
 
 
 def check_refined_halo(world):
-    # The hot coarse cell is refined by a child outside the left region's halo.
-    # Its tent would make a transparent pixel nearly opaque there.
+    """A hot coarse cell refined by a child outside the left region's halo is masked
+    where its box is held, as in one process: its tent would make a transparent pixel
+    nearly opaque."""
     def hierarchy(w):
         coarse, fine = [], []
         if w.rank == 0:

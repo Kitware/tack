@@ -5,7 +5,8 @@
 Each rank holds a share of each level's boxes (dealt in turn, or to every rank but
 the last); over its box set, ``threshold``, ``cell_centers`` and ``magnitude`` give
 on every rank what its boxes give one by one, and the cells ``threshold`` keeps over
-the ranks are one process's. Rank 0 prints ``ok`` for each case or fails."""
+the ranks are one process's; ``subdivide``, the first filter of a hierarchy, returns
+on a rank without boxes too. Rank 0 prints ``ok`` for each case or fails."""
 
 import os
 import sys
@@ -13,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
+import pytest
 import test_box_set as case
 from mpi4py import MPI
 from test_amr import amr_of, image
@@ -36,14 +38,173 @@ def shared(world, d, deal):
     return amr_of(levels, [2, 2], world=world)
 
 
+def check_field_selection(world):
+    """Resolve field keys on both owners and empty ranks, before entering any halo."""
+    comm = MPI.COMM_WORLD
+    boxes = [image((0, 0), (3, 3), 1.)] if world.rank == 0 else []
+    amr = td.AMRDataSet([boxes], [], world=world)
+    for _, box in amr:
+        box.fields["pressure", td.H1] = box.fields["p"]
+        box.fields["pressure", td.Constant] = box.fields["c"]
+    data = amr.box_set(iter(["p", "c"]))
+    assert list(data.fields) == ["p", "c"]
+    for kind in (td.H1, td.Constant):
+        for selector in (kind, kind(data)):
+            fields = [("pressure", selector)]
+            direct = amr.box_set(iter(fields))
+            part = next(iter(td.mask(amr, 1, fields=iter(fields))))
+            assert list(direct.fields) == list(part.fields) == ["pressure"]
+            assert isinstance(direct.fields["pressure"].space, kind)
+            assert isinstance(part.fields["pressure"].space, kind)
+    with pytest.raises(KeyError, match="pressure"):
+        amr.box_set(["pressure"])
+
+    def interrupted_selection():
+        yield "p"
+        if world.rank == 0:
+            raise ValueError("interrupted field selection")
+
+    # A fresh level is collective, including evaluation of a single-pass selector.
+    with pytest.raises(ValueError, match="interrupted field selection"):
+        amr.box_set(interrupted_selection(), level=0)
+
+    # A populated rank on either side of the interface; extra ranks are idle.
+    boxes = [image((3 * world.rank, 0), (3, 3), 1.)] if world.rank < 2 else []
+    amr = td.AMRDataSet([boxes], [], world=world)
+    for mismatch in ("ambiguous", "association", "width", "dtype", "unit"):
+        for _, box in amr:
+            source = box.fields["p"]
+            box.fields["temperature"] = source
+            if world.rank == 1:
+                if mismatch == "ambiguous":
+                    box.fields["temperature", td.Constant] = box.fields["c"]
+                elif mismatch == "association":
+                    box.fields["temperature"] = box.fields["c"]
+                elif mismatch == "width":
+                    box.fields["temperature"] = td.Field(source.space, tack.zeros(
+                        (box.num_points,), tack.vec3(tack.f32)))
+                elif mismatch == "dtype":
+                    box.fields["temperature"] = td.Field(source.space, tack.zeros(
+                        (box.num_points,), tack.i32))
+                else:
+                    box.fields["temperature"] = td.Field(source.space, source.values, "m")
+        # Unrelated mismatches must not affect a filter selecting only p.
+        assert list(amr.box_set(["p"]).fields) == ["p"]
+        with pytest.raises(KeyError if mismatch == "ambiguous" else ValueError) as exc:
+            td.gradients(amr, "temperature", at="points")
+        messages = comm.allgather(str(exc.value))
+        assert len(set(messages)) == 1 and "temperature" in messages[0], messages
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
     world = tc.World(comm)
+    check_field_selection(world)
     for d in (2, 3):
         alone = case.hierarchy(d)
         expected = td.threshold(alone, "c", 1.0, 3.5).num_cells
         for deal in ("cards", "idle"):
+            # Subdivision first, on a hierarchy nothing has made a box set of: a rank
+            # without boxes makes its empty part without the box set's gather, with
+            # the others' fields (each cell's level), and the ranks' cells are one
+            # process's.
+            fresh = shared(world, d, deal)
+            sub = next(iter(td.subdivide(fresh, 2, fields=[], level_field=True)))
+            assert sub.fields["level"].values.numpy().shape == (sub.num_cells,)
+            assert comm.allreduce(sub.num_cells) == td.subdivide(alone, 2, fields=[]).num_cells
+            # A field only rank 0's boxes have: where another rank has boxes, its error is
+            # raised on every rank, none left waiting in the gather of the ranks'
+            # layouts; where no other has any, every rank's part has it.
+            partial = shared(world, d, deal)
+            if world.rank == 0:
+                for _, box in partial:
+                    box.fields["t"] = td.Field(td.Constant(box), box.fields["c"].values)
+            held = len(list(partial)) if world.rank else 0
+            if comm.allreduce(held):
+                try:
+                    td.subdivide(partial, 1, fields=["t"])
+                except KeyError:
+                    pass
+                else:
+                    raise AssertionError("subdivide of a field rank 0 alone has did not fail")
+            else:
+                assert "t" in next(iter(td.subdivide(partial, 1, fields=["t"]))).fields
+            # A box set made once is this rank's after: one rank asking for it with
+            # level_field (its own check of the clash) waits for no other.
+            cached = shared(world, d, deal)
+            cached.box_set([])
+            if world.rank == 0:
+                cached.box_set([], level_field=True)
+            comm.Barrier()
+            # A field added to every box after the box set was made: a filter's ranks say
+            # what their boxes have now, so a rank without boxes makes it too.
+            for _, box in cached:
+                box.fields["temp"] = td.Field(td.H1(box), box.fields["p"].values)
+            assert "temp" in next(iter(td.mask_points(cached, 1, fields="temp"))).fields
+            # A point field and a cell field of one name travel between ranks (the
+            # schema is plain data) and are told apart.
+            both = shared(world, d, deal)
+            for _, box in both:
+                box.fields[("p", td.Constant)] = td.Field(td.Constant(box),
+                                                          box.fields["c"].values)
+            kept = next(iter(td.mask_points(both, 1, fields=("p", td.H1)))).fields
+            assert [k if isinstance(k, str) else k[0] for k in kept] == ["p"]
+            for run in (lambda h: td.mask(h, 1), lambda h: td.subdivide(h, 1)):
+                kinds = {type(f.space).__name__ for k, f in
+                         next(iter(run(both))).fields.items() if (k if isinstance(
+                             k, str) else k[0]) == "p"}
+                assert kinds == {"Constant", "H1"}, kinds
+            # A field only rank 0's boxes have, asked of a filter that exchanges a halo:
+            # where another rank has boxes, every rank raises before the exchange.
+            lacking = shared(world, d, deal)
+            if world.rank == 0:
+                for _, box in lacking:
+                    box.fields["temperature"] = td.Field(td.H1(box), box.fields["p"].values)
+            if comm.allreduce(len(list(lacking)) if world.rank else 0):
+                try:
+                    td.gradients(lacking, "temperature", at="points")
+                except KeyError:
+                    pass
+                else:
+                    raise AssertionError("gradients of a field rank 0 alone has did not fail")
+            comm.Barrier()
+            # The first box set asked for with level_field, of boxes (rank 0's) that have
+            # a field level: refused on every rank.
+            tagged = shared(world, d, deal)
+            if world.rank == 0:
+                for _, box in tagged:
+                    box.fields["level"] = td.Field(td.Constant(box), box.fields["c"].values)
+            if comm.allreduce(len(list(tagged))):
+                try:
+                    tagged.box_set([], level_field=True)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("a level clash was not refused on every rank")
+            comm.Barrier()
+            # with_field replacing a point field by a cell field of its name: one p, on
+            # the cells, on every rank (a rank without boxes too).
+            replaced = shared(world, d, deal)
+            replaced = replaced.with_field("p", replaced.box_set(["c"]).fields["c"])
+            ps = [type(f.space).__name__ for k, f in
+                  replaced.box_set(["p"]).fields.items()
+                  if (k if isinstance(k, str) else k[0]) == "p"]
+            assert ps == ["Constant"], ps
+            # Two Values fields of one name, on points and on cells: a rank without boxes
+            # makes both, and either may be asked for.
+            placed = shared(world, d, deal)
+            for _, box in placed:
+                box.fields[("w", td.Values)] = td.Field(td.Values(box, "points"),
+                                                        box.fields["p"].values)
+                box.fields[("w", td.Values)] = td.Field(td.Values(box, "cells"),
+                                                        box.fields["c"].values)
+            on = sorted(f.space.on for k, f in next(iter(td.mask(placed, 1))).fields.items()
+                        if (k if isinstance(k, str) else k[0]) == "w")
+            assert on == ["cells", "points"], on
+            cells = td.Values(placed.box_set([]), "cells")
+            chosen = next(iter(td.mask(placed, 1, fields=[("w", cells)]))).fields
+            assert [f.space.on for f in (chosen[k] for k in chosen)] == ["cells"]
             amr = shared(world, d, deal)
             boxes = [box for _, box in amr]
             out = td.threshold(amr, "c", 1.0, 3.5)
@@ -98,21 +259,40 @@ def main():
             for part in comm.allgather(mine_points):
                 every.update(part)
             assert every == by_box(alone), (d, deal)
-            # Gradients at the points of a 3D hierarchy, across box faces (siblings'
-            # points on other ranks through the halo): one process's, box for box.
-            if d == 3:
-                def at_points(hierarchy):
-                    values = td.gradients(hierarchy, "p", at="points").values.numpy()
-                    out, at = {}, 0
-                    for level, b in hierarchy:
+            # Gradients at the points, across box faces (siblings' points or corner
+            # gradients on other ranks through the halo): one process's, box for box.
+            def at_points(hierarchy):
+                values = td.gradients(hierarchy, "p", at="points").values.numpy()
+                out, at = {}, 0
+                for level, b in hierarchy:
+                    out[(level, tuple(b.topology.offset))] = values[
+                        at:at + b.num_points].tolist()
+                    at += b.num_points
+                return out
+            every = {}
+            for part in comm.allgather(at_points(amr)):
+                every.update(part)
+            assert every == at_points(alone), (d, deal)
+            # With a ghost layer, the halo's windows are around each receiver's stored
+            # (grown) box: gradients at points and projections over the ranks are one
+            # process's, ghost points too.
+            grown, grown_alone = td.ghost_cells(amr, 1), td.ghost_cells(alone, 1)
+            for run in (lambda h: td.gradients(h, "p", at="points").values.numpy(),
+                        lambda h: td.project(h, "c", td.H1).values.numpy()):
+                def per_box(h, run=run):
+                    values, out, at = run(h), {}, 0
+                    for level, b in h:
                         out[(level, tuple(b.topology.offset))] = values[
                             at:at + b.num_points].tolist()
                         at += b.num_points
                     return out
                 every = {}
-                for part in comm.allgather(at_points(amr)):
+                for part in comm.allgather(per_box(grown)):
                     every.update(part)
-                assert every == at_points(alone), (d, deal)
+                theirs = per_box(grown_alone)
+                for key, values in every.items():
+                    np.testing.assert_allclose(values, theirs[key], rtol=1e-5, atol=1e-5,
+                                               err_msg=str((d, deal, key)))
             # Gradients at the cells: each rank's boxes' own.
             grads = td.gradients(amr, "p").values.numpy()
             mine_boxes = [b for _, b in amr]

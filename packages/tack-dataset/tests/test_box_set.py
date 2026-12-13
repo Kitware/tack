@@ -118,9 +118,8 @@ def test_filters_not_on_the_list_refuse_a_hierarchy_by_name():
     the box loop and the filters that do take one; one outside ``on_inputs_device``
     says so too, through the attribute it reached for."""
     amr = hierarchy(3)
-    with pytest.raises(TypeError,
-                       match=r"tetrahedralize\(\) does not take an AMRDataSet.*box_set"):
-        td.tetrahedralize(amr)
+    with pytest.raises(TypeError, match=r"shrink\(\) does not take an AMRDataSet.*box_set"):
+        td.shrink(amr)
     with pytest.raises(TypeError, match=r"warp\(\) does not take an AMRDataSet"):
         td.warp(amr, "v")
     with pytest.raises(AttributeError, match=r"does not take an AMRDataSet.*\.fields"):
@@ -523,14 +522,15 @@ def test_the_box_table_finds_the_lowest_box_holding_an_index(d, closed):
 
 
 
+@pytest.mark.parametrize("d", [2, 3])
 @pytest.mark.parametrize("name", ["p", "v"])
-def test_gradients_at_the_points_of_a_hierarchy_read_across_box_faces(name):
+def test_gradients_at_the_points_of_a_hierarchy_read_across_box_faces(name, d):
     """``gradients`` at the points of a 3D hierarchy's point field find a point's cells
     in its level, across box faces: inside a box each box's own, bit for bit; where
     every cell around a point is in its level, the gradient at the point of a ghost
     layer's grown box, bit for bit; one value at a point boxes share; ``level=`` that
-    level's points. A 2D hierarchy is refused."""
-    amr = hierarchy(3)
+    level's points; in 2D as in 3D."""
+    amr = hierarchy(d)
     boxes = _boxes(amr)
     ours = td.gradients(amr, name, at="points").values.numpy()
     starts = np.cumsum([0] + [b.num_points for b in boxes])
@@ -539,11 +539,11 @@ def test_gradients_at_the_points_of_a_hierarchy_read_across_box_faces(name):
     for k, (box, (theirs, complete)) in enumerate(zip(boxes, ghosts)):
         mine = ours[starts[k]:starts[k + 1]]
         alone = td.gradients(box, name, at="points").values.numpy()
-        dims = list(box.topology.point_dims)
+        dims = list(box.topology.point_dims) + [1] * (3 - d)
         ii, jj, kk = np.meshgrid(*(np.arange(n) for n in dims), indexing="ij")
         ii, jj, kk = (a.transpose(2, 1, 0).reshape(-1) for a in (ii, jj, kk))
         inside = ((ii > 0) & (ii < dims[0] - 1) & (jj > 0) & (jj < dims[1] - 1)
-                  & (kk > 0) & (kk < dims[2] - 1))
+                  & ((kk > 0) & (kk < dims[2] - 1) if d == 3 else True))
         np.testing.assert_array_equal(mine[inside], alone[inside])
         np.testing.assert_array_equal(mine[complete], theirs[complete])
         complete_points += int((complete & ~inside).sum())
@@ -557,8 +557,6 @@ def test_gradients_at_the_points_of_a_hierarchy_read_across_box_faces(name):
         np.testing.assert_array_equal(
             td.gradients(amr, name, at="points", level=level).values.numpy(),
             ours[starts[first]:starts[first] + count])
-    with pytest.raises(NotImplementedError, match="2D"):
-        td.gradients(hierarchy(2), name, at="points")
 
 
 
@@ -832,3 +830,206 @@ def test_a_kept_join_sees_writes_into_the_boxes_values(views):
     assert whole.num_cells == alone > 0
     kept = amr.box_set(["c"])
     assert amr.box_set(["c"]).fields["c"].values is kept.fields["c"].values
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_tetrahedralize_mask_and_subdivide_of_a_hierarchy(d):
+    """``tetrahedralize`` of a hierarchy splits each box's hexahedra in 5 by their
+    parity in the box's level, as each box alone does (the same tetrahedra, up to
+    order); ``subdivide`` cuts each box's cells as the box does (new points in another
+    order); ``mask`` and ``mask_points`` take every n-th cell or point of the box set,
+    its boxes' end to end, not of each box. Each is on ``FILTERS``."""
+    from tack.dataset.box_set import FILTERS
+
+    amr = hierarchy(d)
+    boxes = _boxes(amr)
+    for name in ("tetrahedralize", "subdivide", "mask", "mask_points"):
+        assert name in FILTERS
+    if d == 3:
+        whole = td.tetrahedralize(amr, fields=["c"], level_field=True)
+        parts = [td.tetrahedralize(b, fields=["c"]) for b in boxes]
+        assert whole.num_cells == sum(p.num_cells for p in parts) > 0
+        assert _cells_by_corners(whole, ["c"]) == _appended_cells(parts, ["c"])
+        for level in range(amr.num_levels):
+            mine = td.tetrahedralize(amr, fields=["c"], level=level)
+            assert _cells_by_corners(mine, ["c"]) == _appended_cells(
+                [td.tetrahedralize(b, fields=["c"]) for lv, b in amr if lv == level], ["c"])
+    whole = td.subdivide(amr, 2, fields=["c"])
+    parts = [td.subdivide(b, 2, fields=["c"]) for b in boxes]
+    assert whole.num_cells == sum(p.num_cells for p in parts) > 0
+    assert _cells_by_corners(whole, ["c"]) == _appended_cells(parts, ["c"])
+    data = amr.box_set(["c"])
+    for f in (td.mask, td.mask_points):
+        ours, theirs = f(amr, 3, fields=["c"]), f(data, 3, fields=["c"])
+        assert ours.num_cells == theirs.num_cells > 0
+        np.testing.assert_array_equal(ours.positions(), theirs.positions())
+
+
+# -- review of #577: ghost layers, joined pieces, fields, devices -----------------------
+
+
+def _two_boxes(d, n=3):
+    """Two abutting boxes of ``n`` cells along each axis, one level, a point field
+    ``f`` of a quadratic (its gradient changes from point to point)."""
+    boxes = [image((0,) * d, (n,) * d, 1.0), image((n,) + (0,) * (d - 1), (n,) * d, 1.0)]
+    for box in boxes:
+        box.fields["f"] = td.Field(td.H1(box), tack.array(_quadratic(box.positions())))
+    return amr_of([boxes])
+
+
+def _quadratic(x):
+    return (x[:, 0] ** 2 + x[:, 0] * x[:, 1] + 3 * x[:, 1] ** 2 + x[:, 2] ** 2).astype(np.float32)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_gradients_at_points_of_a_hierarchy_with_ghost_layers_are_one_grids(d):
+    """With a ghost layer, a box's stored cells start below its own (its grown extent):
+    the gradient at every point, ghost points too, is the one grid's at that position,
+    as without the layer. Indexing the stored values from the box's own corner read
+    other points (8 of 40 wrong in 2D, every one in 3D)."""
+    amr = _two_boxes(d)
+    whole = td.uniform_grid((7,) + (4,) * (d - 1))
+    whole.fields["f"] = td.Field(td.H1(whole), tack.array(_quadratic(whole.positions())))
+    expected = dict(zip(map(tuple, whole.world_positions().tolist()),
+                        td.gradients(whole, "f", at="points").values.numpy().tolist()))
+    for hierarchy in (amr, td.ghost_cells(amr, 1)):
+        got = td.gradients(hierarchy, "f", at="points").values.numpy()
+        where = np.concatenate([b.world_positions() for _, b in hierarchy])
+        for x, g in zip(map(tuple, where.tolist()), got):
+            np.testing.assert_allclose(g, expected[x], atol=1e-4, err_msg=str(x))
+
+
+def _tetrahedra(data):
+    x = data.world_positions()
+    corners = data.topology.connectivity.numpy().reshape(-1, 4)
+    return {tuple(sorted(map(tuple, np.round(x[c], 6).tolist()))) for c in corners}
+
+
+def test_tetrahedra_of_a_hierarchy_with_ghost_layers_split_as_its_boxes():
+    """A grown box's cells split by their parity in the level from its stored corner,
+    as the box alone splits them: every tetrahedron is one of a box's own (the ghost
+    layer's split from the owned corner flipped 180 of 360)."""
+    amr = _two_boxes(3)
+    for hierarchy in (amr, td.ghost_cells(amr, 1)):
+        tets = _tetrahedra(td.tetrahedralize(hierarchy, fields=[]))
+        alone = set().union(*(_tetrahedra(td.tetrahedralize(b, fields=[]))
+                              for _, b in hierarchy))
+        assert tets <= alone
+
+
+def test_subdivided_boxes_keep_their_marks_and_places():
+    """``subdivide`` of a hierarchy joins its boxes' results with their marks (a refined
+    cell stays refined: a 2x2 root with a cell under a finer box measures 4, not 5)
+    and each in its own place (a box at another origin is moved to the first's, not
+    read under it)."""
+    coarse = image((0, 0), (2, 2), 1.0)
+    fine = image((2, 2), (2, 2), 0.5)
+    amr = amr_of([[coarse], [fine]], [2])
+    for steps in (1, 2):
+        assert td.integrate(td.subdivide(amr, steps, fields=[])).measure == pytest.approx(4.0)
+    first = image((0, 0, 0), (2, 2, 2), 1.0)
+    second = image((2, 0, 0), (2, 2, 2), 1.0).rebased((2.0, 0.0, 0.0))
+    joined = td.subdivide(amr_of([[first, second]]), 1, fields=[])
+    np.testing.assert_allclose(joined.world_positions(), np.concatenate(
+        [td.subdivide(b, 1, fields=[]).world_positions() for b in (first, second)]))
+    assert joined.world_positions()[:, 0].max() == pytest.approx(4.0)
+
+
+def test_mask_points_of_a_hierarchy_gives_each_vertex_its_level():
+    """``mask_points(..., level_field=True)``: each vertex the level of its point's box
+    (a cell field of the set is not carried to vertices, so it was lost)."""
+    amr = hierarchy(3)
+    out = td.mask_points(amr, 3, fields=[], level_field=True)
+    levels = np.concatenate([np.full(b.num_points, lv) for lv, b in amr])[::3]
+    assert out.fields["level"].values.numpy().tolist() == levels.tolist()
+
+
+def test_field_selectors_of_a_hierarchy_are_as_a_datasets():
+    """A field's name selects that field, as for a dataset (not its letters); a field
+    of the boxes called ``level`` is carried as any other without ``level_field``,
+    and with it refused, naming the clash."""
+    amr = hierarchy(2)
+    for run in (lambda h, f: td.subdivide(h, 1, fields=f), lambda h, f: td.mask(h, 2, fields=f),
+                lambda h, f: td.mask_points(h, 2, fields=f)):
+        assert list(run(amr, "p").fields) == list(run(amr, ["p"]).fields)
+    levels = [[image(lo, cells, h) for lo, cells in level]
+              for level, h in zip(SPECS[2], (1.0, 0.5, 0.25))]
+    named = amr_of(levels, [2, 2])
+    for _, box in named:
+        box.fields["level"] = td.Field(td.Constant(box), tack.full((box.num_cells,), 7, tack.i32))
+    out = td.subdivide(named, 1, fields=["level"])
+    assert set(out.fields["level"].values.numpy().tolist()) == {7}
+    for run in (lambda: td.subdivide(named, 1, fields=[], level_field=True),
+                lambda: td.mask(named, 2, fields=[], level_field=True)):
+        with pytest.raises(ValueError, match="'level'"):
+            run()
+
+
+def test_a_subdivided_hierarchys_levels_are_on_its_boxes_device():
+    """``level_field``'s levels are made on each box's device, not the default one."""
+    from test_global_ids import _SecondCPU
+
+    from tack.runtime import dispatch
+
+    second = dispatch.as_device(_SecondCPU())
+    levels = [[image(lo, cells, h).to_device(second) for lo, cells in level]
+              for level, h in zip(SPECS[2], (1.0, 0.5, 0.25))]
+    out = td.subdivide(amr_of(levels, [2, 2]), 2, fields=[], level_field=True)
+    assert out.fields["level"].values._device.memory_domain == ("cpu", 1)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_box_sets_of_boxes_at_other_origins_keep_their_places(d):
+    """A box with an origin of its own is moved into the set's frame (its corner plus
+    the two origins' difference, in double precision): ``mask``, ``mask_points`` and
+    ``tetrahedralize`` give its cells where the box alone has them, not over the
+    first box's."""
+    first = image((0,) * d, (2,) * d, 1.0)
+    second = image((2,) + (0,) * (d - 1), (2,) * d, 1.0).rebased((2.0, 0.0, 0.0))
+    amr = amr_of([[first, second]])
+    runs = [lambda x: td.mask(x, 1, fields=[]), lambda x: td.mask_points(x, 1, fields=[])]
+    if d == 3:
+        runs.append(lambda x: td.tetrahedralize(x, fields=[]))
+    for run in runs:
+        out = run(amr)
+        assert out.world_positions()[:, 0].max() == pytest.approx(4.0)
+        np.testing.assert_allclose(np.unique(out.world_positions(), axis=0), np.unique(
+            np.concatenate([run(b).world_positions() for b in (first, second)]), axis=0))
+
+
+def test_box_set_consumes_field_iterators_once():
+    """``fields`` given as an iterator is read once, on the first call (the set made)
+    and on a later one (the set kept): every field it names is joined."""
+    amr = hierarchy(2)
+    for _ in range(2):  # First build and cached topology.
+        fields = amr.box_set(iter(["p", "c"])).fields
+        assert list(fields) == ["p", "c"]
+        for key, field in fields.items():
+            np.testing.assert_array_equal(field.values.numpy(), np.concatenate(
+                [box.fields[key].values.numpy() for _, box in amr]))
+
+
+def test_hierarchy_field_keys_are_kept_whole_and_read_once():
+    """A field asked for by ``(name, space)`` -- a point and a cell field both ``p`` --
+    is the one of that space; an iterator of fields is read once, not emptied by a
+    first pass."""
+    amr = hierarchy(2)
+    for _, box in amr:
+        box.fields[("p", td.Constant)] = td.Field(td.Constant(box), box.fields["c"].values)
+    out = td.mask_points(amr, 1, fields=("p", td.H1))
+    assert [k if isinstance(k, str) else k[0] for k in out.fields] == ["p"]
+    assert td.mask(amr, 1, fields=iter(["c"])).fields.keys() == td.mask(amr, 1,
+                                                                         fields=["c"]).fields.keys()
+    assert "c" in td.mask(amr, 1, fields=iter(["c"])).fields
+
+
+def test_a_level_field_added_after_the_box_set_is_refused_with_level_field():
+    """The clash is checked against the boxes' fields when asked, not the fields they
+    had when their box set was first made."""
+    amr = hierarchy(2)
+    amr.box_set([])
+    for _, box in amr:
+        box.fields["level"] = td.Field(td.Constant(box), tack.full((box.num_cells,), 77, tack.i32))
+    assert set(td.mask(amr, 1, fields=["level"]).fields["level"].values.numpy().tolist()) == {77}
+    with pytest.raises(ValueError, match="'level'"):
+        td.mask(amr, 1, fields=["level"], level_field=True)

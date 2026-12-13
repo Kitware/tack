@@ -93,6 +93,20 @@ class Routing:
             self.destination[g] = destination
         self._arrivals = None
 
+    def moved(self, gid, rows, positions, destination):
+        """Points ``rows`` of block ``gid`` moved to ``positions``, which hold at
+        ``destination`` (another ``Routing``'s answer for them): updated in place, as
+        routing every point again would leave them, since a point's destination
+        depends on it alone. Before ``send``."""
+        rows = np.asarray(rows, np.int64)
+        if len(rows):
+            # The original positions can be a caller-owned, read-only NumPy array.
+            updated = self._positions[gid].copy()
+            updated[rows] = _points(positions)
+            self.destination[gid][rows] = np.asarray(destination, np.int64)
+            self._positions[gid] = updated
+            self._arrivals = None
+
     def send(self, values=None):
         """Move ``values`` (``{gid: {name: array}}``, an element per point, on the
         block's device; may be omitted) with the points to their destinations.

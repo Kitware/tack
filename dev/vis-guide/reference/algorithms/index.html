@@ -18443,11 +18443,15 @@ along.</p>
 piece to piece, in rounds: each goes to the lowest piece one of whose own
 cells (not a ghost) holds it, steps until it leaves that piece, and is
 handed on, until none is in flight on any rank.</p>
-<p>Of an <code>AMRDataSet</code> (<code>field</code> by name; image boxes, one process, no ghost
-layers), the particles go through every level at once, each step's velocity the
-finest box's at that point, as VTK's <code>vtkAMRInterpolatedVelocityField</code> takes it:
-one launch, with no handoff from box to box (for a hierarchy across ranks or with
-ghost layers, advect <code>amr._as_pieces()</code>). <code>locator</code> does not apply.</p>
+<p>Of an <code>AMRDataSet</code> (<code>field</code> by name; image boxes, no ghost layers), the
+particles go through every level at once, each step's velocity the finest box's at
+that point, as VTK's <code>vtkAMRInterpolatedVelocityField</code> takes it: one launch, with
+no handoff from box to box. Over MPI ranks each rank advects through its own boxes
+and a halo of the others' (received once, while their values are unchanged), and
+a particle goes to the rank of the finest leaf holding it. The result on each
+rank includes the endpoints its leaves own and particles that left the domain
+from that rank. With ghost layers, advect <code>amr._as_pieces()</code>. <code>locator</code> does
+not apply.</p>
 <p>Each particle is one thread that takes all its steps, so on a GPU a few
 seeds use a few threads of a device built for thousands, each slower than
 a CPU core: below a few thousand seeds a CPU copy of the mesh is faster
@@ -18543,7 +18547,26 @@ a CPU core: below a few thousand seeds a CPU copy of the mesh is faster
 <span class="normal">103</span>
 <span class="normal">104</span>
 <span class="normal">105</span>
-<span class="normal">106</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span>
+<span class="normal">113</span>
+<span class="normal">114</span>
+<span class="normal">115</span>
+<span class="normal">116</span>
+<span class="normal">117</span>
+<span class="normal">118</span>
+<span class="normal">119</span>
+<span class="normal">120</span>
+<span class="normal">121</span>
+<span class="normal">122</span>
+<span class="normal">123</span>
+<span class="normal">124</span>
+<span class="normal">125</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">advect</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">integrator</span><span class="o">=</span><span class="s2">&quot;rk4&quot;</span><span class="p">,</span> <span class="n">locator</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
            <span class="n">step_unit</span><span class="o">=</span><span class="s2">&quot;time&quot;</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_step</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_step</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_length</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
            <span class="n">neighbors</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">terminal_speed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
@@ -18581,11 +18604,15 @@ a CPU core: below a few thousand seeds a CPU copy of the mesh is faster
 <span class="sd">    cells (not a ghost) holds it, steps until it leaves that piece, and is</span>
 <span class="sd">    handed on, until none is in flight on any rank.</span>
 
-<span class="sd">    Of an ``AMRDataSet`` (``field`` by name; image boxes, one process, no ghost</span>
-<span class="sd">    layers), the particles go through every level at once, each step&#39;s velocity the</span>
-<span class="sd">    finest box&#39;s at that point, as VTK&#39;s ``vtkAMRInterpolatedVelocityField`` takes it:</span>
-<span class="sd">    one launch, with no handoff from box to box (for a hierarchy across ranks or with</span>
-<span class="sd">    ghost layers, advect ``amr._as_pieces()``). ``locator`` does not apply.</span>
+<span class="sd">    Of an ``AMRDataSet`` (``field`` by name; image boxes, no ghost layers), the</span>
+<span class="sd">    particles go through every level at once, each step&#39;s velocity the finest box&#39;s at</span>
+<span class="sd">    that point, as VTK&#39;s ``vtkAMRInterpolatedVelocityField`` takes it: one launch, with</span>
+<span class="sd">    no handoff from box to box. Over MPI ranks each rank advects through its own boxes</span>
+<span class="sd">    and a halo of the others&#39; (received once, while their values are unchanged), and</span>
+<span class="sd">    a particle goes to the rank of the finest leaf holding it. The result on each</span>
+<span class="sd">    rank includes the endpoints its leaves own and particles that left the domain</span>
+<span class="sd">    from that rank. With ghost layers, advect ``amr._as_pieces()``. ``locator`` does</span>
+<span class="sd">    not apply.</span>
 
 <span class="sd">    Each particle is one thread that takes all its steps, so on a GPU a few</span>
 <span class="sd">    seeds use a few threads of a device built for thousands, each slower than</span>
@@ -18605,6 +18632,21 @@ a CPU core: below a few thousand seeds a CPU copy of the mesh is faster
     <span class="n">mesh</span> <span class="o">=</span> <span class="n">by_id</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
 
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">)</span> <span class="ow">and</span> <span class="n">data</span><span class="o">.</span><span class="n">world</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="c1"># Over ranks, each rank through its boxes and a halo of the others&#39;, particles</span>
+        <span class="c1"># routed to the rank of the finest leaf holding them (_amr_advection).</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._amr_advection</span><span class="w"> </span><span class="kn">import</span> <span class="n">across_ranks</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._particles</span><span class="w"> </span><span class="kn">import</span> <span class="n">advect_pieces</span>
+
+        <span class="c1"># The rounds check the velocity and resolve the step on one box a rank; the</span>
+        <span class="c1"># hierarchy&#39;s boxes are checked alike by across_ranks.</span>
+        <span class="n">first</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">one</span> <span class="o">=</span> <span class="n">PartitionedDataSet</span><span class="p">([]</span> <span class="k">if</span> <span class="n">first</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">[</span><span class="n">first</span><span class="p">[</span><span class="mi">1</span><span class="p">]],</span> <span class="n">data</span><span class="o">.</span><span class="n">world</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">advect_pieces</span><span class="p">(</span>
+            <span class="n">one</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">integrator</span><span class="p">,</span> <span class="n">step_unit</span><span class="p">,</span> <span class="n">neighbors</span><span class="p">,</span>
+            <span class="n">through</span><span class="o">=</span><span class="n">across_ranks</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">locator</span><span class="p">),</span> <span class="n">tolerance</span><span class="o">=</span><span class="n">tolerance</span><span class="p">,</span>
+            <span class="n">min_step</span><span class="o">=</span><span class="n">min_step</span><span class="p">,</span> <span class="n">max_step</span><span class="o">=</span><span class="n">max_step</span><span class="p">,</span> <span class="n">max_length</span><span class="o">=</span><span class="n">max_length</span><span class="p">,</span>
+            <span class="n">terminal_speed</span><span class="o">=</span><span class="n">terminal_speed</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
         <span class="c1"># Through every level at once, as streamlines goes: a box stands for the</span>
         <span class="c1"># frame, the element type and the units.</span>
@@ -18744,11 +18786,14 @@ through near-still fluid.</p>
 <p>Over a <code>PartitionedDataSet</code> (<code>field</code> by name, or an object whose
 <code>on(piece)</code> gives each piece's field, as a field expression does), paths cross from piece to
 piece, each piece holding the stretches it traced.</p>
-<p>Of an <code>AMRDataSet</code> (<code>field</code> by name; image boxes, one process, no ghost
-layers), the particles go through every level at once, each step's velocity the
-finest box's at that point, as VTK's <code>vtkAMRInterpolatedVelocityField</code> takes it:
-one launch, with no handoff from box to box (for a hierarchy across ranks or with
-ghost layers, advect <code>amr._as_pieces()</code>). <code>locator</code> does not apply.</p>
+<p>Of an <code>AMRDataSet</code> (<code>field</code> by name; image boxes, no ghost layers), the
+particles go through every level at once, each step's velocity the finest box's at
+that point, as VTK's <code>vtkAMRInterpolatedVelocityField</code> takes it: one launch, with
+no handoff from box to box. Over MPI ranks each rank advects through its own boxes
+and a halo of the others' (received once, while their values are unchanged), and
+a particle goes to the rank of the finest box holding it, the path one process's
+wherever a step stays within the halo; the result is each rank's stretches, as over pieces. (With
+ghost layers, advect <code>amr._as_pieces()</code>.) <code>locator</code> does not apply.</p>
 
 
             <details class="mkdocstrings-source">
@@ -18855,7 +18900,25 @@ ghost layers, advect <code>amr._as_pieces()</code>). <code>locator</code> does n
 <span class="normal">152</span>
 <span class="normal">153</span>
 <span class="normal">154</span>
-<span class="normal">155</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">155</span>
+<span class="normal">156</span>
+<span class="normal">157</span>
+<span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span>
+<span class="normal">161</span>
+<span class="normal">162</span>
+<span class="normal">163</span>
+<span class="normal">164</span>
+<span class="normal">165</span>
+<span class="normal">166</span>
+<span class="normal">167</span>
+<span class="normal">168</span>
+<span class="normal">169</span>
+<span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">streamlines</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">integrator</span><span class="o">=</span><span class="s2">&quot;rk4&quot;</span><span class="p">,</span> <span class="n">locator</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
                 <span class="n">step_unit</span><span class="o">=</span><span class="s2">&quot;time&quot;</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_step</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_step</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
                 <span class="n">max_length</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">neighbors</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">terminal_speed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
@@ -18889,11 +18952,14 @@ ghost layers, advect <code>amr._as_pieces()</code>). <code>locator</code> does n
 <span class="sd">    ``on(piece)`` gives each piece&#39;s field, as a field expression does), paths cross from piece to</span>
 <span class="sd">    piece, each piece holding the stretches it traced.</span>
 
-<span class="sd">    Of an ``AMRDataSet`` (``field`` by name; image boxes, one process, no ghost</span>
-<span class="sd">    layers), the particles go through every level at once, each step&#39;s velocity the</span>
-<span class="sd">    finest box&#39;s at that point, as VTK&#39;s ``vtkAMRInterpolatedVelocityField`` takes it:</span>
-<span class="sd">    one launch, with no handoff from box to box (for a hierarchy across ranks or with</span>
-<span class="sd">    ghost layers, advect ``amr._as_pieces()``). ``locator`` does not apply.&quot;&quot;&quot;</span>
+<span class="sd">    Of an ``AMRDataSet`` (``field`` by name; image boxes, no ghost layers), the</span>
+<span class="sd">    particles go through every level at once, each step&#39;s velocity the finest box&#39;s at</span>
+<span class="sd">    that point, as VTK&#39;s ``vtkAMRInterpolatedVelocityField`` takes it: one launch, with</span>
+<span class="sd">    no handoff from box to box. Over MPI ranks each rank advects through its own boxes</span>
+<span class="sd">    and a halo of the others&#39; (received once, while their values are unchanged), and</span>
+<span class="sd">    a particle goes to the rank of the finest box holding it, the path one process&#39;s</span>
+<span class="sd">    wherever a step stays within the halo; the result is each rank&#39;s stretches, as over pieces. (With</span>
+<span class="sd">    ghost layers, advect ``amr._as_pieces()``.) ``locator`` does not apply.&quot;&quot;&quot;</span>
     <span class="c1"># A step as a time (&quot;0.5 s&quot;) is in the spatial unit over the velocity&#39;s; as</span>
     <span class="c1"># a length (&quot;1 mm&quot;), in the spatial unit.</span>
     <span class="k">if</span> <span class="n">step_unit</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;time&quot;</span><span class="p">,</span> <span class="s2">&quot;length&quot;</span><span class="p">):</span>
@@ -18910,6 +18976,21 @@ ghost layers, advect <code>amr._as_pieces()</code>). <code>locator</code> does n
     <span class="n">mesh</span> <span class="o">=</span> <span class="n">by_id</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
 
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">)</span> <span class="ow">and</span> <span class="n">data</span><span class="o">.</span><span class="n">world</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="c1"># Over ranks, each rank through its boxes and a halo of the others&#39;, particles</span>
+        <span class="c1"># routed to the rank of the finest leaf holding them (_amr_advection).</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._amr_advection</span><span class="w"> </span><span class="kn">import</span> <span class="n">across_ranks</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._particles</span><span class="w"> </span><span class="kn">import</span> <span class="n">streamlines_pieces</span>
+
+        <span class="c1"># The rounds check the velocity and resolve the step on one box a rank; the</span>
+        <span class="c1"># hierarchy&#39;s boxes are checked alike by across_ranks.</span>
+        <span class="n">first</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">one</span> <span class="o">=</span> <span class="n">PartitionedDataSet</span><span class="p">([]</span> <span class="k">if</span> <span class="n">first</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">[</span><span class="n">first</span><span class="p">[</span><span class="mi">1</span><span class="p">]],</span> <span class="n">data</span><span class="o">.</span><span class="n">world</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">streamlines_pieces</span><span class="p">(</span>
+            <span class="n">one</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">integrator</span><span class="p">,</span> <span class="n">step_unit</span><span class="p">,</span> <span class="n">neighbors</span><span class="p">,</span>
+            <span class="n">through</span><span class="o">=</span><span class="n">across_ranks</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">locator</span><span class="p">),</span> <span class="n">tolerance</span><span class="o">=</span><span class="n">tolerance</span><span class="p">,</span>
+            <span class="n">min_step</span><span class="o">=</span><span class="n">min_step</span><span class="p">,</span> <span class="n">max_step</span><span class="o">=</span><span class="n">max_step</span><span class="p">,</span> <span class="n">max_length</span><span class="o">=</span><span class="n">max_length</span><span class="p">,</span>
+            <span class="n">terminal_speed</span><span class="o">=</span><span class="n">terminal_speed</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
         <span class="c1"># Through every level at once (_amr_advection): the hierarchy&#39;s search finds</span>
         <span class="c1"># the finest leaf holding each point, the velocity read from the joined</span>

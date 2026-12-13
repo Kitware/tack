@@ -455,6 +455,9 @@ def _parts(amr, level=None):
             tack.array(rows[:, 3:6].reshape(-1).astype(dtype.numpy_dtype), dtype),
             tack.array(rows[:, 6:9].reshape(-1).astype(np.int64), tack.i64),
             tack.array(first, tack.i64), shift, dtype)
+        # get_box_ijk takes indices in this layout. A DataSet can pair the same
+        # point array with another topology of equal size and different boxes.
+        positions._box_cells = topology.box_cells
     kept[level] = (topology, positions, frame, dtype, device, schema)
     return kept[level]
 

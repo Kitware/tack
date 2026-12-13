@@ -214,6 +214,8 @@ _GROUP = 256
 _CPU_BATCH = 256          # 64, 256 and 1024 within 1 ms on 5M cells (M1 Max)
 # False sends every mesh through the per-cell form (a test compares the two).
 _BATCHES = True
+# False sends structured hexahedra through the general path (a test compares them).
+_STRUCTURED = True
 # Cells a batch's offsets are kept for, within the batch, on a mesh of several
 # shapes (u16 offsets: up to 255 cells of `_MOST` entries before a cell).
 _OFFSET_BATCH = 256
@@ -775,6 +777,19 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
     marks, hidden = _masks(data)
     idt = data.id_dtype
     odt = ids.for_output(data, _MOST * n)
+    # The structured path lists cut cells by an i32 index and writes a crossing's
+    # slot (four a point) below the centroids' placeholders in the output's id type.
+    fits = n <= ids.LIMIT and (odt == tack.i64 or 4 * (data.num_points + 1) + n <= ids.LIMIT)
+    if _STRUCTURED and n and fits:
+        # Hexahedra or quads numbered along the axes (a structured grid's, a box set's):
+        # the new points numbered by their edges' slots, not by sorting their keys
+        # (_clip_structured); the same output.
+        from tack.dataset.algorithms._clip_structured import clip_structured, steps_of
+
+        steps = steps_of(data, groups)
+        if steps is not None:
+            return clip_structured(data, groups, values, value, invert, marks, hidden, idt,
+                                   odt, precision, fields, steps)
     # Each batch of cells' outputs are counted, the batches' totals scanned, and
     # each batch written from its start, its cells in id order, so the output is
     # what counting every cell gave (the cut filters' memory plan, D3). One shape:

@@ -480,4 +480,3 @@ def clip_structured(data, groups, values, value, invert, marks, hidden, idt, odt
     points = Interpolate(ends, weights, averages=(centroid_offsets, members),
                          average_cells=centroid_cells)
     return carry(data, out, points=points, cells=Pieces(sources), fields=fields)
-

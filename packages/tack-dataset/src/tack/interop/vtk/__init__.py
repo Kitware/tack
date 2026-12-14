@@ -870,10 +870,54 @@ def _oriented_connectivity(grid, orient, cells=None):
 _CELLS_AT_ONCE = 1 << 22
 
 
+def _polyhedron_arrays(grid):
+    """A grid's polyhedra as VTK stores them: ``(face_locations, faces)``,
+    ``vtkCellArray``s, or ``(None, None)``. Where VTK has the oriented accessors (9.8)
+    a face two polyhedra share may be stored once, wound outward for one of them,
+    and the other lists it as ``-(n+1)``, face ``n`` reversed (``_listed_rings``
+    reads through it); VTK 9.7 keeps a copy a cell, every id positive. The
+    deprecated getters' copy is never asked for."""
+    if hasattr(grid, "GetOrientedPolyhedronFaces"):
+        return grid.GetOrientedPolyhedronFaceLocations(), grid.GetOrientedPolyhedronFaces()
+    return grid.GetPolyhedronFaceLocations(), grid.GetPolyhedronFaces()
+
+
+def _has_polyhedra(grid):
+    """Whether a ``vtkUnstructuredGrid`` lists any polyhedron's faces."""
+    faces = _polyhedron_arrays(grid)[1] if hasattr(grid, "GetPolyhedronFaces") else None
+    return faces is not None and faces.GetNumberOfCells() > 0
+
+
+def _listed_rings(loc_offsets, loc_faces, face_offsets, face_points, members):
+    """The faces polyhedra ``members`` list, as rings: ``(count, sizes, points)``,
+    each member's face count, each ring's point count, and the rings' points one
+    after another, each wound outward for its cell. ``loc_*`` and ``face_*`` are
+    ``_polyhedron_arrays``' offsets and connectivity as NumPy arrays; a listed id
+    ``-(n+1)`` is face ``n`` reversed, its points in the opposite order, as VTK
+    reads it."""
+    import numpy as np
+
+    from tack.dataset.polyhedra import _ranges
+
+    count = loc_offsets[members + 1] - loc_offsets[members]
+    signed = loc_faces[_ranges(loc_offsets[members], count)]
+    turned = signed < 0
+    listed = np.where(turned, -signed - 1, signed) if turned.any() else signed
+    starts = face_offsets[listed]
+    sizes = face_offsets[listed + 1] - starts
+    at = _ranges(starts, sizes)
+    if turned.any():
+        # Point k of a reversed ring is its face's point (size - 1 - k).
+        last = np.repeat(starts + sizes - 1, sizes)
+        at = np.where(np.repeat(turned, sizes), np.repeat(starts, sizes) + last - at, at)
+    return count, sizes, face_points[at]
+
+
 def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
     """A ``vtkUnstructuredGrid`` as a ``PolyhedralTopology``, every cell a polyhedron.
 
-    A polyhedron's faces are its own (``polyhedron_faces``/``_face_locations``);
+    A polyhedron's faces are the ones it lists (``_polyhedron_arrays``, a shared
+    face reversed for the cell that lists it so);
     any other cell's are its cell class's, outward as VTK winds them (a voxel's
     pixels as quads). VTK keeps a face once per cell, each copy outward for its
     cell, so copies are matched by their point sets: the first found is the face,
@@ -906,15 +950,13 @@ def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
         local = np.flatnonzero(types == kind)              # among the chosen cells
         members = chosen[local]                            # the grid's ids
         if kind == 42:                                     # VTK_POLYHEDRON: its own faces
-            locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
-            loc_offsets = np.asarray(locations.offsets_array).astype(np.int64)
-            loc_faces = np.asarray(locations.connectivity_array).astype(np.int64)
-            face_offsets = np.asarray(faces.offsets_array).astype(np.int64)
-            face_conn = np.asarray(faces.connectivity_array)
-            count = loc_offsets[members + 1] - loc_offsets[members]
-            listed = loc_faces[_ranges(loc_offsets[members], count)]
-            sizes = face_offsets[listed + 1] - face_offsets[listed]
-            points = face_conn[_ranges(face_offsets[listed], sizes)].astype(ids)
+            locations, faces = _polyhedron_arrays(grid)
+            count, sizes, points = _listed_rings(
+                np.asarray(locations.offsets_array).astype(np.int64),
+                np.asarray(locations.connectivity_array).astype(np.int64),
+                np.asarray(faces.offsets_array).astype(np.int64),
+                np.asarray(faces.connectivity_array), members)
+            points = points.astype(ids)
             faces_of[local] = count
             listed_parts.append((local, count, sizes, points))
         else:
@@ -989,16 +1031,14 @@ def _mixed_polyhedra(grid, types, orient=False):
 
     n = types.size
     polyhedra = np.flatnonzero(types == 42)
-    locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
-    loc_offsets = np.asarray(locations.offsets_array).astype(np.int64, copy=False)
-    loc_faces = np.asarray(locations.connectivity_array).astype(np.int64, copy=False)
-    face_offsets = np.asarray(faces.offsets_array).astype(np.int64, copy=False)
-    face_conn = np.asarray(faces.connectivity_array)
+    locations, faces = _polyhedron_arrays(grid)
     ids = np.int32 if grid.number_of_points < 2**31 else np.int64
-    count = loc_offsets[polyhedra + 1] - loc_offsets[polyhedra]
-    listed = loc_faces[_ranges(loc_offsets[polyhedra], count)]
-    sizes = face_offsets[listed + 1] - face_offsets[listed]
-    ring_points = face_conn[_ranges(face_offsets[listed], sizes)].astype(ids)
+    count, sizes, ring_points = _listed_rings(
+        np.asarray(locations.offsets_array).astype(np.int64, copy=False),
+        np.asarray(locations.connectivity_array).astype(np.int64, copy=False),
+        np.asarray(faces.offsets_array).astype(np.int64, copy=False),
+        np.asarray(faces.connectivity_array), polyhedra)
+    ring_points = ring_points.astype(ids)
     ring_offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
     out_offsets, out_points, cell_faces, sides, same_way = _match_rings(ring_offsets,
                                                                         ring_points)
@@ -1716,13 +1756,13 @@ def _merged_grid(grid, tolerance):
                          connectivity=_host_take(new_id, np.asarray(stored.connectivity_array),
                                                  dtype=np.int64))
     types = vtkUnsignedCharArray(np.asarray(grid.cell_types, np.uint8))
-    faces = grid.polyhedron_faces
+    locations, faces = _polyhedron_arrays(grid)
     if faces is not None and faces.GetNumberOfCells():
         renumbered = vtkCellArray(
             offsets=np.asarray(faces.offsets_array, np.int64),
             connectivity=_host_take(new_id, np.asarray(faces.connectivity_array),
                                     dtype=np.int64))
-        out.SetPolyhedralCells(types, cells, grid.polyhedron_face_locations, renumbered)
+        out.SetPolyhedralCells(types, cells, locations, renumbered)
     else:
         out.SetCells(types, cells)
     _take_cell_data(grid.GetPointData(), out.GetPointData(), kept)

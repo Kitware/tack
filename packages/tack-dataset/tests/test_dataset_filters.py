@@ -792,6 +792,24 @@ def test_a_high_order_field_keeps_its_unit_and_kind_on_the_surface(backend):
     assert p.unit == data.fields["p"].unit and p.kind == data.fields["p"].kind
 
 
+def test_a_high_order_field_sharing_a_name_is_on_the_surface_once(backend):
+    """An order-3 point field and a cell field both called ``u``: the surface has
+    the two, the first at its order. It also kept carry's copy of the first at
+    order 1."""
+    data = _l2_mesh("explicit")
+    data.fields["u", td.H1] = td.interpolate(data, _cubic_at, td.H1(data, order=3))
+    data.fields["u", td.Constant] = td.Field(td.Constant(data),
+                                             _scalars(np.arange(data.num_cells)))
+    surface = td.extract_surface(data)
+    spaces = [field.space for name, field in surface.fields.entries() if name == "u"]
+    assert len(spaces) == 2
+    u = surface.fields["u", td.H1]
+    assert u.space == td.H1(surface, order=3)
+    np.testing.assert_allclose(u.values.numpy(),
+                               td.interpolate(surface, _cubic_at, u.space).values.numpy(),
+                               atol=2e-5)
+
+
 def test_a_high_order_surface_around_hidden_cells(backend):
     """Hidden cells are left out before the faces are found, so the faces around a
     hidden cell are on the surface, at the field's order."""

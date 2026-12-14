@@ -143,9 +143,10 @@ turns together) and an energy, each with its own kind and unit. Every field
 then has one kind and one unit, no filter needs a mixed path, and
 `Field.unit` keeps one meaning.
 
-*Recommended*, as the answer to #459. Other: a kind per group of components
-(`((0, density), (1..3, momentum), (4, energy))`), which keeps the stored
-field whole and makes every filter handle groups.
+`Field.from_components` implements the split for scalars and vectors.
+[Fields and where values live](../../data/fields.md#several-quantities-in-one-array)
+shows the conserved-state example. The VTK units round-trip in #459 is
+deferred until VTK's units support is available.
 
 ### D4. Frames: the geometry's and a field's, later
 

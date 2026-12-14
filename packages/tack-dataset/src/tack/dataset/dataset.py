@@ -113,6 +113,36 @@ class Field:
         self.gradient = gradient
         self._kind = _checked_kind(kinds.coerce(kind), space, values, self._unit)
 
+    @classmethod
+    def from_components(cls, space, values, *components, unit=None, kind=None):
+        """Make a field for one quantity in a packed array, sharing its storage.
+
+        Parameters
+        ----------
+        space : tack.dataset.Space
+            Where the packed values live.
+        values : tack.Array or tack.arrays implicit array
+            Vector values, one row per degree of freedom.
+        *components : int
+            One column for a scalar, or two to four columns in output order
+            for a vector. Column indices start at zero.
+        unit : str, optional
+            Physical unit of the selected quantity.
+        kind : tack.dataset.Kind or str, optional
+            Kind of the selected quantity, checked as for any field.
+
+        Returns
+        -------
+        Field
+            A field on the given space that reads the selected columns.
+        """
+        views.storage(values)
+        if not 1 <= len(components) <= 4:
+            raise ValueError("select one to four components of the packed array")
+        parts = [arrays.ExtractComponent(values, i) for i in components]
+        selected = parts[0] if len(parts) == 1 else arrays.Components(*parts)
+        return cls(space, selected, unit=unit, kind=kind)
+
     def _moved_to(self, topology, target, values=None):
         """This field on a transferred topology, optionally using values already copied."""
         space = self.space._rebuilt_on(topology)

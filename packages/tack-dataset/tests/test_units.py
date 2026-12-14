@@ -66,6 +66,33 @@ def test_units_are_canonical_strings():
         units.canonical(3.0)
 
 
+def test_quantities_share_the_packed_state():
+    data = td.uniform_grid((3, 2, 2))
+    cells = td.Constant(data)
+    state = tack.zeros((cells.size,), tack.vec(5, tack.f32))
+    data.fields["rho"] = td.Field.from_components(cells, state, 0, unit="kg/m^3", kind="Density")
+    data.fields["momentum"] = td.Field.from_components(
+        cells, state, 3, 2, 1, unit="kg/(m^2*s)", kind="Momentum")
+    data.fields["energy"] = td.Field.from_components(
+        cells, state, 4, unit="J/m^3", kind="EnergyStagnationDensity")
+
+    rows = np.arange(10, dtype=np.float32).reshape(2, 5)
+    tack.copyto(state, rows)
+    for name, columns, unit in (("rho", 0, "kg/m**3"), ("momentum", [3, 2, 1], "kg/(m**2*s)"),
+                                ("energy", 4, "J/m**3")):
+        field = data.fields[name]
+        assert field.space is cells and units.same(field.unit, unit)
+        np.testing.assert_array_equal(field.values.numpy(), rows[:, columns])
+    assert data.fields["momentum"].kind == td.Kind("Momentum")
+    length = td.magnitude(data, "momentum")
+    assert length.unit == data.fields["momentum"].unit
+    np.testing.assert_allclose(length.values.numpy(), np.linalg.norm(rows[:, 1:4], axis=1))
+    with pytest.raises(ValueError, match="component 5"):
+        td.Field.from_components(cells, state, 5)
+    with pytest.raises(ValueError, match="units like"):
+        td.Field.from_components(cells, state, 0, unit="s", kind="Density")
+
+
 def test_conversions_and_sameness():
     factor, offset = units.conversion("ftUS", "m")
     assert factor == 1200 / 3937 and offset == 0.0

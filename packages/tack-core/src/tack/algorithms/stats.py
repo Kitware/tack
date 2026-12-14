@@ -112,10 +112,14 @@ def _histogram_rows(data, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
             rows[k] += 1
 
 
-# A weighted histogram sums each block's weights into a row of its own and then
-# the rows in block order, on every backend: float atomics would add a bin's
-# weights in whatever order threads arrive, so its sum would differ between runs
-# and backends. The block is the same everywhere, so the sums are the same bits.
+# A weighted histogram sums each block's weights into a row of its own, in element
+# order, then the rows pairwise in a fixed tree, on every backend: float atomics
+# would add a bin's weights in whatever order threads arrive, so its sum would
+# differ between runs and backends. The block and the tree are the same everywhere,
+# so the sums are the same bits. They are made in f64 wherever the device has it:
+# f32 sums of AMR-Wind's temperature (183M cells, about 300 each) moved a weighted
+# entropy by 7e-4 of itself, and a tree in place of a running sum over the blocks
+# keeps the error to the log of their number on a device that has only f32.
 _WEIGHTED_BLOCK = 1024
 
 
@@ -132,13 +136,20 @@ def _weighted_rows(data, weights, rows, lo, inv_bin_width, n_bins, block, n_bloc
 
 
 @tack.kernel
-def _sum_weighted_rows(rows, sums, n_bins, n_blocks):
-    """Each bin's weight: its entries in every row, summed in block order."""
-    for t in range(n_bins):
-        s = rows[t]
-        for b in range(1, n_blocks):
-            s += rows[b * n_bins + t]
-        sums[t] = s
+def _first_row(rows, sums):
+    for t in range(sums.shape[0]):
+        sums[t] = rows[t]
+
+
+@tack.kernel
+def _pair_weighted_rows(rows, n_bins, n_blocks, stride):
+    """One level of the tree: row ``2 p stride`` takes row ``(2 p + 1) stride``, where
+    there is one, bin by bin."""
+    for p, t in tack.ndindex((n_blocks + 2 * stride - 1) // (2 * stride), n_bins):
+        a = 2 * p * stride
+        b = a + stride
+        if b < n_blocks:
+            rows[a * n_bins + t] += rows[b * n_bins + t]
 
 
 @tack.kernel
@@ -435,13 +446,15 @@ def histogram(data, bins=10, range=None, n=None, weights=None):
         Number of elements to read; by default the whole array.
     weights : tack.Array or tack.arrays implicit array, optional
         A floating-point weight per element, on ``data``'s device: each bin is
-        then the sum of its elements' weights rather than their count.
+        then the sum of its elements' weights rather than their count, made in
+        f64 wherever the device has it (f32 otherwise), whatever the weights'
+        type.
 
     Returns
     -------
     counts : tack.Array
         An i32 array of ``bins`` counts, or with ``weights`` an array of
-        ``bins`` sums in the weights' type.
+        ``bins`` sums, f64 where the device has it, else f32.
     bin_edges : numpy.ndarray
         The ``bins + 1`` f64 bin edges.
 
@@ -458,9 +471,10 @@ def histogram(data, bins=10, range=None, n=None, weights=None):
     -----
     Values below the range are counted in the first bin and values above it
     in the last, unlike ``numpy.histogram``, which drops them. Weighted sums
-    are the same bits on every backend: each block of 1024 elements (or 16 a
-    bin) sums its weights in element order, then the blocks are summed in
-    order, without atomics.
+    are the same bits on every backend with f64 (and on every one without):
+    each block of 1024 elements (or 16 a bin) sums its weights in element
+    order, then the blocks are summed pairwise in a fixed tree, without
+    atomics.
     """
     import numpy as np
     if weights is not None:
@@ -502,15 +516,21 @@ def histogram(data, bins=10, range=None, n=None, weights=None):
     bins = int(bins)
     edges = np.linspace(lo, hi, bins + 1)
     if weights is not None:
-        sums = tack.empty((bins,), weights.dtype)
+        wide = tack.f64 if get_backend().supports_f64 else tack.f32
         block = max(_WEIGHTED_BLOCK, 16 * bins)
         n_blocks = -(-n // block)
         if n_blocks == 0:
+            sums = tack.empty((bins,), wide)
             sums.fill(0)
             return sums, edges
-        rows = tack.empty((n_blocks * bins,), weights.dtype)
+        rows = tack.empty((n_blocks * bins,), wide)
         _weighted_rows(data, weights, rows, lo, inv_bw, bins, block, n_blocks, n)
-        _sum_weighted_rows(rows, sums, bins, n_blocks)
+        stride = 1
+        while stride < n_blocks:
+            _pair_weighted_rows(rows, bins, n_blocks, stride)
+            stride *= 2
+        sums = tack.empty((bins,), wide)
+        _first_row(rows, sums)
         return sums, edges
     counts = tack.empty((bins,), tack.i32)
     block = max(_BLOCK, 16 * bins)

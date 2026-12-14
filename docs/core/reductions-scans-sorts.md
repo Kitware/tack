@@ -112,7 +112,7 @@ np.testing.assert_allclose(edges, [0, 2, 4, 6])            # edges are NumPy
 | `count_nonzero(data)` | the number of nonzero components, exact as a Python `int` |
 | `dot(a, b)` | the sum of `a[i] * b[i]` |
 | `histogram(data, bins, range)` | the counts per bin as an `i32` array, and the edges as NumPy |
-| `histogram(data, bins, range, weights=w)` | each bin's sum of the weights `w` (f32 or f64), in their type |
+| `histogram(data, bins, range, weights=w)` | each bin's sum of the weights `w` (f32 or f64), in f64 where the device has it |
 
 Each function takes an optional `n`, the number of elements to read in
 flat order. A negative `n`, or one larger than an array, raises
@@ -129,7 +129,8 @@ the array reductions above.
 range are counted in the first bin and values above it in the last, where
 NumPy drops them. Details has the rest of its rules. With `weights`, each
 bin's sum is the same bits on every backend: blocks of elements sum their
-weights in order, then the blocks are summed in order, without atomics.
+weights in order, then the blocks are summed pairwise in a fixed tree, without
+atomics, in f64 wherever the device has it (f32 on one without, such as Metal).
 
 ## Turn counts into offsets with a scan
 

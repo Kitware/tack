@@ -34,8 +34,8 @@ names and a collection's data assembly.
 An AMR hierarchy (``vtkOverlappingAMR``) is one Tack ``AMRDataSet``, its boxes marked
 with what a finer box covers (``REFINEDCELL``) and what a sibling holds. The filters
 whose Tack algorithm takes one take it whole -- ``Probe`` (as its source),
-``Statistics``, ``Entropy``, ``Integrate``, ``Voxelize``, ``GhostCells`` and
-``AverageDown`` -- so each region counts once; a hierarchy out (``GhostCells``,
+``Statistics``, ``Entropy``, ``Integrate``, ``Voxelize``, ``GhostCells``,
+``AverageDown`` and ``DualGrid`` -- so each region counts once; a hierarchy out (``GhostCells``,
 ``AverageDown``) has the input's boxes. The others run box by box, each level's
 boxes as the pieces of a partitioned dataset, leaving out the cells finer boxes
 cover, as Tack's filters do on AMR: a filter that computes fields gives the
@@ -104,6 +104,7 @@ __all__ = [
     "Cylindrical",
     "Deposit",
     "Dot",
+    "DualGrid",
     "EdgeLengths",
     "Elevation",
     "Entropy",
@@ -3836,6 +3837,41 @@ class AverageDown(TackAlgorithm):
         out = _with_copy_of(data, field)
         self._function()(out, field)            # in place
         return out
+
+
+class DualGrid(TackAlgorithm):
+    """Runs ``td.dual_grid`` in a VTK pipeline.
+
+    It gives an AMR hierarchy's dual mesh as an unstructured grid: the cells'
+    centres as points, the cell arrays as point arrays, and hexahedra about the
+    corners leaf cells share, collapsed where levels meet. A ``vtkContourFilter``
+    of it does not crack between levels, where a contour of the boxes' own cells
+    does. ParaView's counterpart is ``vtkAMRDualGridHelper`` (its dual contour).
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.dual_grid``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    OUTPUT = "vtkUnstructuredGrid"
+    AMR_PORTS = (0,)
+    FUNCTION = "dual_grid"
+
+    def compute(self, data):
+        from tack.dataset import AMRDataSet
+
+        if not isinstance(data, AMRDataSet):
+            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR), not a "
+                            f"{type(data).__name__}")
+        return super().compute(data)
 
 
 def _with_copy_of(amr, key):

@@ -665,8 +665,19 @@ def _coarse_corners(coarse, q0, q1, q2, r0, r1, r2, scale, big, write, at, group
                 k1 = c1 + a1 if coarse.d > 1 else c1
                 k2 = c2 + a2 if coarse.d > 2 else c2
                 if write == 1:
-                    # The corner's owner: only the writing pass needs it.
-                    owner = coarse.find(k0, k1, k2, 1, -1, coarse.big)
+                    # The corner's owner: only the writing pass needs it. A level's
+                    # boxes do not overlap, so one strictly inside t is t's alone;
+                    # only one on t's faces is searched for.
+                    inside = 1 if k0 > coarse.lo[3 * t] and k0 < coarse.hi[3 * t] else 0
+                    if coarse.d > 1 and (k1 <= coarse.lo[3 * t + 1]
+                                         or k1 >= coarse.hi[3 * t + 1]):
+                        inside = 0
+                    if coarse.d > 2 and (k2 <= coarse.lo[3 * t + 2]
+                                         or k2 >= coarse.hi[3 * t + 2]):
+                        inside = 0
+                    owner = t
+                    if inside == 0:
+                        owner = coarse.find(k0, k1, k2, 1, -1, coarse.big)
                     groups[at + count] = coarse.group[owner]
                     places[at + count] = coarse.place(owner, k0, k1, k2, 1)
                     weights[at + count] = w * scale

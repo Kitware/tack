@@ -85,6 +85,48 @@ points of those cells, the edge of the refined region included. The second
 coarse box shares its left column of 9 points with the first, which owns
 them.
 
+### Reading AMReX plotfiles
+
+The `tack-dataset` package reads AMReX plotfiles directly into an `AMRDataSet`.
+Give it the directory containing `Header`. Each box carries the physical time
+from the plotfile and its cell fields on the selected Tack device.
+
+```python
+import tack
+from tack.io.amrex import read_header, read_plotfile
+
+header = read_header("plt255900")
+print(header.time, header.fields)
+amr = read_plotfile("plt255900", fields=["velocity"], max_level=2, dtype=tack.f64)
+```
+
+Level zero is the coarsest and `max_level` is inclusive. Matching x/y/z fields
+such as `velocityx`, `velocityy`, and `velocityz` form a vector. You can also
+select any component by name. Pass `fields=[]` for geometry alone. Under MPI,
+pass the same Tack `world` on every rank. Each rank reads its own boxes. The
+reader supports 2D and 3D cell-centred HyperCLaw plotfiles with VisMF version 1
+FABs, IEEE single- or double-precision values, and zero stored ghost layers.
+
+To put the hierarchy in a VTK pipeline, use a VTK build that provides
+`vtkPythonDataObject` in `vtkFiltersPython`.
+
+```python
+from tack.interop.vtk.amrex import TackAMReXReader
+
+source = TackAMReXReader()
+source.SetFileName("plt255900")
+selection = source.GetCellDataArraySelection()
+selection.DisableAllArrays()
+selection.EnableArray("velocity")
+source.Update()
+output = source.GetOutputDataObject(0)  # vtkTackAMRDataSet
+amr = output.dataset
+```
+
+A directory of plotfiles exposes their header times to the pipeline.
+The output holds the native hierarchy until a consumer requests conversion.
+Isotropically refined image hierarchies can be converted to `vtkOverlappingAMR`.
+
 ### The hierarchy lives in index space
 
 A box is placed in its level by cell indices alone. Its topology's `offset`

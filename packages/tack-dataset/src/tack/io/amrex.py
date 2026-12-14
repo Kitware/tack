@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Read AMReX plotfiles as native Tack AMR hierarchies.
+
+    from tack.io.amrex import read_plotfile
+
+    data = read_plotfile("plt255900", fields=["velocity"], max_level=2)
+    coarse_boxes = data.levels[0]
+"""
+
+import itertools
+import math
+
+import numpy as np
+
+import tack
+from tack.arrays import UniformCoordinates
+from tack.communication import World
+from tack.dataset import H1, AMRDataSet, Constant, DataSet, Field, StructuredTopology, ids
+from tack.dataset.partitioned import agree
+from tack.io._amrex import (
+    PlotfileHeader,
+    directory,
+    local_boxes,
+    read_columns,
+    read_header,
+    select_fields,
+)
+
+__all__ = ["PlotfileHeader", "read_header", "read_plotfile"]
+
+
+def _levels(header, boxes, fields, vectors, dtype, device, threads):
+    selected = select_fields(header.names, fields, vectors)
+    offsets = list(itertools.accumulate((math.prod(b.shape) for b in boxes), initial=0))
+    columns = {p for parts in selected.values() for p in parts}
+    arrays = read_columns(boxes, offsets, header.names, columns, dtype.numpy_dtype, threads)
+    views = {}
+    for name, parts in selected.items():
+        if len(parts) == 1:
+            values = tack.array(arrays[parts[0]], dtype)
+        else:
+            values = tack.array(np.column_stack([arrays[p] for p in parts]),
+                                tack.vec(len(parts), dtype))
+        views[name] = values._row_views(offsets)
+    d = header.dimension
+    origin = header.origin + (0.0,) * (3 - d)
+    levels = [[] for _ in header.prefixes]
+    for i, box in enumerate(boxes):
+        dims = tuple(n + 1 for n in box.shape)
+        h = header.spacings[box.level]
+        # prob_lo is the physical position of the domain's low index, which may
+        # be nonzero. Keep it in the dataset's double-precision world origin.
+        corner = tuple((l - a) * step for l, a, step in zip(box.lo, header.domains[box.level][0], h))
+        idt = ids.choose(None, max(math.prod(dims), 12 * math.prod(box.shape)))
+        topology = StructuredTopology._assembled(dims, box.lo, idt, device._backend)
+        coords = UniformCoordinates._assembled(dims + (1,) * (3 - d), corner + (0.0,) * (3 - d),
+                                               h + (1.0,) * (3 - d), dtype, device)
+        cells = Constant(topology)
+        fields_here = [(name, Field._assembled(cells, v[i])) for name, v in views.items()]
+        levels[box.level].append(DataSet._assembled(topology, Field._assembled(H1(topology), coords),
+                                                    fields_here, origin=origin, time=header.time))
+    return levels
+
+
+def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None, device=None,
+                  world=None, threads=16, partition="file"):
+    """Read one 2D or 3D cell-centred AMReX plotfile as an `AMRDataSet`.
+
+    Parameters
+    ----------
+    path : path-like
+        Plotfile directory containing Header.
+    fields : str or sequence of str, optional
+        Scalars or grouped vectors to read. The default reads all fields. An
+        empty sequence reads geometry alone.
+    max_level : int, optional
+        Finest level to include, starting at zero.
+    vectors : mapping, optional
+        Vector names and their component names. By default, matching x/y/z
+        components form vectors. An empty mapping keeps all components separate.
+    dtype : Tack floating type, optional
+        Precision of field values and local coordinates, f32 or f64. Defaults to
+        the current Tack float type.
+    device : Tack device or str, optional
+        Device to hold the returned boxes. Defaults to the current device.
+    world : tack.communication.World, optional
+        All ranks in this world call together. Each reads and holds its own boxes.
+        Defaults to a serial world.
+    threads : int, optional
+        Maximum number of data files to read concurrently per rank.
+    partition : {"file", "space"}, optional
+        Balance cells in file-offset order or along the longest spatial axis.
+
+    Returns
+    -------
+    tack.dataset.AMRDataSet
+        Hierarchy with physical time, refinement marks and shared field storage for
+        each rank's boxes.
+
+    Notes
+    -----
+    Supports VisMF version 1 FABs containing IEEE float or double data with no
+    stored ghost layers.
+    """
+    world = World() if world is None else world
+
+    def layout():
+        if world.rank == 0:
+            header = read_header(path, max_level)
+            return header, directory(path, header)
+        return None
+
+    header, boxes = agree(world, layout)[0]
+    levels = []
+
+    def load_local():
+        target = tack.get_default_device() if device is None else tack.device(device)
+        precision = tack.get_default_float() if dtype is None else dtype
+        if precision not in (tack.f32, tack.f64):
+            raise ValueError("AMReX field dtype must be tack.f32 or tack.f64")
+        if threads < 1:
+            raise ValueError("threads must be positive")
+        with target:
+            levels.extend(_levels(header, local_boxes(boxes, world, partition, header), fields, vectors,
+                                  precision, target, threads))
+
+    # Only errors cross ranks here. No rank enters the hierarchy's collectives
+    # while another is still handling a short FAB read or a device allocation error.
+    agree(world, load_local)
+    lo, hi = header.domains[0]
+    return AMRDataSet(levels, header.ratios, domain=(lo, tuple(x + 1 for x in hi)), world=world)

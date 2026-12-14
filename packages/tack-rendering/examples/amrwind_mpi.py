@@ -8,22 +8,17 @@ MEASURED=N then cuts them again N times by each rank's last march.
 `mpiexec -n N python amrwind_mpi.py`."""
 import os
 import resource
-import sys
 import time
 
 import numpy as np
 from mpi4py import MPI
-
-sys.path.insert(0, os.path.expanduser("~/Work/amrex-reader"))
-import vtkmodules.vtkCommonDataModel  # noqa: F401
-from amrex_reader import read_plotfile
 from vtkmodules.vtkCommonDataModel import vtkPiecewiseFunction
 from vtkmodules.vtkRenderingCore import vtkCamera, vtkColorTransferFunction
 
 import tack
 import tack.rendering as tr
 from tack import communication as tc
-from tack.interop.vtk import vtk_to_dataset
+from tack.io.amrex import read_plotfile
 
 F = "mag_vorticity"
 PLOT = os.path.expanduser("~/Data/amrwind/plt255900")
@@ -45,26 +40,9 @@ def phase(label, f):
     return out
 
 
-owner = None
-if os.environ.get("DEAL") == "space":
-    from amrex_reader import read_header
-    plot = read_header(PLOT)
-    scale, centres, cells = 1.0, [], []
-    for k, lv in enumerate(plot.levels):
-        lo, hi = lv.boxes[:, 0], lv.boxes[:, 1] + 1
-        centres.append((lo + hi) / 2 / scale)
-        cells.append(np.prod(hi - lo, axis=1))
-        if k < len(plot.ratios):
-            r = plot.ratios[k]
-            scale *= r if np.isscalar(r) else r[0]
-    centres, cells = np.concatenate(centres), np.concatenate(cells)
-    axis = int(np.argmax(centres.max(axis=0) - centres.min(axis=0)))
-    order = np.argsort(centres[:, axis], kind="stable")
-    share = np.cumsum(cells[order]) / cells.sum()
-    owner = np.empty(len(cells), np.int64)
-    owner[order] = np.minimum((share * size_ - 1e-12).astype(np.int64), size_ - 1)
-source = phase("read_plotfile", lambda: read_plotfile(PLOT, fields=[F], comm=comm, owner=owner))
-amr = phase("vtk_to_dataset", lambda: vtk_to_dataset(source, copy=False, world=tc.World(comm)))
+amr = phase("read_plotfile", lambda: read_plotfile(
+    PLOT, fields=[F], world=tc.World(comm),
+    partition="space" if os.environ.get("DEAL") == "space" else "file"))
 lo, hi = 0.4, 2.0
 color, opacity = vtkColorTransferFunction(), vtkPiecewiseFunction()
 color.SetColorSpaceToDiverging()
@@ -118,7 +96,7 @@ for options in ({}, {"min_step": 4 * renderer.cell}):
               f"{min(comp):.1f}-{max(comp):.1f} ms", flush=True)
         if os.environ.get("CHECK"):
             if "alone" not in globals():
-                whole = vtk_to_dataset(read_plotfile(PLOT, fields=[F]), copy=False)
+                whole = read_plotfile(PLOT, fields=[F])
                 alone = tr.AMRRenderer(whole, F)
             expected = alone.render(view, size, table, lo, hi, **options)
             diff = np.abs(picture - expected)

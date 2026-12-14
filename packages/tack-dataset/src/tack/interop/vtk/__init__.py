@@ -1393,7 +1393,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     VTK Lagrange curves, quadrilaterals or hexahedra of one order ``p``, which
     become linear cells on their corner points, with the geometry and point
     data in ``H1(order=p, basis="equispaced")`` (VTK's Lagrange nodes).
-    Polyhedra stand beside the shapes, their faces matched once. A grid of
+    Polyhedra stand beside the shapes, their faces matched once. A poly vertex
+    (``VTK_POLY_VERTEX``) is read as its vertices, which take its cell data. A grid of
     polylines becomes a ``PolylineTopology`` (its lines two-point polylines,
     and no other cells allowed). Polygons (``VTK_POLYGON``) stand beside
     triangles and quads, as polyhedra beside solids (no other cells allowed
@@ -1443,12 +1444,12 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     their own precision with ``dtype=None``. The shared arrays are read-only
     to Tack and hold VTK's arrays alive; what VTK changes in them afterwards,
     Tack sees. What cannot be shared -- an origin to subtract, a type to
-    convert, triangle strips, collapsed hexahedra, polyhedra -- is copied as
-    before. With Metal the default device, ``copy=False`` gives Metal arrays
-    instead, as Apple silicon's unified memory allows with any VTK: the
-    buffers a Metal dataset handed VTK (``dataset_to_vtk(copy=False)``) come
-    back as themselves, memory on whole pages is wrapped in place, and
-    anything else is copied to Metal.
+    convert, triangle strips, poly vertices, collapsed hexahedra, polyhedra --
+    is copied as before. With Metal the default device, ``copy=False`` gives
+    Metal arrays instead, as Apple silicon's unified memory allows with any
+    VTK: the buffers a Metal dataset handed VTK
+    (``dataset_to_vtk(copy=False)``) come back as themselves, memory on whole
+    pages is wrapped in place, and anything else is copied to Metal.
 
     **Devices.** With a discrete GPU (CUDA, HIP, Level Zero) the default
     device, an unstructured grid of linear shapes and polyhedra is converted
@@ -1710,6 +1711,79 @@ def _polydata_as_grid(polydata):
     return grid
 
 
+#: VTK's cells read as others: a poly vertex as its vertices.
+_READ_AS = {2: 1}
+
+
+def _as_cells_tack_has(grid):
+    """``grid`` (a ``vtkUnstructuredGrid``) with its poly vertices read as cells Tack
+    has (``_READ_AS``), on the same points and point data; ``grid`` itself where it
+    has none. Split cells take their cell's data, and the cell global ids are
+    dropped where a cell becomes several. The grid's polyhedra keep their faces."""
+    import numpy as np
+    from vtkmodules.numpy_interface.vtk_constant_array import VTKConstantArray
+    from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkUnstructuredGrid
+
+    from tack.dataset.polyhedra import _ranges
+
+    n = grid.number_of_cells
+    if not n:
+        return grid
+    types = grid.cell_types
+    if isinstance(types, VTKConstantArray):
+        # One type, a number: nothing to scan.
+        if int(types.value) not in _READ_AS:
+            return grid
+        types = np.full(n, int(types.value), np.uint8)
+    else:
+        types = np.asarray(types, np.uint8).reshape(-1)
+        if not _present_types(types) & set(_READ_AS):
+            return grid
+    offsets = np.asarray(grid.cells.offsets_array, np.int64)
+    connectivity = np.asarray(grid.cells.connectivity_array, np.int64)
+    sizes = np.diff(offsets)
+    split = types == 2
+    # A poly vertex's points are a cell each, where they are: the connectivity stays.
+    made = np.where(split, sizes, 1)                                # cells of each cell
+    width = np.where(split, 1, sizes)                               # points of each
+    source = np.repeat(np.arange(n), made)
+    new_offsets = np.concatenate([[0], np.cumsum(width[source])])
+    new_connectivity = connectivity
+    read = np.arange(256, dtype=np.uint8)
+    read[list(_READ_AS)] = list(_READ_AS.values())
+    new_types = vtkUnsignedCharArray(read[types[source]])
+    cells = vtkCellArray(offsets=new_offsets, connectivity=new_connectivity)
+    out = vtkUnstructuredGrid()
+    out.SetPoints(grid.GetPoints())
+    out.GetPointData().ShallowCopy(grid.GetPointData())
+    out.GetFieldData().ShallowCopy(grid.GetFieldData())
+    if (made != 1).any():
+        _take_cell_data(grid.GetCellData(), out.GetCellData(), source)
+        ids = grid.GetCellData().GetGlobalIds()     # a split cell's would repeat
+        if ids is not None and (made > 1).any():
+            out.GetCellData().RemoveArray(ids.GetName())
+    else:
+        out.GetCellData().ShallowCopy(grid.GetCellData())
+    if not (types == 42).any():
+        out.cells = (new_types, cells)
+        return out
+    # The grid's polyhedra keep their faces; the cells made here have none.
+    own = np.flatnonzero(types == 42)
+    locations = grid.polyhedron_face_locations
+    own_offsets = np.asarray(locations.offsets_array, np.int64)
+    faces_of = np.zeros(n, np.int64)                                # each cell's face count
+    faces_of[own] = own_offsets[own + 1] - own_offsets[own]
+    listed = np.asarray(locations.connectivity_array, np.int64)[_ranges(own_offsets[own],
+                                                                        faces_of[own])]
+    out.SetPolyhedralCells(new_types, cells,
+                           vtkCellArray(offsets=np.concatenate([[0],
+                                                                np.cumsum(faces_of[source])]),
+                                        connectivity=listed),
+                           grid.polyhedron_faces)
+    return out
+
+
 def _merged_grid(grid, tolerance):
     """``grid`` (a ``vtkUnstructuredGrid``) on its points with those at most ``tolerance``
     apart made one -- as a mesh written per processor (OpenFOAM's) repeats every
@@ -1911,6 +1985,8 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
         pieces = (grid.GetPartition(i) for i in range(grid.number_of_partitions))
         return PartitionedDataSet(vtk_to_dataset(piece, **options)
                                   for piece in pieces if piece is not None)
+    if isinstance(grid, vtkUnstructuredGrid):
+        grid = _as_cells_tack_has(grid)
     if isinstance(grid, vtkUnstructuredGrid) and not share:
         # A discrete GPU the default device: VTK's arrays there once, the work
         # there (``_device_read``), where it is what this conversion would do.

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``statistics``: descriptive statistics of a scalar field's values, as Viskores' Statistics filter gives them: a ``Statistics`` (a NamedTuple) of ``n``, ``min``, ``max``, ``sum``, ``mean``, the central moment sums ``m2``, ``m3``, ``m4``, ``sample_variance`` (``m2 / (n - 1)``), ``population_variance`` (``m2 / n``), their standard deviations, ``skewness`` (``sqrt(n) m3 / m2^1.5``) and ``kurtosis`` (``n m4 / m2^2``, not the excess), the last two 0 for a constant field. Moments are taken about the mean, in a second pass."""
+"""``statistics``: descriptive statistics of a scalar field's values, as Viskores' Statistics filter gives them: a ``Statistics`` (a NamedTuple) of ``n``, ``min``, ``max``, ``sum``, ``mean``, the central moment sums ``m2``, ``m3``, ``m4``, ``sample_variance`` (``m2 / (n - 1)``), ``population_variance`` (``m2 / n``), their standard deviations, ``skewness`` (``sqrt(n) m3 / m2^1.5``) and ``kurtosis`` (``n m4 / m2^2``, not the excess), the last two 0 for a constant field. Moments are taken about the mean."""
 
 import math
 from typing import NamedTuple, Optional
@@ -296,12 +296,16 @@ def _merged(a, b):
     na, nb = wa, wb
     n = na + nb
     d = meanb - meana
-    m2 = m2a + m2b + d * d * na * nb / n
-    m3 = (m3a + m3b + d ** 3 * na * nb * (na - nb) / n ** 2
-          + 3.0 * d * (na * m2b - nb * m2a) / n)
-    m4 = (m4a + m4b + d ** 4 * na * nb * (na * na - na * nb + nb * nb) / n ** 3
-          + 6.0 * d * d * (na * na * m2b + nb * nb * m2a) / n ** 2
-          + 4.0 * d * (na * m3b - nb * m3a) / n)
+    # Normalize before taking powers: a small volume cubed can underflow
+    # even when every moment is representable.
+    fa, fb = na / n, nb / n
+    cross = min(na, nb) * max(fa, fb)
+    between = cross * d * d
+    m2 = m2a + m2b + between
+    m3 = m3a + m3b + between * d * (fa - fb) + 3.0 * d * (fa * m2b - fb * m2a)
+    m4 = (m4a + m4b + between * d * d * (fa * fa - fa * fb + fb * fb)
+          + 6.0 * d * (d * (fa * fa * m2b + fb * fb * m2a))
+          + 4.0 * d * (fa * m3b - fb * m3a))
     total = suma + sumb
     # NaN propagates through the extrema, as an array's own do.
     return (count_a + count_b, n, w2a + w2b, float(np.min([mina, minb])),
@@ -327,31 +331,33 @@ def _amr_statistics(amr, field, weights):
     """``statistics`` of an ``AMRDataSet``: each level's boxes on a device reduced as
     one array (`_level_moments`), the parts gathered over the hierarchy's world and
     combined in order, as pieces' are."""
-    from tack import communication as tc
     from tack.dataset import units
     from tack.dataset.algorithms._common import _measure_unit
 
     pieces = amr._as_pieces()
-    given = _per_piece(pieces, field, weights, "statistics")
-    # Each box's units from its resolved field (`_units` looks the field up again,
-    # 8 us a box); the volume's is the spatial unit, one per hierarchy.
-    if weights is None:
-        mine = [(f.unit, "dimensionless") for f, _ in given.values()]
-    elif isinstance(weights, str) and weights == "volume":
-        measure = _measure_unit(pieces[0]) if len(pieces) else None
-        mine = [(f.unit, measure) for f, _ in given.values()]
-    else:
-        mine = [_units(piece, *given[id(piece)]) for piece in pieces]
-    every = [pair for part in amr.world._allgather(mine) for pair in part]
+
+    def local():
+        given = _per_piece(pieces, field, weights, "statistics")
+        if weights is None:
+            mine = [(f.unit, "dimensionless") for f, _ in given.values()]
+        elif isinstance(weights, str) and weights == "volume":
+            measure = _measure_unit(pieces[0]) if len(pieces) else None
+            mine = [(f.unit, measure) for f, _ in given.values()]
+        else:
+            mine = [_units(piece, *given[id(piece)]) for piece in pieces]
+        return mine, [_level_moments(boxes, given, amr.dimension) for _, boxes in _level_groups(amr)]
+
+    # Share errors as well as records so a rank with invalid data cannot strand
+    # its peers in a collective. The records are in rank, level and device order.
+    gathered = agree(amr.world, local)
+    every = [pair for labels, _ in gathered for pair in labels]
     unit = units.common("statistics' boxes' field", [u for u, _ in every])
     weight_unit = units.common("statistics' boxes' weights", [w for _, w in every])
-    groups = _level_groups(amr)
-    blocks = tc.Blocks([device for device, _ in groups], amr.world)
     moments = None
-    for part in blocks.all_gather({g: _level_moments(boxes, given, amr.dimension)
-                                   for g, (_, boxes) in zip(blocks.local, groups)}):
-        if part is not None:
-            moments = part if moments is None else _merged(moments, part)
+    for _, parts in gathered:
+        for part in parts:
+            if part is not None:
+                moments = part if moments is None else _merged(moments, part)
     if moments is None:
         raise ValueError("statistics of no values")
     return _summary(*moments)._replace(unit=unit, weight_unit=weight_unit)
@@ -370,36 +376,18 @@ def _level_groups(amr):
 
 
 def _level_arrays(boxes, given, d):
-    """One level's boxes on one device as ``(values, marks, skipped, weights)``, each
-    end to end and taking nothing (`_level_values` before its gather); ``None``
-    where `_level_values` gives ``None``."""
-    return _level_values(boxes, given, d, joined_only=True)
-
-
-def _scalar_type(values):
-    return getattr(values.dtype, "scalar_dtype", values.dtype)
-
-
-def _level_values(boxes, given, d, joined_only=False):
-    """One level's boxes on one device as one array: the values the marks leave
-    owned and their weights (``None`` without), each taken once (`owned_ids`) from
-    the boxes' values, marks and weights end to end (`tack.arrays._joined`: the
-    level's own array where the boxes are views of it, as ``vtk_to_dataset`` and
-    the sources give them, else a copy). ``None`` for fields the marks do not
-    place (not on cells or points) and boxes that lost their marks, which go box
-    by box. Called on the boxes' device."""
+    """Concatenate the level's values, ghost marks and weights once, using shared
+    buffers when possible. Return None for fields requiring box-by-box evaluation."""
     from tack import arrays
     from tack.dataset.algorithms.ghost_cells import _kind
-    from tack.dataset.carry import _take
-    from tack.dataset.ghosts import Ghosts, owned_ids
-    from tack.dataset.ids import at_least
+    from tack.dataset.ghosts import Ghosts
     from tack.lang.array import Array
 
     fields = [given[id(b)][0] for b in boxes]
     weights = given[id(boxes[0])][1]
     kind = _kind(fields[0])
     plain = kind is not None and all(
-        type(f.values) is Array and not b._ghosts_lost and b.ghosts is not None
+        type(f.values) is Array and _kind(f) == kind and not b._ghosts_lost and b.ghosts is not None
         and getattr(b.ghosts, kind) is not None for b, f in zip(boxes, fields))
     if weights is not None and plain and not (isinstance(weights, str) and weights == "volume"):
         weight_fields = [_weights(b, f, given[id(b)][1]) for b, f in zip(boxes, fields)]
@@ -417,10 +405,24 @@ def _level_values(boxes, given, d, joined_only=False):
         w = arrays._joined([wf.values for wf in weight_fields])
     marks = arrays._joined([getattr(b.ghosts, kind) for b in boxes])
     skipped = Ghosts.SKIPPED_CELLS if kind == "cells" else Ghosts.SKIPPED_POINTS
-    if joined_only:
-        return values, marks, skipped, w
+    return values, marks, skipped, w
+
+
+def _level_values(boxes, given, d):
+    """The owned values and weights of a level, used by entropy."""
+    joined = _level_arrays(boxes, given, d)
+    return None if joined is None else _owned_arrays(*joined, boxes[0].id_dtype)
+
+
+def _owned_arrays(values, marks, skipped, w, id_dtype):
+    from tack.dataset.carry import _take
+    from tack.dataset.ghosts import owned_ids
+    from tack.dataset.ids import at_least
+
+    if marks is None:
+        return values, w
     # A box's ids reach its own entries; a level's marks are many boxes' end to end.
-    ids = owned_ids(marks, skipped, at_least(boxes[0].id_dtype, marks.shape[0]))
+    ids = owned_ids(marks, skipped, at_least(id_dtype, marks.shape[0]))
     if ids is not None:
         values = _take(values, ids)
         w = None if w is None else _take(w, ids)
@@ -430,22 +432,23 @@ def _level_values(boxes, given, d, joined_only=False):
 # One pass over a level: each chunk of _MOMENT_CHUNK entries sums the powers of
 # its owned values' differences from its first owned one, in f64, and turns them
 # into the mean and the moments about it; the chunks are then merged in order,
-# _MERGE_GROUP at a time on the device and the last few on the host. The chunks and the order are
-# the same on every backend, so the moments are the same bits wherever they run.
+# _MERGE_GROUP at a time on the device and the last few on the host.
 # A device without f64 (Metal) keeps the two passes (`_array_moments`): folding
 # thousands of f32 values in order drifts, as adding equal ones does (`_sum`).
-# The slots of a chunk's record:
 _MOMENT_CHUNK = 8192
 _MERGE_GROUP = 64
-_SLOTS = 9          # count, weight, weight squared, mean, m2, m3, m4, min, max
+# count, weight, weight squared, mean, m2, m3, m4, min, max, weighted sum
+_SLOTS = tack.constant(10, tack.i64)
 
 
 @tack.func
 def _merge_into(r, s, base):
     """Record ``r`` with the record at ``s[base:base + _SLOTS]`` merged in (`_merged`);
     an empty record changes nothing, and an empty ``r`` takes the other whole."""
-    if s[base] > 0.0 and r[0] == 0.0:
-        for k in range(9):
+    if s[base] < 0.0 or r[0] < 0.0:
+        r[0] = -1.0
+    elif s[base] > 0.0 and r[0] == 0.0:
+        for k in range(_SLOTS):
             r[k] = s[base + k]
     elif s[base] > 0.0:
         _merge_records(r, s, base)
@@ -455,28 +458,25 @@ def _merge_into(r, s, base):
 def _merge_records(r, s, base):
     """`_merge_into` of two records with values."""
     r[0] = r[0] + s[base]
-    lo = s[base + 7]
-    hi = s[base + 8]
-    if lo < r[7] or lo != lo:
-        r[7] = lo
-    if hi > r[8] or hi != hi:
-        r[8] = hi
+    r[9] = r[9] + s[base + 9]
+    r[7] = min(r[7], s[base + 7])
+    r[8] = max(r[8], s[base + 8])
     na = r[1]
     nb = s[base + 1]
     n = na + nb
-    if nb > 0.0:
-        d = s[base + 3] - r[3]
-        m2a, m3a = r[4], r[5]
-        m2b, m3b = s[base + 4], s[base + 5]
-        r[6] = (r[6] + s[base + 6] + d * d * d * d * na * nb * (na * na - na * nb + nb * nb)
-                / (n * n * n) + 6.0 * d * d * (na * na * m2b + nb * nb * m2a) / (n * n)
-                + 4.0 * d * (na * m3b - nb * m3a) / n)
-        r[5] = (m3a + m3b + d * d * d * na * nb * (na - nb) / (n * n)
-                + 3.0 * d * (na * m2b - nb * m2a) / n)
-        r[4] = m2a + m2b + d * d * na * nb / n
-        r[3] = r[3] + d * nb / n
-        r[1] = n
-        r[2] = r[2] + s[base + 2]
+    d = s[base + 3] - r[3]
+    m2a, m3a = r[4], r[5]
+    m2b, m3b = s[base + 4], s[base + 5]
+    fa, fb = na / n, nb / n
+    between = min(na, nb) * max(fa, fb) * d * d
+    r[6] = (r[6] + s[base + 6] + between * d * d * (fa * fa - fa * fb + fb * fb)
+            + 6.0 * d * (d * (fa * fa * m2b + fb * fb * m2a))
+            + 4.0 * d * (fa * m3b - fb * m3a))
+    r[5] = m3a + m3b + between * d * (fa - fb) + 3.0 * d * (fa * m2b - fb * m2a)
+    r[4] = m2a + m2b + between
+    r[3] = r[3] + d * fb
+    r[1] = n
+    r[2] = r[2] + s[base + 2]
 
 
 @tack.kernel
@@ -488,8 +488,8 @@ def _chunk_moments(values, marks, skipped, use_marks, weights, use_weights, one,
     # the end. The loop has no branch that depends on what came before: an update
     # of the mean per value waited on its division, and a branch for the first
     # value cost four times the additions. `top` is infinity.
-    for c in range(out.shape[0] // 9):
-        first = c * chunk
+    for c in range(out.shape[0] // _SLOTS):
+        first = tack.i64(c) * chunk
         end = min(first + chunk, n)
         j = first
         if use_marks == 1:
@@ -498,13 +498,11 @@ def _chunk_moments(values, marks, skipped, use_marks, weights, use_weights, one,
         shift = 0.0 * one
         if j < end:
             shift = values[j] * one
-        # A skipped entry may hold anything, and NaN or infinity would spoil every
-        # difference: no shift then.
-        if shift - shift != 0.0:
-            shift = 0.0 * one
         count = 0.0 * one
         w1 = 0.0 * one
         w2 = 0.0 * one
+        total = 0.0 * one
+        carry = 0.0 * one
         s1 = 0.0 * one
         s2 = 0.0 * one
         s3 = 0.0 * one
@@ -529,47 +527,77 @@ def _chunk_moments(values, marks, skipped, use_marks, weights, use_weights, one,
                 count = count + 1.0
                 w1 = w1 + w
                 w2 = w2 + w * w
+                term = w * x - carry
+                updated = total + term
+                carry = (updated - total) - term
+                total = updated
                 s1 = s1 + wy
                 s2 = s2 + wyy
                 s3 = s3 + wyy * y
                 s4 = s4 + wyy * y * y
-        if nan == 1:
-            low = top - top          # NaN
-            high = low
         d = 0.0 * one
         if w1 > 0.0:
             d = s1 / w1
-        out[c * 9 + 0] = count
-        out[c * 9 + 1] = w1
-        out[c * 9 + 2] = w2
-        out[c * 9 + 3] = shift + d
-        out[c * 9 + 4] = s2 - d * s1
-        out[c * 9 + 5] = s3 - 3.0 * d * s2 + 2.0 * w1 * d * d * d
-        out[c * 9 + 6] = s4 - 4.0 * d * s3 + 6.0 * d * d * s2 - 3.0 * w1 * d * d * d * d
-        out[c * 9 + 7] = low
-        out[c * 9 + 8] = high
+        mean = shift + d
+        m2 = s2 - d * s1
+        m3 = s3 - 3.0 * d * s2 + 2.0 * w1 * d * d * d
+        m4 = s4 - 4.0 * d * s3 + 6.0 * d * d * s2 - 3.0 * w1 * d * d * d * d
+        # A nonpositive chunk weight has no mergeable mean. Let the two-pass
+        # reduction handle it and preserve IEEE behavior for nonfinite inputs.
+        if count > 0.0 and (not (0.0 < w1 < top) or nan == 1 or low == -top or high == top
+                            or not (abs(total) < top)):
+            count = -1.0
+        # A shift several standard deviations from the mean loses digits when
+        # subtracting powers. The shift and d can also cancel to a small mean.
+        # Recenter just this chunk using the independent sum.
+        elif w1 > 0.0 and (d * s1 > 16.0 * m2 or abs(mean) < 1e-8 * abs(shift)
+                           or m2 != m2 or m4 != m4):
+            mean = total / w1
+            m2 = 0.0 * one
+            m3 = 0.0 * one
+            m4 = 0.0 * one
+            for i in range(j, end):
+                if use_marks == 0 or (marks[i] & skipped) == 0:
+                    y = values[i] * one - mean
+                    w = one
+                    if use_weights == 1:
+                        w = weights[i] * one
+                    wy2 = w * y * y
+                    m2 = m2 + wy2
+                    m3 = m3 + wy2 * y
+                    m4 = m4 + wy2 * y * y
+        out[c * _SLOTS + 0] = count
+        out[c * _SLOTS + 1] = w1
+        out[c * _SLOTS + 2] = w2
+        out[c * _SLOTS + 3] = mean
+        out[c * _SLOTS + 4] = m2
+        out[c * _SLOTS + 5] = m3
+        out[c * _SLOTS + 6] = m4
+        out[c * _SLOTS + 7] = low
+        out[c * _SLOTS + 8] = high
+        out[c * _SLOTS + 9] = total
 
 
 @tack.kernel
 def _merge_chunks(src, count, group, out):
     # Records [g * group, (g + 1) * group) of src merged, in order, into record g.
-    for g in range(out.shape[0] // 9):
-        r = tack.local_array_like(out, 9)
-        first = g * group
-        for k in range(9):
-            r[k] = src[first * 9 + k]
+    for g in range(out.shape[0] // _SLOTS):
+        r = tack.local_array_like(out, _SLOTS)
+        first = tack.i64(g) * group
+        for k in range(_SLOTS):
+            r[k] = src[first * _SLOTS + k]
         for j in range(first + 1, min(first + group, count)):
-            _merge_into(r, src, j * 9)
-        for k in range(9):
-            out[g * 9 + k] = r[k]
+            _merge_into(r, src, j * _SLOTS)
+        for k in range(_SLOTS):
+            out[g * _SLOTS + k] = r[k]
 
 
-def _one_pass_moments(values, marks, skipped, weights):
+def _one_pass_moments(values, marks, skipped, weights, id_dtype=tack.i32):
     """``_moments`` of ``values`` (a level's, end to end), the entries ``marks``
     leave (with ``skipped``; all of them when ``marks`` is None), weighted by
-    ``weights`` (None: each 1), in one read: `_chunk_moments`, then `_merge_chunks`
-    in order and the last records on the host (`_merged`). None if no entry is
-    owned. Called on the values' device."""
+    ``weights`` (None: each 1). Reduce chunks on-device and merge the last
+    records on the host. Fall back to a centered two-pass reduction for a
+    level with nonfinite data or a nonpositive chunk weight. None if empty."""
     dtype = tack.f64
     n = int(size_of(values))
     if n == 0:
@@ -587,33 +615,32 @@ def _one_pass_moments(values, marks, skipped, weights):
         out = tack.empty((merged * _SLOTS,), dtype)
         _merge_chunks(records, chunks, _MERGE_GROUP, out)
         records, chunks = out, merged
+    parts = records.numpy().reshape(chunks, _SLOTS)
+    if np.any(parts[:, 0] < 0):
+        owned, w = _owned_arrays(values, marks, skipped, weights, id_dtype)
+        return _array_moments(_converted(owned, dtype), None if w is None else _converted(w, dtype))
     moments = None
-    for count, w, w2, mean, m2, m3, m4, low, high in records.numpy().reshape(chunks, _SLOTS):
+    for count, w, w2, mean, m2, m3, m4, low, high, total in parts:
         if count == 0:
             continue
-        part = (int(count), float(w), float(w2), float(low), float(high), float(mean * w),
+        part = (int(count), float(w), float(w2), float(low), float(high), float(total),
                 float(mean), float(m2), float(m3), float(m4))
         moments = part if moments is None else _merged(moments, part)
-    if moments is not None and weights is not None and not moments[1] > 0:
-        raise ValueError("statistics with weights needs a positive sum of weights")
     return moments
 
 
 def _level_moments(boxes, given, d):
-    """The moments of one level's boxes on one device: values, marks and weights end
-    to end, read once (`_one_pass_moments`); through `_level_values` and
-    `_array_moments` for integer fields and on devices without f64; box by box
-    where `_level_values` gives ``None``."""
+    """Reduce a level on its device. Integer fields and devices without f64
+    gather the owned values. Fields without compatible marks go box by box."""
+    if any(width_of(given[id(box)][0].values) for box in boxes):
+        raise TypeError("statistics takes a scalar field")
     with boxes[0].device:
         joined = _level_arrays(boxes, given, d)
         if joined is not None:
-            values, marks, skipped, w = joined
-            if (values.device._backend.supports_f64
-                    and np.dtype(_scalar_type(values).numpy_dtype).kind == "f"):
-                return _one_pass_moments(values, marks, skipped, w)
-        taken = _level_values(boxes, given, d)
-        if taken is not None:
-            return _array_moments(*taken)
+            values = joined[0]
+            if values.device._backend.supports_f64 and np.dtype(values.dtype.numpy_dtype).kind == "f":
+                return _one_pass_moments(*joined, boxes[0].id_dtype)
+            return _array_moments(*_owned_arrays(*joined, boxes[0].id_dtype))
     moments = None
     for b in boxes:
         part = _moments(b, *given[id(b)])
@@ -670,8 +697,7 @@ def statistics(data, field, weights=None, level=None):
     moment sums ``m2``, ``m3``, ``m4``, ``sample_variance`` (``m2 / (n - 1)``),
     ``population_variance`` (``m2 / n``), their standard deviations,
     ``skewness`` (``sqrt(n) m3 / m2^1.5``) and ``kurtosis`` (``n m4 / m2^2``,
-    not the excess), the last two 0 for a constant field. Moments are taken
-    about the mean, in a second pass. Ghosts are left out: cells and points
+    not the excess), the last two 0 for a constant field. Ghosts are left out: cells and points
     ``data.ghosts`` marks a duplicate (another piece owns them) or hidden.
 
     Over a ``PartitionedDataSet``, each piece's moments, over what it owns,

@@ -11,6 +11,7 @@
 
 import itertools
 import math
+from collections import Counter
 
 import numpy as np
 
@@ -20,6 +21,7 @@ from tack.communication import World
 from tack.dataset import H1, AMRDataSet, Constant, DataSet, Field, StructuredTopology, ids
 from tack.dataset.partitioned import agree
 from tack.io._amrex import (
+    DEFAULT_THREADS,
     PlotfileHeader,
     directory,
     local_boxes,
@@ -34,16 +36,27 @@ __all__ = ["PlotfileHeader", "read_header", "read_plotfile"]
 def _levels(header, boxes, fields, vectors, dtype, device, threads):
     selected = select_fields(header.names, fields, vectors)
     offsets = list(itertools.accumulate((math.prod(b.shape) for b in boxes), initial=0))
-    columns = {p for parts in selected.values() for p in parts}
-    arrays = read_columns(boxes, offsets, header.names, columns, dtype.numpy_dtype, threads)
+    uses = Counter(p for parts in selected.values() for p in parts)
+    arrays = read_columns(boxes, offsets, header.names, uses, dtype.numpy_dtype, threads)
     views = {}
     for name, parts in selected.items():
         if len(parts) == 1:
-            values = tack.array(arrays[parts[0]], dtype)
+            host, element = arrays[parts[0]], dtype
         else:
-            values = tack.array(np.column_stack([arrays[p] for p in parts]),
-                                tack.vec(len(parts), dtype))
+            host = np.column_stack([arrays[p] for p in parts])
+            element = tack.vec(len(parts), dtype)
+        for part in parts:
+            uses[part] -= 1
+            if not uses[part]:
+                del arrays[part]
+        # The reader owns these contiguous buffers. CPU boxes can retain
+        # their storage directly; other devices get one transfer per field.
+        if device.type == "cpu":
+            values = tack.array_from_ptr(host, len(host), element, device=device, writable=True)
+        else:
+            values = tack.array(host, element, device=device)
         views[name] = values._row_views(offsets)
+        del host
     d = header.dimension
     origin = header.origin + (0.0,) * (3 - d)
     levels = [[] for _ in header.prefixes]
@@ -65,7 +78,7 @@ def _levels(header, boxes, fields, vectors, dtype, device, threads):
 
 
 def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None, device=None,
-                  world=None, threads=16, partition="file", mode="mesh", species=None):
+                  world=None, threads=DEFAULT_THREADS, partition="file", mode="mesh", species=None):
     """Read one 2D or 3D cell-centred AMReX plotfile as an `AMRDataSet`.
 
     Parameters
@@ -89,7 +102,8 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
         All ranks in this world call together. Each reads and holds its own boxes.
         Defaults to a serial world.
     threads : int, optional
-        Maximum number of data files to read concurrently per rank.
+        Maximum number of mesh or particle data files to read concurrently per rank
+        (default 16). A value of 1 reads serially.
     partition : {"file", "space"}, optional
         Balance cells in file-offset order or along the longest spatial axis.
 
@@ -113,7 +127,7 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
 
     if mode == "particles":
         from tack.io._amrex_particles import read
-        return read(path, fields, species, max_level, world, dtype, device)
+        return read(path, fields, species, max_level, world, dtype, device, threads)
     if mode != "mesh" or species is not None:
         raise ValueError("use mode='mesh' or mode='particles' (with optional species)")
 
@@ -131,8 +145,6 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
         precision = tack.get_default_float() if dtype is None else dtype
         if precision not in (tack.f32, tack.f64):
             raise ValueError("AMReX field dtype must be tack.f32 or tack.f64")
-        if threads < 1:
-            raise ValueError("threads must be positive")
         with target:
             levels.extend(_levels(header, local_boxes(boxes, world, partition, header), fields, vectors,
                                   precision, target, threads))

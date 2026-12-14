@@ -5,6 +5,7 @@
 
 import math
 import operator
+import os
 import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -243,35 +244,116 @@ def local_boxes(boxes, world, partition, header):
     return [box for k, box in enumerate(boxes) if k in mine]
 
 
+DEFAULT_THREADS = 16
+# Bound temporary storage per worker when disk and output precisions differ.
+READ_BUFFER_BYTES = 8 << 20
+
+
+def thread_count(value):
+    value = operator.index(value)
+    if value < 1:
+        raise ValueError("threads must be positive")
+    return value
+
+
+def read_files(worker, jobs, threads):
+    """Run file jobs with independent file handles and disjoint output slices."""
+    if threads == 1 or len(jobs) <= 1:
+        for job in jobs:
+            worker(job)
+    else:
+        with ThreadPoolExecutor(max_workers=min(threads, len(jobs))) as pool:
+            for _ in pool.map(worker, jobs):
+                pass
+
+
+def _readinto(stream, buf):
+    if stream.readinto(buf) != buf.nbytes:
+        raise EOFError(f"short FAB component in {stream.name}")
+
+
+def _read_run(stream, offset, targets, stored):
+    """A run of adjacent disk components. Every target is one contiguous column."""
+    count = targets[0].size
+    column_bytes = count * stored.itemsize
+    if len(targets) == 1 and (stored == targets[0].dtype or column_bytes <= READ_BUFFER_BYTES):
+        target = targets[0]
+        buf = target if stored == target.dtype else np.empty(count, stored)
+        stream.seek(offset)
+        _readinto(stream, buf)
+        if buf is not target:
+            target[:] = buf
+        return
+    # Split unusually large precision conversions along the component's rows.
+    if stored != targets[0].dtype and column_bytes > READ_BUFFER_BYTES:
+        stream.seek(offset)
+        step = READ_BUFFER_BYTES // stored.itemsize
+        scratch = np.empty(step, stored)
+        for target in targets:
+            for i in range(0, count, step):
+                buf = scratch[:min(step, count - i)]
+                _readinto(stream, buf)
+                target[i:i + len(buf)] = buf
+        return
+
+    # POSIX guarantees readv can accept at least 16 buffers. The byte limit
+    # also bounds the staging read on platforms without positional scatter I/O.
+    batch = max(1, min(16, READ_BUFFER_BYTES // column_bytes))
+    for i in range(0, len(targets), batch):
+        part = targets[i:i + batch]
+        at = offset + i * column_bytes
+        native = stored == part[0].dtype
+        if native and len(part) > 1 and hasattr(os, "preadv"):
+            got = os.preadv(stream.fileno(), part, at)
+            if got == len(part) * column_bytes:
+                continue
+            # A positional read can be short. Finish from its exact endpoint.
+            stream.seek(at + got)
+            first, skip = divmod(got, column_bytes)
+            for target in part[first:]:
+                _readinto(stream, memoryview(target).cast("B")[skip:])
+                skip = 0
+        else:
+            stream.seek(at)
+            if native and len(part) == 1:
+                _readinto(stream, part[0])
+            else:
+                tmp = np.empty((len(part), count), stored)
+                _readinto(stream, tmp)
+                for src, dst in zip(tmp, part):
+                    dst[:] = src
+
+
 def read_columns(boxes, offsets, names, columns, dtype, threads):
-    """Read selected components into flat arrays, with one worker per open file."""
+    """Read selected component runs into rank-wide arrays, in file-offset order."""
+    threads = thread_count(threads)
     arrays = {name: np.empty(offsets[-1], dtype) for name in columns}
     if not arrays or not boxes:
         return arrays
     by_file = defaultdict(list)
     for i, box in enumerate(boxes):
         by_file[box.file].append((box.offset, i))
-    wanted = [(k, arrays[name]) for k, name in enumerate(names) if name in arrays]
+    runs = []
+    for col, name in enumerate(names):
+        if name in arrays:
+            if not runs or col != runs[-1][0] + len(runs[-1][1]):
+                runs.append((col, []))
+            runs[-1][1].append(arrays[name])
 
     def read_file(item):
         path, records = item
-        with path.open("rb") as stream:
+        # Sequential full-field reads reuse the buffer across FAB boundaries.
+        buffering = 256 << 10 if len(arrays) == len(names) else -1
+        with path.open("rb", buffering=buffering) as stream:
             for offset, i in sorted(records):
                 stream.seek(offset)
                 stored = _fab_dtype(stream, boxes[i], len(names))
                 data_start = stream.tell()
                 first, last = offsets[i:i + 2]
-                count = last - first
-                for column, array in wanted:
-                    stream.seek(data_start + count * stored.itemsize * column)
-                    dst = array[first:last]
-                    buf = dst if dst.dtype == stored else np.empty(count, stored)
-                    if stream.readinto(buf) != buf.nbytes:
-                        raise EOFError(f"short FAB component in {path} at {offset}")
-                    if buf is not dst:
-                        dst[:] = buf
+                column_bytes = (last - first) * stored.itemsize
+                for col, columns in runs:
+                    targets = [a[first:last] for a in columns]
+                    _read_run(stream, data_start + col * column_bytes, targets, stored)
 
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        for _ in pool.map(read_file, by_file.items()):
-            pass
+    read_files(read_file, by_file.items(), threads)
     return arrays

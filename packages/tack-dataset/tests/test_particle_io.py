@@ -48,7 +48,11 @@ def mixed_amrex(path):
     return path
 
 
-def test_amrex_particle_storage(tmp_path):
+def test_amrex_particle_storage(tmp_path, monkeypatch):
+    from tack.io import _amrex_particles
+
+    # Force several bounded reads within a single on-disk particle chunk.
+    monkeypatch.setattr(_amrex_particles, "READ_BUFFER_BYTES", 24)
     path = mixed_amrex(tmp_path / "plt")
     write_amrex_species(path / "tracers", 2, ids=False)
     result = read_plotfile(path, mode="particles", fields=["id", "weight", "tag"], dtype=tack.f64)
@@ -71,6 +75,89 @@ def test_amrex_particle_storage(tmp_path):
     assert list(read_plotfile(path, species="electrons", mode="particles")) == ["electrons"]
     with pytest.raises(EOFError):
         read_plotfile(path, mode="particles")
+
+
+@pytest.mark.parametrize("mode", ["mesh", "particles"])
+def test_amrex_file_workers(tmp_path, monkeypatch, mode):
+    from collections import Counter
+    from contextlib import contextmanager
+    from threading import Barrier, Lock, get_ident
+
+    path = mixed_amrex(tmp_path / "plt")
+    serial = read_plotfile(path, mode=mode, threads=1)
+    # The first two different file workers must reach a payload read together.
+    # Both species have multiple chunks in one file: opening per chunk would
+    # also defeat seek ordering and the file-descriptor bound.
+    rendezvous = Barrier(2, timeout=10)
+    opened, workers, lock = Counter(), set(), Lock()
+    original = Path.open
+
+    class Payload:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def readinto(self, dest):
+            ident = get_ident()
+            with lock:
+                wait = ident not in workers and len(workers) < 2
+                workers.add(ident)
+            if wait:
+                rendezvous.wait()
+            return self.stream.readinto(dest)
+
+    @contextmanager
+    def open_file(file, *args, **kwargs):
+        with original(file, *args, **kwargs) as stream:
+            if file.name.startswith(("Cell_D_", "DATA_")):
+                with lock:
+                    opened[file] += 1
+                yield Payload(stream)
+            else:
+                yield stream
+
+    monkeypatch.setattr(Path, "open", open_file)
+    parallel = read_plotfile(path, mode=mode, threads=2)
+    assert len(workers) == 2
+    assert len(opened) >= 2 and set(opened.values()) == {1}
+
+    def pieces(data):
+        if mode == "particles":
+            return [cloud for species in data.values() for cloud in species]
+        return [box for _, box in data]
+
+    for a, b in zip(pieces(serial), pieces(parallel), strict=True):
+        np.testing.assert_array_equal(a.world_positions(), b.world_positions())
+        for n in a.fields:
+            np.testing.assert_array_equal(a.fields[n].values.numpy(), b.fields[n].values.numpy())
+
+    with pytest.raises(ValueError, match="threads must be positive"):
+        read_plotfile(path, fields=[], mode=mode, threads=0)
+
+
+def test_amrex_vtk_thread_limit(tmp_path, monkeypatch):
+    pytest.importorskip("vtkmodules.vtkCommonDataModel")
+    from tack.interop.vtk.amrex import TackAMReXReader
+    from tack.io import amrex
+
+    calls = []
+
+    def track(*args, **kwargs):
+        calls.append(kwargs["threads"])
+        return read_plotfile(*args, **kwargs)
+
+    monkeypatch.setattr(amrex, "read_plotfile", track)
+    reader = TackAMReXReader(mode="particles", threads=1)
+    reader.SetFileName(mixed_amrex(tmp_path / "plt"))
+    reader.Update()
+    reader.SetNumberOfThreads(2)
+    assert reader.GetNumberOfThreads() == reader.number_of_threads == 2
+    reader.Update()
+    assert calls == [1, 2]
+    with pytest.raises(ValueError, match="threads must be positive"):
+        reader.SetNumberOfThreads(0)
 
 
 def mixed_openpmd(path):

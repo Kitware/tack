@@ -3,12 +3,14 @@
 
 """AMReX binary particle plotfiles and checkpoints."""
 
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from tack.dataset.partitioned import agree
+from tack.io._amrex import READ_BUFFER_BYTES, read_files, thread_count
 from tack.io._particles import clouds, selected
 
 
@@ -83,22 +85,31 @@ def plot_time(path):
     return None
 
 
-def _rows(stream, offset, width, dtype, first, count):
-    stream.seek(offset + first * width * np.dtype(dtype).itemsize)
-    values = np.fromfile(stream, dtype, count=count * width)
-    if values.size != count * width:
-        raise EOFError(f"short AMReX particle block in {stream.name}")
-    return values.reshape(count, width)
+def _rows(stream, offset, width, dtype, first, target):
+    """Read consecutive rows through bounded scratch, reused by this worker."""
+    stride = width * np.dtype(dtype).itemsize
+    stream.seek(offset + first * stride)
+    step = max(1, min(target.stop - target.start, READ_BUFFER_BYTES // stride))
+    scratch = np.empty((step, width), dtype)
+    for start in range(target.start, target.stop, step):
+        stop = min(start + step, target.stop)
+        buf = scratch[:stop-start]
+        if stream.readinto(buf) != buf.nbytes:
+            raise EOFError(f"short AMReX particle block in {stream.name}")
+        yield slice(start, stop), buf
 
 
-def _read(info, names, max_level, world, dtype, device, time):
+def _plan(info, names, max_level, world, jobs):
+    """Map this rank's particle rows to disjoint output slices before scheduling I/O."""
     chunks = [c for c in info.chunks if max_level is None or c[0] <= max_level]
     total = sum(c[2] for c in chunks)
     start, end = (total * k // world.size for k in (world.rank, world.rank + 1))
-    positions = np.zeros((end - start, 3), info.precision)
+    positions = np.empty((end - start, 3), info.precision)
+    positions[:, info.dimension:] = 0
     arrays = {n: np.empty(end - start, info.precision if n in info.reals else
                           "i8" if info.packed_ids and n == "id" else "i4") for n in names}
     files = {}
+    by_file = defaultdict(list)
     base = 0
     for level, number, count, offset in chunks:
         a, b = max(start, base), min(end, base + count)
@@ -110,41 +121,66 @@ def _read(info, names, max_level, world, dtype, device, time):
             folder = info.path / f"Level_{level}"
             files[level] = {int(p.name[5:]): p for p in folder.glob("DATA_*") if p.name[5:].isdigit()}
         target = slice(a - start, b - start)
-        with files[level][number].open("rb") as stream:
-            ni = len(info.ints)
-            if any(n in arrays for n in info.ints):
-                ints = _rows(stream, offset, ni, "i4", first, b - a)
-                for k, n in enumerate(info.ints):
-                    if n in arrays:
-                        arrays[n][target] = ints[:, k]
-                if info.packed_ids:
-                    word = (ints[:, 0].astype("u4").astype("u8") << 32) | ints[:, 1].astype("u4")
-                    if "id" in arrays:
-                        mag = ((word >> 24) & 0x7fffffffff).astype("i8")
-                        arrays["id"][target] = np.where(word >> 63, mag, -mag)
-                    if "cpu" in arrays:
-                        arrays["cpu"][target] = word & 0xffffff
-            d = info.dimension
-            real = _rows(stream, offset + count * ni * 4, d + len(info.reals), info.precision, first, b - a)
-            positions[target, :d] = real[:, :d]
-            for k, n in enumerate(info.reals):
-                if n in arrays:
-                    arrays[n][target] = real[:, d + k]
-    return clouds(positions, arrays, time, world, dtype, device)
+        by_file[files[level][number]].append((offset, count, first, target))
+    jobs.extend((path, records, info, positions, arrays) for path, records in by_file.items())
+    return positions, arrays
 
 
-def read(path, fields, species, max_level, world, dtype, device):
+def _read_file(job):
+    path, records, info, positions, arrays = job
+    ni, d = len(info.ints), info.dimension
+    ints = [(k, arrays[n]) for k, n in enumerate(info.ints) if n in arrays]
+    reals = [(k, arrays[n]) for k, n in enumerate(info.reals, d) if n in arrays]
+    unpack = info.packed_ids and ("id" in arrays or "cpu" in arrays)
+    with path.open("rb") as stream:
+        for offset, count, first, target in sorted(records, key=lambda r: r[0]):
+            if ints:
+                for sl, buf in _rows(stream, offset, ni, "i4", first, target):
+                    for k, dst in ints:
+                        if not (unpack and k < 2):
+                            dst[sl] = buf[:, k]
+                    if unpack:
+                        word = (buf[:, 0].astype("u4").astype("u8") << 32) | buf[:, 1].astype("u4")
+                        if "id" in arrays:
+                            mag = ((word >> 24) & 0x7fffffffff).astype("i8")
+                            arrays["id"][sl] = np.where(word >> 63, mag, -mag)
+                        if "cpu" in arrays:
+                            arrays["cpu"][sl] = word & 0xffffff
+            at = offset + count * ni * 4
+            for sl, buf in _rows(stream, at, d + len(info.reals), info.precision, first, target):
+                positions[sl, :d] = buf[:, :d]
+                for k, dst in reals:
+                    dst[sl] = buf[:, k]
+
+
+def read(path, fields, species, max_level, world, dtype, device, threads):
+    def layout():
+        if world.rank == 0:
+            return catalog(path), plot_time(path)
+        return None
+
+    entries, time = agree(world, layout)[0]
+    result = {}
+
     def local():
+        workers = thread_count(threads)
         if max_level is not None and max_level < 0:
             raise ValueError("max_level must be nonnegative")
-        entries = catalog(path)
-        chosen = [entries[n] for n in selected(species, entries, "species")]
-        names = selected(fields, dict.fromkeys(n for sp in chosen for n in (*sp.ints, *sp.reals)),
+        chosen = selected(species, entries, "species")
+        names = selected(fields, dict.fromkeys(n for s in chosen
+                                               for n in (*entries[s].ints, *entries[s].reals)),
                          "particle fields")
-        time = plot_time(path)
-        return {sp.path.name: _read(sp, [n for n in names if n in (*sp.ints, *sp.reals)],
-                                    max_level, world, dtype, device, time) for sp in chosen}
-    # Keep device data local. Only errors are agreed across ranks.
-    result = {}
-    agree(world, lambda: result.update(local()))
+        jobs, buffers = [], {}
+        for name in chosen:
+            sp = entries[name]
+            wanted = [n for n in names if n in sp.ints or n in sp.reals]
+            buffers[name] = _plan(sp, wanted, max_level, world, jobs)
+        # One pool across species. Workers only fill host arrays; MPI calls and
+        # construction on the current Tack device stay on the calling thread.
+        read_files(_read_file, jobs, workers)
+        jobs.clear()
+        for name in chosen:
+            result[name] = clouds(*buffers.pop(name), time, world, dtype, device)
+
+    agree(world, local)
     return result

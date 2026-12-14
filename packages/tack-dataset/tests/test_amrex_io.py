@@ -144,6 +144,61 @@ def test_native_hierarchy(tmp_path, d, boxes, dtype):
     assert np.any(first.ghosts.cells.numpy() & Ghosts.REFINEDCELL)
 
 
+def test_cpu_field_keeps_read_buffer(tmp_path, monkeypatch):
+    from tack.io import amrex
+
+    path = write_plotfile(tmp_path / "plt", boxes_3d())
+    owners = {}
+    read = amrex.read_columns
+
+    def capture(*args):
+        columns = read(*args)
+        owners.update(columns)
+        return columns
+
+    monkeypatch.setattr(amrex, "read_columns", capture)
+    data = read_plotfile(path, ["density", "velocity"], device="cpu")
+    for _, box in data:
+        assert np.shares_memory(np.from_dlpack(box.fields["density"].values), owners["density"])
+    vectors = [box.fields["velocity"].values for _, box in data]
+    assert tack.arrays._joined_view(vectors) is not None
+
+
+@pytest.mark.parametrize("scatter", ["short", "unavailable"])
+def test_adjacent_component_reads(tmp_path, monkeypatch, scatter):
+    import os
+
+    from tack.io import _amrex
+
+    path = write_plotfile(tmp_path / "plt", boxes_3d(), dtype="<f8")
+    if scatter == "short":
+        # End a positional read partway through the second destination.
+        def short_read(fd, buffers, offset):
+            size = buffers[0].nbytes + 3
+            raw = os.pread(fd, size, offset)
+            buffers[0].view("u1")[:] = np.frombuffer(raw[:buffers[0].nbytes], "u1")
+            buffers[1].view("u1")[:3] = np.frombuffer(raw[-3:], "u1")
+            return len(raw)
+
+        if not hasattr(os, "pread"):
+            pytest.skip("requires positional reads")
+        monkeypatch.setattr(os, "preadv", short_read, raising=False)
+    else:
+        monkeypatch.delattr(os, "preadv", raising=False)
+
+    book = read_plotfile(path, "velocity", threads=1, dtype=tack.f64)
+    for level, box in book:
+        lo = box.topology.offset
+        np.testing.assert_array_equal(box.fields["velocity"].values.numpy()[0],
+                                      [value(level, c, *lo) for c in (1, 2, 3)])
+    # Exercise byte-limited conversion batches and compare every vector tuple.
+    monkeypatch.setattr(_amrex, "READ_BUFFER_BYTES", 80)
+    other = read_plotfile(path, "velocity", threads=2, dtype=tack.f32)
+    for (_, a), (_, b) in zip(book, other, strict=True):
+        np.testing.assert_array_equal(a.fields["velocity"].values.numpy(),
+                                      b.fields["velocity"].values.numpy())
+
+
 def test_selection_and_bad_field_data(tmp_path):
     path = write_plotfile(tmp_path / "plt", boxes_3d())
     np.testing.assert_equal(read_header(path).time, TIME)

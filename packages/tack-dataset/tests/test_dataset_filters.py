@@ -781,6 +781,17 @@ def test_a_serendipity_field_keeps_its_basis_on_the_surface(backend, mesh):
                                atol=2e-5)
 
 
+def test_a_high_order_field_keeps_its_unit_and_kind_on_the_surface(backend):
+    """The surface's field is the same quantity: its unit and kind come along, as
+    they do at order 1. Above order 2 the kind was dropped."""
+    data = _l2_mesh("explicit")
+    u = td.interpolate(data, _cubic_at, td.H1(data, order=3))
+    data.fields["p"] = td.Field(u.space, u.values, "Pa", kind="Pressure")
+    p = td.extract_surface(data).fields["p"]
+    assert p.space.order == 3
+    assert p.unit == data.fields["p"].unit and p.kind == data.fields["p"].kind
+
+
 def test_a_high_order_surface_around_hidden_cells(backend):
     """Hidden cells are left out before the faces are found, so the faces around a
     hidden cell are on the surface, at the field's order."""

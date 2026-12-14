@@ -63,6 +63,16 @@ _REFINED = tack.constant(8, tack.i32)
 _CELL_LAUNCH = None
 
 
+@tack.func
+def _as_i32(x):
+    return tack.i32(x)
+
+
+@tack.func
+def _as_i64(x):
+    return tack.i64(x)
+
+
 @tack.device_class
 class _Snap:
     """The hierarchy's box table (``_box_table.BoxTable``) in ``idt``, each box's
@@ -83,6 +93,10 @@ class _Snap:
         self.slot_start = tack.array(np.asarray(slot_start).astype(idt.numpy_dtype), idt)
         self.scale = tack.array(np.asarray(scale).reshape(-1).astype(idt.numpy_dtype), idt)
         self.nlevels = int(nlevels)
+        # A loop's index in idt: loop indices are 64-bit on GPUs, and arithmetic with
+        # one is 64-bit too, which Apple's GPUs emulate (a call an add on Metal): the
+        # dual cells took 2 s there with them, 0.4 s on CUDA.
+        self.index = _as_i32 if idt == tack.i32 else _as_i64
 
     @tack.func
     def box_of(self, level, q0, q1, q2):
@@ -211,18 +225,18 @@ def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, starts, connectivit
         # A cell a cell or more inside its box: every corner of its 8 duals is in the
         # box. Seven have corner 0, their lowest, below this leaf: a lower leaf (rule
         # 3) or no leaf (rules 1, 2), so they are another's or none. The eighth's
-        # corners are q + {0, 1}^3, read here, none lower than q.
+        # corners are q + {0, 1}^3, read here, none lower than q. Whether the values
+        # cross is asked first: most cells' do not, and their marks go unread.
+        for c in range(8):
+            corners[c] = g + ((c ^ (c >> 1)) & 1) + nx * (((c >> 1) & 1) + ny * (c >> 2))
         ok = 1
+        if crossing == 1:
+            ok = _crossed(u, corners, levels, nlevels)
         c = 0
         while c < 8 and ok == 1:
-            w = g + ((c ^ (c >> 1)) & 1) + nx * (((c >> 1) & 1) + ny * (c >> 2))
-            if (tack.i32(marks[w]) & _NOT_LEAF) != 0:
+            if (tack.i32(marks[corners[c]]) & _NOT_LEAF) != 0:
                 ok = 0
-            else:
-                corners[c] = w
             c += 1
-        if ok == 1 and crossing == 1:
-            ok = _crossed(u, corners, levels, nlevels)
         if ok == 1:
             if write == 1:
                 for m in range(8):
@@ -230,9 +244,10 @@ def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, starts, connectivit
             kept = 1 + 0 * g
         return kept
     hint = 0 * g - 1
-    for d in range(8):
+    for d0 in range(8):
         # The dual cell around corner (q + offset) of this cell: the cells
         # q + offset - 1 + c, c in {0, 1}^3.
+        d = snap.index(d0)
         p0 = q0 + (d & 1)
         p1 = q1 + ((d >> 1) & 1)
         p2 = q2 + (d >> 2)
@@ -285,7 +300,8 @@ def _duals_by_row(snap, marks, row_box, row_local, nrows, write, starts, counts,
         q2 = snap.lo[3 * b + 2] + row // ny
         first = snap.slot_start[b] + nx * row
         corners = tack.local_array_like(snap.slot_start, 8)
-        for i in range(nx):
+        for i0 in range(nx):
+            i = snap.index(i0)
             g = first + i
             kept = 0 * g
             # The writing pass skips the cells the counting pass found nothing for:
@@ -304,7 +320,9 @@ def _duals_by_cell(snap, marks, row_box, row_local, nrows, width, write, starts,
     # A thread a cell, launched over (row, cell in the row), the rows as wide as the
     # widest box, so neighbouring threads take neighbouring cells; threads past their
     # row's end do nothing.
-    for t, i in tack.ndindex(nrows, width):
+    for t0, i0 in tack.ndindex(nrows, width):
+        t = snap.index(t0)
+        i = snap.index(i0)
         b = row_box[t]
         nx = snap.hi[3 * b] - snap.lo[3 * b]
         corners = tack.local_array_like(snap.slot_start, 8)

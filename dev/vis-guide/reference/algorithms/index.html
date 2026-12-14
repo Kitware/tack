@@ -12078,9 +12078,7 @@ it of no volume).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/clip.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">583</span>
-<span class="normal">584</span>
-<span class="normal">585</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">585</span>
 <span class="normal">586</span>
 <span class="normal">587</span>
 <span class="normal">588</span>
@@ -12389,7 +12387,22 @@ it of no volume).</p>
 <span class="normal">891</span>
 <span class="normal">892</span>
 <span class="normal">893</span>
-<span class="normal">894</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">894</span>
+<span class="normal">895</span>
+<span class="normal">896</span>
+<span class="normal">897</span>
+<span class="normal">898</span>
+<span class="normal">899</span>
+<span class="normal">900</span>
+<span class="normal">901</span>
+<span class="normal">902</span>
+<span class="normal">903</span>
+<span class="normal">904</span>
+<span class="normal">905</span>
+<span class="normal">906</span>
+<span class="normal">907</span>
+<span class="normal">908</span>
+<span class="normal">909</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">clip</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">by</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">inside</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">subdivision</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
          <span class="n">exact</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Keeps the part of a dataset where a field or an implicit function is at or above a value.</span>
@@ -12584,6 +12597,19 @@ it of no volume).</p>
     <span class="n">marks</span><span class="p">,</span> <span class="n">hidden</span> <span class="o">=</span> <span class="n">_masks</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
     <span class="n">idt</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">id_dtype</span>
     <span class="n">odt</span> <span class="o">=</span> <span class="n">ids</span><span class="o">.</span><span class="n">for_output</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">_MOST</span> <span class="o">*</span> <span class="n">n</span><span class="p">)</span>
+    <span class="c1"># The structured path lists cut cells by an i32 index and writes a crossing&#39;s</span>
+    <span class="c1"># slot (four a point) below the centroids&#39; placeholders in the output&#39;s id type.</span>
+    <span class="n">fits</span> <span class="o">=</span> <span class="n">n</span> <span class="o">&lt;=</span> <span class="n">ids</span><span class="o">.</span><span class="n">LIMIT</span> <span class="ow">and</span> <span class="p">(</span><span class="n">odt</span> <span class="o">==</span> <span class="n">tack</span><span class="o">.</span><span class="n">i64</span> <span class="ow">or</span> <span class="mi">4</span> <span class="o">*</span> <span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">+</span> <span class="n">n</span> <span class="o">&lt;=</span> <span class="n">ids</span><span class="o">.</span><span class="n">LIMIT</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">_STRUCTURED</span> <span class="ow">and</span> <span class="n">n</span> <span class="ow">and</span> <span class="n">fits</span><span class="p">:</span>
+        <span class="c1"># Hexahedra or quads numbered along the axes (a structured grid&#39;s, a box set&#39;s):</span>
+        <span class="c1"># the new points numbered by their edges&#39; slots, not by sorting their keys</span>
+        <span class="c1"># (_clip_structured); the same output.</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._clip_structured</span><span class="w"> </span><span class="kn">import</span> <span class="n">clip_structured</span><span class="p">,</span> <span class="n">steps_of</span>
+
+        <span class="n">steps</span> <span class="o">=</span> <span class="n">steps_of</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">groups</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">steps</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">clip_structured</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">invert</span><span class="p">,</span> <span class="n">marks</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">idt</span><span class="p">,</span>
+                                   <span class="n">odt</span><span class="p">,</span> <span class="n">precision</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">steps</span><span class="p">)</span>
     <span class="c1"># Each batch of cells&#39; outputs are counted, the batches&#39; totals scanned, and</span>
     <span class="c1"># each batch written from its start, its cells in id order, so the output is</span>
     <span class="c1"># what counting every cell gave (the cut filters&#39; memory plan, D3). One shape:</span>

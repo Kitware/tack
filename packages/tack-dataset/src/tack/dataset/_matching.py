@@ -81,16 +81,25 @@ def match(blocks, entries):
     width = max(widths) if widths else 0
     sorted_keys, sorted_values = tc.sort_by_key(blocks, keys, values)
 
-    found = {}
+    found, on_device = {}, {}
     for g in blocks.local:
         values = sorted_values[g]
         with blocks.device(g):
-            found[g] = _device_pairs(sorted_keys[g], [values[f"c{c}"] for c in range(width)],
-                                     values["piece"], values["index"], values["flag"])
-        if found[g] is None:            # two values hashed alike: sorted on the host
+            on_device[g] = _device_pairs(sorted_keys[g],
+                                         [values[f"c{c}"] for c in range(width)],
+                                         values["piece"], values["index"], values["flag"])
+        if on_device[g] is None:        # two values hashed alike: sorted on the host
             found[g] = _pairs(sorted_keys[g].numpy(),
                               [values[f"c{c}"].numpy() for c in range(width)],
                               *(values[n].numpy() for n in ("piece", "index", "flag")))
+    gids = list(blocks.local)
+    if (gids and not found and _all_here(blocks)
+            and all(blocks.device(g) == blocks.device(gids[0]) for g in gids)):
+        with blocks.device(gids[0]):
+            return _partners_on_device(gids, on_device)
+    for g in blocks.local:
+        if g not in found:
+            found[g] = tuple(row.numpy() for row in on_device[g])
     return _deliver(blocks, found)
 
 
@@ -345,14 +354,15 @@ def _write_pairs(keys, piece, index, flag, starts, first_piece, first_index, sec
 
 
 def _device_pairs(keys, columns, piece, index, flag):
-    """`_pairs` of sorted keys and their entries on their device, as host arrays: the
-    rows are written by kernels (on the host they were 0.2 s of four 4M-cell
-    pieces' ghost cells); None where two values hash alike, which `_pairs` sorts."""
+    """`_pairs` of sorted keys and their entries, on their device: the rows are
+    written by kernels (on the host they were 0.2 s of four 4M-cell pieces' ghost
+    cells); None where two values hash alike, which `_pairs` sorts."""
     from tack.algorithms import exclusive_scan
 
     n = int(keys.shape[0])
     if not n:
-        return None
+        return tuple(tack.empty((0,), dtype) for dtype in
+                     (tack.i64, tack.i64, tack.i64, tack.i64, tack.u8))
     width = len(columns)
     if width:
         values = tack.empty((n * width,), tack.u64)
@@ -369,7 +379,32 @@ def _device_pairs(keys, columns, piece, index, flag):
             (tack.i64, tack.i64, tack.i64, tack.i64, tack.u8)]
     if total:
         _write_pairs(keys, piece, index, flag, starts, *rows)
-    return tuple(row.numpy() for row in rows)
+    return tuple(rows)
+
+
+def _partners_on_device(gids, rows):
+    """`_partners_here` of the blocks' rows (`_device_pairs`', on one device): joined
+    and ordered by piece there (stable, so by block then row, as on the host) and
+    each column brought to the host once. On the host, joining, sorting and
+    gathering the rows was 0.45 s of four 4M-cell pieces' ghost cells on CUDA."""
+    from tack.algorithms import argsort
+    from tack.algorithms.sort import gather
+
+    columns = []
+    for k in range(5):
+        parts = [rows[g][k] for g in gids if rows[g][k].size]
+        columns.append(parts[0] if len(parts) == 1 else
+                       tack.concat(parts) if parts else rows[gids[0]][k])
+    partners = {g: (np.zeros(0, np.int64),) * 3 + (np.zeros(0, np.uint8),) for g in gids}
+    if not columns[0].size:
+        return partners
+    order = argsort(columns[0])
+    piece, *rest = (gather(column, order).numpy() for column in columns)
+    starts = np.flatnonzero(np.r_[True, piece[1:] != piece[:-1], True])
+    for at in range(len(starts) - 1):
+        run = slice(starts[at], starts[at + 1])
+        partners[int(piece[starts[at]])] = tuple(column[run] for column in rest)
+    return partners
 
 
 def _pairs(keys, columns, piece, index, flag):

@@ -22,9 +22,31 @@ def _set_component(values, component, out):
 
 @on_inputs_device
 def composite(data, *fields):
-    """Scalar fields of one space as the components of one vector field (Viskores'
-    CompositeVectors), in the order given. The fields must be in one unit, the
-    vector's (an unknown one is not checked)."""
+    """Makes scalar fields of one space the components of one vector field.
+
+    It is Viskores' CompositeVectors.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    *fields : Field or str or tuple
+        The scalar fields, at least two, in component order, all in one
+        space and one unit (an unknown one is not checked).
+
+    Returns
+    -------
+    Field
+        The vector field, in the fields' space and unit.
+
+    Raises
+    ------
+    ValueError
+        If fewer than two fields are given, or they are in different spaces
+        or known units.
+    TypeError
+        If a field is not scalar, or their types differ.
+    """
     fields = [_field(data, f) for f in fields]
     if len(fields) < 2:
         raise ValueError("composite takes at least two scalar fields")

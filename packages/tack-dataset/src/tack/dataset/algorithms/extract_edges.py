@@ -97,27 +97,55 @@ def _used_edges(cells, marks, used):
 
 @on_inputs_device
 def extract_edges(data, edges=None, fields=None, subdivision=None):
-    """The ``edges`` -- an edge ``Set``, a set's name in ``data.sets``, or edge ids (a
-    field or an array); by default every edge of the topology (``edges()``) --
-    as a dataset of line cells on the same points, cell ``i`` running from edge
-    ``i``'s lower point id to its higher (``edges().rows``). Values on edges
-    (``Values(data, "edges")``) become the output's cell values, and edge sets
-    its cell sets; point fields (``H1``, values on points) and point sets stay
-    on the same points -- an order-2 field's or geometry's values at the
-    points, the lines being linear. Cell and face fields are left behind: an
-    edge lies on every cell and face around it.
+    """Extracts edges as a dataset of line cells on the same points.
 
-    An ``L2`` geometry has no shared points for the lines to stand on: its cells
-    need not meet (a periodic mesh's seam, a mesh displaced by a DG field), so
-    each cell's edges are drawn on their own points, in cell order, along the
-    cell's map (``subdivision`` segments each), with no fields kept.
+    Cell ``i`` runs from edge ``i``'s lower point id to its higher
+    (``edges().rows``). Values on edges (``Values(data, "edges")``) become the
+    output's cell values, and edge sets its cell sets; point fields (``H1``,
+    values on points) and point sets stay on the same points -- an order-2
+    field's or geometry's values at the points, the lines being linear. Cell
+    and face fields are left behind: an edge lies on every cell and face
+    around it.
 
-    ``subdivision=n`` follows a curved geometry: each edge is ``n`` line cells
-    through ``n - 1`` new points on the geometry's trace along it, appended after
-    the points (edge ``i``'s from its lower point id), so a mesh's outline shows
-    its cells as they are. The output's geometry is the points' positions and
-    the new ones; no other field is kept, and no ghost marks. A straight
-    geometry's edges are lines already, and are not subdivided."""
+    An ``L2`` geometry has no shared points for the lines to stand on: its
+    cells need not meet (a periodic mesh's seam, a mesh displaced by a DG
+    field), so each cell's edges are drawn on their own points, in cell
+    order, along the cell's map (``subdivision`` segments each), with no
+    fields kept.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    edges : Set or str or Field or array_like, optional
+        An edge ``Set``, a set's name in ``data.sets``, or edge ids (a field or
+        an array); by default every edge of the topology (``edges()``).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    subdivision : int, optional
+        The line cells each edge of a curved geometry becomes, through
+        ``n - 1`` new points on the geometry's trace along it, appended after
+        the points (edge ``i``'s from its lower point id), so a mesh's outline
+        shows its cells as they are. The output's geometry is then the
+        points' positions and the new ones; no other field is kept, and no
+        ghost marks. A straight geometry's edges are not subdivided.
+
+    Returns
+    -------
+    DataSet
+        The edges as line cells.
+
+    Raises
+    ------
+    ValueError
+        If the set is not a set of this dataset's edges, or fields are asked
+        for while subdividing.
+    TypeError
+        If the geometry is neither ``H1`` nor ``L2``.
+    NotImplementedError
+        If edges or fields are chosen on an ``L2`` geometry.
+    """
     from tack.dataset.algorithms._refine import _masks
     from tack.dataset.ghosts import refuse_hidden, visible
 

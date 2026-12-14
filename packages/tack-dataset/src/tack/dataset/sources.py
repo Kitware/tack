@@ -49,12 +49,45 @@ def _wavelet(out, nx, ny, x0, y0, z0, sx, sy, sz, cx, cy, cz, kx, ky, kz, fx, fy
 def wavelet(extent=10, spacing=1.0, center=(0.0, 0.0, 0.0), maximum=255.0,
             frequency=(60.0, 30.0, 40.0), magnitude=(10.0, 18.0, 5.0),
             standard_deviation=0.5, dtype=None, device=None):
-    """VTK's and Viskores' wavelet on the grid of point indices ``extent`` (``n``:
-    -n to n on every axis, or ``x0, x1, y0, y1, z0, z1``), points at index times
-    ``spacing``: ``maximum * exp(-|a|^2 / (2 sd^2))`` plus ``magnitude`` times
-    sin, sin and cos of ``frequency * a``, where ``a`` is ``center`` minus the
-    point, each axis divided by its extent's length. It is on ``device`` (by
-    default the default device)."""
+    """Makes VTK's and Viskores' wavelet (``vtkRTAnalyticSource``), the point field ``RTData``.
+
+    The value is ``maximum * exp(-|a|^2 / (2 sd^2))`` plus ``magnitude``
+    times sin, sin and cos of ``frequency * a``, where ``a`` is ``center``
+    minus the point, each axis divided by its extent's length.
+
+    Parameters
+    ----------
+    extent : int or sequence of int, optional
+        The grid of point indices: ``n`` (default 10) for -n to n on every
+        axis, or ``x0, x1, y0, y1, z0, z1``.
+    spacing : float, optional
+        Distance between points (default 1).
+    center : sequence of float, optional
+        Centre of the Gaussian (default the origin).
+    maximum : float, optional
+        The Gaussian's height (default 255).
+    frequency : sequence of float, optional
+        The periodic terms' frequencies along x, y, z (default
+        ``(60, 30, 40)``).
+    magnitude : sequence of float, optional
+        The periodic terms' amplitudes (default ``(10, 18, 5)``).
+    standard_deviation : float, optional
+        The Gaussian's ``sd`` (default 0.5).
+    dtype : tack.ScalarType, optional
+        Type of the positions and values; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the dataset; by default the default device.
+
+    Returns
+    -------
+    DataSet
+        A rectilinear grid with uniform spacing and the field ``RTData``.
+
+    Raises
+    ------
+    ValueError
+        If ``extent`` is neither one number nor six, or runs backwards.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     lo, hi = _extent(extent)
     s = np.broadcast_to(np.asarray(spacing, float), (3,))
@@ -85,10 +118,31 @@ def _tangle(out, nx, ny, cx, cy, cz):
 
 
 def tangle(dims=(16, 16, 16), dtype=None, device=None):
-    """Viskores' tangle on ``dims`` points per axis over [0, 1]^3: the quartic
-    ``(x^4 - 5x^2 + y^4 - 5y^2 + z^4 - 5z^2 + 11.8) / 5 + 1/2`` of the point
-    mapped to [-3, 3]^3, the point field ``tangle``. It is on ``device`` (by
-    default the default device)."""
+    """Makes Viskores' tangle cube, the point field ``tangle``.
+
+    The value is the quartic ``(x^4 - 5x^2 + y^4 - 5y^2 + z^4 - 5z^2 + 11.8)
+    / 5 + 1/2`` of the point mapped from [0, 1]^3 to [-3, 3]^3, whose surface
+    at 0.5 has several handles.
+
+    Parameters
+    ----------
+    dims : sequence of int, optional
+        Points per axis over [0, 1]^3 (default ``(16, 16, 16)``).
+    dtype : tack.ScalarType, optional
+        Type of the positions and values; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the dataset; by default the default device.
+
+    Returns
+    -------
+    DataSet
+        A rectilinear grid with uniform spacing and the field ``tangle``.
+
+    Raises
+    ------
+    ValueError
+        If an axis has fewer than two points.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     dims = np.broadcast_to(np.asarray(dims, int), (3,))
     if (dims < 2).any():
@@ -104,14 +158,43 @@ def tangle(dims=(16, 16, 16), dtype=None, device=None):
 def amr_gaussian_pulse(dimension=3, root_spacing=0.5, refinement_ratio=2,
                        pulse_origin=(0.0, 0.0, 0.0), pulse_width=(0.5, 0.5, 0.5),
                        amplitude=0.0001, dtype=None, device=None):
-    """A two-level AMR hierarchy with a Gaussian pulse, as VTK's
-    ``vtkAMRGaussianPulseSource`` makes it: a root image of 6 x 6 (x 6) points from
-    ``(-2, -2, 0)``, and two boxes refining parts of it by ``refinement_ratio``.
+    """Makes a two-level AMR hierarchy with a Gaussian pulse, as ``vtkAMRGaussianPulseSource``.
 
-    Each box has VTK's two cell fields: ``Gaussian-Pulse``, ``amplitude *
-    exp(-sum(((c - pulse_origin) / pulse_width)^2))`` over the first
-    ``dimension`` axes at each cell's centre ``c``, and ``Centroid``, the
-    centres. An ``AMRDataSet``, its refined cells and points marked."""
+    The root is an image of 6 x 6 (x 6) points from ``(-2, -2, 0)``, and two
+    boxes refine parts of it. Each box has VTK's two cell fields:
+    ``Gaussian-Pulse``, ``amplitude * exp(-sum(((c - pulse_origin) /
+    pulse_width)^2))`` over the first ``dimension`` axes at each cell's
+    centre ``c``, and ``Centroid``, the centres.
+
+    Parameters
+    ----------
+    dimension : int, optional
+        2 or 3 (default 3).
+    root_spacing : float, optional
+        The root image's spacing (default 0.5).
+    refinement_ratio : int, optional
+        The ratio between the levels (default 2).
+    pulse_origin : sequence of float, optional
+        The pulse's centre (default the origin).
+    pulse_width : sequence of float, optional
+        The pulse's width along each axis (default 0.5 each).
+    amplitude : float, optional
+        The pulse's height (default 1e-4).
+    dtype : tack.ScalarType, optional
+        Type of the positions and values; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the dataset; by default the default device.
+
+    Returns
+    -------
+    AMRDataSet
+        The hierarchy, its refined cells and points marked.
+
+    Raises
+    ------
+    ValueError
+        If ``dimension`` is not 2 or 3.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.spaces import Constant

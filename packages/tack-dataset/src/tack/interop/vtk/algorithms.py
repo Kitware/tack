@@ -34,8 +34,8 @@ names and a collection's data assembly.
 An AMR hierarchy (``vtkOverlappingAMR``) is one Tack ``AMRDataSet``, its boxes marked
 with what a finer box covers (``REFINEDCELL``) and what a sibling holds. The filters
 whose Tack algorithm takes one take it whole -- ``Probe`` (as its source),
-``Statistics``, ``Entropy``, ``Integrate``, ``Voxelize``, ``GhostCells`` and
-``AverageDown`` -- so each region counts once; a hierarchy out (``GhostCells``,
+``Statistics``, ``Entropy``, ``Integrate``, ``Voxelize``, ``GhostCells``,
+``AverageDown`` and ``DualGrid`` -- so each region counts once; a hierarchy out (``GhostCells``,
 ``AverageDown``) has the input's boxes. The others run box by box, each level's
 boxes as the pieces of a partitioned dataset, leaving out the cells finer boxes
 cover, as Tack's filters do on AMR: a filter that computes fields gives the
@@ -62,9 +62,13 @@ name (``field="p"``), or by name and where VTK keeps it, ``("p", "points")`` or
 take it, with ``SetInputArrayToProcess(index, 0, 0, association, name)``, the
 wrapper's field parameters numbered in order. Where an implicit function goes
 (``Clip``'s ``by``), VTK's own (``vtkPlane``, ``vtkSphere``, ``vtkBox``,
-``vtkCylinder``, ``vtkPlanes``, ``vtkImplicitBoolean``) work as Tack's: the same
-function, so the same zero set and values; a ``vtkPlane`` is normalized, its
-values those of the unit normal.
+``vtkCylinder``, ``vtkPlanes``, ``vtkImplicitSelectionLoop``,
+``vtkImplicitBoolean``, any of them with a linear transform) work as Tack's: the
+same function, so the same zero set and values; a ``vtkPlane`` is normalized, its
+values those of the unit normal. A selection loop in a plane of two axes differs
+where VTK's test against its bounds, of no thickness, misses the projection
+(``tack.dataset.SelectionLoop``); one given a normal not of unit length is
+refused, since VTK projects along it unnormalized.
 
 The temporal filters (``RunningStatistics``, ``TimeDerivative``, ``Advection``,
 ``Pathlines``, ``Streaklines``) run in situ, taking the step their input holds at
@@ -100,6 +104,7 @@ __all__ = [
     "Cylindrical",
     "Deposit",
     "Dot",
+    "DualGrid",
     "EdgeLengths",
     "Elevation",
     "Entropy",
@@ -296,10 +301,9 @@ def _converted(vtk_data):
     """``vtk_to_dataset(vtk_data, dtype=None, copy=False)``, a grid with polyhedra read
     with every cell a polyhedron: most filters do not take polyhedra beside shaped
     cells yet (#307), and each wrapper keeps the reading it had."""
-    from tack.interop.vtk import vtk_to_dataset
+    from tack.interop.vtk import _has_polyhedra, vtk_to_dataset
 
-    faces = vtk_data.GetPolyhedronFaces() if hasattr(vtk_data, "GetPolyhedronFaces") else None
-    polyhedral = "all" if faces is not None and faces.GetNumberOfCells() else None
+    polyhedral = "all" if _has_polyhedra(vtk_data) else None
     return vtk_to_dataset(vtk_data, dtype=None, copy=False, polyhedral=polyhedral)
 
 
@@ -452,8 +456,18 @@ def _amr_output(source, amr):
 
 
 class Parameter:
-    """A property of an algorithm: read as the value set (or the default), set
-    with ``Modified()`` so the pipeline runs again."""
+    """Declares a property of an algorithm.
+
+    It reads as the value set, or the default; setting it calls
+    ``Modified()`` so the pipeline runs again.
+
+    Parameters
+    ----------
+    default : object, optional
+        The value before one is set (default ``None``).
+    doc : str, optional
+        What the parameter is.
+    """
 
     def __init__(self, default=None, doc=None):
         self.default = default
@@ -506,23 +520,13 @@ def _field_argument(value):
     return value
 
 
-def _implicit(function):
-    """``function`` as a Tack implicit function where it is one of VTK's: a ``vtkPlane``,
-    ``vtkSphere``, ``vtkBox``, ``vtkCylinder``, ``vtkPlanes`` or ``vtkImplicitBoolean``
-    (union, intersection, difference) of them; anything else as it is. Tack's are
-    VTK's functions, so a clip or slice at any value is the same; a ``vtkPlane``'s
-    normal is normalized."""
-    from vtkmodules.vtkCommonDataModel import vtkImplicitBoolean, vtkImplicitFunction
+def _untransformed(function, name):
+    """A VTK implicit function as Tack's, leaving out its transform (``_implicit``)."""
+    import numpy as np
+    from vtkmodules.vtkCommonDataModel import vtkImplicitBoolean
 
     import tack.dataset as td
 
-    if not isinstance(function, vtkImplicitFunction):
-        return function
-    # By VTK's class name: the pythonic API makes some of these Python subclasses (VTK
-    # master's vtkPlane), and a C++ subclass may evaluate otherwise.
-    name = function.GetClassName()
-    if function.GetTransform() is not None:
-        raise ValueError(f"a {name} with a transform has no Tack implicit function")
     if name == "vtkPlane":
         return td.Plane(function.GetOrigin(), function.GetNormal())
     if name == "vtkSphere":
@@ -533,12 +537,23 @@ def _implicit(function):
     if name == "vtkCylinder":
         return td.Cylinder(function.GetCenter(), function.GetAxis(), function.GetRadius())
     if name == "vtkPlanes":
-        import numpy as np
-
         points, normals = function.GetPoints(), function.GetNormals()
         if points is None or normals is None:
             raise ValueError("a vtkPlanes without points and normals has no planes")
         return td.Planes(np.asarray(points.GetData()), np.asarray(normals))
+    if name == "vtkImplicitSelectionLoop":
+        loop = function.GetLoop()
+        if loop is None or loop.GetNumberOfPoints() < 3:
+            raise ValueError("a vtkImplicitSelectionLoop needs a loop of three or more "
+                             "points")
+        # Evaluating once runs VTK's Initialize, which sets the normal it uses.
+        function.EvaluateFunction(0.0, 0.0, 0.0)
+        normal = np.asarray(function.GetNormal(), np.float64)
+        if abs(float(np.linalg.norm(normal)) - 1.0) > 1e-6:
+            raise ValueError(f"a vtkImplicitSelectionLoop's normal, {tuple(normal)}, is "
+                             "not of unit length; VTK projects along it unnormalized, "
+                             "Tack takes a unit normal")
+        return td.SelectionLoop(np.asarray(loop.GetData(), np.float64), normal)
     if name == "vtkImplicitBoolean":
         combine = {vtkImplicitBoolean.VTK_UNION: td.Union,
                    vtkImplicitBoolean.VTK_INTERSECTION: td.Intersection,
@@ -555,8 +570,38 @@ def _implicit(function):
                              "Tack implicit function; give it two or more")
         return combine(*operands)
     raise ValueError(f"a {name} has no Tack implicit function; use vtkPlane, vtkSphere, "
-                     "vtkBox, vtkCylinder, vtkPlanes or vtkImplicitBoolean, or a Tack "
-                     "implicit function")
+                     "vtkBox, vtkCylinder, vtkPlanes, vtkImplicitSelectionLoop or "
+                     "vtkImplicitBoolean, or a Tack implicit function")
+
+
+def _implicit(function):
+    """``function`` as a Tack implicit function where it is one of VTK's: a ``vtkPlane``,
+    ``vtkSphere``, ``vtkBox``, ``vtkCylinder``, ``vtkPlanes``,
+    ``vtkImplicitSelectionLoop`` or ``vtkImplicitBoolean`` (union, intersection,
+    difference) of them, each with or without a linear transform (``Transformed``);
+    anything else as it is. Tack's are VTK's functions, so a clip or slice at any
+    value is the same; a ``vtkPlane``'s normal is normalized."""
+    from vtkmodules.vtkCommonDataModel import vtkImplicitFunction
+    from vtkmodules.vtkCommonTransforms import vtkLinearTransform
+
+    import tack.dataset as td
+
+    if not isinstance(function, vtkImplicitFunction):
+        return function
+    # By VTK's class name: the pythonic API makes some of these Python subclasses (VTK
+    # master's vtkPlane), and a C++ subclass may evaluate otherwise.
+    name = function.GetClassName()
+    converted = _untransformed(function, name)
+    transform = function.GetTransform()
+    if transform is None:
+        return converted
+    if not isinstance(transform, vtkLinearTransform):
+        raise ValueError(f"a {name}'s transform, a {transform.GetClassName()}, is not "
+                         "linear; Tack takes a vtkLinearTransform (vtkTransform) only")
+    # vtkLinearTransform::TransformPoint reads the matrix's first three rows alone.
+    matrix = transform.GetMatrix()
+    return td.Transformed(converted, [[matrix.GetElement(i, j) for j in range(4)]
+                                      for i in range(3)])
 
 
 #: Worlds made of communicators given as ``world=``, by the communicator's id, each held
@@ -703,30 +748,54 @@ def _as_multipiece(result):
 
 
 class TackAlgorithm(VTKPythonAlgorithmBase):
-    """A Tack filter as a VTK algorithm. ``FUNCTION`` names the ``tack.dataset`` function
-    it runs; the class gets a parameter for each of its arguments but the data and
-    what the wrapper supplies (``_SUPPLIED``, ``EXCLUDE``), with the function's
-    defaults, unless the class gives one itself. ``FIELDS`` names the parameters
-    that are fields, in ``SetInputArrayToProcess``'s order, ``IMPLICIT`` those
-    that may be implicit functions, and ``DATASETS`` those that may be VTK datasets
-    (an image a filter samples onto), converted as the input is.
+    """Runs a Tack filter as a VTK algorithm.
 
-    ``compute(piece)`` gives a Tack dataset from a Tack dataset, by default the
-    function called with the parameters; ``execute(data)`` runs it on a dataset or
-    on each piece of a ``PartitionedDataSet``, and a subclass whose answer needs every
-    piece overrides it. ``OUTPUT`` names the output's VTK type for a dataset input:
-    a VTK class name (``"vtkPolyData"`` for a filter of points, lines and surfaces,
-    as VTK's give them); ``None``, the input's own; ``"structure"``, an image,
+    ``FUNCTION`` names the ``tack.dataset`` function it runs; the class gets a
+    parameter for each of its arguments but the data and what the wrapper
+    supplies (``_SUPPLIED``, ``EXCLUDE``), with the function's defaults, unless
+    the class gives one itself. ``FIELDS`` names the parameters that are
+    fields, in ``SetInputArrayToProcess``'s order, ``IMPLICIT`` those that may
+    be implicit functions, and ``DATASETS`` those that may be VTK datasets (an
+    image a filter samples onto), converted as the input is.
+
+    ``compute(piece)`` gives a Tack dataset from a Tack dataset, by default
+    the function called with the parameters; ``execute(data)`` runs it on a
+    dataset or on each piece of a ``PartitionedDataSet``, and a subclass whose
+    answer needs every piece overrides it.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        The device the filter runs on; by default where its input's memory
+        is. The input moves there once (VTK's arrays stay as they are).
+    world : tack.communication.World or mpi4py communicator, optional
+        The processes the pieces are spread over; by default VTK's
+        (``tack.interop.vtk.world``).
+    **parameters : object
+        The filter's other parameters by name, each also a property.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+
+    Notes
+    -----
+    ``OUTPUT`` names the output's VTK type for a dataset input: a VTK class
+    name (``"vtkPolyData"`` for a filter of points, lines and surfaces, as
+    VTK's give them); ``None``, the input's own; ``"structure"``, an image,
     rectilinear or structured grid's own and otherwise an unstructured grid (a
-    filter that keeps the cells' structure); ``"points"``, a structured grid for any
-    of those three and otherwise an unstructured grid (a filter that moves the
-    points); ``"surfaces"``, an unstructured grid. With ``None``, ``"structure"``,
-    ``"points"`` and ``"surfaces"`` a ``vtkPolyData`` input gives a ``vtkPolyData``
-    (``_gives_polydata``), as VTK's polygonal filters keep it. ``INPUTS`` counts the input ports, the first ``REQUIRED_INPUTS`` of
-    them required. ``AMR_PORTS`` are the ports that take an AMR hierarchy
-    (``vtkOverlappingAMR``), the Tack function given the ``AMRDataSet`` whole; on
-    port 0 of any other filter it runs box by box (``_by_box``) unless ``BY_BOX``
-    is false, and anywhere else one is refused (``_check_amr``)."""
+    filter that keeps the cells' structure); ``"points"``, a structured grid
+    for any of those three and otherwise an unstructured grid (a filter that
+    moves the points); ``"surfaces"``, an unstructured grid. With ``None``,
+    ``"structure"``, ``"points"`` and ``"surfaces"`` a ``vtkPolyData`` input
+    gives a ``vtkPolyData``, as VTK's polygonal filters keep it. ``INPUTS``
+    counts the input ports, the first ``REQUIRED_INPUTS`` of them required.
+    ``AMR_PORTS`` are the ports that take an AMR hierarchy
+    (``vtkOverlappingAMR``), the Tack function given the ``AMRDataSet``
+    whole; on port 0 of any other filter it runs box by box unless ``BY_BOX``
+    is false, and anywhere else one is refused.
+    """
 
     OUTPUT = "vtkUnstructuredGrid"
     INPUTS = 1
@@ -811,9 +880,21 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         return name if where is None else (name, where)
 
     def arguments(self):
-        """The Tack function's keyword arguments from the parameters: fields resolved
-        (``_field_argument``, ``SetInputArrayToProcess``) and VTK's implicit functions
-        made Tack's. A required one unset is an error naming it."""
+        """Gives the Tack function's keyword arguments from the parameters.
+
+        Fields are resolved (``SetInputArrayToProcess`` included) and VTK's
+        implicit functions made Tack's.
+
+        Returns
+        -------
+        dict
+            The arguments, by name.
+
+        Raises
+        ------
+        ValueError
+            If a required parameter is unset, naming it.
+        """
         values = {}
         supplied = self._supplied()
         for name in getattr(self, "_ARGUMENTS", ()):
@@ -1099,8 +1180,18 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     # ── The filter ──────────────────────────────────────────────────
 
     def execute(self, data):
-        """The result for a Tack dataset or ``PartitionedDataSet``: ``compute`` on it, or
-        on each piece."""
+        """Runs ``compute`` on a Tack dataset, or on each piece of a partitioned one.
+
+        Parameters
+        ----------
+        data : DataSet or PartitionedDataSet
+            The input.
+
+        Returns
+        -------
+        DataSet or PartitionedDataSet
+            The result, of the input's form.
+        """
         from tack.dataset import PartitionedDataSet
 
         if isinstance(data, PartitionedDataSet):
@@ -1399,9 +1490,27 @@ class _OfAComponent(TackAlgorithm):
 
 
 class Contour(_OfAComponent):
-    """``td.contour``: the isosurface (isolines in 2D) of a point field at ``value`` (a
-    number or a sequence of them); of a vector field, its ``component`` (the first
-    by default, as VTK's ``ArrayComponent``). VTK's ``vtkContourFilter``."""
+    """Runs ``td.contour`` in a VTK pipeline.
+
+    It gives the isosurface (isolines in 2D) of a point field at ``value`` (a
+    number or a sequence of them); of a vector field, its ``component`` (the
+    first by default, as VTK's ``ArrayComponent``). Its VTK counterpart is
+    ``vtkContourFilter``.
+
+    Parameters
+    ----------
+    component : int or str, optional
+        A vector field's component (by default the first), or 'magnitude'.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.contour``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "contour"
@@ -1412,8 +1521,23 @@ class Contour(_OfAComponent):
 
 
 class SlicePlane(TackAlgorithm):
-    """``td.slice_plane``: the cut by the plane through ``origin`` normal to ``normal``.
-    VTK's ``vtkCutter`` with a ``vtkPlane``."""
+    """Runs ``td.slice_plane`` in a VTK pipeline.
+
+    It gives the cut by the plane through ``origin`` normal to ``normal``. Its
+    VTK counterpart is ``vtkCutter`` with a ``vtkPlane``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.slice_plane``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "slice_plane"
@@ -1423,9 +1547,25 @@ class SlicePlane(TackAlgorithm):
 
 
 class Clip(TackAlgorithm):
-    """``td.clip``: the part of the cells where ``by`` (a point field, or an implicit
-    function: Tack's, such as ``td.Plane``, or VTK's, such as ``vtkPlane``) is above
-    ``value`` (below with ``inside``). VTK's ``vtkTableBasedClipDataSet``."""
+    """Runs ``td.clip`` in a VTK pipeline.
+
+    It gives the part of the cells where ``by`` (a point field, or an implicit
+    function: Tack's, such as ``td.Plane``, or VTK's, such as ``vtkPlane``) is
+    above ``value`` (below with ``inside``). Its VTK counterpart is
+    ``vtkTableBasedClipDataSet``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.clip``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "surfaces"
     FUNCTION = "clip"
@@ -1438,9 +1578,24 @@ class Clip(TackAlgorithm):
 
 
 class Isovolume(TackAlgorithm):
-    """``td.isovolume``: the part of the cells where ``by`` (a point field, or an
-    implicit function: Tack's or VTK's) lies in ``[lower, upper]``, cut at both ends.
-    ParaView's Iso Volume."""
+    """Runs ``td.isovolume`` in a VTK pipeline.
+
+    It gives the part of the cells where ``by`` (a point field, or an implicit
+    function: Tack's or VTK's) lies in ``[lower, upper]``, cut at both ends. Its
+    ParaView counterpart is Iso Volume.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.isovolume``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "surfaces"
     FUNCTION = "isovolume"
@@ -1453,11 +1608,28 @@ class Isovolume(TackAlgorithm):
 
 
 class Threshold(_OfAComponent):
-    """``td.threshold``: the cells whose ``field`` lies in ``[lower, upper]`` (a point
-    field at all of a cell's points, or any with ``all_points=False``); of a vector
+    """Runs ``td.threshold`` in a VTK pipeline.
+
+    It gives the cells whose ``field`` lies in ``[lower, upper]`` (a point field
+    at all of a cell's points, or any with ``all_points=False``); of a vector
     field, its ``component`` (the first by default) or its magnitude
-    (``component="magnitude"``), as VTK's selected-component mode. VTK's
-    ``vtkThreshold``."""
+    (``component="magnitude"``), as VTK's selected-component mode. Its VTK
+    counterpart is ``vtkThreshold``.
+
+    Parameters
+    ----------
+    component : int or str, optional
+        A vector field's component (by default the first), or 'magnitude'.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.threshold``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "threshold"
     FIELDS = ("field",)
@@ -1469,9 +1641,24 @@ class Threshold(_OfAComponent):
 
 
 class ExtractSurface(_Whole):
-    """``td.extract_surface``: the boundary faces of the cells, as polygons. Of pieces,
-    the whole's surface: faces the pieces share are left out. VTK's
-    ``vtkDataSetSurfaceFilter``."""
+    """Runs ``td.extract_surface`` in a VTK pipeline.
+
+    It gives the boundary faces of the cells, as polygons. Of pieces, the
+    whole's surface: faces the pieces share are left out. Its VTK counterpart is
+    ``vtkDataSetSurfaceFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_surface``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "extract_surface"
@@ -1479,16 +1666,46 @@ class ExtractSurface(_Whole):
 
 
 class Tetrahedralize(TackAlgorithm):
-    """``td.tetrahedralize``: every 3D cell as tetrahedra, conforming across faces.
-    VTK's ``vtkDataSetTriangleFilter``."""
+    """Runs ``td.tetrahedralize`` in a VTK pipeline.
+
+    It gives every 3D cell as tetrahedra, conforming across faces. Its VTK
+    counterpart is ``vtkDataSetTriangleFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.tetrahedralize``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "tetrahedralize"
 
 
 class SurfaceNormals(TackAlgorithm):
-    """``td.surface_normals``: a surface with ``normals`` on its points and
-    ``cell_normals`` on its cells, its polygons wound consistently. VTK's
-    ``vtkPolyDataNormals``."""
+    """Runs ``td.surface_normals`` in a VTK pipeline.
+
+    It gives a surface with ``normals`` on its points and ``cell_normals`` on
+    its cells, its polygons wound consistently. Its VTK counterpart is
+    ``vtkPolyDataNormals``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.surface_normals``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "surface_normals"
@@ -1500,11 +1717,27 @@ class SurfaceNormals(TackAlgorithm):
 
 
 class ConnectedComponents(_Whole):
-    """``td.connected_components``: ``region`` on the cells and ``point_region`` on the
-    points, cells connected through shared points (or, with ``radius``, points
-    within it; with ``feature_angle``, a surface's cells through edges where they
-    fold less than it). Of pieces, regions are joined across them and numbered over the
-    whole. VTK's ``vtkConnectivityFilter``."""
+    """Runs ``td.connected_components`` in a VTK pipeline.
+
+    It gives ``region`` on the cells and ``point_region`` on the points, cells
+    connected through shared points (or, with ``radius``, points within it; with
+    ``feature_angle``, a surface's cells through edges where they fold less than
+    it). Of pieces, regions are joined across them and numbered over the whole.
+    Its VTK counterpart is ``vtkConnectivityFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.connected_components``'s arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = None
     FUNCTION = "connected_components"
@@ -1562,9 +1795,24 @@ def _points_of(vtk_data):
 
 
 class Streamlines(_Seeded):
-    """``td.streamlines``: the paths of ``seeds`` (an ``(n, 3)`` array, or the points of
-    the data on port 1) through the velocity ``field``, up to ``steps`` steps of
-    ``step_size``. VTK's ``vtkStreamTracer``."""
+    """Runs ``td.streamlines`` in a VTK pipeline.
+
+    It gives the paths of ``seeds`` (an ``(n, 3)`` array, or the points of the
+    data on port 1) through the velocity ``field``, up to ``steps`` steps of
+    ``step_size``. Its VTK counterpart is ``vtkStreamTracer``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.streamlines``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "streamlines"
@@ -1580,14 +1828,30 @@ class Streamlines(_Seeded):
 
 
 class Probe(TackAlgorithm):
-    """``td.probe``, as ``vtkProbeFilter``: the fields of the source -- the data on
-    input port 1 (``SetSourceConnection``, ``SetSourceData``) -- at the points of the
-    input (port 0), as point data on the input's structure, with ``valid`` (0 where
-    no source cell holds the point). A partitioned source is probed as a whole, and a
-    tree as the partitioned dataset of its blocks; an AMR hierarchy at each point's
-    finest box (as ``vtkAMRResampleFilter``, onto any points); a tree on port 0 keeps
-    its structure. It runs on the source's device unless ``device`` says otherwise,
-    the input moved there."""
+    """Runs ``td.probe`` in a VTK pipeline.
+
+    It gives the fields of the source -- the data on input port 1
+    (``SetSourceConnection``, ``SetSourceData``) -- at the points of the input
+    (port 0), as point data on the input's structure, with ``valid`` (0 where no
+    source cell holds the point). A partitioned source is probed as a whole, and
+    a tree as the partitioned dataset of its blocks; an AMR hierarchy at each
+    point's finest box (as ``vtkAMRResampleFilter``, onto any points); a tree on
+    port 0 keeps its structure. It runs on the source's device unless ``device``
+    says otherwise, the input moved there. Its VTK counterpart is
+    ``vtkProbeFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.probe``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "structure"
     INPUTS = 2
@@ -1644,8 +1908,25 @@ class Probe(TackAlgorithm):
 # ── Filters that compute fields ─────────────────────────────────────
 
 class Gradients(_FieldAlgorithm):
-    """``td.gradients``: the gradient of ``field`` as a new array ``name``, on the
-    cells (or the points, ``at="points"``). VTK's ``vtkGradientFilter``."""
+    """Runs ``td.gradients`` in a VTK pipeline.
+
+    It gives the gradient of ``field`` as a new array ``name``, on the cells (or
+    the points, ``at="points"``). Its VTK counterpart is ``vtkGradientFilter``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'gradient'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.gradients``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "gradients"
     FIELDS = ("field",)
@@ -1656,10 +1937,28 @@ class Gradients(_FieldAlgorithm):
 
 
 class FiniteDifferences(_FieldAlgorithm):
-    """``td.finite_differences``: the gradient (or, ``derivative=2``, the second
-    derivatives) of ``field`` on an image, a rectilinear or a curvilinear grid, by
-    differences of ``order`` 2, 4 or 6, as a new array ``name``. At order 2 the
-    gradient is VTK's ``vtkGradientFilter``'s on structured data."""
+    """Runs ``td.finite_differences`` in a VTK pipeline.
+
+    It gives the gradient (or, ``derivative=2``, the second derivatives) of
+    ``field`` on an image, a rectilinear or a curvilinear grid, by differences
+    of ``order`` 2, 4 or 6, as a new array ``name``. At order 2 the gradient is
+    VTK's ``vtkGradientFilter``'s on structured data.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'gradient'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.finite_differences``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "finite_differences"
     FIELDS = ("field",)
@@ -1671,8 +1970,27 @@ class FiniteDifferences(_FieldAlgorithm):
 
 
 class Elevation(_FieldAlgorithm):
-    """``td.point_elevation``: each point's place along ``low_point`` to ``high_point``,
-    scaled to ``range``, as a point array ``name``. VTK's ``vtkElevationFilter``."""
+    """Runs ``td.point_elevation`` in a VTK pipeline.
+
+    It gives each point's place along ``low_point`` to ``high_point``, scaled to
+    ``range``, as a point array ``name``. Its VTK counterpart is
+    ``vtkElevationFilter``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'elevation'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.point_elevation``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "point_elevation"
 
@@ -1686,8 +2004,23 @@ class Elevation(_FieldAlgorithm):
 
 
 class CellQuality(_FieldAlgorithm):
-    """``td.cell_quality``: each measure (Verdict's, generalized) as a cell array of its
-    name. VTK's ``vtkMeshQuality``."""
+    """Runs ``td.cell_quality`` in a VTK pipeline.
+
+    It gives each measure (Verdict's, generalized) as a cell array of its name.
+    Its VTK counterpart is ``vtkMeshQuality``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.cell_quality``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "cell_quality"
 
@@ -1728,32 +2061,93 @@ class _OnFaces(TackAlgorithm):
 # ── Cells kept whole ────────────────────────────────────────────────
 
 class ExtractCells(TackAlgorithm):
-    """``td.extract_cells``: the cells given by ``cells`` -- ids (an array), an integer
-    cell field's name, or a cell set's name -- with only the points they use. VTK's
-    ``vtkExtractCells``."""
+    """Runs ``td.extract_cells`` in a VTK pipeline.
+
+    It gives the cells given by ``cells`` -- ids (an array), an integer cell
+    field's name, or a cell set's name -- with only the points they use. Its VTK
+    counterpart is ``vtkExtractCells``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_cells``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "extract_cells"
 
 
 class ExtractGeometry(TackAlgorithm):
-    """``td.extract_geometry``: the whole cells inside an implicit ``function`` (Tack's
-    or VTK's), or outside it, or cut by it. VTK's ``vtkExtractGeometry``."""
+    """Runs ``td.extract_geometry`` in a VTK pipeline.
+
+    It gives the whole cells inside an implicit ``function`` (Tack's or VTK's),
+    or outside it, or cut by it. Its VTK counterpart is ``vtkExtractGeometry``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_geometry``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "extract_geometry"
     IMPLICIT = ("function",)
 
 
 class ExtractExtent(TackAlgorithm):
-    """``td.extract_extent``: a box of a structured grid's points (``extent``, per axis a
-    (low, high) pair or VTK's flat six), every ``rate``-th. VTK's ``vtkExtractGrid``."""
+    """Runs ``td.extract_extent`` in a VTK pipeline.
+
+    It gives a box of a structured grid's points (``extent``, per axis a (low,
+    high) pair or VTK's flat six), every ``rate``-th. Its VTK counterpart is
+    ``vtkExtractGrid``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_extent``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "structure"
     FUNCTION = "extract_extent"
 
 
 class Mask(TackAlgorithm):
-    """``td.mask``: every ``stride``-th cell, with only the points they use (Viskores'
-    ``Mask``)."""
+    """Runs ``td.mask`` in a VTK pipeline.
+
+    It gives every ``stride``-th cell, with only the points they use. Its
+    Viskores counterpart is ``Mask``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.mask``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "mask"
 
@@ -1761,8 +2155,23 @@ class Mask(TackAlgorithm):
 # ── Cutting ─────────────────────────────────────────────────────────
 
 class Slice(TackAlgorithm):
-    """``td.slice``: where an implicit ``function`` (Tack's or VTK's) is ``value``.
-    VTK's ``vtkCutter``."""
+    """Runs ``td.slice`` in a VTK pipeline.
+
+    It gives where an implicit ``function`` (Tack's or VTK's) is ``value``. Its
+    VTK counterpart is ``vtkCutter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.slice``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "slice"
@@ -1772,9 +2181,24 @@ class Slice(TackAlgorithm):
 # ── Surfaces and edges ──────────────────────────────────────────────
 
 class BoundaryFaces(TackAlgorithm):
-    """``td.boundary_faces``: the boundary, a face set, given as its faces' polygons (a 2D
-    mesh's boundary edges as lines): ``extract_surface`` of that set, which a 2D mesh's
-    ``ExtractSurface`` passes through."""
+    """Runs ``td.boundary_faces`` in a VTK pipeline.
+
+    It gives the boundary, a face set, given as its faces' polygons (a 2D mesh's
+    boundary edges as lines): ``extract_surface`` of that set, which a 2D mesh's
+    ``ExtractSurface`` passes through.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.boundary_faces``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "boundary_faces"
@@ -1786,16 +2210,46 @@ class BoundaryFaces(TackAlgorithm):
 
 
 class ExtractEdges(TackAlgorithm):
-    """``td.extract_edges``: the edges (every one, or ``edges``' ids) as line cells.
-    VTK's ``vtkExtractEdges``."""
+    """Runs ``td.extract_edges`` in a VTK pipeline.
+
+    It gives the edges (every one, or ``edges``' ids) as line cells. Its VTK
+    counterpart is ``vtkExtractEdges``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_edges``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "extract_edges"
 
 
 class FeatureEdges(TackAlgorithm):
-    """``td.feature_edges``: a surface's boundary, feature, non-manifold and manifold
-    edges as line cells, with ``kind``. VTK's ``vtkFeatureEdges``."""
+    """Runs ``td.feature_edges`` in a VTK pipeline.
+
+    It gives a surface's boundary, feature, non-manifold and manifold edges as
+    line cells, with ``kind``. Its VTK counterpart is ``vtkFeatureEdges``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.feature_edges``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "feature_edges"
@@ -1804,8 +2258,23 @@ class FeatureEdges(TackAlgorithm):
 # ── Shapes for drawing ──────────────────────────────────────────────
 
 class Tubes(TackAlgorithm):
-    """``td.tubes``: lines as tubes of ``radius`` (scaled by the ``radius_by`` field),
-    with outward normals. VTK's ``vtkTubeFilter``."""
+    """Runs ``td.tubes`` in a VTK pipeline.
+
+    It gives lines as tubes of ``radius`` (scaled by the ``radius_by`` field),
+    with outward normals. Its VTK counterpart is ``vtkTubeFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.tubes``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "tubes"
@@ -1816,9 +2285,25 @@ class Tubes(TackAlgorithm):
 
 
 class Glyphs(TackAlgorithm):
-    """``td.glyphs``: an arrow along the ``vectors`` field at each point, or with
-    ``at="cells"`` at each cell's centre (a DG field's default), scaled by ``scale``
-    (and the ``scale_by`` field). VTK's ``vtkGlyph3D``."""
+    """Runs ``td.glyphs`` in a VTK pipeline.
+
+    It gives an arrow along the ``vectors`` field at each point, or with
+    ``at="cells"`` at each cell's centre (a DG field's default), scaled by
+    ``scale`` (and the ``scale_by`` field). Its VTK counterpart is
+    ``vtkGlyph3D``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.glyphs``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "glyphs"
@@ -1828,8 +2313,26 @@ class Glyphs(TackAlgorithm):
 # ── Connectivity and winding ────────────────────────────────────────
 
 class CheckWinding(_FieldAlgorithm):
-    """``td.check_winding``: the cells whose faces do not wind consistently, a cell set
-    of polyhedra or polygons, given as a cell array ``name``, 1 for those cells."""
+    """Runs ``td.check_winding`` in a VTK pipeline.
+
+    It gives the cells whose faces do not wind consistently, a cell set of
+    polyhedra or polygons, given as a cell array ``name``, 1 for those cells.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new cell array's name. Default ``'inconsistent'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.check_winding``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "check_winding"
 
@@ -1844,8 +2347,23 @@ class CheckWinding(_FieldAlgorithm):
 
 
 class MergePoints(TackAlgorithm):
-    """``td.merge_points``: coincident points (or points within ``tolerance``) made one.
-    VTK's ``vtkStaticCleanUnstructuredGrid``."""
+    """Runs ``td.merge_points`` in a VTK pipeline.
+
+    It makes coincident points (or points within ``tolerance``) one. Its VTK
+    counterpart is ``vtkStaticCleanUnstructuredGrid``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.merge_points``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "surfaces"
     FUNCTION = "merge_points"
@@ -1854,30 +2372,90 @@ class MergePoints(TackAlgorithm):
 # ── Changing cell types ─────────────────────────────────────────────
 
 class Triangulate(TackAlgorithm):
-    """``td.triangulate``: 2D cells as triangles. VTK's ``vtkTriangleFilter``."""
+    """Runs ``td.triangulate`` in a VTK pipeline.
+
+    It gives 2D cells as triangles. Its VTK counterpart is
+    ``vtkTriangleFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.triangulate``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "triangulate"
 
 
 class AsPolyhedra(TackAlgorithm):
-    """``td.as_polyhedra``: a shape-based mesh as a polyhedral one, every cell a
-    polyhedron."""
+    """Runs ``td.as_polyhedra`` in a VTK pipeline.
+
+    It gives a shape-based mesh as a polyhedral one, every cell a polyhedron.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.as_polyhedra``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "as_polyhedra"
 
 
 class AsPolygons(TackAlgorithm):
-    """``td.as_polygons``: 2D cells as a polygonal mesh, each cell's points its loop."""
+    """Runs ``td.as_polygons`` in a VTK pipeline.
+
+    It gives 2D cells as a polygonal mesh, each cell's points its loop.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.as_polygons``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "as_polygons"
 
 
 class Shrink(TackAlgorithm):
-    """``td.shrink``: every cell shrunk toward its centroid by ``factor``, each on points
-    of its own (``td.subdivide(..., 1)`` of the shrunk cells, which have no shared
-    points for VTK). VTK's ``vtkShrinkFilter``."""
+    """Runs ``td.shrink`` in a VTK pipeline.
+
+    It gives every cell shrunk toward its centroid by ``factor``, each on points
+    of its own (``td.subdivide(..., 1)`` of the shrunk cells, which have no
+    shared points for VTK). Its VTK counterpart is ``vtkShrinkFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.shrink``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "shrink"
 
@@ -1888,8 +2466,23 @@ class Shrink(TackAlgorithm):
 
 
 class Subdivide(TackAlgorithm):
-    """``td.subdivide``: curved or higher-order cells as linear sub-cells, ``level`` a
-    cell along each axis. VTK's ``vtkCellGridToUnstructuredGrid``."""
+    """Runs ``td.subdivide`` in a VTK pipeline.
+
+    It gives curved or higher-order cells as linear sub-cells, ``level`` a cell
+    along each axis. Its VTK counterpart is ``vtkCellGridToUnstructuredGrid``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.subdivide``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "subdivide"
 
@@ -1910,11 +2503,26 @@ def _matrix(value):
 
 
 class Transform(TackAlgorithm):
-    """``td.transform``: the geometry under an affine ``matrix`` (4x4 or 3x4, a
-    ``vtkMatrix4x4`` or a ``vtkTransform``); an image stays an image. The input's
-    active vectors turn with it and its active normals stay normal, on the points
-    and on the cells, as VTK's ``vtkTransformFilter`` transforms them, unless
-    ``vectors`` or ``normals`` name others (``[]``: none)."""
+    """Runs ``td.transform`` in a VTK pipeline.
+
+    It gives the geometry under an affine ``matrix`` (4x4 or 3x4, a
+    ``vtkMatrix4x4`` or a ``vtkTransform``); an image stays an image. The
+    input's active vectors turn with it and its active normals stay normal, on
+    the points and on the cells, as VTK's ``vtkTransformFilter`` transforms
+    them, unless ``vectors`` or ``normals`` name others (``[]``: none).
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.transform``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "structure"
     FUNCTION = "transform"
@@ -1958,9 +2566,24 @@ def _active_vectors(vtk_data):
 
 
 class Warp(TackAlgorithm):
-    """``td.warp``: the points moved along ``direction`` (a 3-vector field, or one vector)
-    times ``scale`` (and the ``scale_by`` field). VTK's ``vtkWarpVector`` and
-    ``vtkWarpScalar``."""
+    """Runs ``td.warp`` in a VTK pipeline.
+
+    It gives the points moved along ``direction`` (a 3-vector field, or one
+    vector) times ``scale`` (and the ``scale_by`` field). Its VTK counterpart is
+    ``vtkWarpVector`` and ``vtkWarpScalar``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.warp``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "points"
     FUNCTION = "warp"
@@ -1968,16 +2591,46 @@ class Warp(TackAlgorithm):
 
 
 class Cylindrical(TackAlgorithm):
-    """``td.cylindrical``: Cartesian positions as cylindrical ``(r, theta, z)``, or back
-    with ``inverse`` (Viskores' ``CylindricalCoordinateTransform``)."""
+    """Runs ``td.cylindrical`` in a VTK pipeline.
+
+    It gives Cartesian positions as cylindrical ``(r, theta, z)``, or back with
+    ``inverse``. Its Viskores counterpart is ``CylindricalCoordinateTransform``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.cylindrical``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "points"
     FUNCTION = "cylindrical"
 
 
 class Spherical(TackAlgorithm):
-    """``td.spherical``: Cartesian positions as spherical ``(r, theta, phi)``, or back with
-    ``inverse`` (Viskores' ``SphericalCoordinateTransform``)."""
+    """Runs ``td.spherical`` in a VTK pipeline.
+
+    It gives Cartesian positions as spherical ``(r, theta, phi)``, or back with
+    ``inverse``. Its Viskores counterpart is ``SphericalCoordinateTransform``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.spherical``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "points"
     FUNCTION = "spherical"
@@ -1986,23 +2639,70 @@ class Spherical(TackAlgorithm):
 # ── Measures and quality ────────────────────────────────────────────
 
 class CellGeometry(_FieldAlgorithm):
-    """``td.cell_geometry``: each cell's ``measure`` (volume, area or length) and
-    ``centroid``, as cell arrays. VTK's ``vtkCellSizeFilter``."""
+    """Runs ``td.cell_geometry`` in a VTK pipeline.
+
+    It gives each cell's ``measure`` (volume, area or length) and ``centroid``,
+    as cell arrays. Its VTK counterpart is ``vtkCellSizeFilter``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.cell_geometry``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "cell_geometry"
 
 
 class FaceGeometry(_OnFaces):
-    """``td.face_geometry``: each face's ``normal`` and ``area``, on the faces as
-    polygons."""
+    """Runs ``td.face_geometry`` in a VTK pipeline.
+
+    It gives each face's ``normal`` and ``area``, on the faces as polygons.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.face_geometry``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "face_geometry"
 
 
 class CellCenters(_FieldAlgorithm):
-    """``td.cell_centers``: each cell's parametric center, as a cell array ``name`` (VTK's
-    ``vtkCellCenters`` makes them points instead)."""
+    """Runs ``td.cell_centers`` in a VTK pipeline.
+
+    It gives each cell's parametric center, as a cell array ``name`` (VTK's
+    ``vtkCellCenters`` makes them points instead).
+
+    Parameters
+    ----------
+    name : str, optional
+        The new cell array's name. Default ``'center'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.cell_centers``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "cell_centers"
 
@@ -2010,8 +2710,25 @@ class CellCenters(_FieldAlgorithm):
 
 
 class FaceCenters(_OnFaces):
-    """``td.face_centers``: each face's area centroid, as ``name`` on the faces as
-    polygons."""
+    """Runs ``td.face_centers`` in a VTK pipeline.
+
+    It gives each face's area centroid, as ``name`` on the faces as polygons.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'center'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.face_centers``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "face_centers"
@@ -2020,7 +2737,25 @@ class FaceCenters(_OnFaces):
 
 
 class EdgeLengths(_OnFaces):
-    """``td.edge_lengths``: each edge's length, as ``name`` on the edges as lines."""
+    """Runs ``td.edge_lengths`` in a VTK pipeline.
+
+    It gives each edge's length, as ``name`` on the edges as lines.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'length'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.edge_lengths``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     ON = "edges"
@@ -2030,8 +2765,27 @@ class EdgeLengths(_OnFaces):
 
 
 class ImplicitValues(_FieldAlgorithm):
-    """``td.implicit_values``: an implicit ``function`` (Tack's or VTK's) at the points, as
-    a point array ``name``. VTK's ``vtkSampleImplicitFunctionFilter``."""
+    """Runs ``td.implicit_values`` in a VTK pipeline.
+
+    It gives an implicit ``function`` (Tack's or VTK's) at the points, as a
+    point array ``name``. Its VTK counterpart is
+    ``vtkSampleImplicitFunctionFilter``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new point array's name. Default ``'implicit'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.implicit_values``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "implicit_values"
     IMPLICIT = ("function",)
@@ -2043,8 +2797,25 @@ class ImplicitValues(_FieldAlgorithm):
 
 
 class CellIds(_FieldAlgorithm):
-    """``td.cell_ids``: each cell's id, as a cell array ``name``. VTK's
-    ``vtkGenerateIds``."""
+    """Runs ``td.cell_ids`` in a VTK pipeline.
+
+    It gives each cell's id, as a cell array ``name``. Its VTK counterpart is
+    ``vtkGenerateIds``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new cell array's name. Default ``'cell_id'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.cell_ids``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "cell_ids"
 
@@ -2052,8 +2823,25 @@ class CellIds(_FieldAlgorithm):
 
 
 class PointIds(_FieldAlgorithm):
-    """``td.point_ids``: each point's id, as a point array ``name``. VTK's
-    ``vtkGenerateIds``."""
+    """Runs ``td.point_ids`` in a VTK pipeline.
+
+    It gives each point's id, as a point array ``name``. Its VTK counterpart is
+    ``vtkGenerateIds``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new point array's name. Default ``'point_id'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.point_ids``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "point_ids"
 
@@ -2063,8 +2851,23 @@ class PointIds(_FieldAlgorithm):
 # ── Fields from fields ──────────────────────────────────────────────
 
 class FlowQuantities(_FieldAlgorithm):
-    """``td.flow_quantities``: ``divergence``, ``vorticity`` and ``q_criterion`` from a
-    velocity's ``gradient`` field. VTK's ``vtkGradientFilter``'s."""
+    """Runs ``td.flow_quantities`` in a VTK pipeline.
+
+    It gives ``divergence``, ``vorticity`` and ``q_criterion`` from a velocity's
+    ``gradient`` field. VTK's ``vtkGradientFilter`` computes them too.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.flow_quantities``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "flow_quantities"
     FIELDS = ("gradient",)
@@ -2086,9 +2889,28 @@ def _space(data, to):
 
 
 class Project(_FieldAlgorithm):
-    """``td.project``: ``field`` moved ``to`` the points or the cells, as an array ``name``
-    (by default the field's own name). VTK's ``vtkCellDataToPointData`` and
-    ``vtkPointDataToCellData``."""
+    """Runs ``td.project`` in a VTK pipeline.
+
+    It gives ``field`` moved ``to`` the points or the cells, as an array
+    ``name`` (by default the field's own name). Its VTK counterpart is
+    ``vtkCellDataToPointData`` and ``vtkPointDataToCellData``.
+
+    Parameters
+    ----------
+    to : str, optional
+        Where the field goes: points or cells. Default ``'points'``.
+    name : str, optional
+        The new array's name; by default the field's.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.project``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "project"
     FIELDS = ("field",)
@@ -2104,8 +2926,26 @@ class Project(_FieldAlgorithm):
 
 
 class ValuesAtCenters(_FieldAlgorithm):
-    """``td.values_at_centers``: ``field`` at each cell's parametric center, as a cell
-    array ``name`` (by default the field's own name)."""
+    """Runs ``td.values_at_centers`` in a VTK pipeline.
+
+    It gives ``field`` at each cell's parametric center, as a cell array
+    ``name`` (by default the field's own name).
+
+    Parameters
+    ----------
+    name : str, optional
+        The new cell array's name; by default the field's.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.values_at_centers``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "values_at_centers"
     FIELDS = ("field",)
@@ -2114,8 +2954,28 @@ class ValuesAtCenters(_FieldAlgorithm):
 
 
 class Interpolate(_FieldAlgorithm):
-    """``td.interpolate``: a ``@tack.func`` of world position, ``function``, at the points
-    (or ``to="cells"``, at the cells), as an array ``name``."""
+    """Runs ``td.interpolate`` in a VTK pipeline.
+
+    It gives a ``@tack.func`` of world position, ``function``, at the points (or
+    ``to="cells"``, at the cells), as an array ``name``.
+
+    Parameters
+    ----------
+    to : str, optional
+        Where the values go: points or cells. Default ``'points'``.
+    name : str, optional
+        The new array's name. Default ``'interpolated'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.interpolate``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "interpolate"
     EXCLUDE = ("space",)
@@ -2131,10 +2991,33 @@ class Interpolate(_FieldAlgorithm):
 
 
 class Calculator(_FieldAlgorithm):
-    """``tack.expr.evaluate``: ``expression``, in ``vtkArrayCalculator``'s syntax, over the
-    input's fields, at the points or the cells, as an array ``name``. Fields of any order
-    and curved cells are evaluated through each cell's own map, derivatives exactly.
-    VTK's ``vtkArrayCalculator``."""
+    """Runs ``tack.expr.evaluate`` in a VTK pipeline.
+
+    It gives ``expression``, in ``vtkArrayCalculator``'s syntax, over the
+    input's fields, at the points or the cells, as an array ``name``. Fields of
+    any order and curved cells are evaluated through each cell's own map,
+    derivatives exactly. Its VTK counterpart is ``vtkArrayCalculator``.
+
+    Parameters
+    ----------
+    expression : str
+        The expression, as vtkArrayCalculator writes it. Required.
+    at : str, optional
+        Where it is evaluated: points or cells. Default ``'points'``.
+    name : str, optional
+        The new array's name. Default ``'Result'``.
+    replace_invalid : float, optional
+        A number for NaN and infinite results, as vtkArrayCalculator's
+        ReplaceInvalidValues.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     expression = Parameter(None, "the expression, as vtkArrayCalculator writes it "
                                  "(required)")
@@ -2153,8 +3036,25 @@ class Calculator(_FieldAlgorithm):
 
 
 class Magnitude(_FieldAlgorithm):
-    """``td.magnitude``: each vector's length, as an array ``name`` (Viskores'
-    ``VectorMagnitude``)."""
+    """Runs ``td.magnitude`` in a VTK pipeline.
+
+    It gives each vector's length, as an array ``name``. Its Viskores
+    counterpart is ``VectorMagnitude``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'magnitude'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.magnitude``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "magnitude"
     FIELDS = ("field",)
@@ -2163,8 +3063,25 @@ class Magnitude(_FieldAlgorithm):
 
 
 class Dot(_FieldAlgorithm):
-    """``td.dot``: the dot product of the vector fields ``a`` and ``b``, as an array
-    ``name`` (Viskores' ``DotProduct``)."""
+    """Runs ``td.dot`` in a VTK pipeline.
+
+    It gives the dot product of the vector fields ``a`` and ``b``, as an array
+    ``name``. Its Viskores counterpart is ``DotProduct``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'dot'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.dot``'s other arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "dot"
     FIELDS = ("a", "b")
@@ -2173,8 +3090,25 @@ class Dot(_FieldAlgorithm):
 
 
 class Cross(_FieldAlgorithm):
-    """``td.cross``: the cross product of the 3-vector fields ``a`` and ``b``, as an array
-    ``name`` (Viskores' ``CrossProduct``)."""
+    """Runs ``td.cross`` in a VTK pipeline.
+
+    It gives the cross product of the 3-vector fields ``a`` and ``b``, as an
+    array ``name``. Its Viskores counterpart is ``CrossProduct``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'cross'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.cross``'s other arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "cross"
     FIELDS = ("a", "b")
@@ -2183,8 +3117,29 @@ class Cross(_FieldAlgorithm):
 
 
 class Composite(_FieldAlgorithm):
-    """``td.composite``: the scalar ``fields`` as the components of one vector field
-    ``name`` (Viskores' ``CompositeVectors``)."""
+    """Runs ``td.composite`` in a VTK pipeline.
+
+    It gives the scalar ``fields`` as the components of one vector field
+    ``name``. Its Viskores counterpart is ``CompositeVectors``.
+
+    Parameters
+    ----------
+    fields : sequence of str or tuple
+        The scalar fields, in component order, each a name or ``(name,
+        "points")`` or ``(name, "cells")``. Required: running without them
+        raises ``ValueError``.
+    name : str, optional
+        The new array's name. Default ``'composite'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.composite``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "composite"
 
@@ -2198,8 +3153,25 @@ class Composite(_FieldAlgorithm):
 
 
 class LogValues(_FieldAlgorithm):
-    """``td.log_values``: the logarithm of ``field`` in ``base``, as an array ``name``
-    (Viskores' ``LogValues``)."""
+    """Runs ``td.log_values`` in a VTK pipeline.
+
+    It gives the logarithm of ``field`` in ``base``, as an array ``name``. Its
+    Viskores counterpart is ``LogValues``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'log'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.log_values``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "log_values"
     FIELDS = ("field",)
@@ -2208,8 +3180,23 @@ class LogValues(_FieldAlgorithm):
 
 
 class Convert(TackAlgorithm):
-    """``td.convert``: the geometry (or the field ``field``) in ``unit``, its known unit
-    converted; an image stays an image."""
+    """Runs ``td.convert`` in a VTK pipeline.
+
+    It gives the geometry (or the field ``field``) in ``unit``, its known unit
+    converted; an image stays an image.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.convert``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "structure"
     FUNCTION = "convert"
@@ -2218,8 +3205,25 @@ class Convert(TackAlgorithm):
 # ── Finite volumes ──────────────────────────────────────────────────
 
 class Jump(_OnFaces):
-    """``td.jump``: ``field``'s difference across each face, as ``name`` on the faces as
-    polygons."""
+    """Runs ``td.jump`` in a VTK pipeline.
+
+    It gives ``field``'s difference across each face, as ``name`` on the faces
+    as polygons.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'jump'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.jump``'s other arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "jump"
@@ -2229,8 +3233,26 @@ class Jump(_OnFaces):
 
 
 class UpwindFlux(_OnFaces):
-    """``td.upwind_flux``: the upwind flux of ``field`` by a constant ``velocity`` through
-    each face, as ``name`` on the faces as polygons."""
+    """Runs ``td.upwind_flux`` in a VTK pipeline.
+
+    It gives the upwind flux of ``field`` by a constant ``velocity`` through
+    each face, as ``name`` on the faces as polygons.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new array's name. Default ``'flux'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.upwind_flux``'s other arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "upwind_flux"
@@ -2242,9 +3264,24 @@ class UpwindFlux(_OnFaces):
 # ── Probing, sampling and particles ─────────────────────────────────
 
 class Voxelize(_Whole):
-    """``td.voxelize``: the input on the voxels of ``grid`` (a ``vtkImageData`` or a Tack
+    """Runs ``td.voxelize`` in a VTK pipeline.
+
+    It gives the input on the voxels of ``grid`` (a ``vtkImageData`` or a Tack
     image), with ``fraction``, the share of each voxel the input covers, and the
-    fields' means. An AMR hierarchy is sampled at each sample's finest box."""
+    fields' means. An AMR hierarchy is sampled at each sample's finest box.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.voxelize``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkImageData"
     AMR_PORTS = (0,)
@@ -2253,10 +3290,25 @@ class Voxelize(_Whole):
 
 
 class Advect(_Seeded):
-    """``td.advect``: the particles from ``seeds`` (an ``(n, 3)`` array, or the points of the
-    data on port 1) moved through the velocity ``field`` by up to ``steps`` steps,
-    where they stopped, as vertex cells with ``steps``, ``time`` and ``status``
-    (Viskores' ``ParticleAdvection``)."""
+    """Runs ``td.advect`` in a VTK pipeline.
+
+    It gives the particles from ``seeds`` (an ``(n, 3)`` array, or the points of
+    the data on port 1) moved through the velocity ``field`` by up to ``steps``
+    steps, where they stopped, as vertex cells with ``steps``, ``time`` and
+    ``status``. Its Viskores counterpart is ``ParticleAdvection``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.advect``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "advect"
@@ -2269,8 +3321,23 @@ class Advect(_Seeded):
 # ── Point clouds ────────────────────────────────────────────────────
 
 class ExtractPoints(TackAlgorithm):
-    """``td.extract_points``: the points inside an implicit ``function`` (Tack's or VTK's),
-    or outside it, as vertex cells. VTK's ``vtkExtractPoints``."""
+    """Runs ``td.extract_points`` in a VTK pipeline.
+
+    It gives the points inside an implicit ``function`` (Tack's or VTK's), or
+    outside it, as vertex cells. Its VTK counterpart is ``vtkExtractPoints``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_points``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "extract_points"
@@ -2278,8 +3345,23 @@ class ExtractPoints(TackAlgorithm):
 
 
 class ThresholdPoints(TackAlgorithm):
-    """``td.threshold_points``: the points whose ``field`` lies in ``[lower, upper]``, as
-    vertex cells. VTK's ``vtkThresholdPoints``."""
+    """Runs ``td.threshold_points`` in a VTK pipeline.
+
+    It gives the points whose ``field`` lies in ``[lower, upper]``, as vertex
+    cells. Its VTK counterpart is ``vtkThresholdPoints``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.threshold_points``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "threshold_points"
@@ -2287,17 +3369,47 @@ class ThresholdPoints(TackAlgorithm):
 
 
 class MaskPoints(TackAlgorithm):
-    """``td.mask_points``: every ``stride``-th point, as vertex cells. VTK's
-    ``vtkMaskPoints``."""
+    """Runs ``td.mask_points`` in a VTK pipeline.
+
+    It gives every ``stride``-th point, as vertex cells. Its VTK counterpart is
+    ``vtkMaskPoints``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.mask_points``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "mask_points"
 
 
 class PointNormals(_FieldAlgorithm):
-    """``td.point_normals``: each point's normal from its neighbourhood (``k`` nearest, or
-    within ``radius``), as a point array ``normals``. VTK's
-    ``vtkPCANormalEstimation``."""
+    """Runs ``td.point_normals`` in a VTK pipeline.
+
+    It gives each point's normal from its neighbourhood (``k`` nearest, or
+    within ``radius``), as a point array ``normals``. Its VTK counterpart is
+    ``vtkPCANormalEstimation``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.point_normals``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "point_normals"
     RESULT_FIELDS = ("normals",)
@@ -2307,28 +3419,75 @@ class PointNormals(_FieldAlgorithm):
 
 
 class Outliers(_Whole):
-    """``td.outliers``: the points with ``outlier`` (1 for an outlier) and
-    ``mean_distance``, by a radius test or a statistical one, over every piece. VTK's
-    ``vtkRadiusOutlierRemoval`` and ``vtkStatisticalOutlierRemoval`` (which remove
-    them)."""
+    """Runs ``td.outliers`` in a VTK pipeline.
+
+    It gives the points with ``outlier`` (1 for an outlier) and
+    ``mean_distance``, by a radius test or a statistical one, over every piece.
+    Its VTK counterparts are ``vtkRadiusOutlierRemoval`` and
+    ``vtkStatisticalOutlierRemoval``, which remove them.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.outliers``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "outliers"
 
 
 class VoxelDownsample(_Whole):
-    """``td.voxel_downsample``: one point per occupied voxel of side ``size``, over every
-    piece. VTK's ``vtkVoxelGrid``."""
+    """Runs ``td.voxel_downsample`` in a VTK pipeline.
+
+    It gives one point per occupied voxel of side ``size``, over every piece.
+    Its VTK counterpart is ``vtkVoxelGrid``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.voxel_downsample``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "voxel_downsample"
 
 
 class Deposit(_Whole):
-    """``td.deposit``: the points (or their ``field``) counted, summed or averaged onto
-    ``grid`` (a ``vtkImageData`` or a Tack image), over every piece: the grid with a
-    cell array ``name`` (Viskores' ``ParticleDensityNearestGridPoint`` and
-    ``ParticleDensityCloudInCell``)."""
+    """Runs ``td.deposit`` in a VTK pipeline.
+
+    It gives the points (or their ``field``) counted, summed or averaged onto
+    ``grid`` (a ``vtkImageData`` or a Tack image), over every piece: the grid
+    with a cell array ``name``. Its Viskores counterparts are
+    ``ParticleDensityNearestGridPoint`` and ``ParticleDensityCloudInCell``.
+
+    Parameters
+    ----------
+    name : str, optional
+        The new cell array's name. Default ``'deposit'``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.deposit``'s other arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkImageData"
     FUNCTION = "deposit"
@@ -2348,18 +3507,49 @@ class Deposit(_Whole):
 
 
 class SphDensity(_FieldAlgorithm):
-    """``td.sph_density``: each particle's SPH density from its ``mass`` and
-    ``smoothing_length`` (fields' names, or numbers), as a point array ``density``."""
+    """Runs ``td.sph_density`` in a VTK pipeline.
+
+    It gives each particle's SPH density from its ``mass`` and
+    ``smoothing_length`` (fields' names, or numbers), as a point array
+    ``density``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.sph_density``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "sph_density"
     RESULT_FIELDS = ("density",)
 
 
 class SphInterpolate(TackAlgorithm):
-    """``td.sph_interpolate``: the particles' -- the data on input port 1
-    (``SetSourceConnection``, ``SetSourceData``), with their density -- fields at the
-    input's points by SPH kernel sums, on the input's structure. VTK's
-    ``vtkSPHInterpolator``."""
+    """Runs ``td.sph_interpolate`` in a VTK pipeline.
+
+    It gives the particles' -- the data on input port 1
+    (``SetSourceConnection``, ``SetSourceData``), with their density -- fields
+    at the input's points by SPH kernel sums, on the input's structure. Its VTK
+    counterpart is ``vtkSPHInterpolator``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.sph_interpolate``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "structure"
     INPUTS = 2
@@ -2380,9 +3570,24 @@ class SphInterpolate(TackAlgorithm):
 
 
 class HaloCatalog(_Whole):
-    """``td.halo_catalog``: the halos of particles labelled by ``region`` (as
-    ``ConnectedComponents`` with a ``radius`` labels them), one point each with its
-    count, mass, center and radius, over every piece."""
+    """Runs ``td.halo_catalog`` in a VTK pipeline.
+
+    It gives the halos of particles labelled by ``region`` (as
+    ``ConnectedComponents`` with a ``radius`` labels them), one point each with
+    its count, mass, center and radius, over every piece.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.halo_catalog``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "halo_catalog"
@@ -2391,8 +3596,23 @@ class HaloCatalog(_Whole):
 # ── Pieces and ghosts ───────────────────────────────────────────────
 
 class Split(TackAlgorithm):
-    """``td.split``: a structured grid cut into ``pieces``, with ``ghost_layers``, as a
-    ``vtkPartitionedDataSet``."""
+    """Runs ``td.split`` in a VTK pipeline.
+
+    It gives a structured grid cut into ``pieces``, with ``ghost_layers``, as a
+    ``vtkPartitionedDataSet``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.split``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "split"
 
@@ -2401,8 +3621,23 @@ class Split(TackAlgorithm):
 
 
 class RemoveGhosts(TackAlgorithm):
-    """``td.remove_ghosts``: a piece without its ghost and hidden cells; a structured
-    piece stays structured. VTK's ``vtkRemoveGhosts``."""
+    """Runs ``td.remove_ghosts`` in a VTK pipeline.
+
+    It gives a piece without its ghost and hidden cells; a structured piece
+    stays structured. Its VTK counterpart is ``vtkRemoveGhosts``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.remove_ghosts``'s arguments but the data, with its defaults;
+        and ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "structure"
     FUNCTION = "remove_ghosts"
@@ -2430,12 +3665,27 @@ class _OverPieces(TackAlgorithm):
 
 
 class GhostCells(_OverPieces):
-    """``td.ghost_cells``: each piece grown by ``layers`` of its neighbours' cells,
-    marked ``DUPLICATECELL``. VTK's ``vtkGhostCellsGenerator``. An AMR hierarchy's
-    boxes each grow within their level, a ghost a sibling holds copied from it, else
-    from the coarser level (AMReX's ``FillBoundary`` and ``FillPatchTwoLevels``): a
-    hierarchy of the input's boxes, its blocks the grown ones, which the AMR filters
-    after it take as they are."""
+    """Runs ``td.ghost_cells`` in a VTK pipeline.
+
+    It gives each piece grown by ``layers`` of its neighbours' cells, marked
+    ``DUPLICATECELL``, as VTK's ``vtkGhostCellsGenerator`` grows them. An AMR
+    hierarchy's boxes each grow within their level, a ghost a sibling holds
+    copied from it, else from the coarser level (AMReX's ``FillBoundary`` and
+    ``FillPatchTwoLevels``): a hierarchy of the input's boxes, its blocks the
+    grown ones, which the AMR filters after it take as they are.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.ghost_cells``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     AMR_PORTS = (0,)
     FUNCTION = "ghost_cells"
@@ -2445,9 +3695,25 @@ class GhostCells(_OverPieces):
 
 
 class GenerateGlobalIds(_OverPieces):
-    """``td.generate_global_ids``: ids of points and cells unique over the pieces, a
-    shared point's copies one id (VTK's ``GlobalPointIds`` and ``GlobalCellIds``).
-    VTK's ``vtkGenerateGlobalIds``."""
+    """Runs ``td.generate_global_ids`` in a VTK pipeline.
+
+    It gives ids of points and cells unique over the pieces, a shared point's
+    copies one id (VTK's ``GlobalPointIds`` and ``GlobalCellIds``). Its VTK
+    counterpart is ``vtkGenerateGlobalIds``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.generate_global_ids``'s arguments but the data, with its
+        defaults; and ``device`` and ``world``, as every algorithm takes
+        them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "generate_global_ids"
     BY_BOX = False                      # a level's ids would repeat another's
@@ -2456,10 +3722,26 @@ class GenerateGlobalIds(_OverPieces):
 
 
 class MergePieces(_OverPieces):
-    """``td.merge_pieces``: the pieces as one dataset, shared points once. Pieces of a
-    structured grid that tile it give the grid, polygonal pieces ``vtkPolyData``, and
-    anything else an unstructured grid. Over MPI ranks the dataset is the ``root``
-    rank's; the others get an empty one of the same type. VTK's ``vtkMergeBlocks``."""
+    """Runs ``td.merge_pieces`` in a VTK pipeline.
+
+    It gives the pieces as one dataset, shared points once. Pieces of a
+    structured grid that tile it give the grid, polygonal pieces
+    ``vtkPolyData``, and anything else an unstructured grid. Over MPI ranks the
+    dataset is the ``root`` rank's; the others get an empty one of the same
+    type. Its VTK counterpart is ``vtkMergeBlocks``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.merge_pieces``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     FUNCTION = "merge_pieces"
 
@@ -2492,8 +3774,23 @@ class MergePieces(_OverPieces):
 
 
 class GhostPoints(_OverPieces):
-    """``td.ghost_points``: point-cloud pieces, each with copies of the other pieces'
-    points within ``radius`` (or its points' ``k`` nearest) appended as ghosts."""
+    """Runs ``td.ghost_points`` in a VTK pipeline.
+
+    It gives point-cloud pieces, each with copies of the other pieces' points
+    within ``radius`` (or its points' ``k`` nearest) appended as ghosts.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.ghost_points``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "ghost_points"
@@ -2502,11 +3799,27 @@ class GhostPoints(_OverPieces):
 # ── AMR hierarchies ─────────────────────────────────────────────────
 
 class AverageDown(TackAlgorithm):
-    """``td.average_down``: an AMR hierarchy with its finer levels' values of ``field`` in
-    the coarse cells and points they cover, finest level first -- a refined cell the
-    volume-weighted mean of the fine cells over it, a refined point the fine point's
-    value at its location. AMReX's ``average_down``. The input stays as it was: the
-    output's ``field`` is a copy, its other arrays the input's."""
+    """Runs ``td.average_down`` in a VTK pipeline.
+
+    It gives an AMR hierarchy with its finer levels' values of ``field`` in the
+    coarse cells and points they cover, finest level first -- a refined cell the
+    volume-weighted mean of the fine cells over it, a refined point the fine
+    point's value at its location. Its AMReX counterpart is ``average_down``.
+    The input stays as it was: the output's ``field`` is a copy, its other
+    arrays the input's.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.average_down``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = None
     AMR_PORTS = (0,)
@@ -2523,6 +3836,41 @@ class AverageDown(TackAlgorithm):
         out = _with_copy_of(data, field)
         self._function()(out, field)            # in place
         return out
+
+
+class DualGrid(TackAlgorithm):
+    """Runs ``td.dual_grid`` in a VTK pipeline.
+
+    It gives an AMR hierarchy's dual mesh as an unstructured grid: the cells'
+    centres as points, the cell arrays as point arrays, and hexahedra about the
+    corners leaf cells share, collapsed where levels meet. A ``vtkContourFilter``
+    of it does not crack between levels, where a contour of the boxes' own cells
+    does. ParaView's counterpart is ``vtkAMRDualGridHelper`` (its dual contour).
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.dual_grid``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    OUTPUT = "vtkUnstructuredGrid"
+    AMR_PORTS = (0,)
+    FUNCTION = "dual_grid"
+
+    def compute(self, data):
+        from tack.dataset import AMRDataSet
+
+        if not isinstance(data, AMRDataSet):
+            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR), not a "
+                            f"{type(data).__name__}")
+        return super().compute(data)
 
 
 def _with_copy_of(amr, key):
@@ -2691,14 +4039,34 @@ def _table(columns):
 
 
 class Statistics(_Reduction):
-    """``td.statistics`` of each field (each component of a vector field) over all the
-    input: a ``vtkTable``, a row per field and component, with columns ``field``,
-    ``where``, ``component`` (-1 for a scalar), the statistics as Tack names them --
-    ``n``, ``min``, ``max``, ``sum``, ``mean``, ``m2``, ``m3``, ``m4``,
-    ``sample_variance``, ``population_variance``, ``sample_stddev``,
-    ``population_stddev``, ``skewness``, ``kurtosis`` (not the excess) and
-    ``weight`` -- and ``unit``, the field's (``""`` unknown). VTK's
-    ``vtkDescriptiveStatistics``."""
+    """Runs ``td.statistics`` over all of its input in a VTK pipeline.
+
+    It gives the statistics of each field (each component of a vector field)
+    over all the input: a ``vtkTable``, a row per field and component, with
+    columns ``field``, ``where``, ``component`` (-1 for a scalar), the
+    statistics as Tack names them -- ``n``, ``min``, ``max``, ``sum``, ``mean``,
+    ``m2``, ``m3``, ``m4``, ``sample_variance``, ``population_variance``,
+    ``sample_stddev``, ``population_stddev``, ``skewness``, ``kurtosis`` (not
+    the excess) and ``weight`` -- and ``unit``, the field's (``""`` unknown).
+    Its VTK counterpart is ``vtkDescriptiveStatistics``.
+
+    Parameters
+    ----------
+    fields : sequence of str or tuple, optional
+        The fields: names, or (name, 'points' / 'cells'); by default every
+        field. A vector field is reduced a component at a time.
+    weights : str or tuple, optional
+        Weights: 'volume' (each cell's measure, a point's share of its
+        cells'), or a field; by default none.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     NAMES = ("n", "min", "max", "sum", "mean", "m2", "m3", "m4", "sample_variance",
              "population_variance", "sample_stddev", "population_stddev", "skewness",
@@ -2725,10 +4093,31 @@ class Statistics(_Reduction):
 
 
 class Entropy(_Reduction):
-    """``td.entropy`` of each field (each component of a vector field) over all the input,
-    in bits, its values in ``bins`` equal bins over their range: a ``vtkTable`` with
-    columns ``field``, ``where``, ``component`` (-1 for a scalar) and ``entropy``.
-    Viskores' ``Entropy``."""
+    """Runs ``td.entropy`` over all of its input in a VTK pipeline.
+
+    It gives the entropy of each field (each component of a vector field) over
+    all the input, in bits, its values in ``bins`` equal bins over their range:
+    a ``vtkTable`` with columns ``field``, ``where``, ``component`` (-1 for a
+    scalar) and ``entropy``. Its Viskores counterpart is ``Entropy``.
+
+    Parameters
+    ----------
+    fields : sequence of str or tuple, optional
+        The fields: names, or (name, 'points' / 'cells'); by default every
+        field. A vector field is reduced a component at a time.
+    bins : int, optional
+        The number of equal bins over the values' range. Default ``10``.
+    weights : str or tuple, optional
+        Weights: 'volume', or a field; by default none.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     bins = Parameter(10, "the number of equal bins over the values' range")
     weights = Parameter(None, "weights: 'volume', or a field; by default none")
@@ -2748,12 +4137,30 @@ class Entropy(_Reduction):
 
 
 class Integrate(_Reduction):
-    """``td.integrate`` over all the input, as VTK's ``vtkIntegrateAttributes`` gives it:
-    a ``vtkUnstructuredGrid`` of one vertex at the input's centroid (the integral of
-    position over the measure), each point field's integral as point data and each
-    cell field's as cell data, and the measure as the cell array ``Length``, ``Area``
-    or ``Volume``, by the cells' dimension. Integrals are by quadrature through each
-    cell's own map, so curved and higher-order cells exactly."""
+    """Runs ``td.integrate`` over all of its input in a VTK pipeline.
+
+    It gives the integrals as VTK's ``vtkIntegrateAttributes`` gives them: a
+    ``vtkUnstructuredGrid`` of one vertex at the input's centroid (the integral
+    of position over the measure), each point field's integral as point data and
+    each cell field's as cell data, and the measure as the cell array
+    ``Length``, ``Area`` or ``Volume``, by the cells' dimension. Integrals are
+    by quadrature through each cell's own map, so curved and higher-order cells
+    are integrated exactly.
+
+    Parameters
+    ----------
+    fields : sequence of str or tuple, optional
+        The fields to integrate: names, or (name, 'points' / 'cells'); by
+        default every field.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkUnstructuredGrid"
 
@@ -3191,12 +4598,35 @@ def _count(vtk_data, name, value):
 
 
 class RunningStatistics(_Temporal):
-    """``td.RunningStatistics``: per point or cell, ``<name>_mean``, ``<name>_variance``
-    (the population variance), ``<name>_min`` and ``<name>_max`` of ``fields`` (every
+    """Runs ``td.RunningStatistics`` in a VTK pipeline.
+
+    It gives, per point or cell, ``<name>_mean``, ``<name>_variance`` (the
+    population variance), ``<name>_min`` and ``<name>_max`` of ``fields`` (every
     field by default) over the steps, on the input's structure, with field data
-    ``count``, the steps taken. In situ, the statistics up to the step, at its time;
-    driving, over every step (or those in ``time_range``), at no time. The steps must
-    be on one mesh. VTK's ``vtkTemporalStatistics``."""
+    ``count``, the steps taken. In situ, the statistics up to the step, at its
+    time; driving, over every step (or those in ``time_range``), at no time. The
+    steps must be on one mesh. Its VTK counterpart is ``vtkTemporalStatistics``.
+
+    Parameters
+    ----------
+    mode : str, optional
+        'in situ' or 'driving'; by default driving where the input has time
+        steps and the pipeline can go back in time.
+    fields : sequence of str or tuple, optional
+        The fields: names, or (name, 'points' / 'cells'); by default every
+        field.
+    time_range : tuple of float, optional
+        Driving: (first, last), the times of the steps to take; by default
+        every step.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = None
 
@@ -3224,11 +4654,35 @@ class RunningStatistics(_Temporal):
 
 
 class TimeDerivative(_Temporal):
-    """``td.TimeDerivative``: the step with ``<name>_dt`` beside its arrays, each of
-    ``fields``' (every field by default) rate of change since the step before, a
-    backward difference. The first step has no step before: it goes out without
-    them. Driving, at the time requested, from that step and the one before it
-    (only the requested one where the one before is kept). VTK has none."""
+    """Runs ``td.TimeDerivative`` in a VTK pipeline.
+
+    It gives the step with ``<name>_dt`` beside its arrays, each of ``fields``'
+    (every field by default) rate of change since the step before, a backward
+    difference. The first step has no step before: it goes out without them.
+    Driving, at the time requested, from that step and the one before it (only
+    the requested one where the one before is kept). VTK has none.
+
+    Parameters
+    ----------
+    mode : str, optional
+        'in situ' or 'driving'; by default driving where the input has time
+        steps and the pipeline can go back in time.
+    fields : sequence of str or tuple, optional
+        The fields: names, or (name, 'points' / 'cells'); by default every
+        field.
+    copy : bool, optional
+        Whether to keep a copy of the step before (False: references, where
+        the step's arrays are not overwritten by the next). Default
+        ``True``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = None
     ACCUMULATES = False
@@ -3305,13 +4759,46 @@ class _Particles(_Temporal):
 
 
 class Advection(_Particles):
-    """``td.Advection``: particles from ``seeds`` carried by the velocity ``field``
-    through the steps, the velocity linear in time between two steps. In situ, the
-    particles at the step's time: a point cloud with ``seed``, ``source``, ``release``,
-    ``time`` and ``status``. Driving, the particles at every step taken (or those in
-    ``time_range``) in one point cloud, with ``step`` (its index among the input's
-    time steps) beside those, at no time. Over MPI ranks each rank releases the seeds
-    it is given."""
+    """Runs ``td.Advection`` in a VTK pipeline.
+
+    It gives particles from ``seeds`` carried by the velocity ``field`` through
+    the steps, the velocity linear in time between two steps. In situ, the
+    particles at the step's time: a point cloud with ``seed``, ``source``,
+    ``release``, ``time`` and ``status``. Driving, the particles at every step
+    taken (or those in ``time_range``) in one point cloud, with ``step`` (its
+    index among the input's time steps) beside those, at no time. Over MPI ranks
+    each rank releases the seeds it is given.
+
+    Parameters
+    ----------
+    mode : str, optional
+        'in situ' or 'driving'; by default driving where the input has time
+        steps and the pipeline can go back in time.
+    field : str or tuple
+        The velocity field: a name, or (name, 'points' / 'cells'). Required.
+    seeds : array_like, optional
+        The seeds, an (n, 3) array of world positions; by default the points
+        of the data on port 1.
+    integrator : str, optional
+        ``'rk4'`` or ``'euler'``. Default ``'rk4'``.
+    step_size : float or quantity, optional
+        The longest substep, in the steps' time unit; by default one substep
+        from step to step.
+    copy : bool, optional
+        Whether to keep a copy of the step before (False: references).
+        Default ``True``.
+    time_range : tuple of float, optional
+        Driving: (first, last), the times of the steps to take; by default
+        every step.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     time_range = Parameter(None, "driving: (first, last), the times of the steps to "
@@ -3356,10 +4843,44 @@ def _every_step(results):
 
 
 class Pathlines(_Particles):
-    """``td.Pathlines``: each particle's path from ``seeds`` through the velocity
-    ``field``: a polyline per particle, ``seed`` and ``time`` on its points. In situ,
-    the paths up to the step, at its time; driving, through every step taken (or
-    those in ``time_range``), at no time. VTK's ``vtkParticlePathFilter``."""
+    """Runs ``td.Pathlines`` in a VTK pipeline.
+
+    It gives each particle's path from ``seeds`` through the velocity ``field``:
+    a polyline per particle, ``seed`` and ``time`` on its points. In situ, the
+    paths up to the step, at its time; driving, through every step taken (or
+    those in ``time_range``), at no time. Its VTK counterpart is
+    ``vtkParticlePathFilter``.
+
+    Parameters
+    ----------
+    mode : str, optional
+        'in situ' or 'driving'; by default driving where the input has time
+        steps and the pipeline can go back in time.
+    field : str or tuple
+        The velocity field: a name, or (name, 'points' / 'cells'). Required.
+    seeds : array_like, optional
+        The seeds, an (n, 3) array of world positions; by default the points
+        of the data on port 1.
+    integrator : str, optional
+        ``'rk4'`` or ``'euler'``. Default ``'rk4'``.
+    step_size : float or quantity, optional
+        The longest substep, in the steps' time unit; by default one substep
+        from step to step.
+    copy : bool, optional
+        Whether to keep a copy of the step before (False: references).
+        Default ``True``.
+    time_range : tuple of float, optional
+        Driving: (first, last), the times of the steps to take; by default
+        every step.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     time_range = Parameter(None, "driving: (first, last), the times of the steps to "
@@ -3375,12 +4896,45 @@ class Pathlines(_Particles):
 
 
 class Streaklines(_Particles):
-    """``td.Streaklines``: the streaklines at a time of particles released at ``seeds``
-    through the velocity ``field``, ``releases`` at each seed from step to step: a
-    polyline per seed through its particles still in the mesh, newest first, with
-    ``source``, ``release`` and ``time`` on the points, at the step's time. Driving,
-    at the time requested, going on from the steps taken. VTK's
-    ``vtkStreaklineFilter``."""
+    """Runs ``td.Streaklines`` in a VTK pipeline.
+
+    It gives the streaklines at a time of particles released at ``seeds``
+    through the velocity ``field``, ``releases`` at each seed from step to step:
+    a polyline per seed through its particles still in the mesh, newest first,
+    with ``source``, ``release`` and ``time`` on the points, at the step's time.
+    Driving, at the time requested, going on from the steps taken. Its VTK
+    counterpart is ``vtkStreaklineFilter``.
+
+    Parameters
+    ----------
+    mode : str, optional
+        'in situ' or 'driving'; by default driving where the input has time
+        steps and the pipeline can go back in time.
+    field : str or tuple
+        The velocity field: a name, or (name, 'points' / 'cells'). Required.
+    seeds : array_like, optional
+        The seeds, an (n, 3) array of world positions; by default the points
+        of the data on port 1.
+    integrator : str, optional
+        ``'rk4'`` or ``'euler'``. Default ``'rk4'``.
+    step_size : float or quantity, optional
+        The longest substep, in the steps' time unit; by default one substep
+        from step to step.
+    copy : bool, optional
+        Whether to keep a copy of the step before (False: references).
+        Default ``True``.
+    releases : int, optional
+        The particles released at each seed from step to step. Default
+        ``1``.
+    **parameters : object
+        The algorithm's parameters by name, each also a property: ``device``
+        and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
 
     OUTPUT = "vtkPolyData"
     ACCUMULATES = False

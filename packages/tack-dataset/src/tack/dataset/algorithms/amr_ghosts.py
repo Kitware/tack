@@ -123,11 +123,12 @@ class _Fill:
                 out[i] = at[bounds[n]:bounds[n + 1]] - starts[n]
         return out
 
-    def run(self, values, combine=True):
+    def run(self, values, combine=True, integers=False):
         """Fill the targets of ``values`` (this rank's boxes' arrays of one kind, in
         the order the hierarchy holds them), in place. With ``combine`` false,
         integer arrays included, each target takes its weightiest source's
-        value."""
+        value; with ``integers``, integer arrays are summed by weight as floating
+        ones are (``average_down``'s extensive cells, whose weights are 1)."""
         groups, blocks = self.groups, self.groups.blocks
         combined, in_place = {}, set()
         for g in blocks.local:
@@ -149,7 +150,7 @@ class _Fill:
                     parts = [*parts, tack.zeros((box["m"],), dtype)]
                 combined[g] = tack.concat(parts) if len(parts) > 1 else parts[0].copy()
         self.plan.run(combined)
-        self.fill_groups(combined, combine)
+        self.fill_groups(combined, combine, integers)
         for g in blocks.local:
             if g in in_place or not self.boxes[g]["rows"]:
                 continue
@@ -157,9 +158,10 @@ class _Fill:
                 for i, start in zip(groups.members[g], groups.starts(g, self.kind)):
                     _copy_into(combined[g], int(start), values[i])
 
-    def fill_groups(self, combined, combine=True):
+    def fill_groups(self, combined, combine=True, integers=False):
         """The fill's kernel on each group's buffer (``combined[g]``: the group's
-        values, then its staged sources, exchanged already)."""
+        values, then its staged sources, exchanged already); ``combine`` and
+        ``integers`` as `run`'s."""
         blocks = self.groups.blocks
         for g in blocks.local:
             box, buffer = self.boxes[g], combined[g]
@@ -168,7 +170,7 @@ class _Fill:
             with blocks.device(g):
                 scalar = getattr(buffer.dtype, "scalar_dtype", buffer.dtype)
                 tables = self._tables(g, scalar)
-                if combine and scalar.numpy_dtype.kind == "f":
+                if combine and (integers or scalar.numpy_dtype.kind == "f"):
                     _apply(buffer, tables["offsets"], tables["entries"], tables["weights"],
                            tables["targets"], buffer)
                 else:
@@ -1072,6 +1074,108 @@ def _down_parts(amr, groups, level, kind):
 def amr_ghost_cells(amr, layers, fields):
     """``ghost_cells`` of an ``AMRDataSet``: each box grown by ``layers`` cells within
     its level's domain, its ghosts filled from its siblings or the coarser level."""
+    grown = _grow(amr, layers, fields)
+    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden)
+    # Only curvilinear boxes' positions need their hidden points, on the host.
+    hidden_points = _hidden_by_box(grown.groups, grown.hidden, "points") if grown.need else {}
+    d = amr.dimension
+    none = np.zeros(0, np.int64)
+    out = [[] for _ in range(amr.num_levels)]
+    for i, level, k, piece, box, ext in grown.boxes:
+        out[level].append(_grown_box(piece, grown.groups.devices[i], box, ext, d,
+                                     grown.arrays[i], grown.names, grown.positions[i],
+                                     hidden_points.get(i, none), marks[i]))
+    return AMRDataSet._grown(amr, out, grown.extents, int(layers), grown.fills)
+
+
+def amr_ghost_box_set(amr, layers, fields):
+    """The box set of ``ghost_cells(amr, layers)``, made as one dataset: its boxes
+    grown, their values and marks the fill's arrays joined (each group's one buffer,
+    so no copy), positions each grown box's image's, as the grown hierarchy's boxes
+    have them, without making a dataset a box (``_grown_box``: on AMR-Wind's 15,598
+    boxes most of ghost_cells' time outside its kernels). Image boxes on one device a
+    rank."""
+    from tack.dataset.algorithms.ghost_cells import _kind
+    from tack.dataset.box_set import (
+        BoxSetTopology,
+        _BoxSetPoints,
+        _bucket_shift,
+        _buckets,
+        _parts,
+        box_set,
+    )
+    from tack.dataset.dataset import DataSet, Field
+    from tack.dataset.ghosts import Ghosts
+    from tack.dataset.spaces import H1, Constant, Values
+
+    # Collective, as the box set's: every rank's device, element type and fields,
+    # for a rank without boxes.
+    _parts(amr)
+    grown = _grow(amr, layers, fields)
+    if grown.need or len(grown.groups.blocks.local) > 1:
+        raise NotImplementedError("a grown box set takes image boxes on one device a rank")
+    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden)
+    if not grown.boxes:
+        return box_set(amr, fields)                 # a rank without boxes: empty, its schema
+    d = amr.dimension
+    rows, cells, levels, order = [], [], [], []
+    for i, level, k, piece, box, ext in grown.boxes:
+        c = piece.geometry.values
+        own, (low, high) = box[0].tolist(), ext.tolist()
+        origin = [o - (own[a] - low[a]) * c._spacing[a] if a < d else o - 0.0
+                  for a, o in enumerate(c._origin)]
+        dims = [high[a] - low[a] + 1 if a < d else 1 for a in range(3)]
+        rows.append((*origin, *c._spacing, *dims))
+        cells.append([max(n - 1, 1) if a < d else 1 for a, n in enumerate(dims)])
+        levels.append(level)
+        order.append(i)
+    pieces = [piece for _, _, _, piece, _, _ in grown.boxes]
+    device = grown.groups.devices[order[0]] if order else None
+    dtype = pieces[0].dtype if pieces else tack.get_default_float()
+    rows = np.asarray(rows, np.float64).reshape(-1, 9)
+    cells = np.asarray(cells, np.int64).reshape(-1, 3)
+    with device:
+        topology = BoxSetTopology(cells, d, device)
+        topology.box_levels = np.asarray(levels, np.int64)
+        topology.box_lo = np.asarray([ext[0] for _, _, _, _, _, ext in grown.boxes],
+                                     np.int64).reshape(-1, 3)
+        live = np.arange(3) < d
+        points = np.prod(np.where(live, cells + 1, 1), axis=1)
+        starts = np.concatenate([[0], np.cumsum(points)]).astype(np.int64)
+        shift = _bucket_shift(starts)
+        positions = _BoxSetPoints(
+            tack.array(starts, tack.i64),
+            tack.array(rows[:, 0:3].reshape(-1).astype(dtype.numpy_dtype), dtype),
+            tack.array(rows[:, 3:6].reshape(-1).astype(dtype.numpy_dtype), dtype),
+            tack.array(rows[:, 6:9].reshape(-1).astype(np.int64), tack.i64),
+            tack.array(_buckets(starts, shift), tack.i64), shift, dtype)
+        data = DataSet(topology, positions, dtype=dtype, **pieces[0]._frame())
+        for name in grown.names:
+            field = pieces[0].fields[name]
+            kind = _kind(field)
+            if isinstance(field.space, Values):
+                space = Values(data, field.space.on)
+            else:
+                space = Constant(data) if kind == "cells" else H1(data)
+            data.fields[name] = Field(space, arrays._joined(
+                [grown.arrays[i][name] for i in order]), field.unit)
+        data.ghosts = Ghosts(cells=arrays._joined([marks[i].cells for i in order]),
+                             points=arrays._joined([marks[i].points for i in order]))
+    return data
+
+
+class _Grown:
+    """What ``_grow`` made: the groups and extents, the fills, the carried names, each
+    box's filled arrays and (grids other than images) positions, the hidden places,
+    and ``boxes`` as ``(place, level, k, piece, box, extent)``."""
+
+    def __init__(self, **parts):
+        self.__dict__.update(parts)
+
+
+def _grow(amr, layers, fields):
+    """Every local box grown by ``layers`` cells within its level's domain and its
+    arrays filled from its siblings or the coarser level (``_Grown``)."""
     from tack.dataset.algorithms.ghost_cells import _carried, _kind
 
     if amr.layers:
@@ -1137,16 +1241,9 @@ def amr_ghost_cells(amr, layers, fields):
         fills[kind].run([arrays[names[i]] for arrays in arrays_by_kind])
     if need:
         fills["points"].run(positions)
-
-    marks = _grown_ghosts(amr, groups, extents, hidden)
-    # Only curvilinear boxes' positions need their hidden points, on the host.
-    hidden_points = _hidden_by_box(groups, hidden, "points") if need else {}
-    none = np.zeros(0, np.int64)
-    out = [[] for _ in range(amr.num_levels)]
-    for i, level, k, piece, box, ext in grown_boxes:
-        out[level].append(_grown_box(piece, groups.devices[i], box, ext, d, arrays_by_kind[i],
-                                     names, positions[i], hidden_points.get(i, none), marks[i]))
-    return AMRDataSet._grown(amr, out, extents, int(layers), fills)
+    return _Grown(groups=groups, extents=extents, fills=fills, names=names,
+                  arrays=arrays_by_kind, positions=positions, hidden=hidden, need=need,
+                  boxes=grown_boxes)
 
 
 
@@ -1539,12 +1636,37 @@ def amr_update_ghosts(amr, names):
 # -- fine onto coarse -----------------------------------------------------------------
 
 def average_down(amr, field):
-    """Put the finer levels' data into the coarse cells and points they cover, in
-    place, as AMReX's ``average_down``: each refined coarse cell (``REFINEDCELL``)
-    takes the volume-weighted average of the fine cells over it, each refined
-    coarse point (``REFINEDPOINT``) the value of the fine point at its location.
-    ``field`` names a floating-point point or cell field every box has; finest
-    level first, so a value reaches the coarsest level in one call."""
+    """Puts the finer levels' data into the coarse cells and points they cover.
+
+    It works in place, as AMReX's ``average_down``.
+
+    Each refined coarse cell (``REFINEDCELL``) takes the volume-weighted
+    average of the fine cells over it, each refined coarse point
+    (``REFINEDPOINT``) the value of the fine point at its location; finest
+    level first, so a value reaches the coarsest level in one call. An
+    extensive field (``Field.kind.extent``: a mass, a count) is summed onto
+    each refined coarse cell instead, integers too (a count stays exact).
+
+    Parameters
+    ----------
+    amr : AMRDataSet
+        The hierarchy.
+    field : str
+        A floating-point point or cell field every box has, or an extensive
+        cell field of any type.
+
+    Raises
+    ------
+    TypeError
+        If ``amr`` is not an ``AMRDataSet``, the field is not a point or cell
+        field of explicit floating-point arrays (or integers, if extensive),
+        or the boxes disagree on whether it is extensive.
+    ValueError
+        If the field is an extensive point field: a coarse point taking the
+        fine point's value there would lose the amounts of the fine points
+        between, so give such a field as a density, or on cells. Or if a
+        refinement ratio gives a coarse cell too many fine cells.
+    """
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if not isinstance(amr, AMRDataSet):
@@ -1554,23 +1676,44 @@ def average_down(amr, field):
             if len(amr._boxes[level + 1]) and len(amr._boxes[level]) for k in (level, level + 1)}
 
     def check():
-        found = set()
+        found, extents, integral = set(), set(), False
         for level, box in amr:
             found.add(_kind(box.fields[field]))
+            given = box.fields[field].kind
+            extents.add(given.extent if given is not None else None)
             array = box.fields[field].values
+            if level not in used:
+                continue
             scalar = getattr(array.dtype, "scalar_dtype", array.dtype)
-            if level in used and (not isinstance(array, tack.Array)
-                                  or scalar.numpy_dtype.kind != "f"):
+            code = scalar.numpy_dtype.kind if isinstance(array, tack.Array) else None
+            if code not in ("f", "i", "u"):
                 raise TypeError(f"average_down averages floating-point values of explicit "
                                 f"arrays; {field!r} is not one")
-        return found
+            integral = integral or code != "f"
+        return found, extents, integral
 
     # Every rank's boxes' say: a rank without boxes knows nothing of the field, and
     # one whose boxes fail the check fails on every rank.
-    kinds = set().union(*agree(amr.world, check))
+    said = agree(amr.world, check)
+    kinds = set().union(*(found for found, _, _ in said))
+    extents = set().union(*(given for _, given, _ in said))
+    integral = any(integers for _, _, integers in said)
     if len(kinds) != 1 or None in kinds:
         raise TypeError(f"average_down averages a point or cell field; {field!r} is not one")
     kind = kinds.pop()
+    if "extensive" in extents and len(extents) > 1:
+        raise TypeError(f"average_down sums an extensive field and averages any other; "
+                        f"{field!r} is extensive on some boxes and not on others")
+    extensive = "extensive" in extents
+    if extensive and kind == "points":
+        raise ValueError(f"average_down does not coarsen an extensive point field, as "
+                         f"{field!r} is: a coarse point takes the fine point's value there, "
+                         f"losing the amounts of the fine points between; give it as a "
+                         f"density, or on cells, where it is summed")
+    if integral and not extensive:
+        raise TypeError(f"average_down averages floating-point values, and sums integers "
+                        f"only of an extensive cell field; {field!r} is integers and not "
+                        f"extensive")
     measures = {}                       # (level, index): the box's cell measures
     for level in range(amr.num_levels - 2, -1, -1):
         if not len(amr._boxes[level + 1]) or not len(amr._boxes[level]):
@@ -1580,8 +1723,9 @@ def average_down(amr, field):
         groups = _Groups(amr, amr._extents, levels=(level, level + 1))
         fill = _Fill(groups, kind, _down_parts(amr, groups, level, kind))
         values = [box.fields[field].values for box in groups.pieces]
-        if kind == "points":
-            fill.run(values)
+        if kind == "points" or extensive:
+            # A point's value, or a cell's fine amounts summed (integers too).
+            fill.run(values, integers=extensive)
             continue
         if _average_cells_in_place(fill, groups, values):
             continue

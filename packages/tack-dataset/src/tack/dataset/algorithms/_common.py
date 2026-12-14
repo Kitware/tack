@@ -41,6 +41,23 @@ def _first_end(xa, xb, a, b):
 
 
 @tack.func
+def _end_at(level, a, b, va, vb, xa, xb, snap):
+    """``_end_hit`` with ``snap`` 1; with 0, an end only where its value is the level:
+    no crossing is moved onto an end because its position rounds to it. Crossings
+    are then named by their edges alone, which a mesh whose points two pieces share
+    by name (the dual mesh of an AMR hierarchy, #557 D3) matches on; snapping near
+    an end could put a triangle in a face two cells share, emitted by both (#560)."""
+    hit = -1
+    if snap == 1:
+        hit = _end_hit(level, a, b, va, vb, xa, xb)
+    elif va == level:
+        hit = a
+    elif vb == level:
+        hit = b
+    return hit
+
+
+@tack.func
 def _end_hit(level, a, b, va, vb, xa, xb):
     """The end (``a`` or ``b``, point ids at ``xa`` and ``xb`` with values ``va`` and
     ``vb``) that an edge's crossing of ``level`` is, or -1: an end whose value is
@@ -73,20 +90,39 @@ def _end_hit(level, a, b, va, vb, xa, xb):
 
 @tack.func
 def edge_crossing(level, a, b, va, vb, xa, xb):
-    """Where ``level`` crosses the edge between points ``a`` and ``b`` (ids, at
-    positions ``xa`` and ``xb``, with values ``va`` and ``vb``), as every built-in
-    cut places it: ``(first, second, weight)``, ``Interpolate``'s ends and
-    weight, for a ``@tack.kernel`` writing them.
+    """Places where a level crosses an edge, as every built-in cut places it.
 
-    - The crossing is interpolated from the end first by position (x, then y,
-      then z), so every piece and cell holding the edge computes it, and the
-      values ``carry`` brings there, to the same bits; ghost marks give the
-      point that end's owner.
-    - At an end whose value is the level, or one the crossing lies within half
-      an ulp of (relative to the edge's largest coordinate), the crossing is that
-      end: ``(end, end, 0)``. Every edge's crossing there is then one point --
-      name it by the end, as the built-ins do, so the cut has no two points at
-      one position.
+    The crossing is interpolated from the end first by position (x, then y,
+    then z), so every piece and cell holding the edge computes it, and the
+    values ``carry`` brings there, to the same bits; ghost marks give the
+    point that end's owner. At an end whose value is the level, or one the
+    crossing lies within half an ulp of (relative to the edge's largest
+    coordinate), the crossing is that end: ``(end, end, 0)``. Every edge's
+    crossing there is then one point -- name it by the end, as the built-ins
+    do, so the cut has no two points at one position.
+
+    Parameters
+    ----------
+    level : float
+        The level.
+    a : int
+        The edge's first point.
+    b : int
+        The edge's second point.
+    va : float
+        The value at ``a``.
+    vb : float
+        The value at ``b``.
+    xa : vec3
+        The position of ``a``.
+    xb : vec3
+        The position of ``b``.
+
+    Returns
+    -------
+    tuple
+        ``(first, second, weight)``: ``Interpolate``'s ends and weight, for a
+        ``@tack.kernel`` writing them.
     """
     hit = _end_hit(level, a, b, va, vb, xa, xb)
     first = a

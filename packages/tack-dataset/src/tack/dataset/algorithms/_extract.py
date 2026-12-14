@@ -13,7 +13,7 @@ from tack.arrays import CountingArray, size_of
 from tack.dataset import ids, shapes
 from tack.dataset.algorithms._common import _close, _compact, _kept_ids
 from tack.dataset.carry import Take, carry
-from tack.dataset.dataset import DataSet
+from tack.dataset.dataset import DataSet, Field
 from tack.dataset.topology import UnstructuredTopology, uniform_cells
 
 
@@ -419,12 +419,34 @@ def _vertex_cells(count, id_dtype):
     return types, offsets, CountingArray(count, dtype=id_dtype)
 
 
-def _keep_points(data, flags, fields):
-    """The points whose ``flags`` (i32, one per point) is 1, each a vertex cell; point
-    fields come along, cell fields do not."""
+def _select_points(data, flag_points, args, fields, level, level_field):
+    """Select vertices on the input's device, using the local box set for a hierarchy."""
+    from tack.dataset.box_set import over_box_set
+    from tack.dataset.partitioned import PartitionedDataSet
+
+    source = over_box_set(data, fields, level, level_field)
+    hierarchy = source is not data
+    with source.device:
+        flags = flag_points(source, *args)
+        # A box set already contains the selected fields, even for a single-pass iterator.
+        out = _keep_points(source, flags, None if hierarchy else fields, level_field)
+    if hierarchy and data.world.size > 1:
+        return PartitionedDataSet([out], data.world)
+    return out
+
+
+def _keep_points(data, flags, fields, levels=False):
+    """The points whose ``flags`` (i32, one per point) is 1, each a vertex cell.
+    Point fields come along. With ``levels``, give each vertex its box's level."""
     _, kept, count = _compact(flags, data.id_dtype)
     vertices = UnstructuredTopology(*_vertex_cells(count, data.id_dtype), num_points=count)
-    return carry(data, vertices, points=Take(kept), fields=fields)
+    out = carry(data, vertices, points=Take(kept), fields=fields)
+    if levels:
+        from tack.dataset.box_set import levels_at_points
+        from tack.dataset.spaces import Constant
+
+        out.fields["level"] = Field(Constant(out), levels_at_points(data, kept))
+    return out
 
 
 @tack.kernel

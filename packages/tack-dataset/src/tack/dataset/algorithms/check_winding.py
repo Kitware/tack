@@ -77,16 +77,33 @@ def _check_loops(t):
 
 @on_inputs_device
 def check_winding(data):
-    """The cells whose faces do not wind consistently, as a cell ``Set``.
+    """Finds the cells whose faces do not wind consistently.
 
-    Walking every face outward (``side_point``), a closed, consistently wound cell
-    walks each of its edges exactly twice, once each way. A cell that does not --
-    a face with the wrong side, an open cell, an edge of three faces -- is listed.
-    Combinatorial: geometry plays no part. For polygons: the cells whose edges,
-    walked their way, do not close into a loop. Polylines have no winding, and
-    shape-based cells take their faces from their shape's table, so are refused;
-    beside polyhedra (a mixed topology) they are never listed, the polyhedra
-    checked.
+    Walking every face outward (``side_point``), a closed, consistently wound
+    cell walks each of its edges exactly twice, once each way. A cell that
+    does not -- a face with the wrong side, an open cell, an edge of three
+    faces -- is listed. For polygons, the cells whose edges, walked their
+    way, do not close into a loop are listed. The check is combinatorial:
+    geometry plays no part.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, of polyhedra or polygons (shapes beside them are never
+        listed).
+
+    Returns
+    -------
+    Set
+        A cell ``Set`` of the cells wound inconsistently.
+
+    Raises
+    ------
+    TypeError
+        If the cells do not list their faces: shape-based cells take theirs
+        from their shape's table.
+    ValueError
+        If the cells are polylines, which have no winding.
     """
     t = getattr(data, "topology", data)
     if getattr(t, "reference_cells", True):

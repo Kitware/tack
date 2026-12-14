@@ -196,6 +196,9 @@ its own time (see [Coordinates, units and time](units-coordinates-time.md)),
 and a cached locator notices that the positions changed. Tracers advected
 through a velocity field, and the pathlines and streaklines they trace,
 are the Visualization layer's (see [Over time](../visualization/over-time.md)).
+A particle code's own particles, each step with its ids, are joined by id
+into a trajectory per particle by `Trajectories`
+([Join a simulation's particles into trajectories](../visualization/over-time.md#join-a-simulations-particles-into-trajectories)).
 
 ## Clouds in pieces
 

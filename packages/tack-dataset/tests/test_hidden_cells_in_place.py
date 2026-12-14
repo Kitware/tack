@@ -90,3 +90,97 @@ def test_integrate_leaves_masked_cells_out_as_extracting_them_did(backend, make)
         assert a.measure == b.measure and set(a.values) == set(b.values)
         for name in b.values:
             assert np.array_equal(np.asarray(a.values[name]), np.asarray(b.values[name])), name
+
+
+@tack.kernel
+def _mark_every_third(marks, bit):
+    for i in range(marks.shape[0]):
+        if i % 3 == 0:
+            marks[i] = tack.u8(bit)
+
+
+def test_whether_marks_have_a_bit_is_kept_until_they_change():
+    """``ghosts._has`` keeps its answer with the marks while their contents' token
+    stands, and asks again once a kernel, a fill or a host write has changed them."""
+    from tack.dataset.ghosts import _has
+
+    marks = tack.zeros((1000,), tack.u8)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)            # kept
+    _mark_every_third(marks, int(td.Ghosts.REFINEDCELL))
+    assert _has(marks, td.Ghosts.REFINEDCELL)
+    marks.fill(0)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)
+    marks.fill(int(td.Ghosts.HIDDENCELL))
+    assert _has(marks, td.Ghosts.HIDDENCELL) and not _has(marks, td.Ghosts.REFINEDCELL)
+
+
+def _two_cells_clipped(data):
+    """``clip`` of a two-cell image by a point field of ones at 0.5: the visible
+    cells' count."""
+    data.fields["f"] = td.Field(td.H1(data), tack.full((data.num_points,), 1.0, tack.f32))
+    return td.clip(data, "f", 0.5).num_cells
+
+
+def test_marks_written_through_an_export_are_read_again():
+    """Marks handed out through DLPack may be written outside Tack, which changes no
+    token: ``_has`` scans them every call, so a cell hidden through the export is
+    left out by the next clip (the first clip's answer, kept, let it through)."""
+    data = td.uniform_grid((3, 2, 2))
+    data.ghosts = td.Ghosts(cells=tack.zeros((data.num_cells,), tack.u8))
+    assert _two_cells_clipped(data) == 2
+    view = np.from_dlpack(data.ghosts.cells)
+    view[0] = td.Ghosts.HIDDENCELL
+    assert data.ghosts.cells.numpy().tolist() == [int(td.Ghosts.HIDDENCELL), 0]
+    assert _two_cells_clipped(data) == 1
+
+
+def test_marks_vtk_shares_are_read_again():
+    """A VTK image imported without a copy: a cell VTK hides after a clip is left
+    out by the next one."""
+    vtk = pytest.importorskip("vtkmodules.vtkCommonDataModel")
+    from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
+
+    from tack.interop.vtk import vtk_to_dataset
+
+    image = vtk.vtkImageData(dimensions=(3, 2, 2))
+    marks = vtkUnsignedCharArray()
+    marks.SetName("vtkGhostType")
+    marks.SetNumberOfTuples(image.GetNumberOfCells())
+    marks.Fill(0)
+    image.GetCellData().AddArray(marks)
+    data = vtk_to_dataset(image, copy=False)
+    assert _two_cells_clipped(data) == 2
+    marks.SetValue(0, int(td.Ghosts.HIDDENCELL))
+    marks.Modified()
+    assert data.ghosts.cells.numpy().tolist() == [int(td.Ghosts.HIDDENCELL), 0]
+    assert _two_cells_clipped(data) == 1
+
+
+def test_imports_and_exports_are_flagged_as_shared():
+    """``arrays._outside``: an array is shared once exported through DLPack, a view
+    of it too, and so is one wrapping another library's memory; a plain one is
+    not."""
+    from tack.arrays import _outside
+
+    plain = tack.zeros((8,), tack.u8)
+    assert not _outside(plain)
+    exported = tack.zeros((8,), tack.u8)
+    np.from_dlpack(exported)
+    assert _outside(exported) and _outside(exported[2:5])
+    host = np.zeros(8, np.uint8)
+    assert _outside(tack.array_from_ptr(host.ctypes.data, (8,), tack.u8, device="cpu"))
+
+
+def test_a_dlpack_device_query_shares_nothing():
+    """Asking an array's DLPack device hands nothing out, so what is kept by its
+    token stays kept; a capsule that leaves Tack marks it written outside."""
+    from tack.arrays import _outside
+    from tack.dataset.ghosts import _has
+
+    marks = tack.zeros((1000,), tack.u8)
+    assert not _has(marks, td.Ghosts.REFINEDCELL)
+    marks.__dlpack_device__()
+    assert not _outside(marks)
+    np.from_dlpack(marks)
+    assert _outside(marks)

@@ -795,6 +795,7 @@ class ExportableCUDABuffer(DeviceBuffer):
                 self._mem_handle, self._handle_type, 0)
             _check(err)
             self._exported_handle = int(handle)
+            self._external_writes = True    # the live allocation: written outside Tack
         err, uuid = driver.cuDeviceGetUuid(self._cuda_device)
         _check(err)
         return ExportedMemory(
@@ -1438,23 +1439,47 @@ class CUDABackend(GPUBackend):
     # of the two it is.
 
     _target = None
+    _target_base = None
 
-    def cache_target(self):
-        if self._target is None:
+    def _target_for(self, arch):
+        """The target of code for ``arch`` (CUBIN), or of PTX where None."""
+        if self._target_base is None:
             err, name = driver.cuDeviceGetName(128, self._device)
             _check(err)
             device_name = bytes(name).split(b"\0", 1)[0].decode(errors="replace")
             major, minor = self._capability()
-            arch = self._arch()
             err, driver_version = driver.cuDriverGetVersion()
             _check(err)
             err, nvrtc_major, nvrtc_minor = nvrtc.nvrtcVersion()
             _check(err)
             options = " ".join(o.decode() for o in _NVRTC_OPTIONS)
-            self._target = (f"{device_name} sm_{major}{minor}; driver {driver_version}; "
-                            f"nvrtc {nvrtc_major}.{nvrtc_minor}; {options}; "
-                            + (f"cubin {arch.decode()}" if arch else "ptx"))
+            self._target_base = (f"{device_name} sm_{major}{minor}; driver {driver_version}; "
+                                 f"nvrtc {nvrtc_major}.{nvrtc_minor}; {options}; ")
+        return self._target_base + (f"cubin {arch.decode()}" if arch else "ptx")
+
+    def cache_target(self):
+        if self._target is None:
+            self._target = self._target_for(self._arch())
         return self._target
+
+    def cache_targets(self):
+        """The CUBIN's target, then PTX's: a process whose driver refused the CUBIN
+        stored PTX, which loads here too, so a lookup finds it before compiling a
+        CUBIN the driver will likely refuse again (#524)."""
+        target = self.cache_target()
+        ptx = self._target_for(None)
+        return [target] if target == ptx else [target, ptx]
+
+    def artifact_target(self, payload):
+        """What the compiled code is, read from it: PTX, or a CUBIN for the device's
+        architecture, whatever the backend's target is now (another thread's
+        refused CUBIN may have switched it to PTX after this one compiled)."""
+        image = payload[0].image
+        if image is None:
+            return self.cache_target()
+        if _is_ptx(image):
+            return self._target_for(None)
+        return self._target_for(_cubin_arch(*self._capability()))
 
     def variant_artifact(self, payload):
         compiled, pack_info, _, table = payload

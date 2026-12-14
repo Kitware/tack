@@ -22,14 +22,41 @@ def _dots(a, b, out):
 
 @on_inputs_device
 def dot(data, a, b, level=None):
-    """``a . b`` at every value of two vector fields ``a`` and ``b`` (fields or
-    names) of one width, dtype and space: a scalar field in that space and
-    dtype (``tack.arrays.Cast`` converts one first). Its unit is the product of
-    theirs, by its SI name where it has one (``"N"`` times ``"m"`` is ``"J"``).
+    """Computes ``a . b`` at every value of two vector fields.
 
-    Of an ``AMRDataSet`` (``a`` and ``b`` by name), over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    a : Field or str or tuple
+        The first field, or its key (by name on an ``AMRDataSet``).
+    b : Field or str or tuple
+        The second field, of ``a``'s width, dtype and space
+        (``tack.arrays.Cast`` converts one first).
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        A scalar field in the fields' space and dtype, its unit the product of
+        theirs, by its SI name where it has one (``"N"`` times ``"m"`` is
+        ``"J"``).
+
+    Raises
+    ------
+    TypeError
+        If the fields are not vectors of one width, or differ in type.
+    ValueError
+        If the fields are in different spaces, or ``level`` is given
+        for a dataset that is not an ``AMRDataSet``.
+
+    Notes
+    -----
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

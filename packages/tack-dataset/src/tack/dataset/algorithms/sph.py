@@ -195,26 +195,67 @@ def _checked(kernel, dimension):
 def sph_interpolate(particles, target, fields=None, kernel="cubic", smoothing_length="h",
                     mass="mass", density="density", normalize=False, dimension=3,
                     periodic=None, locator=None):
-    """``particles``' point fields at ``target``'s points by SPH kernel sums: ``A(x) =
-    sum_j (m_j / rho_j) A_j W(|x - x_j|, h_j)``, each particle reaching to its
-    kernel's support (2, 2.5 or 3 smoothing lengths), as VTK's
-    vtkSPHInterpolator and SPLASH.
+    """Evaluates particles' point fields at a target's points by SPH kernel sums.
 
-    ``target`` is a dataset -- an image to resample onto, a slice, a point cloud
-    -- or an ``(n, 3)`` array of world positions, which becomes vertex cells;
-    the result is ``target`` with each field (``fields`` chooses; all point
-    fields but the smoothing length, mass and density by default) on its points,
-    and ``shepard``, the sum of the particles' ``(m / rho) W`` there: where it
-    is near 1 the particles cover the point, near 0 they do not. ``normalize``
-    divides by it (VTK's ShepardProcessing), which makes a constant exact near
-    the particles' edge.
+    It is VTK's vtkSPHInterpolator.
 
-    ``smoothing_length``, ``mass`` and ``density`` are the particles' point
-    fields (names or ``Field``s) or numbers for all of them. ``kernel`` is
-    ``"cubic"``, ``"quartic"``, ``"quintic"`` or ``"wendland"``, normalized in
-    ``dimension`` dimensions. ``periodic`` (a box) reaches across its faces.
-    ``locator`` reuses a ``PointLocator`` of the particles. The target's points are moved to the particles' origin by the
-    difference of the two, in double precision."""
+    It is ``A(x) = sum_j (m_j / rho_j) A_j W(|x - x_j|, h_j)``, each particle
+    reaching to its kernel's support (2, 2.5 or 3 smoothing lengths), as
+    SPLASH computes it too.
+
+    Parameters
+    ----------
+    particles : DataSet
+        The particles, with an ``H1`` geometry.
+    target : DataSet or array_like
+        A dataset -- an image to resample onto, a slice, a point cloud -- with
+        an ``H1`` geometry, or an ``(n, 3)`` array of world positions, which
+        becomes vertex cells.
+    fields : sequence, optional
+        The particles' point fields, by key; by default all but the smoothing
+        length, mass and density.
+    kernel : str, optional
+        ``"cubic"`` (default), ``"quartic"``, ``"quintic"`` or
+        ``"wendland"``, normalized in ``dimension`` dimensions.
+    smoothing_length : str or Field or float, optional
+        The particles' smoothing lengths: a point field (its key or a
+        ``Field``) or one positive number for all (default ``"h"``).
+    mass : str or Field or float, optional
+        The particles' masses, as ``smoothing_length`` (default ``"mass"``).
+    density : str or Field or float, optional
+        The particles' densities, as ``smoothing_length`` (default
+        ``"density"``).
+    normalize : bool, optional
+        Whether to divide by ``shepard`` (VTK's ShepardProcessing), which makes
+        a constant exact near the particles' edge (default false).
+    dimension : int, optional
+        1, 2 or 3 (default 3).
+    periodic : box, optional
+        A periodic box to reach across, as ``PointLocator`` takes it.
+    locator : PointLocator, optional
+        A ``PointLocator`` of the particles to reuse.
+
+    Returns
+    -------
+    DataSet
+        ``target`` with each field on its points, and ``shepard``, the sum of
+        the particles' ``(m / rho) W`` there: where it is near 1 the particles
+        cover the point, near 0 they do not.
+
+    Raises
+    ------
+    ValueError
+        If ``kernel`` or ``dimension`` is none of its values, the kernel has no
+        form in that dimension, or a number given for all is not positive.
+    TypeError
+        If a geometry is not ``H1``, or a per-particle argument is neither a
+        point field of the particles nor a number.
+
+    Notes
+    -----
+    The target's points are moved to the particles' origin by the difference
+    of the two, in double precision.
+    """
     smoothing_length = _smoothing(particles, smoothing_length)
     mass, mass_unit = _given(particles, mass, "mass")
     density, density_unit = _given(particles, density, "density")
@@ -290,10 +331,45 @@ def sph_interpolate(particles, target, fields=None, kernel="cubic", smoothing_le
 @on_inputs_device
 def sph_density(particles, kernel="cubic", smoothing_length="h", mass="mass", dimension=3,
                 periodic=None, locator=None):
-    """``particles`` with ``density``, each particle's SPH density ``rho_i = sum_j m_j
-    W(|x_i - x_j|, h_i)`` -- itself included, from its own smoothing length (the
-    gather form, as SPLASH computes it) -- for particles that come without one.
-    The arguments are ``sph_interpolate``'s."""
+    """Computes each particle's SPH density, for particles that come without one.
+
+    It is ``rho_i = sum_j m_j W(|x_i - x_j|, h_i)`` -- the particle itself
+    included, from its own smoothing length (the gather form, as SPLASH
+    computes it).
+
+    Parameters
+    ----------
+    particles : DataSet
+        The particles, with an ``H1`` geometry.
+    kernel : str, optional
+        ``"cubic"`` (default), ``"quartic"``, ``"quintic"`` or
+        ``"wendland"``, normalized in ``dimension`` dimensions.
+    smoothing_length : str or Field or float, optional
+        The particles' smoothing lengths: a point field (its key or a
+        ``Field``) or one positive number for all (default ``"h"``).
+    mass : str or Field or float, optional
+        The particles' masses, as ``smoothing_length`` (default ``"mass"``).
+    dimension : int, optional
+        1, 2 or 3 (default 3).
+    periodic : box, optional
+        A periodic box to reach across, as ``PointLocator`` takes it.
+    locator : PointLocator, optional
+        A ``PointLocator`` of the particles to reuse.
+
+    Returns
+    -------
+    DataSet
+        ``particles`` with ``density``, a point field.
+
+    Raises
+    ------
+    ValueError
+        If ``kernel`` or ``dimension`` is none of its values, the kernel has no
+        form in that dimension, or a number given for all is not positive.
+    TypeError
+        If a geometry is not ``H1``, or a per-particle argument is neither a
+        point field of the particles nor a number.
+    """
     smoothing_length = _smoothing(particles, smoothing_length)
     mass, mass_unit = _given(particles, mass, "mass")
     periodic = _length(particles, periodic, "the periodic box")

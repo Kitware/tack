@@ -79,23 +79,49 @@ def _vtk_form(data, n, extent, rate):
 
 @on_inputs_device
 def extract_extent(data, extent, rate=1, fields=None):
-    """The points of ``data``, a structured grid, in the box ``extent`` -- one
-    (low, high) pair of point indices per axis, both included, or VTK's flat
-    (i0, i1, j0, j1, k0, k1), in the whole grid's indices (as VTK's extents
-    count them, from the topology's ``offset``), clipped to the grid -- every
-    ``rate``-th along each axis (a number, or one per axis): a structured grid
-    of the same kind, an image's coordinates still uniform, a rectilinear
-    grid's axes cut, explicit points taken. VTK's ``vtkExtractGrid``. A flat
-    grid also takes VTK's three axes' extent and rates, the flat axis's pair and
-    rate ignored: an image's or rectilinear grid's flat axis is where its
-    coordinates have one point, a curvilinear grid's where the pair is (0, 0).
+    """Extracts a box of a structured grid's points, every ``rate``-th along each axis.
 
-    An axis of one point is dropped: a k-plane of a 3D grid is a 2D grid,
-    whose cells are faces of the 3D grid's. Point fields come along at the
-    points kept; each cell takes the cell fields, marks and ids of the input
-    cell at its first corner -- the cell beyond a plane, or before it at the
-    grid's far side -- as VTK takes them. The output's ``offset`` is its first
-    point's index, so its extent is the box's (with ``rate`` 1)."""
+    It is VTK's ``vtkExtractGrid``. An axis of one point is dropped: a
+    k-plane of a 3D grid is a 2D grid, whose cells are faces of the 3D
+    grid's. Point fields come along at the points kept; each cell takes the
+    cell fields, marks and ids of the input cell at its first corner -- the
+    cell beyond a plane, or before it at the grid's far side -- as VTK takes
+    them.
+
+    Parameters
+    ----------
+    data : DataSet
+        A structured grid: an image, a rectilinear or a curvilinear grid.
+    extent : sequence
+        The box: one (low, high) pair of point indices per axis, both
+        included, or VTK's flat (i0, i1, j0, j1, k0, k1), in the whole grid's
+        indices (as VTK's extents count them, from the topology's
+        ``offset``), clipped to the grid. A flat grid also takes VTK's three
+        axes' extent, the flat axis's pair ignored: an image's or rectilinear
+        grid's flat axis is where its coordinates have one point, a
+        curvilinear grid's where the pair is (0, 0).
+    rate : int or sequence of int, optional
+        The step along each axis, a number or one per axis (default 1).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        A structured grid of the same kind: an image's coordinates still
+        uniform, a rectilinear grid's axes cut, explicit points taken. Its
+        ``offset`` is its first point's index, so its extent is the box's
+        (with ``rate`` 1).
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a structured grid.
+    ValueError
+        If ``extent`` has the wrong number of pairs, misses the grid's
+        points or holds one point of it, or ``rate`` is below 1.
+    """
     topology = data.topology
     if not isinstance(topology, StructuredTopology):
         raise TypeError("extract_extent takes a structured grid (an image, a rectilinear "

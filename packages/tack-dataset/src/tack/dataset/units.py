@@ -72,8 +72,25 @@ def _parsed(text):
 
 
 def canonical(unit):
-    """``unit`` (a string, or ``None`` for unknown) in unyt's canonical spelling;
-    a string that is no unit raises ``ValueError``."""
+    """Gives a unit in unyt's canonical spelling.
+
+    Parameters
+    ----------
+    unit : str or None
+        The unit, or ``None`` for unknown.
+
+    Returns
+    -------
+    str or None
+        The canonical spelling, or ``None``.
+
+    Raises
+    ------
+    TypeError
+        If ``unit`` is not a string or ``None``.
+    ValueError
+        If ``unit`` is empty or no unit.
+    """
     if unit is None:
         return None
     if not isinstance(unit, str):
@@ -94,8 +111,26 @@ def _spelled(text):
 
 
 def conversion(source, target):
-    """``(factor, offset)``: a value in ``source`` is ``factor * value + offset``
-    in ``target``. Both must be known and of the same dimensions."""
+    """Gives the conversion from one unit to another.
+
+    Parameters
+    ----------
+    source : str
+        The unit converted from, known.
+    target : str
+        The unit converted to, known, of the same dimensions.
+
+    Returns
+    -------
+    tuple of float
+        ``(factor, offset)``: a value in ``source`` is
+        ``factor * value + offset`` in ``target``.
+
+    Raises
+    ------
+    ValueError
+        If a unit is unknown or no unit, or their dimensions differ.
+    """
     if source is None:
         raise ValueError("the unit is unknown: give the field a unit before converting it")
     if target is None:
@@ -110,9 +145,21 @@ def conversion(source, target):
 
 
 def same(a, b):
-    """Whether units ``a`` and ``b`` (canonical strings or ``None``) are one unit:
-    equal, or both known and one a relabelling of the other (factor 1, no
-    offset). Unknown is the same only as unknown."""
+    """Tells whether two units are one unit.
+
+    Parameters
+    ----------
+    a : str or None
+        A canonical unit, or ``None`` for unknown.
+    b : str or None
+        Another.
+
+    Returns
+    -------
+    bool
+        Whether they are equal, or both known and one a relabelling of the
+        other (factor 1, no offset). Unknown is the same only as unknown.
+    """
     if a == b:
         return True
     if a is None or b is None:
@@ -125,22 +172,66 @@ def same(a, b):
 
 
 def same_dimensions(a, b):
-    """Whether units ``a`` and ``b`` (canonical strings) have the same dimensions, in
-    any scale or offset (``"kPa"`` and ``"psi"``, ``"degC"`` and ``"K"``); true if
-    either is ``None``, which cannot be checked."""
+    """Tells whether two units have the same dimensions, in any scale or offset.
+
+    ``"kPa"`` and ``"psi"`` have, and ``"degC"`` and ``"K"``.
+
+    Parameters
+    ----------
+    a : str or None
+        A canonical unit.
+    b : str or None
+        Another.
+
+    Returns
+    -------
+    bool
+        Whether they have; true if either is ``None``, which cannot be
+        checked.
+    """
     return a is None or b is None or _parsed(a).same_dimensions_as(_parsed(b))
 
 
 def compatible(a, b):
-    """Whether units ``a`` and ``b`` may meet: one unit, or either unknown (which
-    cannot be checked, so it is not refused)."""
+    """Tells whether two units may meet.
+
+    Parameters
+    ----------
+    a : str or None
+        A canonical unit.
+    b : str or None
+        Another.
+
+    Returns
+    -------
+    bool
+        Whether they are one unit, or either is unknown (which cannot be
+        checked, so it is not refused).
+    """
     return a is None or b is None or same(a, b)
 
 
 def common(what, units):
-    """The one unit of ``units`` (canonical strings or ``None``), or ``ValueError``
-    naming ``what`` (``"the pieces' geometry"``, say) when two known units
-    differ. ``None`` if any is unknown."""
+    """Gives the one unit of several.
+
+    Parameters
+    ----------
+    what : str
+        What the units are of, for the error (``"the pieces' geometry"``,
+        say).
+    units : sequence of str or None
+        Canonical units, or ``None`` for unknown.
+
+    Returns
+    -------
+    str or None
+        The unit, or ``None`` if any is unknown.
+
+    Raises
+    ------
+    ValueError
+        If two known units differ.
+    """
     units = list(units)
     known = [unit for unit in units if unit is not None]
     for unit in known[1:]:
@@ -151,17 +242,42 @@ def common(what, units):
 
 
 def check(what, a, b):
-    """``ValueError`` naming ``what`` unless units ``a`` and ``b`` may meet
-    (``compatible``)."""
+    """Refuses two units that may not meet (``compatible``).
+
+    Parameters
+    ----------
+    what : str
+        What the units are of, for the error.
+    a : str or None
+        A canonical unit.
+    b : str or None
+        Another.
+
+    Raises
+    ------
+    ValueError
+        If they may not meet.
+    """
     if not compatible(a, b):
         raise ValueError(f"{what}: {a!r} and {b!r} differ; convert one first "
                          "(tack.dataset.convert)")
 
 
 def delta(unit):
-    """The unit of a difference of values in ``unit``: itself, or for a unit with an
-    offset zero, the absolute unit of the same size (kelvin for degrees Celsius,
-    Rankine for Fahrenheit). ``None`` stays ``None``."""
+    """Gives the unit of a difference of values in a unit.
+
+    Parameters
+    ----------
+    unit : str or None
+        The unit.
+
+    Returns
+    -------
+    str or None
+        The unit itself, or for a unit with an offset zero, the absolute unit
+        of the same size (kelvin for degrees Celsius, Rankine for Fahrenheit);
+        ``None`` stays ``None``.
+    """
     if unit is None:
         return None
     parsed = _parsed(unit)
@@ -174,9 +290,23 @@ def delta(unit):
 
 
 def derived(*terms):
-    """The unit of a product of powers: ``terms`` are ``(unit, exponent)`` pairs (a
-    bare unit is to the first power). ``None`` if any unit is unknown; a unit
-    with an offset zero is refused (take its ``delta`` first, or convert)."""
+    """Gives the unit of a product of powers.
+
+    Parameters
+    ----------
+    *terms : tuple of (str or None, float) or str or None
+        ``(unit, exponent)`` pairs; a bare unit is to the first power.
+
+    Returns
+    -------
+    str or None
+        The unit, or ``None`` if any unit is unknown.
+
+    Raises
+    ------
+    ValueError
+        If a unit has an offset zero (take its ``delta`` first, or convert).
+    """
     terms = [(t, 1) if not isinstance(t, tuple) else t for t in terms]
     if any(unit is None for unit, _ in terms):
         return None
@@ -201,9 +331,21 @@ _NAMED = ("N", "Pa", "J", "W", "C", "V", "Ω", "F", "Wb", "T", "H")
 
 
 def named(unit):
-    """``unit`` shown by the SI derived unit of its dimensions and size, if one is
-    (``"Pa*m**3"`` as ``"J"``, ``"kg*m/s**2"`` as ``"N"``), else unchanged. Only
-    the dimensions and the size decide, never how the unit was written."""
+    """Gives a unit by the SI derived unit of its dimensions and size, if there is one.
+
+    ``"Pa*m**3"`` is ``"J"`` and ``"kg*m/s**2"`` is ``"N"``. Only the
+    dimensions and the size decide, never how the unit was written.
+
+    Parameters
+    ----------
+    unit : str or None
+        The unit.
+
+    Returns
+    -------
+    str or None
+        The SI derived unit, or ``unit`` unchanged.
+    """
     if unit is None:
         return None
     parsed = _parsed(unit)
@@ -216,9 +358,27 @@ def named(unit):
 
 
 def dimensionless_or_none(what, unit):
-    """``"dimensionless"`` for a pure number, ``None`` for unknown, and
-    ``ValueError`` naming ``what`` for anything with dimensions or a scale (a
-    logarithm of metres, or of kilometres per metre, depends on the unit)."""
+    """Gives the unit of a pure number, refusing anything with dimensions or a scale.
+
+    A logarithm of metres, or of kilometres per metre, depends on the unit.
+
+    Parameters
+    ----------
+    what : str
+        What the unit is of, for the error.
+    unit : str or None
+        The unit.
+
+    Returns
+    -------
+    str or None
+        ``"dimensionless"`` for a pure number, ``None`` for unknown.
+
+    Raises
+    ------
+    ValueError
+        If ``unit`` has dimensions or a scale.
+    """
     if unit is None:
         return None
     if unit in _PURE:
@@ -234,11 +394,21 @@ _NUMBER = re.compile(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(.*?)\s
 
 
 def quantity(value):
-    """``(magnitude, unit)`` of a quantity -- a string ``"10 cm"``, a pair ``(value,
-    unit)`` with ``unit`` a string, or a unyt or pint quantity (``.units`` and
-    ``.value`` or ``.magnitude``) -- or ``None`` for anything else (a plain
-    number, an array, a field's name is not parsed here). A string with a number
-    and no unit is a pure number."""
+    """Reads a quantity's magnitude and unit.
+
+    Parameters
+    ----------
+    value : object
+        A string ``"10 cm"``, a pair ``(value, unit)`` with ``unit`` a string,
+        or a unyt or pint quantity (``.units`` and ``.value`` or
+        ``.magnitude``). A string with a number and no unit is a pure number.
+
+    Returns
+    -------
+    tuple or None
+        ``(magnitude, unit)``, or ``None`` for anything else (a plain number,
+        an array; a field's name is not parsed here).
+    """
     if isinstance(value, str):
         match = _NUMBER.match(value)
         if match is None:
@@ -261,10 +431,30 @@ def quantity(value):
 
 
 def magnitude(value, unit, what):
-    """``value`` as a number (or numbers) in ``unit``: a quantity (``quantity``)
-    converted, scale and offset; a sequence of quantities each; anything else
-    as given, taken to be in ``unit`` already. Converting a quantity needs
-    ``unit`` known; ``what`` names the parameter in the refusal."""
+    """Gives a value as a number (or numbers) in a unit.
+
+    Parameters
+    ----------
+    value : object
+        A quantity (``quantity``), converted, scale and offset; a sequence of
+        quantities, each converted; or anything else, taken to be in ``unit``
+        already and given back as it is.
+    unit : str or None
+        The unit to convert to.
+    what : str
+        The parameter's name, for the error.
+
+    Returns
+    -------
+    float or sequence of float or object
+        The value in ``unit``.
+
+    Raises
+    ------
+    ValueError
+        If a quantity is given and ``unit`` is unknown, or its dimensions
+        differ.
+    """
     found = quantity(value)
     if found is None:
         if isinstance(value, (tuple, list)) and any(quantity(v) is not None
@@ -285,16 +475,41 @@ def magnitude(value, unit, what):
 
 
 def number_and_unit(value):
-    """``(number, unit)`` of a parameter that may bring its own unit (a mass, a
-    velocity): a quantity's magnitude and unit, else the value as given and
-    ``None``."""
+    """Reads a parameter that may bring its own unit, such as a mass or a velocity.
+
+    Parameters
+    ----------
+    value : object
+        A quantity, or a plain value.
+
+    Returns
+    -------
+    tuple
+        ``(number, unit)``: a quantity's magnitude and unit, else the value as
+        given and ``None``.
+    """
     found = quantity(value)
     return (value, None) if found is None else found
 
 
 def time_unit(unit):
-    """``unit`` (a string or ``None``) canonical, refused unless it is a unit of
-    time."""
+    """Gives a unit of time in its canonical spelling.
+
+    Parameters
+    ----------
+    unit : str or None
+        The unit.
+
+    Returns
+    -------
+    str or None
+        The canonical unit.
+
+    Raises
+    ------
+    ValueError
+        If ``unit`` is not a unit of time.
+    """
     unit = canonical(unit)
     if unit is not None:
         unyt, _ = _unyt()

@@ -103,29 +103,49 @@ def _block_geometry(coordinates, axes, start, point_dims, device):
 
 @on_inputs_device
 def split(data, pieces, ghost_layers=0):
-    """``data``, a structured grid, cut by index ranges into a ``PartitionedDataSet``
-    of ``pieces`` structured grids, x fastest.
+    """Cuts a structured grid by index ranges into structured pieces, x fastest.
 
-    ``pieces`` is a count, factored over the axes (each prime factor, largest
-    first, cuts the axis whose pieces have most cells), or a tuple of counts,
-    one per axis of the topology. Each axis's cells are shared out as evenly
-    as they go, every piece getting at least one; neighbouring pieces share
-    the points between them. A piece keeps the geometry's kind -- uniform
-    coordinates with their origin moved, rectilinear axes cut, explicit
-    points taken -- and carries its block of every point, cell and L2 field
-    and every set, as filters carry them; fields on faces or edges are left
-    behind.
+    Each axis's cells are shared out as evenly as they go, every piece
+    getting at least one; neighbouring pieces share the points between them.
+    A piece keeps the geometry's kind -- uniform coordinates with their
+    origin moved, rectilinear axes cut, explicit points taken -- and carries
+    its block of every point, cell and L2 field and every set, as filters
+    carry them; fields on faces or edges are left behind. Every point has one
+    owner: a point of several pieces' own cells is the first such piece's, x
+    fastest, and a duplicate (``DUPLICATEPOINT``) in the others, as is every
+    point of the ghost layers. The input's own ghost marks come along. An
+    unstructured mesh is partitioned by VTK
+    (``vtkRedistributeDataSetFilter``) or by its host application.
 
-    ``ghost_layers`` adds that many layers of each neighbour's cells around a
-    piece, as far as the grid goes, marked duplicates (``DUPLICATECELL`` in
-    ``ghosts``), as VTK's ``vtkGhostCellsGenerator`` adds them. Filters need
-    one to give each piece's share of what they make on the faces and edges
-    pieces share. Every point has one owner: a point of several pieces' own
-    cells is the first such piece's, x fastest, and a duplicate
-    (``DUPLICATEPOINT``) in the others, as is every point of the ghost
-    layers. The input's own ghost marks come along. An unstructured mesh is
-    partitioned by VTK (``vtkRedistributeDataSetFilter``) or by its host
-    application."""
+    Parameters
+    ----------
+    data : DataSet
+        A structured grid.
+    pieces : int or tuple of int
+        A count, factored over the axes (each prime factor, largest first,
+        cuts the axis whose pieces have most cells), or a tuple of counts, one
+        per axis of the topology.
+    ghost_layers : int, optional
+        The layers of each neighbour's cells to add around a piece, as far as
+        the grid goes, marked duplicates (``DUPLICATECELL`` in ``ghosts``), as
+        VTK's ``vtkGhostCellsGenerator`` adds them (default 0). Filters need
+        one to give each piece's share of what they make on the faces and
+        edges pieces share.
+
+    Returns
+    -------
+    PartitionedDataSet
+        The pieces.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a structured grid.
+    ValueError
+        If ``pieces`` is below 1, has the wrong number of counts, or cuts an
+        axis into more pieces than it has cells; or ``ghost_layers`` is not a
+        count.
+    """
     topology = data.topology
     if not isinstance(topology, StructuredTopology):
         raise TypeError("split cuts structured grids; partition an unstructured mesh "

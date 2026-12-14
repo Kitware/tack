@@ -83,18 +83,39 @@ _worlds = {}
 
 
 def world(controller=None):
-    """The ``tack.communication.World`` of VTK's processes: of ``controller``, by default
-    VTK's global one (``vtkMultiProcessController.GetGlobalController()``, which
-    pvbatch sets, and a script sets with ``SetGlobalController``). An MPI controller
-    of more than one process gives ``World(comm)``, its communicator made mpi4py's
-    by VTK's ``vtkMPI4PyCommunicator.ConvertToPython``, as VTK's own parallel NumPy
-    reductions do; no controller, another kind, or one process gives ``World()``,
-    this process alone. The same controller gives the same World.
+    """Gives the ``tack.communication.World`` of VTK's processes.
 
+    An MPI controller of more than one process gives ``World(comm)``, its
+    communicator made mpi4py's by VTK's
+    ``vtkMPI4PyCommunicator.ConvertToPython``, as VTK's own parallel NumPy
+    reductions do; no controller, another kind, or one process gives
+    ``World()``, this process alone. The same controller gives the same
+    World.
+
+    Parameters
+    ----------
+    controller : vtkMultiProcessController, optional
+        The controller; by default VTK's global one
+        (``vtkMultiProcessController.GetGlobalController()``, which pvbatch
+        sets, and a script sets with ``SetGlobalController``).
+
+    Returns
+    -------
+    tack.communication.World
+        The world.
+
+    Raises
+    ------
+    RuntimeError
+        If the controller is an MPI one in a VTK built without
+        ``vtkParallelMPI4Py``, whose communicator Tack cannot reach.
+
+    Notes
+    -----
     A VTK without MPI (every VTK wheel) has no controller to ask: give Tack's
     algorithms the world yourself (``world=``, an mpi4py communicator or a
-    World). An MPI controller in a VTK built without ``vtkParallelMPI4Py`` is
-    refused, as Tack cannot reach its communicator."""
+    World).
+    """
     from tack.communication import World
 
     if controller is None:
@@ -124,13 +145,20 @@ def world(controller=None):
 
 
 def init_level_zero():
-    """Make a Level Zero device in the context VTK's device memory uses the
-    default device, and return it.
+    """Makes a Level Zero device in the context VTK's device memory uses, the default device.
 
-    Raises RuntimeError if this VTK cannot report one: it predates
-    ``dlpack_support.level_zero_handles``, or has no Level Zero context (no
-    device arrays of its own, and no Viskores on Kokkos' SYCL backend, on a
-    Level Zero GPU).
+    Returns
+    -------
+    tack.Device
+        The device.
+
+    Raises
+    ------
+    RuntimeError
+        If this VTK cannot report a context: it predates
+        ``dlpack_support.level_zero_handles``, or has no Level Zero context (no
+        device arrays of its own, and no Viskores on Kokkos' SYCL backend, on
+        a Level Zero GPU).
     """
     dlpack_support = _dlpack_support()
     handles = getattr(dlpack_support, "level_zero_handles", lambda: None)()
@@ -167,30 +195,39 @@ def _require_shared_level_zero_context(dlpack_support, backend=None):
 
 
 def vtk_to_array(vtk_array, flatten=False):
-    """Wrap a vtkDataArray as a Tack array, without copying.
+    """Wraps a vtkDataArray as a Tack array, without copying.
 
-    Args:
-        vtk_array: any vtkDataArray, on the host or on a device.
-        flatten: return a 1-D array of ``tuples * components`` values
-            instead of a 2-D one. Tack's visualization algorithms take
-            their point and vector inputs in this interleaved form.
+    Parameters
+    ----------
+    vtk_array : vtkDataArray
+        Any data array, on the host or on a device.
+    flatten : bool, optional
+        Whether to give a 1-D array of ``tuples * components`` values instead
+        of a 2-D one (default false). Tack's visualization algorithms take
+        their point and vector inputs in this interleaved form.
 
-    Returns:
-        A Tack array sharing the VTK array's memory, shaped
-        ``(tuples, components)`` -- or ``(tuples,)`` when there is one
-        component, since a scalar array is naturally 1-D. The VTK array is
-        held for as long as the array lives, so it may be dropped
-        immediately.
+    Returns
+    -------
+    tack.Array
+        An array sharing the VTK array's memory, shaped
+        ``(tuples, components)``, or ``(tuples,)`` with one component. It
+        holds the VTK array for as long as it lives, so the VTK array may be
+        dropped at once.
 
+    Raises
+    ------
+    RuntimeError
+        If the memory is Level Zero memory of another context than Tack's
+        (see ``init_level_zero``).
+    ValueError
+        If the array has no memory to share (implicit and computed arrays
+        have none) or a non-contiguous layout.
+
+    Notes
+    -----
     The array is on the default device when that can address the memory,
     else on the memory's own device: a CUDA array with the CPU as default is
     a CUDA array.
-
-    Raises:
-        RuntimeError: for Level Zero memory from another context than
-            Tack's (see `init_level_zero`).
-        ValueError: for an array with no memory to share (implicit and
-            computed arrays have none) or a non-contiguous layout.
     """
     dlpack_support = _dlpack_support()
 
@@ -208,24 +245,38 @@ def vtk_to_array(vtk_array, flatten=False):
 
 
 def array_to_vtk(array, n_components=None, name=None):
-    """Wrap a Tack array as a vtkDataArray, without copying.
+    """Wraps a Tack array as a vtkDataArray, without copying.
 
-    Args:
-        array: the Tack array to share. A 2-D array maps straight over --
-            ``(1000, 3)`` becomes 1000 tuples of 3.
-        n_components: only needed for a *flat* array holding interleaved
-            data, which is the form Tack's own algorithms produce. A
-            ``(3000,)`` array with n_components=3 becomes 1000 tuples of 3.
-            Leave it unset for a 2-D array, whose shape already says.
-        name: array name, as VTK uses to identify it in a dataset.
+    Parameters
+    ----------
+    array : tack.Array
+        The array to share. A 2-D array maps straight over: ``(1000, 3)``
+        becomes 1000 tuples of 3.
+    n_components : int, optional
+        The components of a flat array holding interleaved data, the form
+        Tack's own algorithms produce: a ``(3000,)`` array with
+        ``n_components=3`` becomes 1000 tuples of 3. Leave it unset for a 2-D
+        array, whose shape already says.
+    name : str, optional
+        The array's name, by which VTK identifies it in a dataset.
 
-    Returns:
-        A vtkDataArray sharing the array's memory. The array is held for as
-        long as the array lives.
+    Returns
+    -------
+    vtkDataArray
+        An array sharing the Tack array's memory, which it holds for as long
+        as it lives.
 
-    Raises:
-        ValueError: if n_components contradicts the array's shape, does not
-            divide its size, or the array has more than 2 dimensions.
+    Raises
+    ------
+    ValueError
+        If ``n_components`` is below 1, contradicts the array's shape or does
+        not divide its size, or the array has more than 2 dimensions.
+    TypeError
+        If the array is a structure of arrays (``layout="soa"``).
+    RuntimeError
+        If the array is Level Zero memory and VTK is not in Tack's Level Zero
+        context (see ``init_level_zero``), or this VTK has no
+        ``vtkmodules.util.dlpack_support``.
     """
     # Work out the layout before reaching for VTK, so a shape mistake
     # reports itself rather than being masked by a missing-VTK error.
@@ -666,10 +717,12 @@ _ORIENTATION = {10: ((1, 2, 3), (0, 2, 1, 3)),                      # tetrahedro
 
 
 @tack.kernel
-def _suspect_frames(types, offsets, connectivity, positions, flags):
+def _suspect_frames(types, offsets, connectivity, positions, flags, count):
     # The screen of _oriented_connectivity, a cell a thread: 1 where a tetrahedron's,
     # hexahedron's, wedge's or pyramid's frame at corner 0 (_ORIENTATION's edges) is
-    # negative or nearly flat, which only the volume then decides.
+    # negative or nearly flat, which only the volume then decides; count[0] (i32)
+    # 1 if any cell is flagged, almost never (an atomic only for those; an i32
+    # maximum, so every device has it and nothing overflows).
     for c in range(flags.shape[0]):
         kind = types[c]
         flag = 0
@@ -687,12 +740,14 @@ def _suspect_frames(types, offsets, connectivity, positions, flags):
             frame = a.dot(b.cross(d))
             if frame < 1e-4 * tack.sqrt(a.dot(a) * b.dot(b) * d.dot(d)):
                 flag = 1
+                tack.atomic_max(count, 0, 1)
         flags[c] = flag
 
 
 def _suspects(types, offsets, connectivity, x):
     """``_suspect_frames`` over every cell, on the CPU device, reading VTK's arrays where
-    they lie: each cell's flag."""
+    they lie: each cell's flag, or ``None`` where no cell is flagged (a mesh in VTK's
+    order, nearly always), so nothing more is read."""
     import numpy as np
 
     cpu = tack.device("cpu")
@@ -704,10 +759,14 @@ def _suspects(types, offsets, connectivity, x):
     from tack.lang.types import from_numpy_dtype
 
     flags = tack.empty((types.size,), tack.u8, device=cpu)
+    count = tack.zeros((1,), tack.i32, device=cpu)
     _suspect_frames(wrapped(types.astype(np.uint8, copy=False), tack.u8),
                     wrapped(offsets, tack.i64),
                     wrapped(connectivity, from_numpy_dtype(connectivity.dtype)),
-                    wrapped(x, tack.vec(3, from_numpy_dtype(x.dtype)), (x.shape[0],)), flags)
+                    wrapped(x, tack.vec(3, from_numpy_dtype(x.dtype)), (x.shape[0],)), flags,
+                    count)
+    if not int(count[0]):
+        return None
     return flags.numpy().astype(bool)
 
 
@@ -776,6 +835,8 @@ def _oriented_connectivity(grid, orient, cells=None):
     if x.dtype not in (np.float32, np.float64):
         x = x.astype(np.float64)
     flagged = _suspects(np.asarray(grid.cell_types), offsets, connectivity, x)
+    if flagged is None:
+        return None
     inverted = {}
     for kind in kinds:
         cells = np.flatnonzero(types == kind) if every else chosen[types == kind]
@@ -809,10 +870,54 @@ def _oriented_connectivity(grid, orient, cells=None):
 _CELLS_AT_ONCE = 1 << 22
 
 
+def _polyhedron_arrays(grid):
+    """A grid's polyhedra as VTK stores them: ``(face_locations, faces)``,
+    ``vtkCellArray``s, or ``(None, None)``. Where VTK has the oriented accessors (9.8)
+    a face two polyhedra share may be stored once, wound outward for one of them,
+    and the other lists it as ``-(n+1)``, face ``n`` reversed (``_listed_rings``
+    reads through it); VTK 9.7 keeps a copy a cell, every id positive. The
+    deprecated getters' copy is never asked for."""
+    if hasattr(grid, "GetOrientedPolyhedronFaces"):
+        return grid.GetOrientedPolyhedronFaceLocations(), grid.GetOrientedPolyhedronFaces()
+    return grid.GetPolyhedronFaceLocations(), grid.GetPolyhedronFaces()
+
+
+def _has_polyhedra(grid):
+    """Whether a ``vtkUnstructuredGrid`` lists any polyhedron's faces."""
+    faces = _polyhedron_arrays(grid)[1] if hasattr(grid, "GetPolyhedronFaces") else None
+    return faces is not None and faces.GetNumberOfCells() > 0
+
+
+def _listed_rings(loc_offsets, loc_faces, face_offsets, face_points, members):
+    """The faces polyhedra ``members`` list, as rings: ``(count, sizes, points)``,
+    each member's face count, each ring's point count, and the rings' points one
+    after another, each wound outward for its cell. ``loc_*`` and ``face_*`` are
+    ``_polyhedron_arrays``' offsets and connectivity as NumPy arrays; a listed id
+    ``-(n+1)`` is face ``n`` reversed, its points in the opposite order, as VTK
+    reads it."""
+    import numpy as np
+
+    from tack.dataset.polyhedra import _ranges
+
+    count = loc_offsets[members + 1] - loc_offsets[members]
+    signed = loc_faces[_ranges(loc_offsets[members], count)]
+    turned = signed < 0
+    listed = np.where(turned, -signed - 1, signed) if turned.any() else signed
+    starts = face_offsets[listed]
+    sizes = face_offsets[listed + 1] - starts
+    at = _ranges(starts, sizes)
+    if turned.any():
+        # Point k of a reversed ring is its face's point (size - 1 - k).
+        last = np.repeat(starts + sizes - 1, sizes)
+        at = np.where(np.repeat(turned, sizes), np.repeat(starts, sizes) + last - at, at)
+    return count, sizes, face_points[at]
+
+
 def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
     """A ``vtkUnstructuredGrid`` as a ``PolyhedralTopology``, every cell a polyhedron.
 
-    A polyhedron's faces are its own (``polyhedron_faces``/``_face_locations``);
+    A polyhedron's faces are the ones it lists (``_polyhedron_arrays``, a shared
+    face reversed for the cell that lists it so);
     any other cell's are its cell class's, outward as VTK winds them (a voxel's
     pixels as quads). VTK keeps a face once per cell, each copy outward for its
     cell, so copies are matched by their point sets: the first found is the face,
@@ -845,15 +950,13 @@ def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
         local = np.flatnonzero(types == kind)              # among the chosen cells
         members = chosen[local]                            # the grid's ids
         if kind == 42:                                     # VTK_POLYHEDRON: its own faces
-            locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
-            loc_offsets = np.asarray(locations.offsets_array).astype(np.int64)
-            loc_faces = np.asarray(locations.connectivity_array).astype(np.int64)
-            face_offsets = np.asarray(faces.offsets_array).astype(np.int64)
-            face_conn = np.asarray(faces.connectivity_array)
-            count = loc_offsets[members + 1] - loc_offsets[members]
-            listed = loc_faces[_ranges(loc_offsets[members], count)]
-            sizes = face_offsets[listed + 1] - face_offsets[listed]
-            points = face_conn[_ranges(face_offsets[listed], sizes)].astype(ids)
+            locations, faces = _polyhedron_arrays(grid)
+            count, sizes, points = _listed_rings(
+                np.asarray(locations.offsets_array).astype(np.int64),
+                np.asarray(locations.connectivity_array).astype(np.int64),
+                np.asarray(faces.offsets_array).astype(np.int64),
+                np.asarray(faces.connectivity_array), members)
+            points = points.astype(ids)
             faces_of[local] = count
             listed_parts.append((local, count, sizes, points))
         else:
@@ -928,16 +1031,14 @@ def _mixed_polyhedra(grid, types, orient=False):
 
     n = types.size
     polyhedra = np.flatnonzero(types == 42)
-    locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
-    loc_offsets = np.asarray(locations.offsets_array).astype(np.int64, copy=False)
-    loc_faces = np.asarray(locations.connectivity_array).astype(np.int64, copy=False)
-    face_offsets = np.asarray(faces.offsets_array).astype(np.int64, copy=False)
-    face_conn = np.asarray(faces.connectivity_array)
+    locations, faces = _polyhedron_arrays(grid)
     ids = np.int32 if grid.number_of_points < 2**31 else np.int64
-    count = loc_offsets[polyhedra + 1] - loc_offsets[polyhedra]
-    listed = loc_faces[_ranges(loc_offsets[polyhedra], count)]
-    sizes = face_offsets[listed + 1] - face_offsets[listed]
-    ring_points = face_conn[_ranges(face_offsets[listed], sizes)].astype(ids)
+    count, sizes, ring_points = _listed_rings(
+        np.asarray(locations.offsets_array).astype(np.int64, copy=False),
+        np.asarray(locations.connectivity_array).astype(np.int64, copy=False),
+        np.asarray(faces.offsets_array).astype(np.int64, copy=False),
+        np.asarray(faces.connectivity_array), polyhedra)
+    ring_points = ring_points.astype(ids)
     ring_offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
     out_offsets, out_points, cell_faces, sides, same_way = _match_rings(ring_offsets,
                                                                         ring_points)
@@ -1188,144 +1289,184 @@ def _small_polygons_as_shapes(types, offsets):
 
 def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id_dtype=None,
                    origin=None, copy=True, merge_points=None, world=None):
-    """Copy a ``vtkUnstructuredGrid``, ``vtkPolyData``, ``vtkStructuredGrid``,
-    ``vtkRectilinearGrid`` or ``vtkImageData`` into a ``tack.dataset.DataSet``: an image's points as
-    ``UniformCoordinates`` (with its direction matrix), a rectilinear grid's as a
-    ``CartesianProduct``, a structured grid's as its explicit points.
+    """Converts a VTK dataset into a Tack dataset.
 
-    Points and floating-point arrays become fields of ``dtype``, by default the
-    default float type (``tack.get_default_float()``, f32 unless set); integer
-    arrays keep their type. Named point data become ``H1`` fields and named
-    cell data ``Constant`` fields (a point array and a cell array of one name
-    are two fields of that name, ``data.fields[name, td.Constant]`` the cell
-    one); a ``vtkGhostType`` array becomes the ghost marks
-    (``data.ghosts``), not a field; a constant or affine array (VTK's implicit
-    arrays) stays implicit, as a ``ConstantArray`` or ``CountingArray``. An
-    unstructured grid's cells must all be linear shapes -- or all VTK Lagrange
-    curves, quadrilaterals or hexahedra of one order ``p``, which become linear
-    cells on their corner points, with the geometry and point data in
-    ``H1(order=p, basis="equispaced")`` (VTK's Lagrange nodes). Polyhedra stand
-    beside the shapes in one ``UnstructuredTopology``, their faces matched once
-    (``_mixed_polyhedra``); with ``polyhedral="all"`` the grid becomes
-    a ``PolyhedralTopology`` instead, every cell a polyhedron of its faces, and with
-    ``polyhedral="split"`` a ``PartitionedDataSet``: its shaped cells one piece,
-    its polyhedra another, over the same points (``_split_polyhedra``; deprecated
-    since 0.8, to be removed in 0.9: the default reading holds both).
+    An image's points become ``UniformCoordinates`` (with its direction
+    matrix), a rectilinear grid's a ``CartesianProduct``, a structured
+    grid's its explicit points. Named point data become ``H1`` fields and
+    named cell data ``Constant`` fields (a point array and a cell array of
+    one name are two fields of that name, ``data.fields[name, td.Constant]``
+    the cell one); a ``vtkGhostType`` array becomes the ghost marks
+    (``data.ghosts``), not a field; a constant or affine array (VTK's
+    implicit arrays) stays implicit, as a ``ConstantArray`` or
+    ``CountingArray``. VTK's ``DATA_TIME_STEP`` becomes the step's time
+    (``time``), its unit unknown.
+
+    Parameters
+    ----------
+    grid : vtkDataObject
+        A ``vtkUnstructuredGrid``, ``vtkPolyData``, ``vtkStructuredGrid``,
+        ``vtkRectilinearGrid``, ``vtkImageData``, ``vtkOverlappingAMR``,
+        ``vtkHyperTreeGrid``, ``vtkCellGrid``, ``vtkPartitionedDataSet`` or
+        ``vtkPartitionedDataSetCollection``.
+    dtype : tack.ScalarType or None, optional
+        Type of the points and floating-point arrays; integer arrays keep
+        their type. By default the default float type
+        (``tack.get_default_float()``, f32 unless set). ``None`` keeps each
+        floating-point array in its own type (f32 or f64), the points too; an
+        image's geometry is then f64, as VTK's is, or f32 on a default device
+        without f64 (Metal).
+    polyhedral : str, optional
+        ``None`` (default) reads polyhedra and polygons beside the shapes in
+        one ``UnstructuredTopology``; ``"all"`` reads a grid of polyhedra as a
+        ``PolyhedralTopology``, every cell a polyhedron of its faces, and a
+        grid of polygons as a ``PolygonalTopology``, its triangles and quads
+        polygons too; ``"split"`` (deprecated since 0.8, removed in 0.9) gives
+        a ``PartitionedDataSet``: its shaped cells one piece, its polyhedra
+        another, over the same points.
+    orient : bool, optional
+        Whether to turn inside-out cells outward, and repair inconsistently
+        wound polyhedra where faces still disagree once the shaped cells are
+        outward (default false; such polyhedra are then refused).
+    id_dtype : tack.ScalarType, optional
+        Type the topology keeps ids in; by default ``i32`` unless the grid is
+        too large for it (``tack.dataset.ids``), or VTK's width with
+        ``copy=False``.
+    origin : sequence of float, optional
+        The dataset's ``origin``: VTK's points, an image's origin and a
+        rectilinear grid's lines are taken relative to it, subtracted in
+        double precision before they become ``dtype``, so points far from
+        zero keep their precision. Without one, converting to f32 takes the
+        lower corner of VTK's bounds, rounded down, where the data are more
+        than 100 times farther from zero than they are wide
+        (``tack.dataset.dataset.automatic_origin``; a composite's pieces one
+        origin), and zero otherwise.
+    copy : bool, optional
+        Whether to copy VTK's memory (default true); false shares it, as the
+        notes describe.
+    merge_points : bool or float, optional
+        ``True``, or a tolerance in VTK's coordinates, to merge an
+        unstructured grid's coincident points before anything else is read,
+        as ``tack.dataset.merge_points`` would after: a mesh written per
+        processor (OpenFOAM's, put together without merging) repeats every
+        point on a processor boundary, and reading the merged grid matches
+        its faces once, orients its cells and, with ``polyhedral="split"``,
+        decides which piece owns each shared point, all on the merged points.
+    world : tack.communication.World or mpi4py communicator, optional
+        The ranks converting a ``vtkOverlappingAMR`` together; by default
+        VTK's (``world()``).
+
+    Returns
+    -------
+    DataSet, PartitionedDataSet, AMRDataSet, OctreeDataSet or dict
+        The dataset: a ``vtkOverlappingAMR`` gives an ``AMRDataSet``, a
+        ``vtkHyperTreeGrid`` an ``OctreeDataSet``, a ``vtkPartitionedDataSet``
+        a ``PartitionedDataSet`` (each piece converted, null pieces skipped),
+        and a ``vtkPartitionedDataSetCollection`` a ``dict`` of them, keyed by
+        each partitioned dataset's ``vtkCompositeDataSet.NAME()``
+        (``"block<i>"`` where it has none, ``"<name>#<i>"`` for a name already
+        taken).
+
+    Raises
+    ------
+    TypeError
+        If ``grid`` is none of the types above.
+    ValueError
+        If ``polyhedral`` is none of its values; polylines or polygons stand
+        beside other cells; a cell type is not a shape Tack has; a structured
+        grid's dimensions do not match its coordinates; an AMR block has
+        ghost layers or does not fit its box; a hyper tree grid's branching
+        factor is not 2; polyhedra are inconsistently wound without
+        ``orient``; the grid's arrays are on devices of two kinds; or a
+        ``vtkCellGrid`` has no shape attribute.
+    NotImplementedError
+        If higher-order cells stand beside linear ones they cannot be read
+        with, or a ``vtkCellGrid`` has cell types Tack has no shape for, a
+        shape attribute other than a shared ``HGRAD`` one with a
+        connectivity, curved pyramids other than ``C2``, cell types keeping
+        their points in different arrays, or cells without a cell spec whose
+        corners cannot be read.
+
+    Notes
+    -----
+    **Cells.** An unstructured grid's cells must all be linear shapes, or all
+    VTK Lagrange curves, quadrilaterals or hexahedra of one order ``p``, which
+    become linear cells on their corner points, with the geometry and point
+    data in ``H1(order=p, basis="equispaced")`` (VTK's Lagrange nodes).
+    Polyhedra stand beside the shapes, their faces matched once. A grid of
+    polylines becomes a ``PolylineTopology`` (its lines two-point polylines,
+    and no other cells allowed). Polygons (``VTK_POLYGON``) stand beside
+    triangles and quads, as polyhedra beside solids (no other cells allowed
+    with them), those of three and four points read as triangles and quads.
+    The types, offsets and connectivity stay implicit where VTK's are (a
+    cell type given as a number, affine offsets). Hexahedra with corners
+    repeated as finite-element files write other shapes (Tecplot's bricks,
+    degenerate Exodus and Patran hexahedra) become those shapes: a wedge
+    ``[a, b, c, c, d, e, f, f]`` (in any rotation), a pyramid
+    ``[a, b, c, d, e, e, e, e]``, a tetrahedron ``[a, b, c, c, d, d, d, d]``.
     ``polyhedral=True`` and ``False``, ``"all"`` and the default spelled as a
-    flag, are deprecated too. A grid of
-    polylines becomes a ``PolylineTopology`` (its lines two-point polylines, and
-    no other cells allowed). Polygons (``VTK_POLYGON``) stand beside triangles
-    and quads in one ``UnstructuredTopology``, as polyhedra beside solids (no
-    other cells allowed with them), those of three and four points read as
-    triangles and quads, as a ``vtkPolyData``'s are; with ``polyhedral="all"`` a
-    grid of polygons becomes a ``PolygonalTopology`` instead, its triangles and
-    quads polygons too. Its types, offsets and connectivity stay implicit where
-    VTK's are (a cell type given as a number, affine offsets). Hexahedra with
-    corners repeated as finite-element files write other shapes (Tecplot's
-    bricks, degenerate Exodus and Patran hexahedra) become those shapes: a
-    wedge ``[a, b, c, c, d, e, f, f]`` (in any rotation), a pyramid ``[a, b, c,
-    d, e, e, e, e]``, a tetrahedron ``[a, b, c, c, d, d, d, d]``.
+    flag, are deprecated.
+
     A ``vtkPolyData`` is taken as the unstructured grid of its cells in VTK's
-    order -- verts (a poly vertex as its vertices), lines, polygons (of three or
-    four points triangles and quads), and triangle strips, each strip as its
-    triangles, which take its cell data -- so the same rules hold: a surface of
-    triangles, quads and larger polygons is an ``UnstructuredTopology``, lines a
-    ``PolylineTopology``, and polylines or polygons beside other cells are
-    refused.
-    Tetrahedra, hexahedra, wedges and pyramids whose corners are in the reverse of
-    VTK's order (inside out: a negative volume, faces pointing inward, as some
-    converters write prisms) are found on every read, by a kernel, and named in a
-    warning; with ``orient`` they are turned outward (``_oriented_connectivity``).
-    A tangled cell, negative at some corners but not inside out, is left.
-    With ``orient``, inconsistently wound polyhedra are repaired too
-    (``PolyhedralTopology.from_cell_faces``), where faces still disagree once the
-    shaped cells are outward; without it they are refused.
-    VTK's ids are 64-bit; the topology keeps them in ``id_dtype``, by default
-    ``i32`` unless the grid is too large for it (``tack.dataset.ids``).
+    order -- verts (a poly vertex as its vertices), lines, polygons (of three
+    or four points triangles and quads), and triangle strips, each strip as
+    its triangles, which take its cell data -- so the same rules hold.
 
-    ``merge_points`` (``True``, or a tolerance in VTK's coordinates) merges an
-    unstructured grid's coincident points before anything else is read, as
-    ``tack.dataset.merge_points`` would after: a mesh written per processor
-    (OpenFOAM's, put together without merging) repeats every point on a
-    processor boundary, and reading the merged grid matches its faces once,
-    orients its cells and, with ``polyhedral="split"``, decides which piece
-    owns each shared point, all on the merged points (``_merged_grid``).
+    Tetrahedra, hexahedra, wedges and pyramids whose corners are in the
+    reverse of VTK's order (inside out: a negative volume, faces pointing
+    inward, as some converters write prisms) are found on every read, by a
+    kernel, and named in a warning. A tangled cell, negative at some corners
+    but not inside out, is left.
 
-    ``origin`` (three numbers) becomes the dataset's ``origin``: VTK's points,
-    an image's origin and a rectilinear grid's lines are taken relative to it,
-    subtracted in double precision before they become ``dtype``, so points far
-    from zero keep their precision. Without one, converting to ``f32`` takes
-    the lower corner of VTK's bounds, rounded down, where the data are more
-    than 100 times farther from zero than they are wide
-    (``tack.dataset.dataset.automatic_origin``; a composite's pieces one
-    origin), and zero otherwise.
+    **AMR.** A ``vtkOverlappingAMR``'s blocks (images or rectilinear grids)
+    are converted as above, each placed in its level by its ``vtkAMRBox``,
+    the levels' refinement ratios kept; the refined cells are marked afresh
+    (VTK's ``vtkGhostType`` bits come in and are recomputed). Over MPI ranks
+    each holds its own blocks (the others' empty, as VTK spreads a hierarchy)
+    and every rank converts together.
 
-    A ``vtkOverlappingAMR`` becomes an ``AMRDataSet``: each block (an image or a
-    rectilinear grid) converted as above, placed in its level by its
-    ``vtkAMRBox``, the levels' refinement ratios kept; the refined cells are
-    marked afresh (VTK's ``vtkGhostType`` bits come in and are recomputed).
-    Blocks with ghost layers are refused. Over MPI ranks each holds its own
-    blocks (the others' empty, as VTK spreads a hierarchy) and every rank
-    converts together: ``world`` is the ranks, a ``tack.communication.World`` or
-    an mpi4py communicator, by default VTK's (``world()``).
-
-    A ``vtkCellGrid`` (VTK's discontinuous-Galerkin cells, read from ``.dg``
-    files by ``vtkCellGridReader``) becomes a ``DataSet`` of its cells on its
-    shape attribute's corners: ``C1`` attributes copied (shared ones as ``H1``,
-    per-cell ones as ``L2``), ``constant`` ones as ``Constant``, and every other
-    ``HGRAD`` or Bezier basis resampled by VTK onto Tack's equispaced space of
-    its order (``tack.interop.vtk._cellgrid``); ``HCURL`` and ``HDIV`` are left
+    **Cell grids.** A ``vtkCellGrid`` (VTK's discontinuous-Galerkin cells,
+    read from ``.dg`` files by ``vtkCellGridReader``) becomes a ``DataSet`` of
+    its cells on its shape attribute's corners: ``C1`` attributes copied
+    (shared ones as ``H1``, per-cell ones as ``L2``), ``constant`` ones as
+    ``Constant``, and every other ``HGRAD`` or Bezier basis resampled by VTK
+    onto Tack's equispaced space of its order; ``HCURL`` and ``HDIV`` are left
     out, with a warning. It needs VTK's cell-type accessors on
     ``vtkCellAttribute``, newer than 9.7.1.
 
-    A ``vtkPartitionedDataSet`` becomes a ``PartitionedDataSet``, each piece
-    converted as above (null pieces skipped), and a
-    ``vtkPartitionedDataSetCollection`` a ``dict`` of them, keyed by each
-    partitioned dataset's ``vtkCompositeDataSet.NAME()`` (``"block<i>"`` where
-    it has none, ``"<name>#<i>"`` for a name already taken).
+    **Sharing memory.** With ``copy=False`` the dataset shares VTK's memory
+    instead of copying it, as CPU arrays (whatever the default device): the
+    points, data arrays, cell types, offsets and connectivity, ghost marks and
+    global ids, wherever their values are one contiguous block of the type
+    Tack keeps them in, and a polygonal dataset's cells where it holds one
+    kind (verts, lines or polygons). Floating-point arrays are shared at
+    their own precision with ``dtype=None``. The shared arrays are read-only
+    to Tack and hold VTK's arrays alive; what VTK changes in them afterwards,
+    Tack sees. What cannot be shared -- an origin to subtract, a type to
+    convert, triangle strips, collapsed hexahedra, polyhedra -- is copied as
+    before. With Metal the default device, ``copy=False`` gives Metal arrays
+    instead, as Apple silicon's unified memory allows with any VTK: the
+    buffers a Metal dataset handed VTK (``dataset_to_vtk(copy=False)``) come
+    back as themselves, memory on whole pages is wrapped in place, and
+    anything else is copied to Metal.
 
-    VTK's ``DATA_TIME_STEP`` becomes the step's time (``time``), its unit
-    unknown.
-
-    ``dtype=None`` keeps each floating-point array in its own type (f32 or f64),
-    the points too; an image's geometry is then f64, as VTK's is. On a default
-    device without f64 (Metal), it is f32, which such a device's arrays take.
-
-    With ``copy=False`` the dataset shares VTK's memory instead of copying it,
-    as CPU arrays (whatever the default device): the points, data arrays, cell
-    types, offsets and connectivity, ghost marks and global ids, wherever
-    their values are one contiguous block of the type Tack keeps them in, and
-    a polygonal dataset's cells where it holds one kind (verts, lines or
-    polygons). Ids then keep VTK's width (``id_dtype`` follows it unless
-    given), and floating-point arrays are shared at their own precision with
-    ``dtype=None``. The shared arrays are read-only to Tack and hold VTK's
-    arrays alive; what VTK changes in them afterwards, Tack sees. What cannot
-    be shared -- an origin to subtract, a type to convert, triangle strips,
-    collapsed hexahedra, polyhedra -- is copied as before.
-
-    With a discrete GPU (CUDA, HIP, Level Zero) the default device, an unstructured
-    grid of linear shapes and polyhedra is converted there: VTK's arrays are copied
-    to the device once (ids narrowed to the topology's type on the host first) and
-    the merge of ``merge_points``, the screen and repair of inside-out cells and the
-    matching of polyhedra's faces run on it, giving the dataset the host conversion
-    gives, bit for bit (``_device_read``). What it does not do -- a merge with a
-    tolerance, ``polyhedral``, ``copy=False``, polylines or polygons, higher orders,
-    collapsed hexahedra to convert, polyhedra to turn outward -- the host conversion
-    does, its arrays then copied to the device. The CPU and Metal convert on the
-    host.
-
+    **Devices.** With a discrete GPU (CUDA, HIP, Level Zero) the default
+    device, an unstructured grid of linear shapes and polyhedra is converted
+    there: VTK's arrays are copied to the device once (ids narrowed to the
+    topology's type on the host first) and the merge of ``merge_points``, the
+    screen and repair of inside-out cells and the matching of polyhedra's
+    faces run on it, giving the dataset the host conversion gives, bit for
+    bit. What it does not do -- a merge with a tolerance, ``polyhedral``,
+    ``copy=False``, polylines or polygons, higher orders, collapsed hexahedra
+    to convert, polyhedra to turn outward -- the host conversion does, its
+    arrays then copied to the device. The CPU and Metal convert on the host.
     A grid whose points, offsets, connectivity or data arrays are in a GPU's
     memory (VTK's device arrays, as ``array_to_vtk`` makes) is made on that
-    device instead, whatever the default device (the default if it is of that
-    type): those arrays are shared there, through DLPack, and everything else --
-    host arrays beside them, the cell types, which VTK keeps on the host -- is
-    copied there. A grid with arrays on devices of two kinds is refused.
-
-    With Metal the default device, ``copy=False`` gives Metal arrays instead, as
-    Apple silicon's unified memory allows with any VTK: the buffers a Metal
-    dataset handed VTK (``dataset_to_vtk(copy=False)``) come back as themselves,
-    memory on whole pages is wrapped in place, and anything else is copied to
-    Metal, so the dataset is on Metal throughout."""
+    device instead, whatever the default device (the default if it is of
+    that type): those arrays are shared there, through DLPack, and
+    everything else is copied there. A grid with arrays on devices of two
+    kinds is refused.
+    """
     from tack.runtime.dispatch import get_backend
 
     if polyhedral is True or polyhedral is False:
@@ -1390,8 +1531,9 @@ _HEXAHEDRON_EDGE_ENDS = tack.constant(tuple(k for edge in _HEXAHEDRON_EDGES for 
 
 
 @tack.kernel
-def _collapsed_edges(types, offsets, connectivity, flags):
-    # 1 for a hexahedron with an edge whose two corners are one point.
+def _collapsed_edges(types, offsets, connectivity, flags, count):
+    # 1 for a hexahedron with an edge whose two corners are one point; count[0] (i32)
+    # 1 if there is any, almost never (an atomic maximum only for those).
     for c in range(flags.shape[0]):
         flag = 0
         if types[c] == 12:
@@ -1400,6 +1542,8 @@ def _collapsed_edges(types, offsets, connectivity, flags):
                 if (connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e]]
                         == connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e + 1]]):
                     flag = 1
+            if flag == 1:
+                tack.atomic_max(count, 0, 1)
         flags[c] = flag
 
 
@@ -1413,9 +1557,11 @@ def _collapsed_hexahedra(types, offsets, connectivity):
     where there is none; any other collapse stays a hexahedron."""
     import numpy as np
 
-    from tack.arrays import to_host
+    from tack.arrays import ConstantArray, to_host
 
     def host(values):
+        if isinstance(values, ConstantArray):    # one cell type: no kernel to spread it
+            return np.full(len(values), values.value.numpy().reshape(-1)[0])
         return np.asarray(values if isinstance(values, np.ndarray) else to_host(values))
 
     from tack.lang.types import from_numpy_dtype
@@ -1435,8 +1581,11 @@ def _collapsed_hexahedra(types, offsets, connectivity):
                                    device=cpu)
 
     flags = tack.empty((t.size,), tack.u8, device=cpu)
+    count = tack.zeros((1,), tack.i32, device=cpu)
     if t.size:
-        _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags)
+        _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags, count)
+    if not int(count[0]):
+        return None
     hexes = np.flatnonzero(flags.numpy())
     if not len(hexes):
         return None
@@ -1607,13 +1756,13 @@ def _merged_grid(grid, tolerance):
                          connectivity=_host_take(new_id, np.asarray(stored.connectivity_array),
                                                  dtype=np.int64))
     types = vtkUnsignedCharArray(np.asarray(grid.cell_types, np.uint8))
-    faces = grid.polyhedron_faces
+    locations, faces = _polyhedron_arrays(grid)
     if faces is not None and faces.GetNumberOfCells():
         renumbered = vtkCellArray(
             offsets=np.asarray(faces.offsets_array, np.int64),
             connectivity=_host_take(new_id, np.asarray(faces.connectivity_array),
                                     dtype=np.int64))
-        out.SetPolyhedralCells(types, cells, grid.polyhedron_face_locations, renumbered)
+        out.SetPolyhedralCells(types, cells, locations, renumbered)
     else:
         out.SetCells(types, cells)
     _take_cell_data(grid.GetPointData(), out.GetPointData(), kept)
@@ -2855,36 +3004,84 @@ _CELL_NORMALS = ("Normals", "Normals (cells)", "cell_normals")
 
 
 def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
-    """Copy a ``tack.dataset.DataSet`` into a new VTK dataset; an ``AMRDataSet`` of
-    images and rectilinear grids, its ratios the same along every axis, into a
-    ``vtkOverlappingAMR`` (its marks as ``vtkGhostType`` arrays), any other into
-    a ``vtkPartitionedDataSetCollection`` of a partitioned dataset per level
-    (``"level<l>"``), VTK's AMR holding no curvilinear grids; a
-    ``PartitionedDataSet`` into a ``vtkPartitionedDataSet`` of its pieces, and a
-    ``dict`` of names to
-    ``PartitionedDataSet``s into a ``vtkPartitionedDataSetCollection`` whose
-    partitioned datasets carry their names (``vtkCompositeDataSet.NAME()``).
+    """Converts a Tack dataset into a new VTK dataset.
 
-    A structured topology over uniform coordinates gives a ``vtkImageData`` (with
-    the direction matrix), over rectilinear ones a ``vtkRectilinearGrid``, over
-    explicit ones (a warped or transformed grid) a ``vtkStructuredGrid``; an
-    unstructured one a ``vtkUnstructuredGrid``, a polygonal or polyline one a
-    ``vtkUnstructuredGrid`` of ``VTK_POLYGON`` or ``VTK_POLY_LINE`` cells, and a
-    polyhedral one a ``vtkUnstructuredGrid`` of ``VTK_POLYHEDRON`` cells, each
-    keeping its own copy of its faces, outward for it (VTK's layout has no
-    orientation bit, so a shared face cannot be stored once).
-    ``H1`` fields and values on points become point data -- an order-2 field
-    its values at the points, the grid being linear -- and ``Constant`` fields
-    and values on cells cell data. ``L2`` fields have no VTK array to go
-    to without duplicating points, and fields on faces or edges none at
-    all; they are left out. The geometry (``data.geometry``) becomes the
-    points, so it must be ``H1``. Implicit types, offsets and connectivity,
-    and constant and counting field values, become VTK's constant and affine
-    arrays. Ghost marks become ``vtkGhostType`` arrays.
+    A structured topology over uniform coordinates gives a ``vtkImageData``
+    (with the direction matrix), over rectilinear ones a
+    ``vtkRectilinearGrid``, over explicit ones (a warped or transformed grid)
+    a ``vtkStructuredGrid``; an unstructured one a ``vtkUnstructuredGrid``, a
+    polygonal or polyline one a ``vtkUnstructuredGrid`` of ``VTK_POLYGON`` or
+    ``VTK_POLY_LINE`` cells, and a polyhedral one a ``vtkUnstructuredGrid`` of
+    ``VTK_POLYHEDRON`` cells, each keeping its own copy of its faces, outward
+    for it (VTK's layout has no orientation bit, so a shared face cannot be
+    stored once). ``H1`` fields and values on points become point data -- an
+    order-2 field its values at the points, the grid being linear -- and
+    ``Constant`` fields and values on cells cell data; ``L2`` fields and
+    fields on faces or edges are left out. Implicit types, offsets and
+    connectivity, and constant and counting field values, become VTK's
+    constant and affine arrays. Ghost marks become ``vtkGhostType`` arrays,
+    and the step's time VTK's ``DATA_TIME_STEP``.
 
-    The step's time (``data.time``) becomes VTK's ``DATA_TIME_STEP``; VTK has
-    no unit for it.
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet, AMRDataSet, OctreeDataSet or dict
+        The dataset, with an ``H1`` geometry, which becomes the points; a
+        ``dict`` maps names to ``PartitionedDataSet``s.
+    copy : bool, optional
+        Whether to copy Tack's memory (default true); false shares it, as the
+        notes describe.
+    higher_order : bool or str, optional
+        How to write a geometry or ``H1`` field above order 1, on segments,
+        quads, hexahedra (pixels and voxels too), triangles, tetrahedra or
+        wedges: ``False`` (default) as linear cells; ``"lagrange"`` as VTK
+        Lagrange cells of the largest order, points at the equispaced nodes of
+        ``H1`` of that order, each shared node once, the geometry and ``H1``
+        fields evaluated there; ``"bezier"`` as VTK Bezier cells, points and
+        point data the coefficients of ``H1(order, basis="bernstein")``;
+        ``"quadratic"`` as VTK's classic quadratic cells (order 2:
+        ``VTK_QUADRATIC_QUAD``, ``_HEXAHEDRON`` and ``_WEDGE`` from
+        serendipity, ``VTK_QUADRATIC_TRIANGLE`` and ``_TETRA`` from the full
+        order-2 space); ``True`` chooses Bezier cells when the geometry or an
+        ``H1`` field is in a Bernstein basis, quadratic cells when a field is
+        serendipity and the largest order is 2, else Lagrange cells. ``vtk_to_dataset`` reads each back
+        into those spaces.
+    cell_grid : bool, optional
+        Whether to write a ``vtkCellGrid`` (VTK's discontinuous-Galerkin
+        cells) instead (default false): each shape's cells a DG cell type,
+        the geometry its shape attribute and each field an attribute, order 1
+        in VTK's complete basis ``C`` (shared through the points for ``H1``,
+        per cell for ``L2``), higher orders in its arbitrary-order basis ``A``
+        (equispaced, lexicographic, as Tack's equispaced nodes; others
+        converted there exactly), ``Constant`` fields and values on cells
+        ``constant``; fields of other spaces are left out with a warning. The
+        cells come type by type, in Tack's order within each. It needs
+        ``vtkDGCell.SetCellSpec``, newer than VTK 9.7.1.
 
+    Returns
+    -------
+    vtkDataObject
+        The VTK dataset: an ``AMRDataSet`` of images and rectilinear grids,
+        its ratios the same along every axis, gives a ``vtkOverlappingAMR``
+        (its marks as ``vtkGhostType`` arrays), any other a
+        ``vtkPartitionedDataSetCollection`` of a partitioned dataset per level
+        (``"level<l>"``), VTK's AMR holding no curvilinear grids; an
+        ``OctreeDataSet`` a ``vtkHyperTreeGrid``; a ``PartitionedDataSet`` a
+        ``vtkPartitionedDataSet`` of its pieces; and a ``dict`` a
+        ``vtkPartitionedDataSetCollection`` whose partitioned datasets carry
+        their names (``vtkCompositeDataSet.NAME()``).
+
+    Raises
+    ------
+    ValueError
+        If ``higher_order`` is none of its values, is ``"quadratic"`` and the
+        largest order is not 2, or two fields of one name would be two VTK
+        arrays of one kind.
+    TypeError
+        If the topology and coordinates have no VTK dataset, or a ``dict``
+        entry is not a ``PartitionedDataSet``.
+
+    Notes
+    -----
     Normals become VTK's active normals, which its renderers and filters read
     and a plain array is not: a 3-vector point field named ``Normals`` (VTK's
     readers' and filters' name) or ``normals`` (``surface_normals``' and
@@ -2893,51 +3090,22 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
 
     With ``copy=False`` the VTK dataset shares Tack's memory where the arrays
     are stored on the CPU: the points (with no origin), the field values, the
-    cell types, offsets and connectivity (ids of one width, as VTK keeps 32-bit
-    ids too), ghost marks and global ids. The VTK arrays hold Tack's, and
-    writes on either side reach the other. Arrays stored on a GPU -- the
-    points, field values, offsets and connectivity -- are shared as VTK device
-    arrays over the same memory (``array_to_vtk``), in a VTK that has them
-    through DLPack: VTK filters read them on the host, copying them there
-    once, and the device memory stays where it is. Cell types, ghost marks and
-    global ids on a GPU are copied to the host, VTK reading them as its own
-    concrete arrays. Implicit arrays go across as VTK's implicit ones either
-    way; anything else -- a polyhedral topology's faces, GPU arrays in a VTK
-    without device arrays -- is copied as before. Metal arrays are shared too, with
-    any VTK: on Apple silicon their buffers are host memory, so VTK holds views
-    of them, after one wait for the device (``MetalBuffer.share``); launches
-    that use a shared buffer complete before returning, so VTK reads what Tack
-    wrote, and the buffers come back as themselves through ``vtk_to_dataset``.
-
-    With ``higher_order``, a dataset of segments, quads or hexahedra (pixels and
-    voxels too), or of triangles, tetrahedra or wedges, whose geometry or an ``H1``
-    field is above order 1 becomes VTK Lagrange cells (``VTK_LAGRANGE_CURVE``,
-    ``_QUADRILATERAL``, ``_HEXAHEDRON``, ``_TRIANGLE``, ``_TETRAHEDRON``,
-    ``_WEDGE``) of the largest order: points at the equispaced nodes of
-    ``H1`` of that order, each shared node once, the geometry and ``H1`` fields
-    evaluated there (exact for fields of that order or below), cell fields as
-    cell data. ``vtk_to_dataset`` reads such a grid back into those spaces.
-    ``higher_order="bezier"`` writes VTK Bezier cells (``VTK_BEZIER_CURVE``,
-    ``_QUADRILATERAL``, ``_HEXAHEDRON``, ``_TRIANGLE``, ``_TETRAHEDRON``,
-    ``_WEDGE``) instead: points and point data the
-    coefficients of ``H1(order, basis="bernstein")``, which ``vtk_to_dataset``
-    reads back as such; ``True`` chooses Bezier cells when the geometry or an
-    ``H1`` field is in a Bernstein basis, ``"lagrange"`` Lagrange cells always.
-    ``higher_order="quadratic"`` writes VTK's classic quadratic cells (order 2):
-    ``VTK_QUADRATIC_QUAD``, ``_HEXAHEDRON`` and ``_WEDGE`` from serendipity (quad8,
-    hex20, wedge15), ``VTK_QUADRATIC_TRIANGLE`` and ``_TETRA`` from the full order-2
-    space; ``True`` chooses them when a field is serendipity. ``vtk_to_dataset``
-    reads such cells into those spaces, the geometry too.
-
-    With ``cell_grid``, the dataset becomes a ``vtkCellGrid`` (VTK's
-    discontinuous-Galerkin cells) instead: each shape's cells a DG cell type, the
-    geometry its shape attribute and each field an attribute, order 1 in VTK's
-    complete basis ``C`` (shared through the points for ``H1``, per cell for
-    ``L2``), higher orders in its arbitrary-order basis ``A`` (equispaced,
-    lexicographic, as Tack's equispaced nodes; others converted there exactly),
-    ``Constant`` fields and values on cells ``constant``; fields of other spaces
-    are left out with a warning. The cells come type by type, in Tack's order
-    within each. It needs ``vtkDGCell.SetCellSpec``, newer than VTK 9.7.1."""
+    cell types, offsets and connectivity (ids of one width, as VTK keeps
+    32-bit ids too), ghost marks and global ids. The VTK arrays hold Tack's,
+    and writes on either side reach the other. Arrays stored on a GPU -- the
+    points, field values, offsets and connectivity -- are shared as VTK
+    device arrays over the same memory (``array_to_vtk``), in a VTK that has
+    them through DLPack: VTK filters read them on the host, copying them
+    there once, and the device memory stays where it is. Cell types, ghost
+    marks and global ids on a GPU are copied to the host. Implicit arrays go
+    across as VTK's implicit ones either way; anything else -- a polyhedral
+    topology's faces, GPU arrays in a VTK without device arrays -- is copied.
+    Metal arrays are shared too, with any VTK: on Apple silicon their buffers
+    are host memory, so VTK holds views of them, after one wait for the
+    device (``MetalBuffer.share``); launches that use a shared buffer complete
+    before returning, so VTK reads what Tack wrote, and the buffers come back
+    as themselves through ``vtk_to_dataset``.
+    """
     from tack.dataset import DataSet
     from tack.dataset.dataset import _with_stored_values
     from tack.interop.vtk import _lagrange

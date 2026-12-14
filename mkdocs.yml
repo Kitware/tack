@@ -271,6 +271,7 @@ nav:
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md
+      - Coefficient layout of L2 fields: vis-guide/design/coefficient-layout.md
       - View storage and composition: vis-guide/design/view-composition.md
 
 extra:

@@ -1441,6 +1441,33 @@ def test_a_convex_point_set_is_vtks_tetrahedra_of_it(f64_backend):
 
 
 @needs_vtk
+@pytest.mark.parametrize("kind", [15, 16])
+def test_prisms_are_polyhedra_of_vtks_faces(f64_backend, kind):
+    """A pentagonal or hexagonal prism is a polyhedron of VTK's faces of it: two
+    stacked share their polygon, each has its base's area times its height as
+    volume (outward, so positive), and the cell data stays (#346)."""
+    cell = {15: vtk.vtkPentagonalPrism, 16: vtk.vtkHexagonalPrism}[kind]()
+    m = cell.GetNumberOfPoints() // 2
+    base = np.asarray(cell.GetParametricCoords())[:3 * m].reshape(m, 3)
+    points = np.vstack([base + np.array([0, 0, z]) for z in (0.0, 1.0, 3.0)])
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+    grid.cells = (kind, vtk.vtkCellArray(offsets=np.array([0, 2 * m, 4 * m]),
+                                         connectivity=np.r_[0:2 * m, m:3 * m]))
+    grid.cell_data["c"] = np.array([5.0, 6.0])
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    np.testing.assert_array_equal(np.asarray(data.topology.types), 42)
+    np.testing.assert_array_equal(np.asarray(data.topology.connectivity), np.r_[0:2 * m, m:3 * m])
+    faces = data.topology.faces()
+    assert faces.num_faces == 2 * (m + 2) - 1
+    assert len(faces.boundary().numpy()) == faces.num_faces - 1
+    x, y = base[:, 0], base[:, 1]
+    area = abs(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)) / 2
+    np.testing.assert_allclose(td.cell_geometry(data).measure.values.numpy(),
+                               [area, 2 * area], rtol=1e-12)
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [5, 6])
+
+
+@needs_vtk
 def test_vtk_constant_and_affine_fields_stay_implicit():
     """VTK's implicit arrays in point and cell data are Tack's implicit arrays, and
     back: nothing stored on either side."""

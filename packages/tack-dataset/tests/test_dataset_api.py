@@ -1373,6 +1373,74 @@ def test_a_grids_triangle_strips_are_its_triangles():
 
 
 @needs_vtk
+def test_a_convex_point_set_is_vtks_tetrahedra_of_it(f64_backend):
+    """A convex point set is the tetrahedra VTK triangulates it into and interpolates
+    it on, each taking its cell data: a point inside it keeps its value, and a
+    probe gives VTK's values, a cube's centre included. Points in one plane hold
+    no cell (#346)."""
+    import warnings
+
+    def convex(points, values=None):
+        grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+        n = grid.number_of_points
+        grid.cells = (41, vtk.vtkCellArray(offsets=np.array([0, n]), connectivity=np.arange(n)))
+        if values is not None:
+            grid.point_data["s"] = values
+        return grid
+
+    def vtk_probe(grid, where):
+        cloud = vtk.vtkPolyData(points=vtk.vtkPoints(data=where))
+        return np.asarray(vtk.vtkProbeFilter(source_data=grid)(cloud).point_data["s"])
+
+    # A tetrahedron's corners at 0 and a point inside it at 1.
+    points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.25, 0.25, 0.25]])
+    grid = convex(points, np.array([0.0, 0, 0, 0, 1]))
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    np.testing.assert_array_equal(np.asarray(data.topology.types), 10)
+    inside = points[4:]
+    np.testing.assert_allclose(td.probe(data, inside).fields["s"].values.numpy(), [1])
+    np.testing.assert_allclose(vtk_probe(grid, inside), [1])
+    # A cube's corners, in no order, beside a hexahedron.
+    cube = np.array([[i, j, k] for k in range(2) for j in range(2) for i in range(2)], float)
+    corners = [7, 1, 4, 2, 0, 6, 3, 5]
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=np.concatenate([cube, cube + 2])))
+    grid.cells = (vtk.vtkUnsignedCharArray(np.array([12, 41], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 8, 16]),
+                                   connectivity=np.array([8, 9, 11, 10, 12, 13, 15, 14,
+                                                          *corners])))
+    grid.cell_data["c"] = np.array([5.0, 6.0])
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    types = data.topology.types.numpy()
+    assert types[0] == 12 and (types[1:] == 10).all()
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [5] + [6] * (len(types) - 1))
+    measures = td.cell_geometry(data).measure.values.numpy()
+    assert (measures[1:] > 0).all()
+    np.testing.assert_allclose(measures[1:].sum(), 1, rtol=1e-12)
+    # VTK's probe on a cube whose point ids are its cell's own order: with others,
+    # vtkConvexPointSet::EvaluatePosition (9.7.1) puts a tetrahedron's weights at its
+    # points' ids rather than at their places in the cell.
+    grid = convex(cube, cube[:, 0] * cube[:, 1] * cube[:, 2] + cube[:, 0] ** 2)
+    where = np.concatenate([[[0.5, 0.5, 0.5]],
+                            np.random.default_rng(5).uniform(0.05, 0.95, (50, 3))])
+    np.testing.assert_allclose(
+        td.probe(vtk_to_dataset(grid, dtype=tack.f64), where).fields["s"].values.numpy(),
+        vtk_probe(grid, where), rtol=1e-12, atol=1e-12)
+    # Wound out of it whatever the points' type: a cube of int16 coordinates whose
+    # products overflow 16 bits, and one of f32 near 1e8.
+    for points, side in ((vtk.vtkShortArray((200 * cube).astype(np.int16)), 200),
+                         (vtk.vtkFloatArray((1e8 + 1024 * cube).astype(np.float32)), 1024)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")              # no cell is inside out
+            data = vtk_to_dataset(convex(points), dtype=tack.f64)
+        measures = td.cell_geometry(data).measure.values.numpy()
+        assert (measures > 0).all()
+        np.testing.assert_allclose(measures.sum(), side ** 3, rtol=1e-12)
+    flat = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.3, 0.3, 0]], np.float64)
+    with pytest.raises(ValueError, match="VTK finds no tetrahedra for a convex point set"):
+        vtk_to_dataset(convex(flat), dtype=tack.f64)
+
+
+@needs_vtk
 def test_vtk_constant_and_affine_fields_stay_implicit():
     """VTK's implicit arrays in point and cell data are Tack's implicit arrays, and
     back: nothing stored on either side."""

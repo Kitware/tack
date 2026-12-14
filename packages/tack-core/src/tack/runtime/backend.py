@@ -307,6 +307,22 @@ class Backend:
         (``lang.array._allocate``). This default frees nothing.
         """
 
+    #: Whether the device's memory is the host's (Apple silicon, an integrated
+    #: GPU): `tack.memory_info` reports it, and spilling to host memory would
+    #: only copy within one RAM (the device-memory plan's D4).
+    integrated = False
+
+    def memory_cached(self) -> int:
+        """Bytes this backend keeps for reuse beyond its live arrays (a cache of
+        dropped arrays' buffers, a pool's reserve), for `tack.memory_info`. 0 by
+        default."""
+        return 0
+
+    def device_memory(self):
+        """``(free, total)`` bytes of the device's memory as its driver reports
+        them, for `tack.memory_info`; ``None`` for either it does not."""
+        return None, None
+
     def synchronize(self):
         """Waits until every kernel launched so far has finished.
 
@@ -374,6 +390,39 @@ class Backend:
             if this backend stores no compiled variants on disk. See
             ``disk_cache``.
         """
+
+    def cache_targets(self):
+        """Gives the targets a stored variant may be found under, most wanted first.
+
+        Returns
+        -------
+        list of str
+            ``cache_target()`` alone by default. A backend whose code takes
+            another form where the first fails gives that form's target after
+            its own (CUDA: its CUBIN's, then PTX's, which a process whose
+            driver refused the CUBIN stored), so a lookup tries each before
+            compiling.
+        """
+        target = self.cache_target()
+        return [] if target is None else [target]
+
+    def artifact_target(self, payload):
+        """Gives the target a compiled variant's code is for: what its disk key names.
+
+        Parameters
+        ----------
+        payload : object
+            The compiled variant's payload.
+
+        Returns
+        -------
+        str or None
+            ``cache_target()`` by default. A backend whose target can change
+            while it compiles answers from the payload itself (CUDA: PTX or a
+            CUBIN), so a variant is stored under what it holds, whatever another
+            thread changed meanwhile.
+        """
+        return self.cache_target()
 
     def variant_artifact(self, payload):
         """Gives what of a compiled variant to store on disk; backends that cache implement it.

@@ -49,7 +49,7 @@ class ArrayTable(Array):
 
     The table is the array of its entries (an address and a length each),
     read-only; ``arrays`` and ``element_dtype`` describe what it holds.
-    Kernels read tables on the CPU so far.
+    Kernels read tables on the CPU, CUDA, HIP, Level Zero and Metal.
 
     Parameters
     ----------
@@ -70,7 +70,7 @@ class ArrayTable(Array):
         For an array of more than one dimension, or arrays on devices whose
         memory differs.
     NotImplementedError
-        For arrays on a device other than the CPU.
+        For arrays on a device whose kernels do not read tables (Warp).
     """
 
     def __init__(self, arrays, dtype=None, *, device=None):
@@ -109,23 +109,28 @@ class ArrayTable(Array):
                                      f"{item.device}")
         else:
             backend = backend_of(device) if device is not None else get_backend()
-        if backend.name != "cpu":
+        if not backend.reads_array_tables:
             raise NotImplementedError(
-                f"ArrayTable: kernels read array tables on the CPU so far, not on "
-                f"{backend.label}")
+                f"ArrayTable: kernels on {backend.label} do not read array tables")
 
         entries = np.empty((len(arrays), ENTRY), np.uint64)
         spans = []
         for b, item in enumerate(arrays):
             buffer = item._buffer
-            entries[b, 0] = buffer.address
+            entries[b, 0] = buffer.device_address
             entries[b, 1] = item.shape[0]
-            start, end = buffer.span
+            try:
+                start, end = buffer.span          # host memory: the CPU's alias check
+            except AttributeError:
+                continue
             if end > start:
                 spans.append((start, end))
         stored = array(entries.reshape(-1), u64, device=backend)
         super().__init__(u64, stored._shape, stored._buffer, writable=False, device=backend)
         self._stored = stored           # the buffer's owner, which must outlive it
+        # The arrays' storage, for a backend whose launch must make memory it
+        # reaches through addresses resident and wait-for-able (Metal).
+        self._buffer._reads = tuple(item._buffer for item in arrays)
         self._vector_n = ENTRY
         self._logical_shape = (len(arrays),)
         self._arrays = arrays
@@ -166,3 +171,11 @@ class ArrayTable(Array):
     def __repr__(self):
         return (f"ArrayTable({len(self._arrays)} arrays of {self._element!r}, "
                 f"device={self.device})")
+
+
+def reads_through_tables(ir_func) -> bool:
+    """Whether a kernel reads memory through an array table's addresses
+    (`IRIndirectLoad`), which Level Zero must be told (indirect access)."""
+    from tack.lang import ir
+    from tack.lang.ir_traversal import walk_ir
+    return any(isinstance(node, ir.IRIndirectLoad) for node in walk_ir(ir_func.body))

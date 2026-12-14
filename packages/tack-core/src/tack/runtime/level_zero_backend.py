@@ -29,6 +29,7 @@ import numpy as np
 from tack.codegen.reductions import array_reduction_source
 from tack.lang import ir
 from tack.lang.array import DeviceBuffer, pointer_view_fields
+from tack.lang.array_table import reads_through_tables
 from tack.lang.ir_array_table import launch_params
 from tack.lang.parallel_dims import launch_geometry
 from tack.lang.types import ScalarType, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64
@@ -853,8 +854,9 @@ def _load_kernel(backend, spirv: bytes, kernel_name: str, param_types, param_is_
     refuses -- another stepping, another IGC -- falls back to the SPIR-V.
 
     ``indirect``: the kernel reads its arrays through an array table
-    (`ir_array_table`), so they are not its arguments, and the driver must
-    make memory of every kind resident for it (`zeKernelSetIndirectAccess`).
+    (`ir_array_table`), or an `ArrayTable`'s, so they are not its arguments,
+    and the driver must make memory of every kind resident for it
+    (`zeKernelSetIndirectAccess`).
     """
     ze = _get_ze()
     module = None
@@ -1854,7 +1856,9 @@ class LevelZeroBackend(GPUBackend):
         param_types = [p.type_annotation for p in params]
         param_is_array = [p._is_array for p in params]
         param_is_texture = [p._is_texture for p in params]
-        indirect = any(p._is_array_table for p in params)
+        # Arrays a kernel reaches through an address (#480's table of its own
+        # arrays, an ArrayTable's) need memory made resident for it.
+        indirect = any(p._is_array_table for p in params) or reads_through_tables(ir_func)
         return _load_kernel(self, spirv_bytes, kernel_name, param_types, param_is_array,
                             param_is_texture, workgroup_size, full_groups,
                             opencl_source=opencl_source, indirect=indirect)
@@ -1913,7 +1917,8 @@ class LevelZeroBackend(GPUBackend):
                                 artifact["param_types"], artifact["param_is_array"],
                                 artifact["param_is_texture"], artifact["workgroup_size"],
                                 artifact["full_workgroups"], native=artifact["native"],
-                                indirect=bool(artifact["array_table"]))
+                                indirect=(bool(artifact["array_table"])
+                                          or reads_through_tables(ir_func)))
         pack_info = artifact["pack_info"]
         # The scalar pack buffers are device memory of this process, made
         # from this call's scalars as _build_variant makes them.

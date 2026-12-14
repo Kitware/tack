@@ -106,6 +106,11 @@ class Backend:
     #: supported atomic types/scopes, or safe partial-workgroup execution.
     supports_workgroups: bool = False
 
+    #: Whether kernels read `ArrayTable` arguments (``table[b, k]``): the
+    #: generator emits `IRIndirectLoad`, and a launch makes the table's
+    #: arrays reachable through their addresses (`DeviceBuffer.device_address`).
+    reads_array_tables: bool = False
+
     #: Whether `tack.inspect` shows this backend's kernels. The Warp backend
     #: says no: its generated code is Warp's Python, which Warp compiles
     #: further out of Tack's sight; inspect the kernel on another device.

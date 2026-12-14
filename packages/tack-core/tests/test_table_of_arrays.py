@@ -8,7 +8,10 @@ through the arrays' addresses (`IRIndirectLoad`), with no copy and one
 compiled kernel for any number of arrays. Dispatch knows the argument:
 debug mode checks both indices, a write through a table is refused, and
 the CPU's alias check counts a table's arrays as read
-(``docs/design/plans/box-set-tables.md``, D1 and D2). The CPU only so far.
+(``docs/design/plans/box-set-tables.md``, D1, D2 and D5). Every test but the
+alias check runs on each available backend; on the GPUs the generators read
+a table's entries as device pointers, Metal through GPU addresses with the
+arrays declared resident on each launch.
 """
 
 import numpy as np
@@ -29,10 +32,13 @@ pytestmark = pytest.mark.quick
 LENGTHS = (3, 5, 1, 4)
 
 
-@pytest.fixture(autouse=True)
-def _cpu():
-    with tack.device("cpu"):
-        yield
+def _requires(*dtypes):
+    """Skip on a backend without one of ``dtypes`` (Metal has no 64-bit floats)."""
+    names = {np.float64: tack.f64, np.int64: tack.i64}
+    missing = [names[t] for t in dtypes if t in names
+               and names[t] not in dispatch.get_backend().supported_dtypes]
+    if missing:
+        pytest.skip(f"{dispatch.get_backend().label} has no {missing[0]}")
 
 
 def _arrays(dtype=np.float32, lengths=LENGTHS):
@@ -69,8 +75,9 @@ def _lengths(table, out):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int32, np.uint8, np.int64])
-def test_a_kernel_reads_every_array_of_a_table(dtype):
+def test_a_kernel_reads_every_array_of_a_table(backend, dtype):
     """``table[b, k]`` is element ``k`` of array ``b``, for every element type."""
+    _requires(dtype)
     host = _arrays(dtype)
     table = tack.ArrayTable([tack.array(a) for a in host])
     assert len(table) == len(LENGTHS) and table.element_dtype == tack.array(host[0]).dtype
@@ -80,7 +87,7 @@ def test_a_kernel_reads_every_array_of_a_table(dtype):
     np.testing.assert_array_equal(out.numpy(), [host[b][k] for b, k in pairs])
 
 
-def test_vector_elements():
+def test_vector_elements(backend):
     """A table of vec3 arrays reads a vec3, whose methods work as any vector's."""
     host = [np.random.default_rng(b).random((n, 3)).astype(np.float32)
             for b, n in enumerate(LENGTHS)]
@@ -94,11 +101,17 @@ def test_vector_elements():
     np.testing.assert_allclose(norms.numpy(), np.linalg.norm(expected, axis=1), rtol=1e-6)
 
 
-def test_views_and_read_only_arrays_are_read_where_they_are():
+def test_views_and_read_only_arrays_are_read_where_they_are(backend):
     """Views of one buffer, and read-only imports, are read in place: the table
     holds their addresses, so a later write to them is seen."""
     whole = tack.array(np.arange(12, dtype=np.float32))
-    imported = tack.from_dlpack(np.arange(4, dtype=np.float32) + 100)
+    if dispatch.get_backend().name == "cpu":
+        held = np.arange(4, dtype=np.float32) + 100
+        held.setflags(write=False)
+        imported = tack.from_dlpack(held)          # read-only, and not Tack's memory
+        assert not imported._writable
+    else:
+        imported = tack.array(np.arange(4, dtype=np.float32) + 100)
     table = tack.ArrayTable([whole[2:5], whole[8:12], imported])
     boxes = tack.array(np.array([0, 1, 2, 0], np.int32))
     index = tack.array(np.array([0, 3, 1, 2], np.int32))
@@ -110,7 +123,7 @@ def test_views_and_read_only_arrays_are_read_where_they_are():
     np.testing.assert_array_equal(out.numpy(), [-1, -1, 101, -1])
 
 
-def test_one_kernel_for_any_number_of_arrays():
+def test_one_kernel_for_any_number_of_arrays(backend):
     """The number of arrays is not part of the variant: a table of 2 and one of
     5 arrays run the same compiled kernel. ``len(table)`` is the count."""
     backend = dispatch.get_backend()
@@ -134,8 +147,9 @@ def _gather_typed(table, boxes, index, out):
         out[i] = table[boxes[i], index[i]]
 
 
-def test_the_element_type_is_part_of_the_variant():
+def test_the_element_type_is_part_of_the_variant(backend):
     """Tables of f32 and of f64 arrays: two variants, each reading its own type."""
+    _requires(np.float64)
     boxes, index, pairs = _pairs()
     backend = dispatch.get_backend()
     for dtype in (np.float32, np.float64, np.float32):
@@ -146,7 +160,7 @@ def test_the_element_type_is_part_of_the_variant():
     assert len(kernel_cache_slot(backend._cache, _gather_typed)) == 2
 
 
-def test_an_empty_table():
+def test_an_empty_table(backend):
     table = tack.ArrayTable([], tack.f32)
     assert len(table) == 0
     out = tack.zeros(0, tack.f32)
@@ -166,7 +180,7 @@ def _through_a_function(table, boxes, index, out):
         out[i] = _read(table, boxes[i], index[i])
 
 
-def test_a_table_passed_to_a_device_function():
+def test_a_table_passed_to_a_device_function(backend):
     host = _arrays()
     table = tack.ArrayTable([tack.array(a) for a in host])
     boxes, index, pairs = _pairs()
@@ -192,11 +206,12 @@ def _through_a_device_class(boxes_of, boxes, index, out):
         out[i] = boxes_of.get(boxes[i], index[i])
 
 
-def test_a_table_held_by_a_device_class():
+def test_a_table_held_by_a_device_class(backend):
     """A device class holding a table reads it in its methods, as it would an
     array; the fast path tells two of its tables' element types apart."""
     boxes, index, pairs = _pairs()
-    for dtype in (np.float32, np.float64, np.float32):
+    f64 = tack.f64 in dispatch.get_backend().supported_dtypes
+    for dtype in (np.float32, np.float64, np.float32) if f64 else (np.int32, np.float32):
         host = _arrays(dtype)
         holder = _Boxes(tack.ArrayTable([tack.array(a) for a in host]), 2.0)
         out = tack.zeros(len(pairs), holder.table.element_dtype)
@@ -204,7 +219,7 @@ def test_a_table_held_by_a_device_class():
         np.testing.assert_array_equal(out.numpy(), [2 * host[b][k] for b, k in pairs])
 
 
-def test_debug_mode_checks_both_indices(monkeypatch):
+def test_debug_mode_checks_both_indices(backend, monkeypatch):
     """Out of the table, or past an array's length: an IndexError naming the
     access and the dimension, the load skipped (0); each access counted once."""
     monkeypatch.setattr(dispatch, "_debug", True)
@@ -256,14 +271,14 @@ def _one_index(table, out):
     (_atomic, "writes through an array table"),
     (_one_index, r"takes two indices: table\[array, index\]"),
 ])
-def test_tables_are_read_as_table_of_array_and_index(kernel, message):
+def test_tables_are_read_as_table_of_array_and_index(backend, kernel, message):
     table = tack.ArrayTable([tack.array(a) for a in _arrays()])
     with pytest.raises((UnsupportedSyntaxError, TypeError, NotImplementedError),
                        match=message):
         kernel(table, tack.zeros(3, tack.f32))
 
 
-def test_the_table_is_a_read_only_array():
+def test_the_table_is_a_read_only_array(backend):
     table = tack.ArrayTable([tack.array(a) for a in _arrays()])
     with pytest.raises(RuntimeError, match="read-only"):
         table.fill(0)
@@ -278,6 +293,11 @@ def _shift(table, out):
 def test_a_written_array_overlapping_a_tables_array_is_not_disjoint():
     """The CPU's noalias variant only for calls where no written array shares a
     byte with a table's array; read arrays may overlap them freely."""
+    with tack.device("cpu"):
+        _overlapping_writes()
+
+
+def _overlapping_writes():
     whole = tack.array(np.arange(16, dtype=np.float32))
     table = tack.ArrayTable([whole[0:6], whole[10:12]])
     ir = _shift.get_ir({"table": ("table", tack.f32, None)}, template_args=None,
@@ -296,19 +316,56 @@ def test_a_written_array_overlapping_a_tables_array_is_not_disjoint():
 
 
 @pytest.mark.parametrize("arrays, error, message", [
-    ([np.zeros(2, np.float32), np.zeros(2, np.float64)], TypeError, "one element type"),
+    ([np.zeros(2, np.float32), np.zeros(2, np.int32)], TypeError, "one element type"),
     ([np.zeros((2, 2), np.float32)], ValueError, "1-D arrays"),
     ([], TypeError, "needs its element type"),
 ])
-def test_what_a_table_holds(arrays, error, message):
+def test_what_a_table_holds(backend, arrays, error, message):
     with pytest.raises(error, match=message):
         tack.ArrayTable([tack.array(a) for a in arrays])
 
 
-def test_a_table_holds_arrays_of_whole_elements():
+def test_a_table_holds_arrays_of_whole_elements(backend):
     with pytest.raises(TypeError, match="holds arrays; item 0"):
         tack.ArrayTable([np.zeros(3, np.float32)])
     with pytest.raises(TypeError, match="layout='soa'"):
         tack.ArrayTable([tack.zeros(3, tack.vec3(tack.f32), layout="soa")])
     with pytest.raises(TypeError, match="matrix elements"):
         tack.ArrayTable([tack.zeros(3, tack.mat2(tack.f32))])
+
+
+def test_arrays_of_devices_sharing_memory():
+    """A table's arrays share one device's memory: two CPU devices of different
+    thread counts do, so their arrays make one table."""
+    a = tack.array(np.arange(3, dtype=np.float32), device="cpu")
+    b = tack.array(np.arange(2, dtype=np.float32) + 5, device=tack.device("cpu", num_threads=1))
+    table = tack.ArrayTable([a, b])
+    out = tack.zeros(2, tack.f32, device="cpu")
+    _gather(table, tack.array(np.array([0, 1], np.int32), device="cpu"),
+            tack.array(np.array([2, 1], np.int32), device="cpu"), out)
+    np.testing.assert_array_equal(out.numpy(), [2, 6])
+
+
+@tack.kernel
+def _gather_past_the_limit(table, boxes, index, out):
+    for i in range(out.shape[0]):
+        out[i] = table[boxes[i], index[i]]
+
+
+def test_a_table_among_arrays_read_from_the_kernels_own_table(backend, monkeypatch):
+    """Past a device's argument limit a kernel reads its array arguments from a
+    table of its own (#480's `ir_array_table`); an `ArrayTable` among them is
+    then read through the pointer that table gives it, and on Level Zero the
+    kernel is told of indirect access for both."""
+    device = dispatch.get_backend()
+    if device.name not in ("cuda", "hip", "level_zero"):
+        pytest.skip(f"{device.label} has no limit on its kernels' arguments")
+    monkeypatch.setattr(device, "_max_argument_bytes", 16)
+    host = _arrays()
+    table = tack.ArrayTable([tack.array(a) for a in host])
+    boxes, index, pairs = _pairs()
+    out = tack.zeros(len(pairs), tack.f32)
+    _gather_past_the_limit(table, boxes, index, out)
+    np.testing.assert_array_equal(out.numpy(), [host[b][k] for b, k in pairs])
+    variants = list(kernel_cache_slot(device._cache, _gather_past_the_limit).values())
+    assert variants and all(v.payload[3] is not None for v in variants)

@@ -395,7 +395,8 @@ writes through it. One compiled kernel serves any number of arrays. Debug mode
 checks both indices, and the CPU's alias check counts a table's arrays as read.
 The table records its arrays' addresses when it is made. So memory Tack did not
 allocate must stay where it is while the table is in use: a table over a
-simulation's arrays belongs to one step. Kernels read tables on the CPU so far.
+simulation's arrays belongs to one step. Kernels read tables on the CPU, CUDA,
+HIP, Level Zero and Metal; Warp kernels do not.
 
 ## Implicit arrays
 

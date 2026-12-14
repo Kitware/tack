@@ -44,6 +44,10 @@ class GPUBackend(Backend):
     #: arrays through an argument buffer and has none.
     _max_argument_bytes: int | None = None
 
+    #: The four GPU generators read array tables through device pointers
+    #: (`CFamilyCodeGen._expr_indirect_load`).
+    reads_array_tables = True
+
     def execute(self, kernel, args, kwargs):
         """Run ``kernel`` on ``args``: resolve the variant, then queue the launch.
 

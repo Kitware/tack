@@ -179,6 +179,8 @@ class WarpBackend(GPUBackend):
     display_name = "Warp"
     supported_dtypes = frozenset(_WARP_TYPES)
     supports_device_reductions = False
+    # Its generator does not emit IRIndirectLoad: a box set joins there.
+    reads_array_tables = False
     supports_workgroups = False
     supports_inspect = False
     #: wp.tid() is a 32-bit index.

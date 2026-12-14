@@ -22,6 +22,18 @@ INDEX_BITS = 40
 INDEX_MASK = (1 << INDEX_BITS) - 1
 
 
+def unique(values):
+    """``np.unique(values)`` (sorted distinct values) by a sort: NumPy 2.3 and later
+    hash instead, 2x slower for 250K i64 and 6x for 4M (1.3 s against 0.23)."""
+    ordered = np.sort(np.asarray(values).reshape(-1))
+    if not len(ordered):
+        return ordered
+    keep = np.empty(len(ordered), bool)
+    keep[0] = True
+    np.not_equal(ordered[1:], ordered[:-1], out=keep[1:])
+    return ordered[keep]
+
+
 def mix(x):
     """splitmix64's finalizer, on u64 arrays."""
     with np.errstate(over="ignore"):

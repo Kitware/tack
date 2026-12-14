@@ -473,13 +473,14 @@ def _needed(blocks, hosts, partners, owners, layers):
         # its shared points carry, kept here. The set of every identity was
         # sorted again in each union and difference: 11 s of a 16M-cell mesh's
         # 14 in four pieces.
-        seen[g] = np.unique(owners[g][(owners[g] >> INDEX_BITS) != g])
-        frontier[g] = np.unique(owners[g][np.unique(partners[g][0])])
+        seen[g] = _matching.unique(owners[g][(owners[g] >> INDEX_BITS) != g])
+        shared = _matching.unique(partners[g][0])
+        frontier[g] = _matching.unique(owners[g][shared])
         # Offered: the cells within ``layers`` of the points another piece holds
         # too, not of every boundary point. A cell another piece asks for has a
         # point a third piece (or the asker) holds too, so it is among them.
         with blocks.device(g):
-            offers[g] = _offers(host, owners[g], layers, np.unique(partners[g][0]))
+            offers[g] = _offers(host, owners[g], layers, shared)
     for _ in range(layers):
         entries = {}
         for g in blocks.local:
@@ -496,22 +497,24 @@ def _needed(blocks, hosts, partners, owners, layers):
             offered = (index >= 0) & (other_flag == 1)
             outgoing[g] = {}
             host = hosts[g]
-            for b in np.unique(other[offered]).tolist():
-                cells = np.unique(index[offered & (other == b)])
-                cells = np.setdiff1d(cells, needed[g].get(b, np.zeros(0, np.int64)))
+            for b in _matching.unique(other[offered]).tolist():
+                cells = _matching.unique(index[offered & (other == b)])
+                cells = np.setdiff1d(cells, needed[g].get(b, np.zeros(0, np.int64)),
+                                     assume_unique=True)
                 if not len(cells):
                     continue
-                needed[g][b] = np.union1d(needed[g].get(b, np.zeros(0, np.int64)), cells)
+                needed[g][b] = _matching.unique(np.concatenate(
+                    [needed[g].get(b, np.zeros(0, np.int64)), cells]))
                 points, _ = _csr_rows(host["offsets"], host["connectivity"], cells)
-                outgoing[g][int(b)] = {"ids": tack.array(owners[g][np.unique(points)],
+                outgoing[g][int(b)] = {"ids": tack.array(owners[g][_matching.unique(points)],
                                                          tack.i64, device=blocks.device(g))}
         incoming = blocks.exchange(outgoing)
         for g in blocks.local:
             ids = [m["ids"].numpy() for m in incoming[g].values()]
-            new = np.unique(np.concatenate(ids)) if ids else np.zeros(0, np.int64)
+            new = _matching.unique(np.concatenate(ids)) if ids else np.zeros(0, np.int64)
             new = np.setdiff1d(new[(new >> INDEX_BITS) != g], seen[g], assume_unique=True)
             frontier[g] = new
-            seen[g] = np.union1d(seen[g], new)
+            seen[g] = _matching.unique(np.concatenate([seen[g], new]))
     return needed
 
 
@@ -596,7 +599,8 @@ def _ghost_parts(blocks, pieces, hosts, needed, owners, names, numbered):
         outgoing[g] = {}
         for neighbour, cells in sorted(needed[g].items()):
             used, _ = _csr_rows(offsets, connectivity, cells)
-            points, local = np.unique(used, return_inverse=True)
+            points = _matching.unique(used)
+            local = np.searchsorted(points, used)
             sizes = counts[cells]
             message = {
                 "types": tack.array(host["types"][cells], tack.u8, device=device),

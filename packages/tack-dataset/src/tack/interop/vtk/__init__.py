@@ -720,8 +720,9 @@ _ORIENTATION = {10: ((1, 2, 3), (0, 2, 1, 3)),                      # tetrahedro
 def _suspect_frames(types, offsets, connectivity, positions, flags, count):
     # The screen of _oriented_connectivity, a cell a thread: 1 where a tetrahedron's,
     # hexahedron's, wedge's or pyramid's frame at corner 0 (_ORIENTATION's edges) is
-    # negative or nearly flat, which only the volume then decides; count[0] the
-    # flagged cells, almost always none (an atomic only for those).
+    # negative or nearly flat, which only the volume then decides; count[0] (i32)
+    # 1 if any cell is flagged, almost never (an atomic only for those; an i32
+    # maximum, so every device has it and nothing overflows).
     for c in range(flags.shape[0]):
         kind = types[c]
         flag = 0
@@ -739,7 +740,7 @@ def _suspect_frames(types, offsets, connectivity, positions, flags, count):
             frame = a.dot(b.cross(d))
             if frame < 1e-4 * tack.sqrt(a.dot(a) * b.dot(b) * d.dot(d)):
                 flag = 1
-                tack.atomic_add(count, 0, 1)
+                tack.atomic_max(count, 0, 1)
         flags[c] = flag
 
 
@@ -758,7 +759,7 @@ def _suspects(types, offsets, connectivity, x):
     from tack.lang.types import from_numpy_dtype
 
     flags = tack.empty((types.size,), tack.u8, device=cpu)
-    count = tack.zeros((1,), tack.i64, device=cpu)
+    count = tack.zeros((1,), tack.i32, device=cpu)
     _suspect_frames(wrapped(types.astype(np.uint8, copy=False), tack.u8),
                     wrapped(offsets, tack.i64),
                     wrapped(connectivity, from_numpy_dtype(connectivity.dtype)),
@@ -1491,8 +1492,8 @@ _HEXAHEDRON_EDGE_ENDS = tack.constant(tuple(k for edge in _HEXAHEDRON_EDGES for 
 
 @tack.kernel
 def _collapsed_edges(types, offsets, connectivity, flags, count):
-    # 1 for a hexahedron with an edge whose two corners are one point; count[0] such
-    # hexahedra, almost always none (an atomic only for those).
+    # 1 for a hexahedron with an edge whose two corners are one point; count[0] (i32)
+    # 1 if there is any, almost never (an atomic maximum only for those).
     for c in range(flags.shape[0]):
         flag = 0
         if types[c] == 12:
@@ -1502,7 +1503,7 @@ def _collapsed_edges(types, offsets, connectivity, flags, count):
                         == connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e + 1]]):
                     flag = 1
             if flag == 1:
-                tack.atomic_add(count, 0, 1)
+                tack.atomic_max(count, 0, 1)
         flags[c] = flag
 
 
@@ -1540,7 +1541,7 @@ def _collapsed_hexahedra(types, offsets, connectivity):
                                    device=cpu)
 
     flags = tack.empty((t.size,), tack.u8, device=cpu)
-    count = tack.zeros((1,), tack.i64, device=cpu)
+    count = tack.zeros((1,), tack.i32, device=cpu)
     if t.size:
         _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags, count)
     if not int(count[0]):

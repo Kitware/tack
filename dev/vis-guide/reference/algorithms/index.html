@@ -31247,13 +31247,12 @@ field expression does.</p>
                 <code>seeds</code>
             </td>
             <td>
-                  <code>(<span title="numpy.ndarray">ndarray</span>, <a class="autorefs autorefs-internal" title="tack.Array" href="../../../reference/api/#tack.Array">Array</a> or <a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a>)</code>
+                  <code>(<span title="numpy.ndarray">ndarray</span>, <a class="autorefs autorefs-internal" title="tack.Array" href="../../../reference/api/#tack.Array">Array</a>, <a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.PartitionedDataSet (tack.dataset.partitioned.PartitionedDataSet)" href="../data-model/#tack.dataset.PartitionedDataSet">PartitionedDataSet</a>)</code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The starting positions: an <code>(n, 3)</code> array, or a Tack array of
-3-vectors; or, but over a <code>PartitionedDataSet</code> or an <code>AMRDataSet</code>
-over ranks, what <code>advect</code> returned, whose particles go on from
+                <p>The starting positions, as an <code>(n, 3)</code> array or a Tack array of
+3-vectors; or what <code>advect</code> returned, whose particles go on from
 where they stopped.</p>
               </div>
             </td>
@@ -31715,8 +31714,7 @@ seeds a CPU copy of the mesh is faster (the Visualization Guide's
 <span class="normal">181</span>
 <span class="normal">182</span>
 <span class="normal">183</span>
-<span class="normal">184</span>
-<span class="normal">185</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">184</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">advect</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">steps</span><span class="p">,</span> <span class="n">integrator</span><span class="o">=</span><span class="s2">&quot;rk4&quot;</span><span class="p">,</span> <span class="n">locator</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
            <span class="n">step_unit</span><span class="o">=</span><span class="s2">&quot;time&quot;</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_step</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_step</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_length</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
            <span class="n">neighbors</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">terminal_speed</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
@@ -31746,10 +31744,9 @@ seeds a CPU copy of the mesh is faster (the Visualization Guide's
 <span class="sd">        a ``PartitionedDataSet`` or an ``AMRDataSet`` by name, or (over</span>
 <span class="sd">        pieces) an object whose ``on(piece)`` gives each piece&#39;s field, as a</span>
 <span class="sd">        field expression does.</span>
-<span class="sd">    seeds : numpy.ndarray, tack.Array or DataSet</span>
-<span class="sd">        The starting positions: an ``(n, 3)`` array, or a Tack array of</span>
-<span class="sd">        3-vectors; or, but over a ``PartitionedDataSet`` or an ``AMRDataSet``</span>
-<span class="sd">        over ranks, what ``advect`` returned, whose particles go on from</span>
+<span class="sd">    seeds : numpy.ndarray, tack.Array, DataSet or PartitionedDataSet</span>
+<span class="sd">        The starting positions, as an ``(n, 3)`` array or a Tack array of</span>
+<span class="sd">        3-vectors; or what ``advect`` returned, whose particles go on from</span>
 <span class="sd">        where they stopped.</span>
 <span class="sd">    step_size : float or quantity</span>
 <span class="sd">        The step, in ``step_unit``; RK45&#39;s first step.</span>

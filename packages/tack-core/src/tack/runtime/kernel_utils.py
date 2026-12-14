@@ -728,10 +728,15 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     variant = slot.get(key)
     if variant is None:
         from tack.runtime import disk_cache
-        disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
-                                          shape_sig, disjoint)
         loading = time.perf_counter() if log else 0.0
-        variant = _stored_variant(backend, disk_key, template, effective_args)
+        # Each target the variant may be stored under, the backend's own first (a
+        # CUDA process whose driver refused a CUBIN stored PTX, #524).
+        for target in (backend.cache_targets() if disk_cache._cache() is not None else ()):
+            disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
+                                              shape_sig, disjoint, target)
+            variant = _stored_variant(backend, disk_key, template, effective_args)
+            if variant is not None or disk_key is None:
+                break
         if variant is not None:
             slot[key] = variant
             if log:
@@ -752,7 +757,15 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
             raise
         slot[key] = variant
         mark = time.perf_counter() if log else 0.0
-        _store_variant(backend, disk_key, variant)
+        # Stored under the target of what was compiled, which compiling (or another
+        # thread meanwhile) may have changed from the backend's: a CUBIN the CUDA
+        # driver refused falls back to PTX (#524).
+        from tack.runtime import disk_cache
+        if disk_cache._cache() is not None:
+            disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
+                                              shape_sig, disjoint,
+                                              backend.artifact_target(variant.payload))
+            _store_variant(backend, disk_key, variant)
         variant.ir = _launch_skeleton(variant.ir)
         if log:
             times["disk"] = time.perf_counter() - mark

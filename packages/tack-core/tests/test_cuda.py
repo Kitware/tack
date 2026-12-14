@@ -907,6 +907,185 @@ def test_a_refused_cubin_falls_back_to_ptx_once(monkeypatch, no_disk_cache):
     assert len(refused) == 1
 
 
+def test_a_refused_cubins_variant_is_stored_as_the_ptx_it_holds(monkeypatch, tmp_path):
+    """The variant compiling when the driver refuses its CUBIN holds PTX, and is
+    stored under the target that says so (#524): the same kernel made again in this
+    process (as a later one would, its target PTX now) loads it from the disk cache.
+    Stored under the CUBIN target its key was first made with, it was not found."""
+    from tack.runtime import cuda_backend as cb
+    from tack.runtime import disk_cache
+    from tack.runtime.dispatch import get_backend
+
+    backend = get_backend()
+    if backend._arch() is None:
+        pytest.skip("NVRTC makes PTX for this device already")
+    monkeypatch.setattr(backend, "_arch_value", backend._arch())
+    monkeypatch.setattr(backend, "_target", None)
+    real = cb._load_module
+
+    def refuse_cubins(image):
+        if not cb._is_ptx(image):
+            raise cb._RefusedImage("refused for the test")
+        return real(image)
+
+    monkeypatch.setattr(cb, "_load_module", refuse_cubins)
+
+    def made():
+        @tack.kernel
+        def plus_one(x, out):
+            for i in range(x.shape[0]):
+                out[i] = x[i] + 1.0
+        return plus_one
+
+    disk_cache.configure(directory=tmp_path / "cache", mode="write")
+    try:
+        _plus_one(made())
+        assert backend.cache_target().endswith("ptx")
+        disk_cache.reset_stats()
+        _plus_one(made())
+        assert disk_cache.stats().get("variant_hit", 0) == 1, disk_cache.stats()
+    finally:
+        disk_cache.configure()
+
+
+def _in_cubin_mode(monkeypatch, backend):
+    """The backend as a process starts: making CUBINs, its target theirs."""
+    monkeypatch.setattr(backend, "_arch_value", backend._arch() or backend._arch_value)
+    monkeypatch.setattr(backend, "_target", None)
+
+
+@pytest.mark.parametrize("flipped", ["before-compiling", "after-compiling"])
+def test_a_variant_is_stored_under_what_it_holds(monkeypatch, tmp_path, flipped):
+    """Another thread's refused CUBIN switches the backend to PTX while this variant
+    is between its lookup (under the CUBIN target) and its store: before it
+    compiles, so it compiles PTX, or after, so it holds a CUBIN. Either way it is
+    stored under the target of what it holds (``artifact_target``), and a process
+    starting in CUBIN mode loads it without compiling (#607's review)."""
+    from tack.runtime import cuda_backend as cb
+    from tack.runtime import disk_cache, kernel_utils
+    from tack.runtime.dispatch import get_backend
+
+    backend = get_backend()
+    if backend._arch() is None:
+        pytest.skip("NVRTC makes PTX for this device already")
+    arch = backend._arch()
+    _in_cubin_mode(monkeypatch, backend)
+
+    def switch_to_ptx():
+        backend._arch_value = None
+        backend._target = None
+
+    if flipped == "before-compiling":
+        stored = kernel_utils._stored_variant
+
+        def lookup_then_switch(*args):
+            found = stored(*args)
+            switch_to_ptx()
+            return found
+
+        monkeypatch.setattr(kernel_utils, "_stored_variant", lookup_then_switch)
+    else:
+        compiled = cb.CUDABackend._compiled
+
+        def compile_then_switch(self, *args):
+            out = compiled(self, *args)
+            switch_to_ptx()
+            return out
+
+        monkeypatch.setattr(cb.CUDABackend, "_compiled", compile_then_switch)
+
+    def made():
+        @tack.kernel
+        def plus_one(x, out):
+            for i in range(x.shape[0]):
+                out[i] = x[i] + 1.0
+        return plus_one
+
+    disk_cache.configure(directory=tmp_path / "cache", mode="write")
+    try:
+        _plus_one(made())
+        monkeypatch.undo()
+        backend._arch_value, backend._target = arch, None     # a process starting anew
+
+        def no_compile(*args, **kwargs):
+            raise AssertionError("compiled again")
+
+        monkeypatch.setattr(cb, "_compile_ptx", no_compile)
+        disk_cache.reset_stats()
+        _plus_one(made())
+        stats = disk_cache.stats()
+        assert stats.get("variant_hit", 0) == 1, stats
+        # A CUBIN is found under its own target, PTX after a miss under the CUBIN's.
+        expected_misses = 1 if flipped == "before-compiling" else 0
+        assert stats.get("variant_miss", 0) == expected_misses, stats
+    finally:
+        disk_cache.configure()
+        backend._arch_value, backend._target = arch, None
+
+
+_SECOND_PROCESS = """
+import sys
+
+import numpy as np
+
+import tack
+from tack.runtime import cuda_backend as cb
+from tack.runtime import disk_cache
+
+tack.set_default_device("cuda")
+real = cb._load_module
+
+
+def refuse_cubins(image):
+    if not cb._is_ptx(image):
+        raise cb._RefusedImage("refused for the test")
+    return real(image)
+
+
+cb._load_module = refuse_cubins
+if sys.argv[1] == "second":
+    def no_compile(*args, **kwargs):
+        raise AssertionError("the second process compiled")
+    cb._compile_ptx = no_compile
+
+
+@tack.kernel
+def plus_one(x, out):
+    for i in range(x.shape[0]):
+        out[i] = x[i] + 1.0
+
+
+x = tack.array(np.arange(8, dtype=np.float32))
+out = tack.zeros((8,))
+plus_one(x, out)
+assert (out.numpy() == np.arange(8) + 1).all()
+print(disk_cache.stats())
+"""
+
+
+def test_a_second_process_loads_the_ptx_a_refused_cubin_left(tmp_path):
+    """Two processes whose driver refuses CUBINs share a cache: the first compiles
+    PTX after the refusal and stores it under PTX's target; the second starts making
+    CUBINs, misses under that target, and loads the PTX under PTX's, compiling
+    nothing (#607's review: it compiled, was refused and stored again)."""
+    import os
+    import subprocess
+    import sys
+
+    from tack.runtime.dispatch import get_backend
+
+    if get_backend()._arch() is None:
+        pytest.skip("NVRTC makes PTX for this device already")
+    script = tmp_path / "second_process.py"
+    script.write_text(_SECOND_PROCESS)
+    env = {**os.environ, "TACK_CACHE": "write", "TACK_CACHE_DIR": str(tmp_path / "cache")}
+    for which in ("first", "second"):
+        run = subprocess.run([sys.executable, str(script), which], env=env,
+                             capture_output=True, text=True, timeout=300)
+        assert run.returncode == 0, run.stdout + run.stderr
+    assert "'variant_hit': 1" in run.stdout, run.stdout
+
+
 def test_a_refused_cubin_is_told_from_other_load_errors():
     """The fallback is for a CUBIN the driver cannot use, not for PTX or any
     other error."""

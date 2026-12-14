@@ -102,6 +102,12 @@ pip install 'tack-core[level_zero]'   # installs nothing — see below
 pip install 'tack-core[warp]'         # warp-lang: the prototype Warp backend
 ```
 
+A GPU extra brings no llvmlite, so tack-core with a GPU extra alone has no CPU
+device, and the CPU is the default device until a program chooses another. With
+tack-core alone, add `cpu` beside a GPU extra (`pip install 'tack-core[cpu,cuda]'`).
+tack-dataset requires the CPU backend (`tack-core[cpu]`), so `pip install
+tack-dataset` brings it whatever GPU extra is beside it.
+
 Two of these need a word; the Warp backend is described in
 [Backends](../core/choose-a-device.md).
 

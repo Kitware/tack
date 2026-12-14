@@ -41,6 +41,23 @@ def _first_end(xa, xb, a, b):
 
 
 @tack.func
+def _end_at(level, a, b, va, vb, xa, xb, snap):
+    """``_end_hit`` with ``snap`` 1; with 0, an end only where its value is the level:
+    no crossing is moved onto an end because its position rounds to it. Crossings
+    are then named by their edges alone, which a mesh whose points two pieces share
+    by name (the dual mesh of an AMR hierarchy, #557 D3) matches on; snapping near
+    an end could put a triangle in a face two cells share, emitted by both (#560)."""
+    hit = -1
+    if snap == 1:
+        hit = _end_hit(level, a, b, va, vb, xa, xb)
+    elif va == level:
+        hit = a
+    elif vb == level:
+        hit = b
+    return hit
+
+
+@tack.func
 def _end_hit(level, a, b, va, vb, xa, xb):
     """The end (``a`` or ``b``, point ids at ``xa`` and ``xb`` with values ``va`` and
     ``vb``) that an edge's crossing of ``level`` is, or -1: an end whose value is
@@ -185,7 +202,7 @@ def _field(data, field, *, uniform_for=None):
     key = field
     if is_field_key(field):
         field = data.fields[field]
-    elif not isinstance(field, Field) and callable(getattr(field, "on", None)):
+    elif _expression(field):
         field = field.on(data)
     if not isinstance(field, Field):
         raise TypeError("a field argument is a tack.dataset.Field, its name, or an object "
@@ -196,6 +213,15 @@ def _field(data, field, *, uniform_for=None):
         from tack.dataset import units
         units.uniform(f"{uniform_for} of {key!r}", field.unit)
     return field
+
+
+def _expression(field):
+    """Whether ``field`` is an object whose ``on(data)`` gives a ``Field`` (a field
+    expression's): not a ``Field``, nor a Tack array, whose ``on(device)`` is
+    another thing (`tack.Array.on`)."""
+    from tack.dataset.dataset import Field
+
+    return not isinstance(field, (Field, tack.Array)) and callable(getattr(field, "on", None))
 
 
 def _stored_field(data, field):

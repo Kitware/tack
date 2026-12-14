@@ -42,8 +42,10 @@ D1) is why it exists; spilling to host memory under a budget (#387) will read
 it too.
 """
 
+import contextlib
 import threading
 import weakref
+from typing import NamedTuple
 
 # A backend's count, kept while the backend lives. What a buffer gives back is
 # held with its weak reference, the count and not the backend, so a buffer
@@ -59,11 +61,12 @@ _lock = threading.RLock()
 
 
 class _Count:
-    __slots__ = ("live", "peak")
+    __slots__ = ("copies", "live", "peak")
 
     def __init__(self):
         self.live = 0
         self.peak = 0
+        self.copies = 0         # the part of `live` that copies other devices' arrays
 
 
 def _count_of(backend):
@@ -78,21 +81,26 @@ def _released(ref):
     # The pop is outside the lock, as `counted`'s insert is: one dict operation,
     # atomic under the GIL, each reference popped once. Free-threaded Python would
     # need both inside it.
-    count, nbytes = _held.pop(ref)
+    count, nbytes, copy = _held.pop(ref)
     with _lock:
         count.live -= nbytes
+        if copy:
+            count.copies -= nbytes
 
 
-def counted(backend, buffer):
+def counted(backend, buffer, copy=False):
     """``buffer``, just allocated on ``backend``, added to the backend's count until
-    it is collected."""
+    it is collected; with ``copy``, to its copies too (a copy of an array whose
+    home is another device, `tack.Array.on`)."""
     nbytes = int(buffer.nbytes)
     count = _count_of(backend)
     with _lock:
         count.live += nbytes
+        if copy:
+            count.copies += nbytes
         if count.live > count.peak:
             count.peak = count.live
-    _held[weakref.ref(buffer, _released)] = (count, nbytes)
+    _held[weakref.ref(buffer, _released)] = (count, nbytes, bool(copy))
     return buffer
 
 
@@ -119,3 +127,135 @@ def reset_peak(device=None) -> int:
     with _lock:
         count.peak = count.live
         return count.peak
+
+
+class MemoryInfo(NamedTuple):
+    """What `tack.memory_info` reports for one device, in bytes.
+
+    Attributes
+    ----------
+    live : int
+        Tack's live arrays on the device, the arrays whose home it is and the
+        copies made there of other devices' arrays (`Array.on`), each counted for
+        the bytes it asked for, a view with its array.
+    peak : int
+        The most ``live`` has been since the device was first used or
+        `reset_peak_memory`.
+    copies : int
+        The part of ``live`` that is copies.
+    cached : int
+        Memory Tack's caches keep for reuse, not in ``live`` (HIP's buffer cache,
+        Metal's pool, what CUDA's pool reserves beyond its use).
+    device_free, device_total : int or None
+        The driver's answer, ``None`` where it has none.
+    integrated : bool
+        Whether the device's memory is the host's (Apple silicon, an integrated
+        GPU).
+    """
+
+    live: int
+    peak: int
+    copies: int
+    cached: int
+    device_free: int | None
+    device_total: int | None
+    integrated: bool
+
+
+def memory_info(device=None) -> MemoryInfo:
+    """Gives the memory Tack's arrays hold on a device.
+
+    Memory from outside is not counted (``wrap_ptr``, ``array_from_ptr``, an
+    import without a copy), nor a compiled kernel's scalar packs or a texture's
+    hardware image. The count is per device: an array made on a device made with
+    options (``tack.device("cpu", num_threads=2)``) is on that device's count.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        A ``tack.Device``, a spec such as ``"cuda:1"``, or None for the default
+        device.
+
+    Returns
+    -------
+    MemoryInfo
+        The live arrays, their peak and copies, the caches, and what the driver
+        says is free.
+    """
+    backend = _backend(device)
+    count = _count_of(backend)
+    with _lock:
+        live, peak, copies = count.live, count.peak, count.copies
+    try:
+        cached = int(backend.memory_cached())
+    except Exception:
+        cached = 0
+    try:
+        free, total = backend.device_memory()
+    except Exception:
+        free = total = None
+    return MemoryInfo(live, peak, copies, cached, free, total,
+                      bool(getattr(backend, "integrated", False)))
+
+
+def reset_peak_memory(device=None) -> int:
+    """Makes a device's peak what is live now.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        The device, or None for the default device.
+
+    Returns
+    -------
+    int
+        The bytes live now, the new peak.
+    """
+    return reset_peak(device)
+
+
+class _Peak:
+    """`memory_peak`'s record: ``bytes``, the most the block's arrays held at once
+    above what was live when it began (``None`` until it ends)."""
+
+    __slots__ = ("bytes", "device")
+
+    def __init__(self, device):
+        self.device = device
+        self.bytes = None
+
+    def __repr__(self):
+        return f"memory_peak(bytes={self.bytes})"
+
+
+@contextlib.contextmanager
+def memory_peak(device=None):
+    """Measures a block's peak memory on a device.
+
+    ``with tack.memory_peak() as peak: ...``, then ``peak.bytes`` is the most
+    Tack's arrays held there at once during the block, above what was live when
+    it began. It resets the device's peak (`reset_peak_memory`) as it begins, so
+    blocks inside it measure their own and leave it the larger of the two.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        The device, or None for the default device.
+
+    Yields
+    ------
+    object
+        A record whose ``bytes`` is set when the block ends.
+    """
+    backend = _backend(device)
+    record = _Peak(backend)
+    count = _count_of(backend)
+    with _lock:
+        before_peak, start = count.peak, count.live
+        count.peak = count.live
+    try:
+        yield record
+    finally:
+        with _lock:
+            record.bytes = count.peak - start
+            count.peak = max(count.peak, before_peak)

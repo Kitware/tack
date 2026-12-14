@@ -408,6 +408,21 @@ def test_derived_units_deltas_and_names():
         units.dimensionless_or_none("x", "km/m")
 
 
+def test_products_of_logarithmic_units_have_no_unit():
+    # Decibels, bels and nepers do not multiply: a gradient of decibels is not
+    # decibels per metre, so its unit is unknown, not unyt's error (#619).
+    assert units.derived("dB") == "dB" and units.derived("dB", "1") == "dB"
+    for terms in ((("dB", 2),), ("dB", "dB"), ("dB", ("m", -1)), ("Np", ("s", -1)),
+                  ("m", ("B", -1))):
+        assert units.derived(*terms) is None, terms
+    data = _labelled(_hexes(tack.device("cpu")))
+    level = td.DataSet(data.topology, data.geometry, unit=data.unit, fields={
+        **data.fields, "level": td.Field(data.fields["s"].space, data.fields["s"].values, "dB")})
+    gradient = td.gradients(level, "level")
+    assert gradient.unit is None
+    assert np.allclose(gradient.values.numpy(), td.gradients(data, "s").values.numpy())
+
+
 def _celsius(data):
     t = td.Field(data.fields["s"].space, data.fields["s"].values, "degC")
     return td.DataSet(data.topology, data.geometry, fields={**data.fields, "t": t},

@@ -300,7 +300,10 @@ def derived(*terms):
     Returns
     -------
     str or None
-        The unit, or ``None`` if any unit is unknown.
+        The unit, or ``None`` if any unit is unknown, or if a logarithmic unit
+        (``dB``, ``B``, ``Np``) is raised to a power or multiplied by another:
+        such a product has no unit (a gradient of decibels is not decibels per
+        metre). A logarithmic unit alone is itself.
 
     Raises
     ------
@@ -310,9 +313,13 @@ def derived(*terms):
     terms = [(t, 1) if not isinstance(t, tuple) else t for t in terms]
     if any(unit is None for unit, _ in terms):
         return None
+    parsed_terms = [(_parsed(unit), exponent) for unit, exponent in terms]
+    factors = [(p, e) for p, e in parsed_terms
+               if not (p.is_dimensionless and p.base_value == 1.0)]
+    if any(_logarithmic(p) for p, _ in factors) and (len(factors) > 1 or factors[0][1] != 1):
+        return None
     result = None
-    for unit, exponent in terms:
-        parsed = _parsed(unit)
+    for (unit, _), (parsed, exponent) in zip(terms, parsed_terms):
         if parsed.base_offset:
             raise ValueError(f"{unit!r} has an offset zero, so its values do not multiply: "
                              "convert to an absolute unit (K) first")
@@ -323,6 +330,14 @@ def derived(*terms):
     if result is None or (result.is_dimensionless and result.base_value == 1.0):
         return "dimensionless"
     return canonical(str(result))
+
+
+def _logarithmic(parsed):
+    """Whether a parsed unit is logarithmic (decibels, bels, nepers), which unyt
+    refuses to multiply or raise to a power."""
+    from unyt.dimensions import logarithmic
+
+    return parsed.dimensions == logarithmic
 
 
 #: SI derived units a filter may name its result by (``named``), leaving out

@@ -32,7 +32,7 @@ variables:
     - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git
     - curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
     - export PATH="$HOME/.local/bin:$PATH"
-    - uv sync --extra cpu --extra dev --extra "$EXTRA"
+    - uv sync --extra cpu --extra dev ${EXTRA:+--extra $EXTRA}
     - uv run python -c "import tack; tack.set_default_device('$DEVICE'); print(tack.get_default_device())"
     - uv run pytest -m quick -n 4
 
@@ -65,6 +65,25 @@ test:frank-cuda:
     EXTRA: cuda
   before_script:
     - nvidia-smi
+
+# Intel GPU (oneAPI Level Zero). x86_64-intelgpu is any Intel GPU on an x86_64
+# host; narrow it with intel-a770 or intel-data-center-max-1100. The backend
+# needs libze_loader (libze1) and libocloc (intel-ocloc) in the image, and the
+# GPU driver from the host; it has no extra, so none is synced.
+test:frank-level-zero:
+  extends: [.gpu-test]
+  tags:
+    - x86_64-intelgpu
+  image:
+    name: ubuntu:24.04
+  variables:
+    DEVICE: level_zero
+    EXTRA: ""
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git
+        intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc clinfo
+    - clinfo -l
+    - ls /dev/dri
 
 include:
   - component: $CI_SERVER_FQDN/dav-sdk/gh-gl-sync/github-sync@~latest

@@ -6327,6 +6327,23 @@ strict expected failure when the HIP runtime reports ROCm 7.0 or 7.1
 (<code>hipRuntimeGetVersion()</code>). <code>hiprtcVersion()</code> can't identify the release:
 it reports 9.0 on ROCm 7.0.2. A fixed toolchain reports XPASS, and the
 mark is then removed.</p>
+<p><strong>A second defect, worked around.</strong> The same compiler miscompiles gfx942
+(MI300X) kernels in <code>SeparateConstOffsetFromGEP</code>, a backend pass that
+splits constant offsets out of address arithmetic and runs from <code>-O2</code> up.
+tack-dataset's order-3 wedge kernels (<code>_gradients</code>, <code>_values_from_points</code>)
+read out of bounds and fault with HIP error 700. That poisons the HIP
+context, so with 16 pytest workers about 1,000 later tests failed with it.
+The source is free of out-of-bounds indices (debug mode's checks find
+none). Building with <code>clang</code>, <code>opt</code> and <code>llc</code> separately located it in the
+backend (<code>opt -O3</code> with <code>llc -O1</code> is right, <code>llc -O2</code> and up fault), and
+bisecting <code>llc</code>'s passes found the one (MI300X, ROCm 7.0.2, 2026-12-06).
+ROCm 7.1.1's clang faults the same way; 7.2's (clang 22) and clang 23 do
+not, and gfx90a on 7.1.1 never did. On gfx942 with <code>hipRuntimeGetVersion()</code>
+before 7.2, <code>_compile_options</code> adds <code>-mllvm
+-disable-separate-const-offset-from-gep</code> to hipRTC's options, and every other
+pass stays at <code>-O3</code>. The options are in the disk cache's target, so code
+compiled without the flag is not reused. It does not fix the integer
+comparison above, which still fails with the flag.</p>
 <h2 id="level-zero">Level Zero<a class="headerlink" href="#level-zero" title="Permanent link">&para;</a></h2>
 <p><strong>Initialization.</strong> <code>LevelZeroBackend.__init__</code>
 (<code>runtime/level_zero_backend.py</code>) loads <code>libze_loader.so</code> through ctypes and

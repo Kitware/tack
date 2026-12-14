@@ -5673,6 +5673,13 @@ end: they follow from the contract, and no vendor fix would remove them.</p>
 <td><code>TACK_DEBUG=1</code> on <code>test_high_order.py</code>'s HIP cases (<code>test_subdividing_an_l2_geometry_keeps_its_cells_apart</code>, <code>test_a_tolerance_chooses_the_steps</code>, <code>test_an_order_two_bound_holds_the_interior</code>, <code>test_mixed_meshes_subdivide_and_contour_as_one</code>)</td>
 </tr>
 <tr>
+<td>On gfx942 with ROCm before 7.2, comgr and hipRTC compile with <code>-mllvm -disable-separate-const-offset-from-gep</code> (<code>_compile_options</code>).</td>
+<td>ROCm 7.0.2 on an MI300X (gfx942; mustafar-rocm, 2026-12-06); 7.1.1's clang the same; not 7.2's clang 22, nor gfx90a on 7.1.1</td>
+<td>AMD clang 20's <code>SeparateConstOffsetFromGEP</code> (a backend pass, <code>-O2</code> and up) miscompiled tack-dataset's order-3 wedge <code>_gradients</code> and <code>_values_from_points</code>, which faulted with HIP error 700 and poisoned the context for every later launch. Found by bisecting <code>llc</code>'s passes.</td>
+<td><code>hip_backend._compile_options</code>, <code>HIPBackend._hiprtc_options</code></td>
+<td><code>test_hip.py</code> (<code>test_gep_splitting_is_off_on_gfx942_before_rocm_72</code>); the order-3 wedge cases of <code>test_bernstein.py</code>, <code>test_dof_table.py</code> and others faulted without it</td>
+</tr>
+<tr>
 <td>A launch is capped below 2^32 work-items.</td>
 <td>AMD's dispatch packet</td>
 <td>The packet counts work-items in 32 bits; a larger grid would wrap.</td>

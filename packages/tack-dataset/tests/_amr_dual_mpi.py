@@ -100,5 +100,38 @@ def main():
                       f"{len(cells)} dual cells, {open_edges(tris)} open edges", flush=True)
 
 
+def one_rank_fails(comm):
+    """An error on one rank alone, of a kind no check expects (a device out of
+    memory, say), reaches every rank as an error rather than leaving the others
+    waiting in the next exchange (Jeff Lee on #625: in situ, a hang is worse)."""
+    from unittest.mock import patch
+
+    from tack.dataset.algorithms import _amr_dual
+
+    ratio, hide, centre, value = CASES["more boxes than ranks"]
+    amr = hierarchy(ratio, hide, centre, deals(comm)["in turn"], tc.World(comm))
+    real = _amr_dual._described
+
+    def failing(*args):
+        compute = real(*args)
+        if comm.rank != 1:
+            return compute
+        def fail(boxes):
+            raise RuntimeError("out of device memory (simulated)")
+        return fail
+
+    with patch.object(_amr_dual, "_described", failing):
+        try:
+            td.contour(amr, "r", value)
+        except RuntimeError as error:
+            raised = "out of device memory" in str(error)
+        else:
+            raised = False
+    assert all(comm.allgather(raised)), "a rank went on past another's error"
+    if comm.rank == 0:
+        print("ok: an error on one rank is raised on every rank", flush=True)
+
+
 if __name__ == "__main__":
     main()
+    one_rank_fails(MPI.COMM_WORLD)

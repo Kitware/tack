@@ -1192,6 +1192,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#read-arrays-on-another-device" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Read arrays on another device
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#use-several-gpus" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5630,6 +5641,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#read-arrays-on-another-device" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Read arrays on another device
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#use-several-gpus" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5982,6 +6004,24 @@ GPUs go through the host.</p>
 <p>The array methods follow the same rule. Copies, reductions such as <code>a.sum()</code>,
 and the functions in <code>tack.algorithms</code> run on their input's device, whatever
 the default is.</p>
+<h2 id="read-arrays-on-another-device">Read arrays on another device<a class="headerlink" href="#read-arrays-on-another-device" title="Permanent link">&para;</a></h2>
+<p><code>a.on(d)</code> gives <code>a</code>'s values on <code>d</code>, read-only. Where <code>d</code> can address <code>a</code>'s
+memory it reads that memory without a copy; on Apple silicon the CPU reads a
+Metal array's memory this way. Elsewhere it reads a copy that Tack keeps with
+the array, counted in <code>tack.memory_info(d).copies</code> and made again after the
+array is written.</p>
+<p><code>with tack.run_on(d):</code> runs every launch in the block on <code>d</code>, reading arrays on
+other devices through such copies. It is for work a GPU does badly, such as a
+few particles walking a mesh one step at a time, run on the CPU while the mesh
+stays on the GPU:</p>
+<div class="highlight"><pre><span></span><code><span class="n">particles</span> <span class="o">=</span> <span class="n">particles</span><span class="o">.</span><span class="n">to_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>      <span class="c1"># what the kernels write</span>
+<span class="k">with</span> <span class="n">tack</span><span class="o">.</span><span class="n">run_on</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">):</span>
+    <span class="n">step</span><span class="p">(</span><span class="n">mesh_on_gpu</span><span class="p">,</span> <span class="n">velocity_on_gpu</span><span class="p">,</span> <span class="n">particles</span><span class="p">)</span>   <span class="c1"># reads the GPU arrays&#39; copies</span>
+</code></pre></div>
+<p>A kernel may store only to arrays on <code>d</code>; given one on another device to
+write, it raises. New arrays inside the block are made on <code>d</code>.
+<code>tack.memory_info(d)</code> reports what Tack's arrays, copies and caches hold there,
+and <code>with tack.memory_peak(d) as peak:</code> measures a block's peak.</p>
 <h2 id="use-several-gpus">Use several GPUs<a class="headerlink" href="#use-several-gpus" title="Permanent link">&para;</a></h2>
 <p>On a machine with several GPUs of one kind, <code>tack.device_count("cuda")</code> says
 how many there are, and <code>tack.device("cuda:1")</code> is the second one. The same

@@ -3685,6 +3685,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#reductions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5981,6 +5992,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#reductions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6513,8 +6535,31 @@ It is <code>f32</code> until set, and process-wide.</p>
   prototype's device; and <code>from_dlpack</code>, which defaults to the default
   device when that can wrap the tensor, else the tensor's own device.</li>
 <li><code>a.to_device(device)</code> returns <code>a</code> itself when its memory is usable on
-  <code>device</code>, else a copy made through the host. <code>tack.array(a, device=...)</code>
+  <code>device</code>, else a copy made through the host, or on <code>device</code> from a
+  current copy there (<code>on</code>). <code>tack.array(a, device=...)</code>
   and <code>tack.asarray(a, device=...)</code> move a Tack array the same way.</li>
+<li><code>a.on(device)</code> returns a read-only array of <code>a</code>'s values on <code>device</code>: over
+  <code>a</code>'s own memory where <code>device</code> can address it (its device, its memory
+  domain, or the CPU for a Metal array, whose memory is the host's: the CPU
+  reads it once the Metal launches queued before are done), else over a copy
+  Tack keeps there. A copy belongs to the allocation (a view's copy is its
+  whole array's), is stamped with the allocation's write count
+  (<code>DeviceBuffer.version</code>), and is made again by the next <code>on</code> after a write;
+  until then the array <code>on</code> returned keeps the values it copied. Copies are
+  counted on their device (<code>tack.memory_info</code>'s <code>copies</code>) and live as long as
+  the array. A kernel that may store to an array <code>on</code> gave raises
+  <code>ValueError</code>, and a host write <code>RuntimeError</code>, saying to write the array
+  itself or give the kernel a writable array on its device. <code>a.touch()</code>
+  counts a write Tack did not see (through memory it handed out or wrapped),
+  so copies and what was derived from the values are made again.</li>
+<li><code>with tack.run_on(device):</code> runs every launch in the block on <code>device</code>, on
+  this thread, whatever its arrays' devices: an array (or a device class's
+  array) in another memory domain is bound as <code>array.on(device)</code>, so a kernel
+  may store only to arrays <code>device</code> can address. Inside the block <code>device</code> is
+  the default, even under <code>with other:</code>, so new arrays and library functions'
+  temporaries are made there; <code>device=</code> still names another. Blocks nest; the
+  innermost wins. Outside a block nothing changes, and a warm call pays no
+  measurable cost for it.</li>
 <li>Copies, <code>astype</code>, <code>reshape</code>, reductions, <code>fill</code>, <code>concat</code> (the first
   array's device) and textures stay on their array's device.</li>
 <li><strong>Launch placement:</strong> a kernel runs on the default device when that
@@ -6787,6 +6832,21 @@ call, not for later ones, and raises a queued launch's error at the
 <code>await</code>, after waiting for the other devices; <code>await a.numpy_async()</code> does the same for a read. A backend
 waits off the loop through <code>Backend.async_marker()</code>; without one (the
 CPU), the wait is inline.</p>
+<h3 id="memory">Memory<a class="headerlink" href="#memory" title="Permanent link">&para;</a></h3>
+<p>Defined in <code>runtime/memory_stats.py</code>. <code>tack.memory_info(device=None)</code> returns a
+<code>tack.MemoryInfo</code> for a device (the default device for None), in bytes:
+<code>live</code>, Tack's live arrays there (the arrays whose home it is and the copies
+<code>on</code> made there, each counted for the bytes it asked for, a view with its
+array); <code>peak</code>, the most <code>live</code> has been since the device was first used or
+<code>tack.reset_peak_memory(device)</code>; <code>copies</code>, the part of <code>live</code> that is copies;
+<code>cached</code>, what Tack's caches keep for reuse, not in <code>live</code> (HIP's buffer cache,
+Metal's pool, what CUDA's pool reserves beyond its use); <code>device_free</code> and
+<code>device_total</code>, the driver's answer (<code>cuMemGetInfo</code>, <code>hipMemGetInfo</code>, Metal's
+working set, the host's memory on the CPU) or <code>None</code>; and <code>integrated</code>,
+whether the device's memory is the host's. Memory from outside
+(<code>array_from_ptr</code>, imports without a copy), scalar packs and texture images are
+not counted. <code>with tack.memory_peak(device) as peak:</code> gives in <code>peak.bytes</code>
+the most the block's arrays held at once above what was live when it began.</p>
 <h3 id="reductions">Reductions<a class="headerlink" href="#reductions" title="Permanent link">&para;</a></h3>
 <p><code>f.sum()</code>, <code>f.min()</code>, <code>f.max()</code> and <code>f.mean()</code> reduce every element and
 return a Python <code>float</code>. Integer arrays included.</p>

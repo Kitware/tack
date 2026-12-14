@@ -10439,9 +10439,9 @@ cells, a polyhedral topology's field is not point data, or an
               <div class="doc-md-description">
                 <p>If an <code>H1</code> field above order 1 is on cells subdivision does not
 take, or a 1D mesh's field is not point data on positions on the
-points; or, of a hierarchy's cell field, the hierarchy spans MPI ranks,
-is not 3D, or has boxes other than images along the axes or on more
-than one device.</p>
+points; or, of a hierarchy's cell field, the hierarchy is not 3D, or has
+boxes other than images along the axes or on more than one device a
+rank.</p>
               </div>
             </td>
           </tr>
@@ -10466,8 +10466,9 @@ unstructured cells, first. On an 11M-cell image at ten values it peaked
 at 0.32 GB above the input against the general path's 2.24 (CPU, M1 Max);
 on a 4096^2 image at ten values, 0.18 GB against 14.1.</p>
 <p>A hierarchy's point field's contour does not meet between levels (it
-cracks there); its cell field's does (the dual mesh's). The dual mesh is one
-process's, of image boxes in 3D.</p>
+cracks there); its cell field's does (the dual mesh's), of image boxes in
+3D. Over MPI ranks each rank gives the surface of the dual cells its own
+cells make, a crossing on a rank boundary on both ranks' surfaces.</p>
 </details>
 
             <details class="mkdocstrings-source">
@@ -10704,7 +10705,8 @@ process's, of image boxes in 3D.</p>
 <span class="normal">722</span>
 <span class="normal">723</span>
 <span class="normal">724</span>
-<span class="normal">725</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">725</span>
+<span class="normal">726</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">dimension</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
             <span class="n">subdivision</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">exact</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes where a field crosses a value: surfaces, lines or vertices.</span>
@@ -10823,9 +10825,9 @@ process's, of image boxes in 3D.</p>
 <span class="sd">    NotImplementedError</span>
 <span class="sd">        If an ``H1`` field above order 1 is on cells subdivision does not</span>
 <span class="sd">        take, or a 1D mesh&#39;s field is not point data on positions on the</span>
-<span class="sd">        points; or, of a hierarchy&#39;s cell field, the hierarchy spans MPI ranks,</span>
-<span class="sd">        is not 3D, or has boxes other than images along the axes or on more</span>
-<span class="sd">        than one device.</span>
+<span class="sd">        points; or, of a hierarchy&#39;s cell field, the hierarchy is not 3D, or has</span>
+<span class="sd">        boxes other than images along the axes or on more than one device a</span>
+<span class="sd">        rank.</span>
 
 <span class="sd">    Notes</span>
 <span class="sd">    -----</span>
@@ -10847,8 +10849,9 @@ process's, of image boxes in 3D.</p>
 <span class="sd">    on a 4096^2 image at ten values, 0.18 GB against 14.1.</span>
 
 <span class="sd">    A hierarchy&#39;s point field&#39;s contour does not meet between levels (it</span>
-<span class="sd">    cracks there); its cell field&#39;s does (the dual mesh&#39;s). The dual mesh is one</span>
-<span class="sd">    process&#39;s, of image boxes in 3D.</span>
+<span class="sd">    cracks there); its cell field&#39;s does (the dual mesh&#39;s), of image boxes in</span>
+<span class="sd">    3D. Over MPI ranks each rank gives the surface of the dual cells its own</span>
+<span class="sd">    cells make, a crossing on a rank boundary on both ranks&#39; surfaces.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">BoxSetTopology</span>
@@ -39826,8 +39829,8 @@ cell field runs on (making only the dual cells its values cross).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The hierarchy: image boxes along the axes in 3D, on one device, in one
-process.</p>
+                <p>The hierarchy: image boxes along the axes in 3D, on one device a rank.
+Over MPI ranks the call is collective.</p>
               </div>
             </td>
             <td>
@@ -39874,7 +39877,11 @@ process.</p>
 corners repeat), its points the cells' centres, its fields the cell
 fields as point fields (<code>H1</code>). Point <code>g</code> is the hierarchy's cell
 <code>g</code>, its boxes' cells end to end. It stops half a cell inside the
-domain's faces, and leaves out the cells around a hole (hidden cells).</p>
+domain's faces, and leaves out the cells around a hole (hidden cells).
+Over ranks, each rank's dataset holds the dual cells its own cells make,
+each dual cell on one rank; its points are its own cells' centres, then
+those of the other ranks' boxes next to its own (a halo), which carry
+those boxes' values.</p>
               </div>
             </td>
           </tr>
@@ -39917,8 +39924,9 @@ domain's faces, and leaves out the cells around a hole (hidden cells).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If the hierarchy is not 3D, spans MPI ranks, or has boxes other than images
-along the axes, or on more than one device.</p>
+                <p>If the hierarchy is not 3D, or has boxes other than images along the
+axes of one element type, origin and unit, or on more than one device a
+rank.</p>
               </div>
             </td>
           </tr>
@@ -39928,53 +39936,53 @@ along the axes, or on more than one device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/dual_grid.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">53</span>
-<span class="normal">54</span>
-<span class="normal">55</span>
-<span class="normal">56</span>
-<span class="normal">57</span>
-<span class="normal">58</span>
-<span class="normal">59</span>
-<span class="normal">60</span>
-<span class="normal">61</span>
-<span class="normal">62</span>
-<span class="normal">63</span>
-<span class="normal">64</span>
-<span class="normal">65</span>
-<span class="normal">66</span>
-<span class="normal">67</span>
-<span class="normal">68</span>
-<span class="normal">69</span>
-<span class="normal">70</span>
-<span class="normal">71</span>
-<span class="normal">72</span>
-<span class="normal">73</span>
-<span class="normal">74</span>
-<span class="normal">75</span>
-<span class="normal">76</span>
-<span class="normal">77</span>
-<span class="normal">78</span>
-<span class="normal">79</span>
-<span class="normal">80</span>
-<span class="normal">81</span>
-<span class="normal">82</span>
-<span class="normal">83</span>
-<span class="normal">84</span>
-<span class="normal">85</span>
-<span class="normal">86</span>
-<span class="normal">87</span>
-<span class="normal">88</span>
-<span class="normal">89</span>
-<span class="normal">90</span>
-<span class="normal">91</span>
-<span class="normal">92</span>
-<span class="normal">93</span>
-<span class="normal">94</span>
-<span class="normal">95</span>
-<span class="normal">96</span>
-<span class="normal">97</span>
-<span class="normal">98</span>
-<span class="normal">99</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dual_grid</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 58</span>
+<span class="normal"> 59</span>
+<span class="normal"> 60</span>
+<span class="normal"> 61</span>
+<span class="normal"> 62</span>
+<span class="normal"> 63</span>
+<span class="normal"> 64</span>
+<span class="normal"> 65</span>
+<span class="normal"> 66</span>
+<span class="normal"> 67</span>
+<span class="normal"> 68</span>
+<span class="normal"> 69</span>
+<span class="normal"> 70</span>
+<span class="normal"> 71</span>
+<span class="normal"> 72</span>
+<span class="normal"> 73</span>
+<span class="normal"> 74</span>
+<span class="normal"> 75</span>
+<span class="normal"> 76</span>
+<span class="normal"> 77</span>
+<span class="normal"> 78</span>
+<span class="normal"> 79</span>
+<span class="normal"> 80</span>
+<span class="normal"> 81</span>
+<span class="normal"> 82</span>
+<span class="normal"> 83</span>
+<span class="normal"> 84</span>
+<span class="normal"> 85</span>
+<span class="normal"> 86</span>
+<span class="normal"> 87</span>
+<span class="normal"> 88</span>
+<span class="normal"> 89</span>
+<span class="normal"> 90</span>
+<span class="normal"> 91</span>
+<span class="normal"> 92</span>
+<span class="normal"> 93</span>
+<span class="normal"> 94</span>
+<span class="normal"> 95</span>
+<span class="normal"> 96</span>
+<span class="normal"> 97</span>
+<span class="normal"> 98</span>
+<span class="normal"> 99</span>
+<span class="normal">100</span>
+<span class="normal">101</span>
+<span class="normal">102</span>
+<span class="normal">103</span>
+<span class="normal">104</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dual_grid</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Makes an AMR hierarchy&#39;s dual mesh: the cells&#39; centres joined across boxes and levels.</span>
 
 <span class="sd">    Its points are every cell&#39;s centre, carrying the cell fields as point fields,</span>
@@ -39988,8 +39996,8 @@ along the axes, or on more than one device.</p>
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    amr : AMRDataSet</span>
-<span class="sd">        The hierarchy: image boxes along the axes in 3D, on one device, in one</span>
-<span class="sd">        process.</span>
+<span class="sd">        The hierarchy: image boxes along the axes in 3D, on one device a rank.</span>
+<span class="sd">        Over MPI ranks the call is collective.</span>
 <span class="sd">    fields : sequence of str or tuple, optional</span>
 <span class="sd">        The cell fields to carry, by key (a name, or a name and its space, as</span>
 <span class="sd">        ``(&quot;u&quot;, td.Constant)``); every cell field by default.</span>
@@ -40002,6 +40010,10 @@ along the axes, or on more than one device.</p>
 <span class="sd">        fields as point fields (``H1``). Point ``g`` is the hierarchy&#39;s cell</span>
 <span class="sd">        ``g``, its boxes&#39; cells end to end. It stops half a cell inside the</span>
 <span class="sd">        domain&#39;s faces, and leaves out the cells around a hole (hidden cells).</span>
+<span class="sd">        Over ranks, each rank&#39;s dataset holds the dual cells its own cells make,</span>
+<span class="sd">        each dual cell on one rank; its points are its own cells&#39; centres, then</span>
+<span class="sd">        those of the other ranks&#39; boxes next to its own (a halo), which carry</span>
+<span class="sd">        those boxes&#39; values.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
@@ -40010,16 +40022,12 @@ along the axes, or on more than one device.</p>
 <span class="sd">    ValueError</span>
 <span class="sd">        If the hierarchy has no boxes.</span>
 <span class="sd">    NotImplementedError</span>
-<span class="sd">        If the hierarchy is not 3D, spans MPI ranks, or has boxes other than images</span>
-<span class="sd">        along the axes, or on more than one device.</span>
+<span class="sd">        If the hierarchy is not 3D, or has boxes other than images along the</span>
+<span class="sd">        axes of one element type, origin and unit, or on more than one device a</span>
+<span class="sd">        rank.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._amr_dual</span><span class="w"> </span><span class="kn">import</span> <span class="n">dual_mesh</span>
 
-    <span class="k">if</span> <span class="n">amr</span><span class="o">.</span><span class="n">world</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">&quot;the dual mesh of a hierarchy over MPI ranks is not &quot;</span>
-                                  <span class="s2">&quot;built yet (#557, step 2)&quot;</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">list</span><span class="p">(</span><span class="n">amr</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;the hierarchy has no boxes&quot;</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">dual_mesh</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">_cell_names</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">fields</span><span class="p">))</span>
 </code></pre></div></td></tr></table></div>
             </details>

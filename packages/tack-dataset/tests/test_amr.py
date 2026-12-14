@@ -869,10 +869,17 @@ def test_entropy_of_a_hierarchy_takes_a_scalar_field():
 def test_statistics_of_a_level_take_ids_that_reach_the_level(monkeypatch):
     """A level's marks are its boxes' end to end, so the owned ids taken from them
     are as wide as the level needs, whatever one box's ids are: ``i64`` for a level
-    past ``i32``'s limit (made small here, since 2**31 entries do not fit a test)."""
+    past ``i32``'s limit (made small here, since 2**31 entries do not fit a test).
+    Integer fields take them; a float field's level is read in place, its marks
+    beside it, and takes none (#487)."""
     from tack.dataset import ghosts, ids
 
-    amr = amr_of(_three_levels("image"), [2, 2])
+    levels = _three_levels("image")
+    for level in levels:
+        for box in level:
+            c = box.fields["c"].values.numpy()
+            box.fields["i"] = td.Field(td.Constant(box), tack.array((4 * c).astype(np.int32)))
+    amr = amr_of(levels, [2, 2])
     seen = []
     taking = ghosts.owned_ids
 
@@ -882,8 +889,11 @@ def test_statistics_of_a_level_take_ids_that_reach_the_level(monkeypatch):
 
     monkeypatch.setattr(ghosts, "owned_ids", spy)
     monkeypatch.setattr(ids, "LIMIT", 8)
-    td.statistics(amr, "c")
+    td.statistics(amr, "i")
     assert seen and all(kind == tack.i64 for n, kind in seen if n > ids.LIMIT)
+    seen.clear()
+    td.statistics(amr, "c")
+    assert not seen
 
 
 @pytest.mark.parametrize("weights", [None, "volume", "w"])
@@ -1319,3 +1329,43 @@ def test_blocks_lying_end_to_end_come_back_as_one_shared_array():
         assert not _is_view_of_one([box.fields["c"].values for _, box in other])
         for (_, box), want in zip(other, expected["c"]):
             np.testing.assert_array_equal(box.fields["c"].values.numpy(), want)
+
+
+def _numpy_moments(x, marks, w):
+    keep = marks == 0
+    xs = x[keep]
+    ws = np.ones(keep.sum()) if w is None else w[keep]
+    total = ws.sum()
+    mean = (ws * xs).sum() / total
+    return (keep.sum(), total, (ws * ws).sum(), xs.min(), xs.max(), (ws * xs).sum(), mean,
+            (ws * (xs - mean) ** 2).sum(), (ws * (xs - mean) ** 3).sum(),
+            (ws * (xs - mean) ** 4).sum())
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_a_level_s_moments_in_one_pass_are_numpy_s(weighted):
+    """A float field's level is read once (`_one_pass_moments`, #487): chunks sum
+    the powers of each owned value's difference from the chunk's first owned one,
+    in f64, and are merged in order. It agrees with NumPy's two passes over the
+    owned values whatever the skipped entries hold (a NaN first, values of 1e30
+    that a shift taken from them would ruin), over chunks with few owned values or
+    none, merged on the device and on the host, and a NaN among the owned values
+    makes the moments NaN."""
+    from tack.dataset.algorithms.statistics import _MERGE_GROUP, _MOMENT_CHUNK, _one_pass_moments
+
+    rng = np.random.default_rng(487)
+    n = (_MERGE_GROUP + 3) * _MOMENT_CHUNK + 1001        # merged on the device too
+    for x in (rng.normal(3.0, 2.0, n), rng.lognormal(0.0, 3.0, n)):
+        marks = (rng.random(n) < 0.2).astype(np.uint8) * 4
+        marks[_MOMENT_CHUNK:2 * _MOMENT_CHUNK] = 4                 # a chunk of ghosts...
+        marks[_MOMENT_CHUNK + 77:_MOMENT_CHUNK + 80] = 0           # ...but three
+        x[marks != 0] = 1e30
+        x[0], marks[0] = np.nan, 4
+        w = rng.random(n) if weighted else None
+        got = _one_pass_moments(tack.array(x), tack.array(marks), 4,
+                                None if w is None else tack.array(w))
+        np.testing.assert_allclose(got, _numpy_moments(x, marks, w), rtol=1e-11)
+    assert _one_pass_moments(tack.array(x), tack.array(np.full(n, 4, np.uint8)), 4, None) is None
+    x[5000] = np.nan
+    got = _one_pass_moments(tack.array(x), None, 0, None)
+    assert all(np.isnan(got[k]) for k in (3, 4, 6, 7))

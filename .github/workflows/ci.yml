@@ -698,6 +698,7 @@ jobs:
           packages/tack-dataset/tests/test_vtk_shared.py
           packages/tack-dataset/tests/test_vtk_shared_device.py
           packages/tack-dataset/tests/test_vtk_algorithms.py
+          packages/tack-dataset/tests/test_vtk_polyhedra.py
           packages/tack-dataset/tests/test_vtk_higher_order.py
           packages/tack-dataset/tests/test_vtk_cell_grid.py
 

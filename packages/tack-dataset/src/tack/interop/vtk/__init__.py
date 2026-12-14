@@ -717,10 +717,12 @@ _ORIENTATION = {10: ((1, 2, 3), (0, 2, 1, 3)),                      # tetrahedro
 
 
 @tack.kernel
-def _suspect_frames(types, offsets, connectivity, positions, flags):
+def _suspect_frames(types, offsets, connectivity, positions, flags, count):
     # The screen of _oriented_connectivity, a cell a thread: 1 where a tetrahedron's,
     # hexahedron's, wedge's or pyramid's frame at corner 0 (_ORIENTATION's edges) is
-    # negative or nearly flat, which only the volume then decides.
+    # negative or nearly flat, which only the volume then decides; count[0] (i32)
+    # 1 if any cell is flagged, almost never (an atomic only for those; an i32
+    # maximum, so every device has it and nothing overflows).
     for c in range(flags.shape[0]):
         kind = types[c]
         flag = 0
@@ -738,12 +740,14 @@ def _suspect_frames(types, offsets, connectivity, positions, flags):
             frame = a.dot(b.cross(d))
             if frame < 1e-4 * tack.sqrt(a.dot(a) * b.dot(b) * d.dot(d)):
                 flag = 1
+                tack.atomic_max(count, 0, 1)
         flags[c] = flag
 
 
 def _suspects(types, offsets, connectivity, x):
     """``_suspect_frames`` over every cell, on the CPU device, reading VTK's arrays where
-    they lie: each cell's flag."""
+    they lie: each cell's flag, or ``None`` where no cell is flagged (a mesh in VTK's
+    order, nearly always), so nothing more is read."""
     import numpy as np
 
     cpu = tack.device("cpu")
@@ -755,10 +759,14 @@ def _suspects(types, offsets, connectivity, x):
     from tack.lang.types import from_numpy_dtype
 
     flags = tack.empty((types.size,), tack.u8, device=cpu)
+    count = tack.zeros((1,), tack.i32, device=cpu)
     _suspect_frames(wrapped(types.astype(np.uint8, copy=False), tack.u8),
                     wrapped(offsets, tack.i64),
                     wrapped(connectivity, from_numpy_dtype(connectivity.dtype)),
-                    wrapped(x, tack.vec(3, from_numpy_dtype(x.dtype)), (x.shape[0],)), flags)
+                    wrapped(x, tack.vec(3, from_numpy_dtype(x.dtype)), (x.shape[0],)), flags,
+                    count)
+    if not int(count[0]):
+        return None
     return flags.numpy().astype(bool)
 
 
@@ -827,6 +835,8 @@ def _oriented_connectivity(grid, orient, cells=None):
     if x.dtype not in (np.float32, np.float64):
         x = x.astype(np.float64)
     flagged = _suspects(np.asarray(grid.cell_types), offsets, connectivity, x)
+    if flagged is None:
+        return None
     inverted = {}
     for kind in kinds:
         cells = np.flatnonzero(types == kind) if every else chosen[types == kind]
@@ -860,10 +870,54 @@ def _oriented_connectivity(grid, orient, cells=None):
 _CELLS_AT_ONCE = 1 << 22
 
 
+def _polyhedron_arrays(grid):
+    """A grid's polyhedra as VTK stores them: ``(face_locations, faces)``,
+    ``vtkCellArray``s, or ``(None, None)``. Where VTK has the oriented accessors (9.8)
+    a face two polyhedra share may be stored once, wound outward for one of them,
+    and the other lists it as ``-(n+1)``, face ``n`` reversed (``_listed_rings``
+    reads through it); VTK 9.7 keeps a copy a cell, every id positive. The
+    deprecated getters' copy is never asked for."""
+    if hasattr(grid, "GetOrientedPolyhedronFaces"):
+        return grid.GetOrientedPolyhedronFaceLocations(), grid.GetOrientedPolyhedronFaces()
+    return grid.GetPolyhedronFaceLocations(), grid.GetPolyhedronFaces()
+
+
+def _has_polyhedra(grid):
+    """Whether a ``vtkUnstructuredGrid`` lists any polyhedron's faces."""
+    faces = _polyhedron_arrays(grid)[1] if hasattr(grid, "GetPolyhedronFaces") else None
+    return faces is not None and faces.GetNumberOfCells() > 0
+
+
+def _listed_rings(loc_offsets, loc_faces, face_offsets, face_points, members):
+    """The faces polyhedra ``members`` list, as rings: ``(count, sizes, points)``,
+    each member's face count, each ring's point count, and the rings' points one
+    after another, each wound outward for its cell. ``loc_*`` and ``face_*`` are
+    ``_polyhedron_arrays``' offsets and connectivity as NumPy arrays; a listed id
+    ``-(n+1)`` is face ``n`` reversed, its points in the opposite order, as VTK
+    reads it."""
+    import numpy as np
+
+    from tack.dataset.polyhedra import _ranges
+
+    count = loc_offsets[members + 1] - loc_offsets[members]
+    signed = loc_faces[_ranges(loc_offsets[members], count)]
+    turned = signed < 0
+    listed = np.where(turned, -signed - 1, signed) if turned.any() else signed
+    starts = face_offsets[listed]
+    sizes = face_offsets[listed + 1] - starts
+    at = _ranges(starts, sizes)
+    if turned.any():
+        # Point k of a reversed ring is its face's point (size - 1 - k).
+        last = np.repeat(starts + sizes - 1, sizes)
+        at = np.where(np.repeat(turned, sizes), np.repeat(starts, sizes) + last - at, at)
+    return count, sizes, face_points[at]
+
+
 def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
     """A ``vtkUnstructuredGrid`` as a ``PolyhedralTopology``, every cell a polyhedron.
 
-    A polyhedron's faces are its own (``polyhedron_faces``/``_face_locations``);
+    A polyhedron's faces are the ones it lists (``_polyhedron_arrays``, a shared
+    face reversed for the cell that lists it so);
     any other cell's are its cell class's, outward as VTK winds them (a voxel's
     pixels as quads). VTK keeps a face once per cell, each copy outward for its
     cell, so copies are matched by their point sets: the first found is the face,
@@ -896,15 +950,13 @@ def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
         local = np.flatnonzero(types == kind)              # among the chosen cells
         members = chosen[local]                            # the grid's ids
         if kind == 42:                                     # VTK_POLYHEDRON: its own faces
-            locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
-            loc_offsets = np.asarray(locations.offsets_array).astype(np.int64)
-            loc_faces = np.asarray(locations.connectivity_array).astype(np.int64)
-            face_offsets = np.asarray(faces.offsets_array).astype(np.int64)
-            face_conn = np.asarray(faces.connectivity_array)
-            count = loc_offsets[members + 1] - loc_offsets[members]
-            listed = loc_faces[_ranges(loc_offsets[members], count)]
-            sizes = face_offsets[listed + 1] - face_offsets[listed]
-            points = face_conn[_ranges(face_offsets[listed], sizes)].astype(ids)
+            locations, faces = _polyhedron_arrays(grid)
+            count, sizes, points = _listed_rings(
+                np.asarray(locations.offsets_array).astype(np.int64),
+                np.asarray(locations.connectivity_array).astype(np.int64),
+                np.asarray(faces.offsets_array).astype(np.int64),
+                np.asarray(faces.connectivity_array), members)
+            points = points.astype(ids)
             faces_of[local] = count
             listed_parts.append((local, count, sizes, points))
         else:
@@ -979,16 +1031,14 @@ def _mixed_polyhedra(grid, types, orient=False):
 
     n = types.size
     polyhedra = np.flatnonzero(types == 42)
-    locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
-    loc_offsets = np.asarray(locations.offsets_array).astype(np.int64, copy=False)
-    loc_faces = np.asarray(locations.connectivity_array).astype(np.int64, copy=False)
-    face_offsets = np.asarray(faces.offsets_array).astype(np.int64, copy=False)
-    face_conn = np.asarray(faces.connectivity_array)
+    locations, faces = _polyhedron_arrays(grid)
     ids = np.int32 if grid.number_of_points < 2**31 else np.int64
-    count = loc_offsets[polyhedra + 1] - loc_offsets[polyhedra]
-    listed = loc_faces[_ranges(loc_offsets[polyhedra], count)]
-    sizes = face_offsets[listed + 1] - face_offsets[listed]
-    ring_points = face_conn[_ranges(face_offsets[listed], sizes)].astype(ids)
+    count, sizes, ring_points = _listed_rings(
+        np.asarray(locations.offsets_array).astype(np.int64, copy=False),
+        np.asarray(locations.connectivity_array).astype(np.int64, copy=False),
+        np.asarray(faces.offsets_array).astype(np.int64, copy=False),
+        np.asarray(faces.connectivity_array), polyhedra)
+    ring_points = ring_points.astype(ids)
     ring_offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
     out_offsets, out_points, cell_faces, sides, same_way = _match_rings(ring_offsets,
                                                                         ring_points)
@@ -1481,8 +1531,9 @@ _HEXAHEDRON_EDGE_ENDS = tack.constant(tuple(k for edge in _HEXAHEDRON_EDGES for 
 
 
 @tack.kernel
-def _collapsed_edges(types, offsets, connectivity, flags):
-    # 1 for a hexahedron with an edge whose two corners are one point.
+def _collapsed_edges(types, offsets, connectivity, flags, count):
+    # 1 for a hexahedron with an edge whose two corners are one point; count[0] (i32)
+    # 1 if there is any, almost never (an atomic maximum only for those).
     for c in range(flags.shape[0]):
         flag = 0
         if types[c] == 12:
@@ -1491,6 +1542,8 @@ def _collapsed_edges(types, offsets, connectivity, flags):
                 if (connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e]]
                         == connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e + 1]]):
                     flag = 1
+            if flag == 1:
+                tack.atomic_max(count, 0, 1)
         flags[c] = flag
 
 
@@ -1504,9 +1557,11 @@ def _collapsed_hexahedra(types, offsets, connectivity):
     where there is none; any other collapse stays a hexahedron."""
     import numpy as np
 
-    from tack.arrays import to_host
+    from tack.arrays import ConstantArray, to_host
 
     def host(values):
+        if isinstance(values, ConstantArray):    # one cell type: no kernel to spread it
+            return np.full(len(values), values.value.numpy().reshape(-1)[0])
         return np.asarray(values if isinstance(values, np.ndarray) else to_host(values))
 
     from tack.lang.types import from_numpy_dtype
@@ -1526,8 +1581,11 @@ def _collapsed_hexahedra(types, offsets, connectivity):
                                    device=cpu)
 
     flags = tack.empty((t.size,), tack.u8, device=cpu)
+    count = tack.zeros((1,), tack.i32, device=cpu)
     if t.size:
-        _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags)
+        _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags, count)
+    if not int(count[0]):
+        return None
     hexes = np.flatnonzero(flags.numpy())
     if not len(hexes):
         return None
@@ -1698,13 +1756,13 @@ def _merged_grid(grid, tolerance):
                          connectivity=_host_take(new_id, np.asarray(stored.connectivity_array),
                                                  dtype=np.int64))
     types = vtkUnsignedCharArray(np.asarray(grid.cell_types, np.uint8))
-    faces = grid.polyhedron_faces
+    locations, faces = _polyhedron_arrays(grid)
     if faces is not None and faces.GetNumberOfCells():
         renumbered = vtkCellArray(
             offsets=np.asarray(faces.offsets_array, np.int64),
             connectivity=_host_take(new_id, np.asarray(faces.connectivity_array),
                                     dtype=np.int64))
-        out.SetPolyhedralCells(types, cells, grid.polyhedron_face_locations, renumbered)
+        out.SetPolyhedralCells(types, cells, locations, renumbered)
     else:
         out.SetCells(types, cells)
     _take_cell_data(grid.GetPointData(), out.GetPointData(), kept)

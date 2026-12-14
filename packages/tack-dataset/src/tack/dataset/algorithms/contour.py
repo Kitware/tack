@@ -15,6 +15,7 @@ from tack.dataset.algorithms._common import (
     _close,
     _compact,
     _crossing,
+    _end_at,
     _end_hit,
     _field,
     _first_end,
@@ -98,7 +99,7 @@ def _contour_counts(cells, u, levels, nlevels, counts):
 
 @tack.kernel
 def _contour_points(cells, u, levels, nlevels, per_cell, starts, points, edges, weights,
-                    sources, keys, which):
+                    sources, keys, which, snap):
     # A crossing's key holds its level: (low point * nlevels + level, high point),
     # or (within cells) (cell * nlevels + level, local edge), so each level's
     # points merge among themselves.
@@ -127,11 +128,11 @@ def _contour_points(cells, u, levels, nlevels, per_cell, starts, points, edges, 
                 b = cells.point_id(c, jb)
                 sources[at] = cell
                 which[at] = v
-                # A crossing at a corner -- its value the level, or its position
-                # the corner's -- is that corner, keyed by it, so every edge's
-                # crossing there merges into one point (_end_hit).
+                # A crossing at a corner -- its value the level, or (with ``snap``)
+                # its position the corner's -- is that corner, keyed by it, so every
+                # edge's crossing there merges into one point (_end_at).
                 hit = -1
-                end = _end_hit(level, a, b, va, vb, xa, xb)
+                end = _end_at(level, a, b, va, vb, xa, xb, snap)
                 if end == a:
                     hit = ja
                 elif end == b:
@@ -157,7 +158,8 @@ def _contour_points(cells, u, levels, nlevels, per_cell, starts, points, edges, 
 
 
 @tack.kernel
-def _contour_names(cells, u, levels, nlevels, starts, keys, triangle_cells, triangle_levels):
+def _contour_names(cells, u, levels, nlevels, starts, keys, triangle_cells, triangle_levels,
+                   snap):
     # Each triangle corner's name alone, as _contour_points names it -- (low point *
     # nlevels + level, high point) for an edge's crossing, (p * nlevels + level, p)
     # at a corner it lands on (_end_hit) -- and each triangle's cell and level
@@ -179,8 +181,8 @@ def _contour_names(cells, u, levels, nlevels, starts, keys, triangle_cells, tria
                     ja, jb = jb, ja
                 a = cells.point_id(c, ja)
                 b = cells.point_id(c, jb)
-                end = _end_hit(level, a, b, u.corner_value(c, ja), u.corner_value(c, jb),
-                               cells.corner_position(c, ja), cells.corner_position(c, jb))
+                end = _end_at(level, a, b, u.corner_value(c, ja), u.corner_value(c, jb),
+                              cells.corner_position(c, ja), cells.corner_position(c, jb), snap)
                 if end == a or end == b:
                     keys[at] = [end * nlevels + v, end]
                 else:
@@ -536,11 +538,15 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     points and carried values are the ones the general path makes, up to
     their order. A 2D structured grid's lines go by flying edges too.
 
-    Of an ``AMRDataSet`` (``field`` by name, on points), it runs over the box
+    Of an ``AMRDataSet`` (``field`` by name), a cell field's contour is its
+    dual mesh's (``dual_grid``, only the dual cells the values cross made):
+    points at the cells' centres, joined across boxes and levels, so the
+    surface does not crack between levels and is a manifold (a crossing made a
+    point only where its value is the level). A point field's runs over the box
     set (``amr.box_set()``): each group of same-shaped boxes stacked into one
     structured grid, so flying edges runs on it, the layers between boxes
-    hidden; each box's surface as box by box gives it, no point merged
-    between boxes.
+    hidden; each box's surface as box by box gives it, no point merged between
+    boxes.
 
     Parameters
     ----------
@@ -594,7 +600,8 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
         If ``value`` is empty, ``dimension`` is not 3, 2 or 1, ``level`` or
         ``level_field`` is given for a dataset that is not an
         ``AMRDataSet``, ``subdivision`` and ``tolerance`` are both given, or polyhedra's iso-polygons do not
-        close.
+        close; or, of a hierarchy's cell field, ``level``, ``level_field``,
+        ``subdivision`` or ``tolerance`` is given.
     TypeError
         If the field is not a scalar floating field with a basis on the
         cells, a polyhedral topology's field is not point data, or an
@@ -602,7 +609,9 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     NotImplementedError
         If an ``H1`` field above order 1 is on cells subdivision does not
         take, or a 1D mesh's field is not point data on positions on the
-        points.
+        points; or, of a hierarchy's cell field, the hierarchy spans MPI ranks,
+        is not 3D, or has boxes other than images along the axes or on more
+        than one device.
 
     Notes
     -----
@@ -623,8 +632,9 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     at 0.32 GB above the input against the general path's 2.24 (CPU, M1 Max);
     on a 4096^2 image at ten values, 0.18 GB against 14.1.
 
-    A hierarchy's contour does not meet between levels (a point field's
-    contour cracks there).
+    A hierarchy's point field's contour does not meet between levels (it
+    cracks there); its cell field's does (the dual mesh's). The dual mesh is one
+    process's, of image boxes in 3D.
     """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology
@@ -632,6 +642,13 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     if isinstance(data, AMRDataSet):
         if not isinstance(field, str):
             raise TypeError("contour of an AMRDataSet takes the field by name")
+        from tack.dataset.algorithms.dual_grid import _on_cells
+
+        if _on_cells(data, field):
+            # A cell field: its dual mesh's contour, which does not crack between
+            # levels (#557).
+            return _dual_contour(data, field, value, merge_points, fields, subdivision,
+                                 tolerance, level, level_field)
         return _of_hierarchy(
             lambda d, fields: contour(d, field, value, merge_points, fields, dimension,
                                       subdivision, tolerance, exact),
@@ -704,9 +721,15 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
         return _mixed_contour(data, field, levels, nlevels, several, fields)
     if not getattr(data.topology, "reference_cells", True):
         return _polyhedral_contour(data, field, levels, nlevels, several, fields)
-    field = _with_basis(data, field)
+    return _shaped_surface(data, _with_basis(data, field), levels, nlevels, several,
+                           merge_points, fields)
+
+
+def _shaped_surface(data, field, levels, nlevels, several, merge_points, fields, snap=True):
+    """The shape path's surface of ``field`` (with its basis) at ``levels``, the
+    fields carried (`_triangle_parts`, ``snap`` as there)."""
     (rows, count, edges, weights, points, triangle_cells, triangle_levels,
-     triangles) = _triangle_parts(data, field, levels, nlevels, merge_points)
+     triangles) = _triangle_parts(data, field, levels, nlevels, merge_points, snap)
     # Every cell a triangle, three points each: the types and offsets are
     # implicit, and the connectivity is the triangles' rows of merged points.
     types, tri_offsets = uniform_cells(shapes.TRIANGLE, triangles, arrays.dtype_of(rows))
@@ -717,8 +740,43 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
                         field.unit)
 
 
-def _triangle_parts(data, field, levels, nlevels, merge_points):
-    """The shape path's iso-triangles of ``field`` (with its basis) at ``levels``:
+def _dual_contour(amr, name, value, merge_points, fields, subdivision, tolerance, level,
+                  level_field):
+    """``contour`` of a hierarchy's cell field ``name``: the contour of its dual mesh
+    (`_amr_dual`, the dual cells the values cross alone), whose points are the cells'
+    centres with their values, so the surface does not crack between levels (#557).
+    Crossings are named by the two cells their edge joins and made an end only where
+    its value is the level (`_end_at`), so the surface is a manifold (#560)."""
+    from tack.dataset.algorithms._amr_dual import dual_mesh
+    from tack.dataset.algorithms.dual_grid import _cell_names
+
+    if level is not None or level_field:
+        raise ValueError("a contour of a hierarchy's cell field crosses its levels: "
+                         "level and level_field are for its point fields")
+    if subdivision not in (None, 1) or tolerance is not None:
+        raise ValueError("a contour of a hierarchy's cell field takes no subdivision or "
+                         "tolerance: its dual mesh is linear")
+    names = _cell_names(amr, fields)
+    if name not in [n for n, _ in names]:
+        names = [*names, (name, name)]
+    box = next(iter(amr))[1]
+    with box.device:
+        field = box.fields[name]
+        _scalar_floating("contour", field)
+        value = _in_unit_of(field, value, "contour's value")
+        levels, nlevels, several = _levels(value, field)
+        dual = dual_mesh(amr, names, crossing=(name, levels.numpy()))
+        carried = None
+        if fields is not None:
+            carried = [n for n, _ in _cell_names(amr, fields)]
+        return _shaped_surface(dual, _with_basis(dual, dual.fields[name]), levels, nlevels,
+                               several, merge_points, carried, snap=False)
+
+
+def _triangle_parts(data, field, levels, nlevels, merge_points, snap=True):
+    """The shape path's iso-triangles of ``field`` (with its basis) at ``levels``
+    (crossings within half an ulp of an end made the end with ``snap``, else only
+    where a value is the level: `_end_at`):
     ``(rows, count, edges, weights, points, triangle_cells, triangle_levels,
     triangles)``, each triangle's three output points (``rows``, of ``count``
     points, merged by name with ``merge_points``), each point's ends, weight and
@@ -752,7 +810,8 @@ def _triangle_parts(data, field, levels, nlevels, merge_points):
         triangle_levels = tack.empty((triangles,), tack.i32)
         for group in groups:
             _contour_names(data.domain_view("cells", group), field.view(group), levels,
-                           nlevels, starts, keys, triangle_cells, triangle_levels)
+                           nlevels, starts, keys, triangle_cells, triangle_levels,
+                           1 if snap else 0)
         del counts, starts                # the cells' bookkeeping, before the merge
         if triangles:
             keep = tack.empty((triangles,), tack.i32)
@@ -779,7 +838,8 @@ def _triangle_parts(data, field, levels, nlevels, merge_points):
     which = tack.empty((n,), tack.i32)
     for group in groups:
         _contour_points(data.domain_view("cells", group), field.view(group), levels, nlevels,
-                        per_cell, starts, points, edges, weights, sources, keys, which)
+                        per_cell, starts, points, edges, weights, sources, keys, which,
+                        1 if snap else 0)
     del counts, starts                    # the cells' bookkeeping, before the merge
     if triangles:
         keep = tack.empty((triangles,), tack.i32)

@@ -535,8 +535,7 @@ class Array:
         return array(self._host_values(), self.dtype, device=target)
 
     def on(self, device) -> 'Array':
-        """This array's values on ``device`` (a `tack.Device` or a spec such as
-        ``"cpu"``), read-only: a kernel that may store to the result is refused.
+        """Gives this array's values on another device, read-only.
 
         Where ``device`` can address the array's memory (its own device, one
         sharing its memory, or the CPU for a Metal array, whose memory is the
@@ -548,15 +547,30 @@ class Array:
         a copy keeps what it copied -- so call ``on`` again after writing.
         Writes Tack does not see (through DLPack or memory it handed out) leave a
         copy stale: `touch` counts one. `tack.run_on` reads arrays on other
-        devices this way."""
+        devices this way.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device, a ``tack.Device`` or a spec such as ``"cpu"``.
+
+        Returns
+        -------
+        Array
+            A read-only array of this array's dtype and shape on ``device``: a
+            kernel that may store to it is refused.
+        """
         from tack.runtime.dispatch import backend_of
         return _on(self, backend_of(device))
 
     def touch(self):
-        """Count a write Tack did not see -- through memory it handed out (DLPack,
-        `export_memory`) or wrapped (``wrap_ptr``) -- so copies of the array
-        (`on`) and what was derived from its values (a ``CellLocator``) are made
-        again."""
+        """Counts a write Tack did not see.
+
+        A write through memory Tack handed out (DLPack, `export_memory`) or
+        wrapped (``wrap_ptr``) changes no write count, so copies of the array
+        (`on`) and what was derived from its values (a ``CellLocator``) would be
+        kept. After ``touch`` they are made again.
+        """
         self._buffer.version += 1
 
     def _host_values(self) -> np.ndarray:

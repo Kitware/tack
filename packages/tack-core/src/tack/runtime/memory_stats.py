@@ -132,16 +132,26 @@ def reset_peak(device=None) -> int:
 class MemoryInfo(NamedTuple):
     """What `tack.memory_info` reports for one device, in bytes.
 
-    ``live``: Tack's live arrays on the device, the arrays whose home it is and
-    the copies made there of other devices' arrays (`Array.on`), each counted
-    for the bytes it asked for, a view with its array. ``peak``: the most
-    ``live`` has been since the device was first used or `reset_peak_memory`.
-    ``copies``: the part of ``live`` that is copies. ``cached``: memory Tack's
-    caches keep for reuse, not in ``live`` (HIP's buffer cache, Metal's pool,
-    what CUDA's pool reserves beyond its use). ``device_free``,
-    ``device_total``: the driver's answer, ``None`` where it has none.
-    ``integrated``: whether the device's memory is the host's (Apple silicon,
-    an integrated GPU)."""
+    Attributes
+    ----------
+    live : int
+        Tack's live arrays on the device, the arrays whose home it is and the
+        copies made there of other devices' arrays (`Array.on`), each counted for
+        the bytes it asked for, a view with its array.
+    peak : int
+        The most ``live`` has been since the device was first used or
+        `reset_peak_memory`.
+    copies : int
+        The part of ``live`` that is copies.
+    cached : int
+        Memory Tack's caches keep for reuse, not in ``live`` (HIP's buffer cache,
+        Metal's pool, what CUDA's pool reserves beyond its use).
+    device_free, device_total : int or None
+        The driver's answer, ``None`` where it has none.
+    integrated : bool
+        Whether the device's memory is the host's (Apple silicon, an integrated
+        GPU).
+    """
 
     live: int
     peak: int
@@ -153,14 +163,25 @@ class MemoryInfo(NamedTuple):
 
 
 def memory_info(device=None) -> MemoryInfo:
-    """The memory Tack's arrays hold on ``device`` (a `tack.Device`, a spec such as
-    ``"cuda:1"``, or None for the default device), its caches, and what the
-    driver says is free: a `MemoryInfo`.
+    """Gives the memory Tack's arrays hold on a device.
 
     Memory from outside is not counted (``wrap_ptr``, ``array_from_ptr``, an
     import without a copy), nor a compiled kernel's scalar packs or a texture's
     hardware image. The count is per device: an array made on a device made with
-    options (``tack.device("cpu", num_threads=2)``) is on that device's count."""
+    options (``tack.device("cpu", num_threads=2)``) is on that device's count.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        A ``tack.Device``, a spec such as ``"cuda:1"``, or None for the default
+        device.
+
+    Returns
+    -------
+    MemoryInfo
+        The live arrays, their peak and copies, the caches, and what the driver
+        says is free.
+    """
     backend = _backend(device)
     count = _count_of(backend)
     with _lock:
@@ -178,7 +199,18 @@ def memory_info(device=None) -> MemoryInfo:
 
 
 def reset_peak_memory(device=None) -> int:
-    """Make ``device``'s peak what is live now, and return it."""
+    """Makes a device's peak what is live now.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        The device, or None for the default device.
+
+    Returns
+    -------
+    int
+        The bytes live now, the new peak.
+    """
     return reset_peak(device)
 
 
@@ -198,11 +230,23 @@ class _Peak:
 
 @contextlib.contextmanager
 def memory_peak(device=None):
-    """A block's peak memory on ``device``: ``with tack.memory_peak() as peak: ...``,
-    then ``peak.bytes`` is the most Tack's arrays held there at once during the
-    block, above what was live when it began. It resets the device's peak
-    (`reset_peak_memory`) as it begins, so blocks inside it measure their own
-    and leave it the larger of the two."""
+    """Measures a block's peak memory on a device.
+
+    ``with tack.memory_peak() as peak: ...``, then ``peak.bytes`` is the most
+    Tack's arrays held there at once during the block, above what was live when
+    it began. It resets the device's peak (`reset_peak_memory`) as it begins, so
+    blocks inside it measure their own and leave it the larger of the two.
+
+    Parameters
+    ----------
+    device : str or tack.Device, optional
+        The device, or None for the default device.
+
+    Yields
+    ------
+    object
+        A record whose ``bytes`` is set when the block ends.
+    """
     backend = _backend(device)
     record = _Peak(backend)
     count = _count_of(backend)

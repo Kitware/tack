@@ -574,9 +574,10 @@ async def sync_async():
 
 
 class run_on:
-    """``with tack.run_on(device):`` runs every launch in the block on ``device``
-    (a `tack.Device` or a spec such as ``"cpu"``), on this thread, whatever the
-    devices of the arrays it is given.
+    """Runs every launch in a ``with`` block on one device.
+
+    ``with tack.run_on(device):`` runs every launch in the block on ``device``,
+    on this thread, whatever the devices of the arrays it is given.
 
     An array in another device's memory, given to a kernel or held by a device
     class, is read through its read-only copy on ``device`` (`tack.Array.on`),
@@ -592,7 +593,13 @@ class run_on:
     ever made where asked for. It is how the few particles at the end of an
     advection run finish on the CPU while the mesh, its field and its locator
     stay on the GPU, read through copies (or, on Metal, through the same
-    memory)."""
+    memory).
+
+    Parameters
+    ----------
+    device : str or tack.Device
+        The device, a ``tack.Device`` or a spec such as ``"cpu"``.
+    """
 
     __slots__ = ("_backend",)
 

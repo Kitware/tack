@@ -103,8 +103,8 @@ know ghost marks, take the ghost output away:
 --8<-- "docs/examples/vis2_pieces.py:remove"
 ```
 
-`remove_ghosts` drops the duplicate and hidden cells and the points no
-remaining cell uses, as VTK's `vtkRemoveGhosts` does. The points it keeps
+`remove_ghosts` drops the duplicate and hidden cells, the refined cells of an
+AMR level, and the points no remaining cell uses, as VTK's `vtkRemoveGhosts` does. The points it keeps
 keep their marks, so reductions over the result are unchanged. A point the
 piece owns stays even when only ghost cells used it. A structured piece
 whose remaining cells form a block stays a structured grid. `dataset_to_vtk`

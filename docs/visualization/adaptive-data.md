@@ -242,9 +242,9 @@ each point to the rank whose trees hold it.
 
 ## Limits
 
-- An AMR contour is one piece per box, and the pieces of different levels do
-  not join at level boundaries. Crack-free contouring is not part of Tack
-  yet.
+- An AMR contour is one dataset, but its surface is made level by level, so
+  it has cracks where levels meet. Crack-free contouring across levels is
+  not part of Tack yet.
 - An octree's leaves keep their hanging corners. Face-based algorithms treat a
   coarse-fine interface as boundary, since such faces are not yet paired.
 - An AMR dataset refuses boxes that overlap within a level, boxes not properly

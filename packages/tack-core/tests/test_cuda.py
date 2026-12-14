@@ -907,6 +907,47 @@ def test_a_refused_cubin_falls_back_to_ptx_once(monkeypatch, no_disk_cache):
     assert len(refused) == 1
 
 
+def test_a_refused_cubins_variant_is_stored_as_the_ptx_it_holds(monkeypatch, tmp_path):
+    """The variant compiling when the driver refuses its CUBIN holds PTX, and is
+    stored under the target that says so (#524): the same kernel made again in this
+    process (as a later one would, its target PTX now) loads it from the disk cache.
+    Stored under the CUBIN target its key was first made with, it was not found."""
+    from tack.runtime import cuda_backend as cb
+    from tack.runtime import disk_cache
+    from tack.runtime.dispatch import get_backend
+
+    backend = get_backend()
+    if backend._arch() is None:
+        pytest.skip("NVRTC makes PTX for this device already")
+    monkeypatch.setattr(backend, "_arch_value", backend._arch())
+    monkeypatch.setattr(backend, "_target", None)
+    real = cb._load_module
+
+    def refuse_cubins(image):
+        if not cb._is_ptx(image):
+            raise cb._RefusedImage("refused for the test")
+        return real(image)
+
+    monkeypatch.setattr(cb, "_load_module", refuse_cubins)
+
+    def made():
+        @tack.kernel
+        def plus_one(x, out):
+            for i in range(x.shape[0]):
+                out[i] = x[i] + 1.0
+        return plus_one
+
+    disk_cache.configure(directory=tmp_path / "cache", mode="write")
+    try:
+        _plus_one(made())
+        assert backend.cache_target().endswith("ptx")
+        disk_cache.reset_stats()
+        _plus_one(made())
+        assert disk_cache.stats().get("variant_hit", 0) == 1, disk_cache.stats()
+    finally:
+        disk_cache.configure()
+
+
 def test_a_refused_cubin_is_told_from_other_load_errors():
     """The fallback is for a CUBIN the driver cannot use, not for PTX or any
     other error."""

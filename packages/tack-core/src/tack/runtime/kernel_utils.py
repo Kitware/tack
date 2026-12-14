@@ -730,6 +730,7 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
         from tack.runtime import disk_cache
         disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
                                           shape_sig, disjoint)
+        target = backend.cache_target() if disk_key is not None else None
         loading = time.perf_counter() if log else 0.0
         variant = _stored_variant(backend, disk_key, template, effective_args)
         if variant is not None:
@@ -752,6 +753,13 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
             raise
         slot[key] = variant
         mark = time.perf_counter() if log else 0.0
+        if disk_key is not None and backend.cache_target() != target:
+            # Compiling changed what the backend makes (a CUBIN the CUDA driver
+            # refused falls back to PTX, #524): the variant is stored under the
+            # target it holds, not the one its key was made with.
+            from tack.runtime import disk_cache
+            disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
+                                              shape_sig, disjoint)
         _store_variant(backend, disk_key, variant)
         variant.ir = _launch_skeleton(variant.ir)
         if log:

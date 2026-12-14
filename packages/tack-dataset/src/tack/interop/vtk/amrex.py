@@ -8,20 +8,21 @@ from pathlib import Path
 from tack.interop.vtk import world
 from tack.interop.vtk._file_source import FileSource
 from tack.io import amrex
-from tack.io._amrex import DEFAULT_THREADS, thread_count
+from tack.io._amrex import thread_count
 from tack.io._amrex_particles import catalog, plot_time
 
 
 class TackAMReXReader(FileSource):
     """Read a plotfile or time series in mesh (default) or particles mode."""
 
-    def __init__(self, mode="mesh", *, threads=DEFAULT_THREADS):
+    def __init__(self, mode="mesh", *, threads=None):
         super().__init__(mode)
-        self._threads = thread_count(threads)
+        self._threads = None if threads is None else thread_count(threads)
 
     def SetNumberOfThreads(self, threads):
-        """Limit the number of data files read concurrently on this rank."""
-        threads = thread_count(threads)
+        """Limit the number of data files read concurrently on this rank (``None``:
+        16 a node, shared among the node's ranks)."""
+        threads = None if threads is None else thread_count(threads)
         if threads != self._threads:
             self._threads = threads
             self.Modified()

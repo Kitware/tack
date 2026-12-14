@@ -21,10 +21,10 @@ from tack.communication import World
 from tack.dataset import H1, AMRDataSet, Constant, DataSet, Field, StructuredTopology, ids
 from tack.dataset.partitioned import agree
 from tack.io._amrex import (
-    DEFAULT_THREADS,
     PlotfileHeader,
     directory,
     local_boxes,
+    node_threads,
     read_columns,
     read_header,
     select_fields,
@@ -78,7 +78,7 @@ def _levels(header, boxes, fields, vectors, dtype, device, threads):
 
 
 def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None, device=None,
-                  world=None, threads=DEFAULT_THREADS, partition="space", mode="mesh", species=None):
+                  world=None, threads=None, partition="space", mode="mesh", species=None):
     """Read one 2D or 3D cell-centred AMReX plotfile as an `AMRDataSet`.
 
     Parameters
@@ -102,8 +102,10 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
         All ranks in this world call together. Each reads and holds its own boxes.
         Defaults to a serial world.
     threads : int, optional
-        Maximum number of mesh or particle data files to read concurrently per rank
-        (default 16). A value of 1 reads serially.
+        Data files read at once by each rank. By default 16 a node, shared among
+        the node's ranks (``16 // ranks on the node``, at least 1), so many ranks
+        a node do not crowd a parallel file system's metadata server. A value of 1
+        reads serially.
     partition : {"space", "file"}, optional
         How ranks share the boxes, each balanced by cells. ``"space"`` (the
         default) deals them by a kd-tree of the domain, each rank the boxes whose
@@ -131,6 +133,8 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
     stored ghost layers.
     """
     world = World() if world is None else world
+    if threads is None:
+        threads = node_threads(world)
 
     if mode == "particles":
         from tack.io._amrex_particles import read

@@ -110,7 +110,16 @@ def read_header(path, max_level=None):
                 or any(len(h) != d or min(h) <= 0 for h in spacings)):
             raise ValueError(f"inconsistent geometry in {path}")
         ratios = tuple(_refinement(domains[i], domains[i + 1], declared[i]) for i in range(top))
-        line()  # coordinate system
+        coordinates = line().split()
+        if not coordinates or coordinates[0] != "0":
+            # RZ (1) and spherical (2) plotfiles (Castro's and PeleC's 2D axisymmetric
+            # runs) would be read as Cartesian without a word: refused until supported.
+            kind = {"1": "RZ", "2": "spherical"}.get(coordinates[0] if coordinates else "",
+                                                   repr(" ".join(coordinates)))
+            code = coordinates[0] if coordinates else "?"
+            raise NotImplementedError(f"{path}: the plotfile's coordinate system is {kind} "
+                                      f"(coord_sys {code}); the AMReX reader takes "
+                                      "Cartesian plotfiles (0) only")
         line()  # boundary width
         prefixes, counts = [], []
         for level in range(top + 1):
@@ -271,9 +280,23 @@ def local_boxes(boxes, world, partition, header):
     return [box for k, box in enumerate(boxes) if k in mine]
 
 
+#: The data files read at once on a node, shared among its ranks: under MPI a rank
+#: reads ``DEFAULT_THREADS // ranks on its node`` at once (at least 1), unless given
+#: a number, which is then its own. 16 a rank was 1,024 concurrent reads a node at
+#: 64 ranks a node, which a parallel file system's metadata server feels.
 DEFAULT_THREADS = 16
 # Bound temporary storage per worker when disk and output precisions differ.
 READ_BUFFER_BYTES = 8 << 20
+
+
+def node_threads(world):
+    """``DEFAULT_THREADS`` shared among the ranks on this rank's node (collective): the
+    ranks counted by host name, gathered over ``world``, at least 1 each."""
+    import socket
+
+    host = socket.gethostname()
+    hosts = world._allgather(host) if world.size > 1 else [host]
+    return max(1, DEFAULT_THREADS // sum(1 for h in hosts if h == host))
 
 
 def thread_count(value):

@@ -45,7 +45,7 @@ def boxes_2d():
 
 
 def write_plotfile(path, levels, dimension=3, dtype="<f8", names=NAMES, ghosts=0,
-                   kind=None, files_per_level=2, time=TIME, ratio=2):
+                   kind=None, files_per_level=2, time=TIME, ratio=2, coordinates=0):
     """A plotfile of ``levels`` (lists of (lo, hi) boxes, inclusive) at ``path``, its
     values ``value(...)``, each level's boxes dealt across ``files_per_level`` FAB
     files."""
@@ -72,7 +72,7 @@ def write_plotfile(path, levels, dimension=3, dtype="<f8", names=NAMES, ghosts=0
                       for lo, hi in zip(starts, ends)),
              " ".join("0" for _ in levels)]
     lines += [" ".join(str(h) for h in spacing) for spacing in spacings]
-    lines += ["0", "0"]
+    lines += [str(coordinates), "0"]
     for level, boxes in enumerate(levels):
         lines += [f"{level} {len(boxes)} {time!r}", "0"]
         for lo, hi in boxes:
@@ -253,6 +253,37 @@ def test_space_deal_is_the_renderers_regions(tmp_path, parts):
     regions, _ = kd_regions(*amr.domain, extents, cells, parts, whole=True)
     np.testing.assert_array_equal(dealt, owners(extents, regions))
     assert set(dealt.tolist()) == set(range(parts))
+
+
+@pytest.mark.parametrize("coordinates, kind", [(1, "RZ"), (2, "spherical")])
+def test_rz_and_spherical_plotfiles_are_refused(tmp_path, coordinates, kind):
+    """The header's coordinate system other than Cartesian (0): an RZ or spherical
+    plotfile, as 2D axisymmetric runs write, is refused rather than read as
+    Cartesian."""
+    path = write_plotfile(tmp_path / "plt", boxes_2d(), dimension=2,
+                          coordinates=coordinates)
+    with pytest.raises(NotImplementedError, match=f"{kind}.*Cartesian plotfiles"):
+        read_plotfile(path, "density")
+
+
+def test_file_reads_are_shared_among_a_nodes_ranks():
+    """By default 16 files a node at once, shared among the node's ranks (counted by
+    host name), at least 1 a rank."""
+    import socket
+
+    from tack.io._amrex import DEFAULT_THREADS, node_threads
+
+    class Ranks:
+        def __init__(self, hosts):
+            self.size, self._hosts = len(hosts), hosts
+
+        def _allgather(self, value):
+            return self._hosts
+
+    me = socket.gethostname()
+    assert node_threads(Ranks([me])) == DEFAULT_THREADS
+    assert node_threads(Ranks([me, me, "elsewhere", me])) == DEFAULT_THREADS // 3
+    assert node_threads(Ranks([me] * 64)) == 1
 
 
 def test_distributed_read(tmp_path, mpiexec):

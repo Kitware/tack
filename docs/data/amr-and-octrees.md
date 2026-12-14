@@ -134,10 +134,12 @@ A directory of plotfiles exposes their header times to the pipeline.
 The output holds the native hierarchy until a consumer requests conversion.
 Isotropically refined image hierarchies can be converted to `vtkOverlappingAMR`.
 
-Both AMReX modes read up to 16 data files concurrently per MPI rank. Set
-`threads=1` on `read_plotfile` for serial I/O, or choose a limit for your
-storage system. The VTK source accepts the same constructor argument and
-`SetNumberOfThreads(n)`. Each worker opens one file and reads the rank's
+Both AMReX modes read up to 16 data files concurrently per node, shared among
+the node's MPI ranks (16 divided by the ranks on the node, at least 1 each), so
+many ranks a node do not crowd a parallel file system's metadata server. Set
+`threads=1` on `read_plotfile` for serial I/O, or give a number, which is then each
+rank's. The VTK source accepts the same constructor argument and
+`SetNumberOfThreads(n)` (`None` for the node's share). Each worker opens one file and reads the rank's
 chunks in offset order. Multiple species share the particle reader's pool.
 A plotfile with a single payload file uses one worker per rank.
 

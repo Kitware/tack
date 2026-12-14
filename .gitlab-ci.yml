@@ -51,12 +51,13 @@ test:frank-rocm:
   before_script:
     - rocminfo | grep -E "Name:|Marketing"
 
-# NVIDIA GPU (CUDA). x86_64-nvidiagpu is any NVIDIA GPU on an x86_64 host; narrow
-# it with nvidia-a100, nvidia-h100, cuda120, ... when a test needs a specific part.
+# NVIDIA GPU (CUDA). nvidia-a100 pins the part; x86_64-nvidiagpu is any NVIDIA
+# GPU on an x86_64 host (it gave a Tesla T4, which failed 238 tests with
+# CUDA_ERROR_UNKNOWN). Others: nvidia-h100, cuda120, ...
 test:frank-cuda:
   extends: [.gpu-test]
   tags:
-    - x86_64-nvidiagpu
+    - nvidia-a100
   image:
     name: nvidia/cuda:12.6.3-devel-ubuntu24.04
   variables:

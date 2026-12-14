@@ -1,0 +1,291 @@
+# Materials from volume fractions: interfaces, extraction, fragments, tracking, merge trees, remeshing
+
+**Status: proposed.** Issue [#643](https://github.com/Kitware/tack/issues/643),
+2026-12-14.
+
+## Summary
+
+Many simulation codes describe several materials per cell by **volume fractions**: in
+each cell, the share of its volume each material fills. This covers multi-material
+Eulerian and ALE hydrodynamics, multiphase flow, impact and penetration, and
+combustion. Their analysts need a family of filters around that, not one:
+
+- **Interfaces:** the surfaces between materials, reconstructed from the fractions,
+  continuous across cells, boxes and levels.
+- **Extracting a material:** its part of the domain as a mesh, mixed cells cut
+  between their materials.
+- **Fragments:** the connected pieces of a material, with their properties: volume,
+  mass, centroid, moments of inertia, extent, surface area, and material-weighted
+  means of other fields.
+- **Tracking:** fragments followed from step to step, with their births, deaths,
+  merges and splits.
+- **Merge trees:** how fragments join as the fraction threshold falls, so a
+  threshold can be chosen and a fragment's robustness read off.
+- **Remeshing:** a fragment as a standalone mesh, its surface or volume, with its
+  fields, for another code to take.
+
+This plan settles how materials are given (D1), how the fractions become continuous
+(D2), which reconstruction (D3, D4), what comes out (D5), how hierarchies and
+octrees are handled (D6), and how fragments (D7), tracking (D8), merge trees (D9) and
+remeshing (D10) build on them. It works on every data model Tack has: unstructured
+and structured meshes, pieces over MPI ranks, AMR hierarchies (including leaves-only
+block octrees, [#640](https://github.com/Kitware/tack/issues/640)) and octrees
+([#517](https://github.com/Kitware/tack/pull/517)).
+
+## Where things stand
+
+**Tack has most of the pieces:**
+- **Clip** by a point field, with VisIt's case tables (by way of VTK and Viskores),
+  on every cell shape, structured grids and box sets included
+  ([#603](https://github.com/Kitware/tack/pull/603)); `isovolume`.
+- **The dual mesh** of a hierarchy ([#612](https://github.com/Kitware/tack/pull/612),
+  [#625](https://github.com/Kitware/tack/pull/625),
+  [#634](https://github.com/Kitware/tack/pull/634)): cell-centred values become point
+  values, continuous across boxes and levels, with no averaging.
+- **`connected_components`** of meshes, pieces over ranks, and hierarchies with
+  `within` a field's range ([#639](https://github.com/Kitware/tack/pull/639)).
+- **Sums by region without atomics:** a sort and `reduce_by_key`, as #639's
+  `min_size` does; `segment_reduce`; `integrate`.
+- **Time:** temporal series, and `Trajectories` joining particles by id over steps
+  ([#606](https://github.com/Kitware/tack/pull/606)).
+- **For remeshing:** `extract_surface`, `merge_points`, `tetrahedralize`,
+  `voxelize`, `probe`.
+
+**What others have:**
+- **VisIt:** several reconstructions. The visualization-oriented ones (Meredith;
+  Meredith and Childs, 2010, "EquiZ" and "EquiT") average the fractions to the cell
+  corners and split cells where two materials' corner-interpolated fractions are
+  equal, so neighbouring cells agree on shared faces. VisIt's menu offers
+  Tetrahedral, Zoo-based (the default) and Isovolume. It also has the volume-accurate
+  "Discrete" method of Anderson et al. (2010), an active-interface model that is
+  smooth and volume-accurate but heavy in memory and time.
+- **VTK:** `vtkYoungsMaterialInterface`, a PLIC (piecewise linear interface)
+  reconstruction: one plane a material a cell, accurate in volume per cell, but not
+  continuous across cells.
+- **Viskores:** a material interface filter (`MIRFilter`) that subdivides cells by
+  their fractions; its header says the pieces need not match the fractions.
+- **A 2022 comparison** (Höllt, Aigner and Agus) found EquiZ gives the best surfaces.
+  On application metrics (curvature, distance to particles, to medial axes) none of
+  the three was reliable for small, thin features.
+
+**What Tack lacks:** any notion of materials, and any filter that reads fractions as
+fractions.
+
+## Decisions
+
+### D1. How materials are given
+
+**Recommendation: by name, one cell field of fractions a material, as readers give
+them (`materials=["water", "rock"]` naming cell fields), the void, if any, the
+remainder to 1. Per-material values (a material's density or temperature in a mixed
+cell) are cell fields named alongside, `fields={"rock": {"density": "rho_rock"}}`.**
+
+- Dense fields a material cost memory as materials times cells. They are what
+  AMReX, openPMD and the octree codes write, and what every Tack filter already
+  carries and moves between devices and ranks.
+- **Sparse mixed-cell storage** (a list of mixed cells with their materials and
+  fractions, VisIt's form) pays only for mixed cells, which matters with tens of
+  materials. It is a later addition behind the same names; the filters read
+  fractions through one accessor, so it changes no filter.
+
+### D2. Fractions as continuous point values
+
+**Recommendation: on hierarchies, octrees and structured grids, the dual mesh (each
+cell's centre a point carrying its fractions exactly); on unstructured meshes, each
+point the volume-weighted mean of its cells' fractions, as Meredith and Childs
+average them.**
+
+- **Continuity:** a reconstruction from point values agrees across shared faces by
+  construction. That is what stops cracks between cells, and on a hierarchy, between
+  levels (the crack-free plan's argument, #557).
+- **The dual mesh needs no averaging:** each material's fraction at a dual point is
+  its cell's, unchanged. Averaging blurs a thin feature that the cell values hold.
+- **A grid's dual** is the image of its cell centres, flying edges' input; a
+  hierarchy's dual is #612's.
+
+### D3. Which reconstruction
+
+**Recommendation: a partition of each mixed cell among its materials by the
+EquiZ rule, through Tack's clip tables. Each material in turn takes the part of each
+piece where its point fraction exceeds the fraction of the piece's current owner,
+found by clipping the piece by their difference.**
+
+- **Only mixed cells are cut:** a cell whose points are all one material's passes
+  through whole, which is most of a large mesh.
+- **The pieces are clip's cells** (hexahedra, wedges, pyramids, tetrahedra; zoo
+  cells, hence the "Z"): no tetrahedralization, so few cells.
+- **Guarantees:** no gaps, no overlaps, continuous across cells.
+- **No volume accuracy per cell.** Each piece's volume against its fraction is
+  reported (`volume_error` a cell), so an analysis can see where the reconstruction
+  departs from the data. Material totals (fragments, D7) come from the fractions,
+  never from the pieces.
+- **Material order** decides ties and thin layers. The given order is the default,
+  as in VisIt; ordering by each cell's fractions is a later option.
+
+### D4. A second reconstruction: PLIC, accurate in volume
+
+**Recommendation: Youngs' PLIC as a second algorithm, as VTK's
+`vtkYoungsMaterialInterface` defines it: in each mixed cell, a material's interface
+is a plane, its normal the fraction's gradient, placed so the cut volume equals the
+fraction, materials taken in order.**
+
+- **For analyses that need per-cell volumes exact:** fractions of a material's
+  surface area, mass-weighted interface statistics.
+- **What it is not:** continuous across cells, so its surfaces are polygons a cell,
+  for counts and areas, not for the picture. Its output is held to VTK's.
+
+### D5. What comes out
+
+**Recommendation: one reconstruction, `reconstruct_materials(data, materials)`,
+giving the partition (each piece a cell with its `material`, its `volume_error`, and
+the cell's fields); `extract_material(data, materials, name)` is its pieces of one
+material; `material_interfaces(data, materials)` is the faces between pieces of
+different materials, each with its two materials (`material_pair`).**
+
+- **Interfaces come from the clip:** each cut face is between the two materials it
+  separates, so the interface needs no search for neighbours. Faces on the domain's
+  boundary are not interfaces.
+- **Fields:** point fields are interpolated onto the pieces as clip does. Cell
+  fields are carried, a material's own value where per-material values are given
+  (D1).
+
+### D6. Hierarchies and octrees
+
+**Recommendation: on a hierarchy (and an octree) the reconstruction runs on the
+dual mesh's mixed dual cells (those whose corners are not all one material's), as
+the dual contour makes only crossed cells. Pure dual cells are kept whole for
+extraction.**
+
+- **No cracks between levels:** the dual mesh is continuous across them (#557).
+- **The domain's boundary:** the dual mesh stops half a cell inside it (#557, D4).
+  For extraction, the half-cell rim is each boundary cell's material by its
+  fractions, so a material's volume reaches the boundary.
+- **Leaves-only hierarchies** come completed (#640) and need nothing here.
+
+### D7. Fragments
+
+**Recommendation: a fragment is a connected component of the cells whose fraction
+of a material is at least a threshold (0.5 by default), `connected_components`
+`within` the fraction (#639 on hierarchies). `fragments(data, materials, name,
+threshold=0.5, fields=...)` gives each cell its fragment and a table of the
+fragments' properties.**
+
+- **Properties come from the cells, not the reconstruction:**
+  - volume is `sum(f * V)`;
+  - mass is `sum(f * rho * V)` with the material's density where given;
+  - centroid and the inertia tensor are moments of `f * V`;
+  - the extent is the cells' bounding box;
+  - material-weighted means are of other fields.
+
+  These are exact for the data. Only surface area needs the reconstruction (D3).
+- **Sums by fragment without atomics:** sort by fragment, then `reduce_by_key`.
+  Atomics a cell on a few large fragments were 28 s on CUDA for #639's sizes.
+- **Over ranks:** fragments join across ranks as `connected_components` does over
+  pieces (#580's step 2 for hierarchies), and the table is every rank's.
+
+### D8. Tracking fragments
+
+**Recommendation: fragments of consecutive steps correspond where they overlap,
+weighted by the overlapping volume of the material.**
+
+- **Matching:** on one mesh it is the cells two fragments share. On meshes that
+  change (AMR regridding, moving meshes) it is their cells' overlap in space,
+  through the box table or a locator.
+- **Events** follow from the bipartite graph of overlaps:
+  - one to one continues;
+  - one to many is a split;
+  - many to one is a merge;
+  - none to one is a birth;
+  - one to none is a death.
+- **The result:** a track graph (nodes are a step's fragments, edges their
+  overlaps) and each fragment's track id, carried through the temporal series as
+  `Trajectories` carries particle ids (#606).
+
+### D9. Merge trees
+
+**Recommendation: the join tree of a material's fraction over the cells (or the dual
+mesh's points), by a sweep in decreasing fraction: sort, then union-find in that
+order. A node is where components join; a branch's persistence is the fraction range
+it lives over.**
+
+- **What it gives:** the fragments at every threshold at once. Simplified by
+  persistence, it gives the fragments that do not depend on the threshold's exact
+  value.
+- **On the device:** the sort is Tack's. The ordered union-find is the part to
+  design: batches of equal value, or the parallel approach of Viskores' contour
+  tree, which this is to be checked against. It is the last step in the order: the
+  hardest, and what fragments do not need.
+
+### D10. Remeshing fragments
+
+**Recommendation: a fragment as a standalone mesh, in three forms, each with its
+fields:**
+- **its surface:** the closed boundary of its pieces (interfaces and domain faces),
+  points merged, watertight;
+- **its volume:** its pieces as an unstructured mesh, tetrahedralized on request;
+- **its resampling onto a mesh another code gives:** fractions and conserved
+  quantities moved conservatively (`voxelize`'s means), other fields by `probe`.
+
+Quality volume meshing (Delaunay, advancing front) is not Tack's. The watertight
+surface is the input a mesher takes.
+
+## Not in this plan
+
+- **Volume-accurate smooth reconstruction** (Anderson et al.'s active interfaces),
+  higher-order interfaces (circles and cusps, B-splines): later, if the analyses need
+  them.
+- **Simulation-grade advection of interfaces:** these are analysis filters.
+- **Sparse mixed-cell storage:** behind D1's names, when a dataset with many
+  materials needs it.
+
+## Validation
+
+- **Analytic fractions:** shapes (spheres, slabs, a three-material junction, thin
+  sheets), each cell's fractions computed by subsampling it.
+  - The reconstruction has no gaps or overlaps: each cell's pieces sum to it.
+  - Interfaces are watertight: open edges only on the domain's boundary.
+  - Volume errors are reported per cell. Material totals from the fractions are
+    exact.
+- **PLIC:** each cell's cut volume equals its fraction to rounding, and its planes
+  are VTK's `vtkYoungsMaterialInterface`'s.
+- **Fragments:** a known set of spheres gives that many fragments, with their
+  volumes, centroids and inertia to the subsampling's error. Over 2 and 3 ranks, the
+  same table as one process.
+- **Tracking:** spheres that move, merge and split on a schedule give the events of
+  the schedule.
+- **Merge trees:** nested blobs give their known tree.
+- **Real data:**
+  - xRAGE's Deep Water Impact (LANL, open): water and asteroid fractions on an
+    octree;
+  - a two-phase flow, as Basilisk or MFIX-Exa write it;
+  - an AMR run through #640.
+
+## Order
+
+Each step a pull request:
+
+1. **Materials and fragments** (D1, D7): fragments with their properties, on meshes,
+   pieces and hierarchies. The quickest value, built on #639.
+2. **Reconstruction on meshes and grids** (D2, D3, D5): `reconstruct_materials`,
+   `extract_material`, `material_interfaces`.
+3. **On hierarchies and octrees** (D6), through the dual mesh.
+4. **PLIC** (D4).
+5. **Tracking** (D8).
+6. **Merge trees** (D9).
+7. **Remeshing fragments** (D10).
+
+## Sources
+
+- J. S. Meredith and H. Childs, "Visualization and Analysis-Oriented Reconstruction
+  of Material Interfaces", Computer Graphics Forum 29(3), EuroVis 2010. Not read for
+  this draft; its description here is from the 2022 comparison and VisIt's manual,
+  and is to be checked against the paper.
+- J. C. Anderson, C. Garth, M. A. Duchaineau and K. I. Joy, "Smooth, Volume-Accurate
+  Material Interface Reconstruction", IEEE Transactions on Visualization and
+  Computer Graphics 16, 2010.
+- T. Höllt, W. Aigner and M. Agus, "Application-oriented analysis of material
+  interface reconstruction algorithms in time-varying bijel simulations", EuroVis
+  2022 (short paper).
+- K. S. Bonnell, "Material Interface Reconstruction", M.S. thesis, UC Davis, 2000.
+- D. L. Youngs, PLIC, as VTK's `vtkYoungsMaterialInterface` implements it.
+- VisIt's manual, "Material Interface Reconstruction".

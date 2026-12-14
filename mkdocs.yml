@@ -271,6 +271,7 @@ nav:
           - Public quadrature: design/plans/public-quadrature.md
           - VTK wrappers of one's own filters: design/plans/vtk-wrappers-of-ones-own.md
           - Crack-free AMR isosurfaces: design/plans/amr-crack-free-isosurfaces.md
+          - Materials from volume fractions: design/plans/materials.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

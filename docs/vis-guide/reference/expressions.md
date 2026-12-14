@@ -92,9 +92,47 @@ filter reads it, in each piece of a `PartitionedDataSet` too.
 
 ## Expressions in Python
 
-`fx.ref(name)` (or a `td.Field`) is an `Expr`: Python's operators, NumPy's
-ufuncs and the functions below combine them into the expression the text
-would give.
+The same expressions can be built from the fields themselves. Importing
+`tack.expr` gives `td.Field`s Python's operators, so fields combine into an
+`Expr`, a tree of operations not yet computed:
+
+```python
+import numpy as np
+import tack.expr as fx
+
+U, V, T = data.fields["velocity"], data.fields["wind"], data.fields["T"]
+total = U + V                                  # an Expr: nothing computed yet
+warm = fx.where(T > 305, fx.mag(U), 0)         # comparisons and the functions below
+angle = np.arctan2(U[1], U[0])                 # NumPy's ufuncs, components
+at_points = warm.eval(data, at="points")       # a td.Field, as fx.evaluate gives
+```
+
+| What it takes | Written |
+|---|---|
+| Arithmetic | `+ - * / ** %`, unary `-`, `abs()` |
+| Comparisons | `< <= > >=` (Python's `==`, `and`, `or`, `not` and chained comparisons make no expression) |
+| Conditions | `&`, `\|`, `~`, and `fx.where(condition, a, b)` |
+| Components | `U[0]` of a field, `.x`, `.y`, `.z` of an expression |
+| Functions | NumPy's ufuncs (`np.sqrt`, `np.sin`, `np.arctan2`, `np.minimum`, ...) and those below |
+
+An expression is computed only when one of its methods is called:
+
+| Method | Gives |
+|---|---|
+| `expr.eval(data, at=...)` | a field, as `evaluate` gives (`eval_complex` for a complex one) |
+| `expr.compile(data, at=...)` | a `Compiled` expression, called on the dataset as often as its fields change |
+| `expr.field(data)` | a field computed wherever an algorithm reads it, as `field` gives |
+| `expr.function(data)` | a device class for a kernel of your own, as `function` gives |
+| `expr.render(data)` | the calculator text it compiles to, with the fields under their names |
+
+It is compiled from that text, so its types and units are checked as the
+text's are: `np.sin(T)` of a temperature is refused.
+
+**A field or a name.** A `td.Field` in an expression is that field, wherever
+the expression runs. `fx.ref("velocity")` is a name instead: whatever
+`data.fields["velocity"]` holds when the expression runs, such as a field a
+solver replaces between steps, or each piece's own field over a
+`td.PartitionedDataSet`.
 
 ::: tack.expr.Expr
 

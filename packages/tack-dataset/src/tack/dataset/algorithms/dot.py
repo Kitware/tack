@@ -61,7 +61,8 @@ def dot(data, a, b, level=None):
     from tack.dataset.box_set import over_box_set
 
     data = over_box_set(data, [n for n in (a, b) if isinstance(n, str)], level)
-    a, b = _field(data, a), _field(data, b)
+    a = _field(data, a, uniform_for="dot")
+    b = _field(data, b, uniform_for="dot")
     space, n = _same_space(a, b)
     if not width_of(a.values) or width_of(a.values) != width_of(b.values):
         raise TypeError("dot takes two vector fields of one width")

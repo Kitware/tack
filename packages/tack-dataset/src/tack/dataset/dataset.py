@@ -59,9 +59,10 @@ class Field:
     values : tack.Array or tack.arrays implicit array
         The values, explicit or implicit, scalars or vectors, one per degree
         of freedom of ``space``.
-    unit : str, optional
+    unit : str or sequence of str or None, optional
         The values' physical unit, such as ``"m/s"``, kept in unyt's canonical
-        spelling (``tack.dataset.units``); ``None`` (default) for unknown.
+        spelling (``tack.dataset.units``). A sequence gives a unit per component
+        in storage order. ``None`` (default) denotes an unknown unit.
         Filters that keep a quantity keep its unit; anything else gives
         ``None`` rather than a guess.
     gradient : Field, optional
@@ -99,7 +100,7 @@ class Field:
                              f"{arrays.size_of(values)}")
         self.space = space
         self.values = values
-        self._unit = units.canonical(unit)
+        self._unit = units.for_components(unit, arrays.width_of(values) or 1)
         _ = self._device                    # refuses values on another device
         if gradient is not None:
             if not isinstance(gradient, Field):
@@ -168,8 +169,38 @@ class Field:
 
     @property
     def unit(self):
-        """Gives the values' unit, a string, or ``None`` if unknown."""
+        """The shared unit, or an ordered tuple when components have different units."""
         return self._unit
+
+    @property
+    def component_units(self):
+        """One unit per component in storage order, including unknown units."""
+        if isinstance(self._unit, tuple):
+            return self._unit
+        return (self._unit,) * (arrays.width_of(self.values) or 1)
+
+    def component(self, index):
+        """Read one vector component as a scalar field with its corresponding unit.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based component index.
+
+        Returns
+        -------
+        Field
+            A view on the same space, including the corresponding row of an
+            explicitly supplied gradient.
+        """
+        values = arrays.ExtractComponent(self.values, index)
+        gradient = self.gradient
+        if gradient is not None:
+            columns = range(3 * int(index), 3 * int(index) + 3)
+            labels = gradient.component_units
+            gradient = Field.from_components(gradient.space, gradient.values, *columns,
+                                             unit=labels[columns.start:columns.stop])
+        return Field(self.space, values, self.component_units[index], gradient=gradient)
 
     @property
     def kind(self):
@@ -233,6 +264,8 @@ def _kind_problem(kind, space, values, unit):
     ``None`` if it can."""
     if kind is None:
         return None
+    if isinstance(unit, tuple):
+        return f"a field of kind {kind!r} requires one common unit, got {unit!r}"
     if not units.same_dimensions(unit, kind.reference_unit):
         return f"a {kind.name} is in units like {kind.reference_unit!r}, not {unit!r}"
     from tack.dataset.vector_spaces import HCurl, HDiv
@@ -395,7 +428,7 @@ def _as_geometry(geometry, topology, dtype, unit=None):
     in ``unit``; a ``Field`` is checked, and given ``unit`` if it has none (two
     units are refused)."""
     if isinstance(geometry, Field) and unit is not None:
-        unit = units.canonical(unit)
+        unit = units.for_components(unit, 3)
         if geometry.unit is None:
             geometry = Field(geometry.space, geometry.values, unit)
         elif not units.same(geometry.unit, unit):
@@ -931,9 +964,9 @@ class DataSet:
     origin : sequence of float, optional
         Where the geometry's coordinates start, three floats kept in double
         precision on the host; by default zero.
-    unit : str, optional
-        The spatial unit, in which ``origin`` is too; a geometry ``Field``
-        brings its own.
+    unit : str or sequence of str or None, optional
+        A shared coordinate unit or one unit per axis in x, y, z order.
+        The origin uses the same units. A geometry field supplies its own.
     time : float, optional
         When the data are, in ``time_unit``.
     time_unit : str, optional
@@ -966,6 +999,10 @@ class DataSet:
         self.ghosts = ghosts
         self.global_ids = global_ids
         _ = self._device                    # refuses parts on two devices
+
+    def _check_call(self, name):
+        if name != "__init__":
+            units.check_geometry(name, self.unit)
 
     def _with_ghosts(self, ghosts, check=True):
         """A copy with ``ghosts`` for marks, sharing everything else, and checked only
@@ -1220,9 +1257,13 @@ class DataSet:
 
     @property
     def unit(self):
-        """Gives the spatial unit, the geometry's (``origin`` is in it too), or ``None`` if unknown.
-        """
+        """The geometry's unit or per-axis units, also used for the origin."""
         return self._geometry.unit
+
+    @property
+    def axis_units(self):
+        """The coordinate units in x, y, z order."""
+        return self._geometry.component_units
 
     @property
     def dtype(self):
@@ -1934,8 +1975,8 @@ def rectilinear_grid(x, y=(0.0,), z=(0.0,), dtype=None, device=None, unit=None):
     device : str or tack.Device, optional
         Device of the dataset; by default that of axes given as device
         arrays, else the default device.
-    unit : str, optional
-        The spatial unit (``DataSet.unit``).
+    unit : str or sequence of str or None, optional
+        A shared coordinate unit or the units of the three axes.
 
     Returns
     -------
@@ -1971,9 +2012,8 @@ def uniform_grid(dims, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), directio
         Type of the positions; by default the default float type.
     device : str or tack.Device, optional
         Device of the dataset; by default the default device.
-    unit : str, optional
-        The spatial unit (``DataSet.unit``), which ``origin`` and ``spacing``
-        are in.
+    unit : str or sequence of str or None, optional
+        Coordinate units in x, y, z order, or one shared unit.
 
     Returns
     -------
@@ -2020,8 +2060,8 @@ def point_cloud(positions, fields=None, origin=None, dtype=None, device=None, un
     device : str or tack.Device, optional
         Device of the cloud; by default that of ``positions`` or of fields
         given as device arrays, else the default device.
-    unit : str, optional
-        The spatial unit (``DataSet.unit``), which ``origin`` is in.
+    unit : str or sequence of str or None, optional
+        Coordinate units in x, y, z order, or one shared unit.
     units : dict of str to str, optional
         The fields' units, by name.
 

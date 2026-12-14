@@ -3,11 +3,12 @@
 
 """``slice``: where ``function`` (``tack.dataset.implicit``) is zero: a contour of its values on the geometry, carrying fields as ``contour`` does. ``slice_plane`` is this with a ``Plane``."""
 
+from tack.dataset import units
 from tack.dataset.algorithms._common import _length
 from tack.dataset.algorithms.contour import contour
 from tack.dataset.algorithms.implicit_values import implicit_values
 from tack.dataset.algorithms.project import project
-from tack.dataset.implicit import Plane
+from tack.dataset.implicit import Plane, _value_unit
 from tack.dataset.spaces import H1
 from tack.runtime.dispatch import on_inputs_device
 
@@ -96,6 +97,9 @@ def slice(data, function, merge_points=True, fields=None, value=0.0, subdivision
             data, None, (), fields, level, level_field)
     if level is not None or level_field:
         raise ValueError("level and level_field are for an AMRDataSet")
+    if isinstance(data.unit, tuple):
+        unit = _value_unit(function, data.unit)
+        value = units.magnitude(value, unit, "slice value")
     if (isinstance(data.topology, BoxSetTopology) and subdivision is None
             and tolerance is None):
         # A box set: each group stacked into one structured grid, so the plane cutter
@@ -190,8 +194,9 @@ def slice_plane(data, origin, normal, merge_points=True, fields=None, value=0.0,
     if level is not None or level_field:
         raise ValueError("level and level_field are for an AMRDataSet")
     origin = _length(data, origin, "slice_plane's origin")
-    value = _length(data, value, "slice_plane's distance")
+    plane = Plane(origin, normal)
+    value = units.magnitude(value, _value_unit(plane, data.unit), "slice_plane's distance")
     if tolerance is not None:
         tolerance = _length(data, tolerance, "slice_plane's tolerance")
-    return slice(data, Plane(origin, normal), merge_points=merge_points, fields=fields,
+    return slice(data, plane, merge_points=merge_points, fields=fields,
                  value=value, subdivision=subdivision, tolerance=tolerance, exact=exact)

@@ -619,7 +619,7 @@ def _label(array, unit):
     """Set a VTK array's ``UNITS_LABEL`` to ``unit``, if known; returns the array."""
     from vtkmodules.vtkCommonCore import vtkDataArray
 
-    if unit is not None and array is not None:
+    if isinstance(unit, str) and array is not None:
         array.GetInformation().Set(vtkDataArray.UNITS_LABEL(), unit)
     return array
 

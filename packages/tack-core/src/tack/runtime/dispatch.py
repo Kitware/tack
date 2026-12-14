@@ -407,13 +407,14 @@ def on_inputs_device(func):
     what = (func.__qualname__.removesuffix(".__init__") if func.__name__ == "__init__"
             else func.__name__) + "()"
     name = func.__name__
+    first_parameter = func.__code__.co_varnames[0] if func.__code__.co_argcount else None
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        if args:
-            check = getattr(type(args[0]), "_check_call", None)
-            if check is not None:
-                check(args[0], name)
+        first = args[0] if args else kwargs.get(first_parameter)
+        check = getattr(type(first), "_check_call", None)
+        if check is not None:
+            check(first, name)
         dev = same_device(what, (*args, *kwargs.values()))
         if dev is None or dev is get_backend():   # already where it runs: no scope to push
             return func(*args, **kwargs)

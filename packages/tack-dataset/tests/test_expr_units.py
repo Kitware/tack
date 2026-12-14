@@ -91,6 +91,18 @@ def test_components_and_coordinates_keep_their_units(data):
     assert fx.evaluate("coordsX", td.uniform_grid((4, 3, 2)), at="points").unit is None
 
 
+def test_space_time_coordinate_expressions():
+    grid = td.uniform_grid((2, 2, 2), spacing=(5, 3, .25), unit=("m", "m", "s"))
+    grid.fields["survey"] = grid.geometry
+    for expr in ("coordsZ", "coords[2]", "survey_Z", "survey[2]"):
+        time = fx.evaluate(expr, grid, at="points", units="ms")
+        assert time.unit == "ms"
+        assert_close(time.values.numpy(), 1000 * grid.world_positions()[:, 2])
+    assert fx.evaluate("coords", grid, at="points").unit == grid.axis_units
+    with pytest.raises(fx.ExprError, match="common unit"):
+        fx.evaluate("mag(coords)", grid, at="points")
+
+
 def test_complex_parts_come_before_a_component(data):
     """U_Z with U_Z_re and U_Z_im stored is the complex field, as the binder reads it,
     not U's Z component."""

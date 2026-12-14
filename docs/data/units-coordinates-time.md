@@ -96,11 +96,10 @@ one origin.
 
 ## Units on fields and positions
 
-A field's **unit** is a string such as `"K"`, `"m/s"` or `"kg/m**3"`, given
-as `Field(space, values, unit=)`. The **spatial unit**, `data.unit`, is the
-unit of the positions and of the origin. It belongs to the geometry field,
-and the grid and point cloud constructors take it as `unit=`. Arrays have no
-unit, and kernels never see one. A unit is meaning, kept beside the values.
+`Field(space, values, unit=)` accepts a shared unit such as `"K"`, `"m/s"`
+or `"kg/m**3"`, or a tuple of units in component order. The geometry
+field supplies `data.unit` for the positions and the origin. The grid and
+point cloud constructors accept the same `unit=` argument.
 
 `None` means the unit is unknown, and it is the default. It is not the same
 as `"dimensionless"`, the unit of a pure number. Nothing derived from an
@@ -244,6 +243,35 @@ pipeline. Filters that need earlier steps, such as a running average or
 particle paths, keep what they need from each step you give them.
 [Steps over time](../visualization/over-time.md) describes them. The pieces of one
 partitioned dataset are at one time.
+
+## Coordinates with different axis units
+
+A seismic time section can use easting and northing in metres and two-way
+travel time in seconds. Supply the three units in storage order to keep
+these axes together as the dataset's geometry. The origin and world
+positions use the same axis units.
+
+```python
+import tack.dataset as td
+
+survey = td.uniform_grid((8, 6, 11), spacing=(25., 25., 0.004),
+                         unit=("m", "m", "s"))
+assert survey.axis_units == ("m", "m", "s")
+travel_time = survey.geometry.component(2)
+assert travel_time.unit == "s"
+display = td.convert(survey, ("km", "km", "ms"))
+section = td.slice_plane(survey, (0, 0, 0), (0, 0, 1), value="20 ms")
+```
+
+A named vector field accepts the same `unit=` tuple. `field.unit` returns
+the shared unit when all components use it, and an ordered tuple when they
+differ. `field.component_units` always gives one entry per component.
+`field.component(i)` shares the values with the source. On geometry, those
+values are relative to the dataset origin.
+
+Axis-wise bounds and unit conversions have a meaning in this coordinate
+system. A 3D length or nearest-neighbour distance requires a common spatial
+unit. For seismic geometry, that requires a physical time-to-depth mapping.
 
 ## Details
 

@@ -753,10 +753,16 @@ class _Units(_Pass):
             return node, _BARE
         if isinstance(node, O._Name):
             if node.name.startswith("coords"):
+                if isinstance(self.length, tuple) and node.name != "coords":
+                    return node, self.length[_COMPONENTS[node.name[-1]]]
                 return node, self.length
             return node, _NONE_UNIT
         if isinstance(node, (O._Unary, O._Index)):
             a, u = self.check(node.a)
+            if isinstance(node, O._Index) and isinstance(u, tuple):
+                if not 0 <= node.k < len(u):
+                    self.error(f"component {node.k} is outside a field of width {len(u)}", node)
+                u = u[node.k]
             return _like(node, a), u
         if isinstance(node, O._Vector):
             parts = [self.check(p) for p in node.parts]
@@ -803,6 +809,11 @@ class _Units(_Pass):
         nodes = [n for n, _ in checked]
         units = [u for _, u in checked]
         new = _like(node, *nodes)
+        if fn in _DERIVATIVE and isinstance(self.length, tuple):
+            self.error(f"{fn} requires one common coordinate unit, got {self.length!r}", node)
+        if fn in {"mag", "mag2", "norm", "dot", "cross", "ddot", "trace", "eigvals", "vonmises"}:
+            if any(isinstance(u, tuple) for u in units):
+                self.error(f"{fn} requires one common unit per operand", node)
         if fn in _DERIVATIVE:
             power, length = _DERIVATIVE[fn]
             u = units[0] if units else None
@@ -853,6 +864,8 @@ def needs_front(text, fields, units, data=None):
         return False
     stored = dict(data.fields.entries())
     for name in set(re.findall(r"[A-Za-z_]\w*", text)):
+        if name in _DERIVATIVE and isinstance(getattr(data, "unit", None), tuple):
+            return True
         if name in _COORDS and getattr(data, "unit", None) is not None:
             return True
         field = stored.get(name)
@@ -903,7 +916,8 @@ def prepare(source, data, fields=None, units=None, names=None):
     length = getattr(data, "unit", None)
     if length is None and dictionary is not None and dictionary.length is not None:
         length = U.canonical(dictionary.length)
-    if units is not None or _known_units(tree) or (length is not None and _reads_coords(tree)):
+    if (units is not None or _known_units(tree) or (length is not None and _reads_coords(tree))
+            or (isinstance(length, tuple) and _calls(tree).intersection(_DERIVATIVE))):
         tree, unit = _Units(text, length).check(tree)
         if unit is _BARE:
             unit = _NONE_UNIT

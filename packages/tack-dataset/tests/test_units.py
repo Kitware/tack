@@ -93,6 +93,91 @@ def test_quantities_share_the_packed_state():
         td.Field.from_components(cells, state, 0, unit="s", kind="Density")
 
 
+@pytest.mark.parametrize("layout", ["cloud", "image", "rectilinear"])
+def test_space_time_coordinates(layout):
+    labels = ("m", "m", "s")
+    origin = (1000., 2000., 10.)
+    if layout == "cloud":
+        points = np.array([[1001., 2002., 13.], [1002., 2003., 14.]])
+        data = td.point_cloud(points, origin=origin, unit=labels, dtype=tack.f64)
+    elif layout == "image":
+        data = td.uniform_grid((2, 2, 2), spacing=(2, 4, 0.5), unit=labels, dtype=tack.f64)
+        data.origin = origin
+    else:
+        data = td.rectilinear_grid([1., 2.], [5., 8.], [0., .1], unit=labels, dtype=tack.f64)
+        data.origin = origin
+    points = data.world_positions()
+    assert data.unit == data.geometry.component_units == labels
+    time_axis = data.geometry.component(2)
+    assert time_axis.unit == "s"
+    np.testing.assert_allclose(time_axis.values.numpy() + data.origin[2], points[:, 2])
+    rebased = data.rebased((900., 1900., 9.))
+    assert rebased.unit == labels
+    np.testing.assert_allclose(rebased.world_positions(), points)
+    scaled = td.convert(data, ("km", "m", "ms"))
+    assert scaled.unit == ("km", "m", "ms")
+    np.testing.assert_allclose(scaled.world_positions(), points * [.001, 1, 1000])
+    np.testing.assert_allclose(scaled.origin, np.array(origin) * [.001, 1, 1000])
+    with pytest.raises(ValueError, match="cannot convert"):
+        td.convert(data, "m")
+    with pytest.raises(ValueError, match="edge_lengths.*common unit"):
+        td.edge_lengths(data=data)
+    with pytest.raises(ValueError, match="PointLocator.*common unit"):
+        td.PointLocator(data)
+    swap = np.eye(4)[[2, 1, 0, 3]]
+    moved = td.transform(data, swap)
+    assert moved.unit == ("s", "m", "m")
+    np.testing.assert_allclose(moved.world_positions(), points[:, [2, 1, 0]])
+    swap[0, 0] = 1.
+    with pytest.raises(ValueError, match="mixes component units"):
+        td.transform(data, swap)
+
+
+def test_axis_units_on_oriented_grid_and_amr():
+    grid = td.uniform_grid((3, 2, 2), spacing=(2., 1., .125), unit=("m", "m", "s"),
+                           direction=[[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+    converted = td.convert(grid, ("cm", "km", "ms"))
+    np.testing.assert_allclose(converted.world_positions(), grid.world_positions() * [100., .001, 1000.])
+    amr = td.AMRDataSet([[td.uniform_grid((3, 2, 2), unit=grid.unit)]])
+    assert td.cell_centers(amr).unit == grid.axis_units
+    with pytest.raises(ValueError, match="cell_geometry.*common unit"):
+        td.cell_geometry(amr)
+
+
+def test_slice_along_time_axis():
+    grid = td.uniform_grid((3, 3, 3), spacing=(10., 20., .5), unit=("m", "m", "s"))
+    cut = td.slice_plane(grid, (0, 0, 0), (0, 0, 1), value="250 ms")
+    assert cut.axis_units == grid.axis_units and cut.num_points > 0
+    np.testing.assert_allclose(cut.world_positions()[:, 2], .25)
+    with pytest.raises(ValueError, match="plane distance.*common unit"):
+        td.slice_plane(grid, (0, 0, 0), (1, 0, 1))
+
+
+def test_mixed_unit_field():
+    data = td.uniform_grid((2, 2, 2))
+    coords = td.Field(data.geometry.space, data.geometry.values, ("m", "m", "s"))
+    data.fields["survey"] = coords
+    assert coords.values is data.geometry.values
+    for name, operation in (("magnitude", lambda: td.magnitude(data, "survey")),
+                            ("dot", lambda: td.dot(data, "survey", "survey")),
+                            ("gradients", lambda: td.gradients(data, "survey"))):
+        with pytest.raises(ValueError, match=rf"{name}.*survey.*common unit"):
+            operation()
+    kept = td.values_at_centers(data, "survey")
+    assert kept.unit == coords.unit
+    np.testing.assert_allclose(kept.component(2).values.numpy(), [.5])
+    converted = td.convert(data, ("cm", "m", "ms"), field="survey")
+    assert converted.unit is None
+    np.testing.assert_allclose(converted.fields["survey"].values.numpy(),
+                               coords.values.numpy() * [100, 1, 1000])
+    assert td.Field(coords.space, coords.values, ("m", "m", "m")).unit == "m"
+    with pytest.raises(ValueError, match="expected 3 component units"):
+        td.Field(coords.space, coords.values, ("m", "s"))
+    assert units.common("survey", [("km", "s"), ("km", None)]) == ("km", None)
+    with pytest.raises(ValueError, match="survey, component 1"):
+        units.common("survey", [("km", "s"), ("km", "m")])
+
+
 def test_conversions_and_sameness():
     factor, offset = units.conversion("ftUS", "m")
     assert factor == 1200 / 3937 and offset == 0.0
@@ -489,8 +574,7 @@ def test_products_composites_and_logarithms():
     assert td.log_values(data, "r").unit == "dimensionless"
     with pytest.raises(ValueError, match="takes a pure number"):
         td.log_values(data, "s")
-    with pytest.raises(ValueError, match="composite's fields is in"):
-        td.composite(data, "s", "r", "s")
+    assert td.composite(data, "s", "r", "s").unit == ("K", "dimensionless", "K")
 
 
 def test_geometry_and_fluxes():

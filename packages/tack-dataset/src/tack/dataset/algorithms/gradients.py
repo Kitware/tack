@@ -1060,7 +1060,7 @@ def gradients(data, field, at="cells", level=None):
             raise ValueError("gradients of an AMRDataSet are at 'cells' or 'points'")
         amr = data
         data = over_box_set(amr, [field], level)
-        source = _field(data, field)
+        source = _field(data, field, uniform_for="gradients")
         if _on_cells_alone(source.space):
             raise ValueError(
                 f"{field!r} is on the cells, whose gradient is zero in each: project it to "
@@ -1083,7 +1083,7 @@ def gradients(data, field, at="cells", level=None):
             return Field(Values(data, "points"), values, unit)
     elif level is not None:
         raise ValueError("level is for an AMRDataSet")
-    field = _with_basis(data, _field(data, field))
+    field = _with_basis(data, _field(data, field, uniform_for="gradients"))
     if not getattr(data.topology, "reference_cells", True) and field.gradient is not None:
         raise NotImplementedError("gradients of a field given its gradient on a mesh without "
                                   "reference elements")

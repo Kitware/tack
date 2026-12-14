@@ -28,7 +28,6 @@ import contextlib
 import contextvars
 import hashlib
 import importlib.util
-import math
 import os
 import re
 import time
@@ -37,7 +36,7 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-from tack.arrays import materialize
+from tack.arrays import materialize, width_of
 
 from ._helpers import component, entry_cells, gather, position_cells
 
@@ -125,11 +124,8 @@ def _kind(field):
 
 
 def _width(values):
-    """Scalars per value, read from the dtype when there are no values to count."""
-    size = getattr(values, "size", 0)
-    if size:
-        return getattr(values, "scalar_size", size) // size
-    return math.prod(getattr(getattr(values, "dtype", None), "shape", None) or ())
+    """Scalars per value of a stored or implicit array, including empty arrays."""
+    return width_of(values) or 1
 
 
 def _is_vector(field):
@@ -1044,7 +1040,7 @@ def _gradient_rows(given):
     for k in range(3):
         row = tack.empty((given.space.size,), tack.vec3(values.scalar_dtype), device=given.device)
         tack.copyto(row, np.ascontiguousarray(flat[:, 3 * k:3 * k + 3]))
-        out.append(td.Field(given.space, row, given.unit))
+        out.append(td.Field(given.space, row, given.component_units[3*k:3*k + 3]))
     return out
 
 

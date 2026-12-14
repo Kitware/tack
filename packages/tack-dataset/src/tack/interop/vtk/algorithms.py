@@ -1459,8 +1459,8 @@ def _component_of(data, key, component):
     filters take one: ``component`` (by default the first), or ``"magnitude"``. A
     component is a view of the vector's values (``ExtractComponent``), nothing
     copied."""
-    from tack.arrays import ExtractComponent, width_of
-    from tack.dataset import Field, magnitude
+    from tack.arrays import width_of
+    from tack.dataset import magnitude
 
     field = data.fields[key]
     width = width_of(field.values)
@@ -1473,7 +1473,7 @@ def _component_of(data, key, component):
     c = 0 if component is None else int(component)
     if not 0 <= c < width:
         raise ValueError(f"{key!r} has {width} components, not a component {c}")
-    return Field(field.space, ExtractComponent(field.values, c), field.unit)
+    return field.component(c)
 
 
 class _OfAComponent(TackAlgorithm):
@@ -3963,16 +3963,13 @@ def _on_points(space):
 def _component_pieces(pieces, key, component):
     """``pieces`` with the field ``key``'s ``component`` (a scalar field's self for None)
     as the field ``__value__``."""
-    from tack.arrays import ExtractComponent
-    from tack.dataset import DataSet, Field, PartitionedDataSet
+    from tack.dataset import DataSet, PartitionedDataSet
 
     out = []
     for piece in pieces:
         field = piece.fields[key]
-        values = field.values if component is None else ExtractComponent(field.values,
-                                                                          component)
         out.append(DataSet(piece.topology, piece.geometry,
-                           fields={"__value__": Field(field.space, values, field.unit)},
+                           fields={"__value__": field if component is None else field.component(component)},
                            ghosts=piece.ghosts, global_ids=piece.global_ids,
                            **piece._frame()))
     return PartitionedDataSet(out, world=pieces.world)

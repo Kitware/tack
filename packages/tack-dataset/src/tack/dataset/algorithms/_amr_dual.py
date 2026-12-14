@@ -49,6 +49,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.algorithms import exclusive_scan
+from tack.algorithms.sort import gather
 
 __all__ = ["dual_mesh"]
 
@@ -339,6 +340,78 @@ def _centres(snap, origin, spacing, row_box, row_local, nrows, out):
             out[first + i] = [origin[3 * b] + (i + 0.5) * spacing[3 * b], y, z]
 
 
+#: The most a 32-bit index, position or start may reach; past it they are 64-bit
+#: (tests lower it to run those paths on small hierarchies).
+_I32_MOST = 2**31 - 1
+
+#: Rows a thread sums in ``_row_totals``.
+_TOTAL_ROWS = 256
+
+
+@tack.kernel
+def _row_totals(snap, counts, row_box, row_local, nrows, block, partial):
+    # The counts of each block of ``block`` rows, summed in 64 bits: the total is
+    # known before the scan, on the device, from a few thousand partial sums.
+    for t in range(partial.shape[0]):
+        s = tack.i64(0)
+        stop = min((t + 1) * block, nrows)
+        for r in range(t * block, stop):
+            b = row_box[r]
+            nx = snap.hi[3 * b] - snap.lo[3 * b]
+            first = snap.slot_start[b] + nx * row_local[r]
+            for i in range(nx):
+                s += tack.i64(counts[first + i])
+        partial[t] = s
+
+
+@tack.kernel
+def _mark_used(connectivity, used):
+    # 1 for every point a dual cell uses (the same value from every cell using it).
+    for k in range(connectivity.shape[0]):
+        tack.atomic_max(used, connectivity[k], 1)
+
+
+@tack.kernel
+def _kept_points(used, new_id, kept):
+    # The used points in order: kept[new_id[g]] = g.
+    for g in range(used.shape[0]):
+        if used[g] != 0:
+            kept[new_id[g]] = g
+
+
+@tack.kernel
+def _renumber(connectivity, new_id):
+    for k in range(connectivity.shape[0]):
+        connectivity[k] = new_id[connectivity[k]]
+
+
+@tack.kernel
+def _centres_at(snap, origin, spacing, firsts, boxes, nslots, kept, out):
+    # The centre of each kept cell g: its box found by bisecting the boxes' first
+    # cells (``firsts``, increasing, of boxes ``boxes`` in slot order), then its
+    # place in the box.
+    for p in range(kept.shape[0]):
+        g = kept[p]
+        lo = 0 * g
+        hi = 0 * g + nslots - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if firsts[mid] <= g:
+                lo = mid
+            else:
+                hi = mid - 1
+        b = boxes[lo]
+        nx = snap.hi[3 * b] - snap.lo[3 * b]
+        ny = snap.hi[3 * b + 1] - snap.lo[3 * b + 1]
+        local = g - firsts[lo]
+        i = local % nx
+        j = (local // nx) % ny
+        k = local // (nx * ny)
+        out[p] = [origin[3 * b] + (i + 0.5) * spacing[3 * b],
+                  origin[3 * b + 1] + (j + 0.5) * spacing[3 * b + 1],
+                  origin[3 * b + 2] + (k + 0.5) * spacing[3 * b + 2]]
+
+
 def _agreed(amr, compute):
     """``compute(boxes)`` (this rank's ``(level, box)`` pairs) on each rank that has
     boxes, as every rank gets it (collective): the first such rank's answer, or the
@@ -362,20 +435,21 @@ def _agreed(amr, compute):
     return answer[1]
 
 
-def _described(names):
+def _described(names, rows):
     """What every rank needs of the boxes (``_agreed``'s ``compute``): their element
     type, frame (origin, unit, time) and device type, and each field ``(name, key)``'s
     element type and unit; refusing boxes other than images along the axes of one
-    element type, origin and unit, or on more than one device."""
+    element type, origin and unit (``rows``, this rank's ``_image_rows``), or on more
+    than one device (``_box_device``: a box's marks', 1 us; ``DataSet.device``
+    searches every part, 27 us a box, 0.4 s on AMR-Wind)."""
     def compute(boxes):
-        from tack.dataset.algorithms._amr_probe import _image_rows
+        from tack.dataset.amr import _box_device
 
         first = boxes[0][1]
-        device = first.device              # 27 us a box to find: once each
-        if any(box.device != device for _, box in boxes[1:]):
+        if len({_box_device(box) for _, box in boxes}) > 1:
             raise NotImplementedError("the dual mesh of a hierarchy takes its boxes on one "
                                       "device")
-        if _image_rows([box for _, box in boxes]) is None:
+        if rows is None:
             raise NotImplementedError("the dual mesh of a hierarchy takes image boxes "
                                       "along the axes, of one element type, origin and "
                                       "unit")
@@ -468,6 +542,7 @@ def dual_mesh(amr, names, crossing=None):
     from tack.dataset._box_table import box_table
     from tack.dataset.algorithms._amr_advection import _owners
     from tack.dataset.algorithms._amr_probe import _image_rows
+    from tack.dataset.amr import _box_device
     from tack.dataset.dataset import DataSet, Field
     from tack.dataset.spaces import H1
     from tack.dataset.topology import UnstructuredTopology, uniform_cells
@@ -477,7 +552,8 @@ def dual_mesh(amr, names, crossing=None):
         raise NotImplementedError("the dual mesh of a hierarchy is 3D")
     world = amr.world
     boxes = list(amr)
-    known = _agreed(amr, _described(names))
+    rows = _image_rows([box for _, box in boxes]) if boxes else np.zeros((0, 9))
+    known = _agreed(amr, _described(names, rows))
     dtype = known["dtype"]
     if world.size > 1:
         frames = [f for f in world._allgather(
@@ -485,14 +561,13 @@ def dual_mesh(amr, names, crossing=None):
         if any(f != frames[0] for f in frames):
             raise NotImplementedError("the dual mesh of a hierarchy takes boxes of one "
                                       "element type, origin and unit on every rank")
-    device = boxes[0][1].device if boxes else as_device(get_backend())
+    device = _box_device(boxes[0][1]) if boxes else as_device(get_backend())
     nlevels = amr.num_levels
     scale = np.ones((nlevels, 3), np.int64)
     for level in range(nlevels - 2, -1, -1):
         scale[level] = scale[level + 1] * np.asarray(amr.ratios[level], np.int64)
     # Every rank's boxes in the hierarchy's order (each level's, rank by rank): their
     # images, gathered, and ranks.
-    rows = _image_rows([box for _, box in boxes]) if boxes else np.zeros((0, 9))
     level_of = np.asarray([level for level, _ in boxes], np.int64)
     parts = [[rows[level_of == level] for level in range(nlevels)]]
     if world.size > 1:
@@ -516,7 +591,7 @@ def dual_mesh(amr, names, crossing=None):
                                            for level in range(nlevels)])).max() + 1) \
         * int(scale[0].max()) + 2
     # 32-bit indices where every index and snapped position fits.
-    idt = tack.i32 if max(n, reach) < 2**31 - 1 else tack.i64
+    idt = tack.i32 if max(n, reach) < _I32_MOST else tack.i64
 
     def joined(own, halo, element):
         own = [arrays._joined(own)] if own else []
@@ -533,7 +608,8 @@ def dual_mesh(amr, names, crossing=None):
                                known["fields"][name][0]) for name, key in names}
         row_box, row_local, nrows = _rows(mine, extent, idt)
         width = int(extent[mine, 0].max()) if len(mine) else 1
-        counts = tack.zeros((n,), tack.i64)        # the halo's cells make nothing
+        # At most 64 corners a cell: counts in 32 bits, their sums in 64.
+        counts = tack.zeros((n,), tack.i32)        # the halo's cells make nothing
         one = tack.zeros((1,), tack.i64)
         if crossing is None:
             test = (0, tack.zeros((1,), dtype), tack.zeros((1,), dtype), 0)
@@ -553,26 +629,60 @@ def dual_mesh(amr, names, crossing=None):
                 _duals_by_row(snap, marks, row_box, row_local, nrows, *args)
 
         duals(0, one, counts, one, *test)
-        starts = tack.empty((n,), tack.i64)
-        total = exclusive_scan(counts, starts, n) if n else 0
-        connectivity = tack.empty((max(total, 1),), tack.i64)
+        # The starts and corners in 32 bits where they fit (the corners are cell
+        # ids, as idt holds them): on AMR-Wind 1.1 GB less, with 105M corners.
+        total = 0
+        if nrows:
+            partial = tack.empty(((nrows + _TOTAL_ROWS - 1) // _TOTAL_ROWS,), tack.i64)
+            _row_totals(snap, counts, row_box, row_local, nrows, _TOTAL_ROWS, partial)
+            total = int(partial.numpy().sum())
+        wide = idt if total < _I32_MOST else tack.i64
+        starts = tack.empty((n,), wide)
+        if n:
+            exclusive_scan(counts, starts, n)
+        connectivity = tack.empty((max(total, 1),), idt)
         if total:
             duals(1, starts, counts, connectivity, *test)
         else:
-            connectivity = tack.empty((0,), tack.i64)
-        del counts, starts
-        # The cells' centres, this rank's and its halo's, from each box's image.
+            connectivity = tack.empty((0,), idt)
+        del starts
         origin = tack.array(np.ascontiguousarray(images[:, 0:3], dtype.numpy_dtype)
                             .reshape(-1), dtype)
         spacing = tack.array(np.ascontiguousarray(images[:, 3:6], dtype.numpy_dtype)
                              .reshape(-1), dtype)
-        positions = tack.empty((n,), tack.vec(3, dtype))
-        all_box, all_local, all_rows = _rows(slots, extent, idt)
-        if all_rows:
-            _centres(snap, origin, spacing, all_box, all_local, all_rows, positions)
+        if crossing is None:
+            # Every cell's centre, this rank's and its halo's: point g is cell g.
+            del counts
+            positions = tack.empty((n,), tack.vec(3, dtype))
+            all_box, all_local, all_rows = _rows(slots, extent, idt)
+            if all_rows:
+                _centres(snap, origin, spacing, all_box, all_local, all_rows, positions)
+            m, kept = n, None
+        else:
+            # Only the points the dual cells use (D3; 13.6M of AMR-Wind's 183M cells):
+            # marked, numbered by a scan, the corners renumbered, and their centres
+            # and values found for them alone.
+            used = counts                            # no longer needed: reused
+            used.fill(0)
+            if total:
+                _mark_used(connectivity, used)
+            new_id = tack.empty((n,), idt)
+            m = exclusive_scan(used, new_id, n) if n else 0
+            kept = tack.empty((max(m, 1),), idt)
+            if m:
+                _kept_points(used, new_id, kept)
+                _renumber(connectivity, new_id)
+            del used, counts, new_id
+            positions = tack.empty((m,), tack.vec(3, dtype))
+            firsts = tack.array(slot_start[slots].astype(idt.numpy_dtype), idt)
+            boxes_of = tack.array(slots.astype(idt.numpy_dtype), idt)
+            if m:
+                _centres_at(snap, origin, spacing, firsts, boxes_of, len(slots), kept,
+                            positions)
         types, offsets = uniform_cells(shapes.HEXAHEDRON, total // 8, tack.i64)
-        topology = UnstructuredTopology(types, offsets, connectivity, num_points=n)
+        topology = UnstructuredTopology(types, offsets, connectivity, num_points=m)
         data = DataSet(topology, positions, dtype=dtype, **known["frame"])
         for name, _ in names:
-            data.fields[name] = Field(H1(data), values[name], known["fields"][name][1])
+            field = values[name] if kept is None else gather(values[name], kept, m)
+            data.fields[name] = Field(H1(data), field, known["fields"][name][1])
     return data

@@ -1117,6 +1117,7 @@ def _keep_orders(data, out, cells, fields):
     solid's, so each value is copied from the solid's at the same node, as
     ``vtkUnstructuredGridGeometryFilter`` keeps a higher-order cell's faces."""
     from tack.dataset.buckets import bucket_groups
+    from tack.dataset.dataset import field_name
 
     names = [name for name in selected(data, fields) if _high_order(data.fields[name])]
     kept = [(name, _by_entity(data, data.fields[name])) for name in names]
@@ -1163,8 +1164,13 @@ def _keep_orders(data, out, cells, fields):
         if name is None:
             out.geometry = Field(space, _take(field.values, sources), data.unit)
             continue
-        out.fields[name] = Field(space, _take(field.values, sources), field.unit,
-                                 kind=field.kind)
+        kept_field = Field(space, _take(field.values, sources), field.unit, kind=field.kind)
+        if isinstance(name, str):
+            out.fields[name] = kept_field
+        else:
+            # A name fields share: carry's copy at order 1 replaced, as this one's.
+            out.fields.pop((field_name(name), H1(out)), None)
+            out.fields[field_name(name), space] = kept_field
 
 
 @tack.kernel

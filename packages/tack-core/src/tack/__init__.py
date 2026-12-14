@@ -456,18 +456,45 @@ _SUBMODULES = frozenset({"algorithms", "arrays", "cache", "communication", "math
                          *_ELSEWHERE})
 
 
+class _MissingPackage:
+    """The last finder on ``sys.meta_path``: asked for ``tack.dataset``,
+    ``tack.interop``, ``tack.expr`` or ``tack.rendering`` only once every real
+    finder has failed -- their package is not installed -- it raises
+    ``ModuleNotFoundError`` saying which package to install. So ``import
+    tack.dataset``, ``from tack import dataset`` (through `__getattr__`) and
+    ``tack.dataset`` all say it, and with the package installed it is never
+    reached. A submodule (``import tack.dataset.views``) imports its parent first,
+    which is where it is said."""
+
+    @staticmethod
+    def find_spec(fullname, path=None, target=None):
+        head, _, name = fullname.partition(".")
+        if head == __name__ and name in _ELSEWHERE:
+            package = _ELSEWHERE[name]
+            raise ModuleNotFoundError(f"No module named {fullname!r}: {fullname} is in the "
+                                      f"{package} package, which is not installed:\n"
+                                      f"    pip install {package}", name=fullname)
+        return
+
+
+def _append_finder():
+    import sys
+
+    if _MissingPackage not in sys.meta_path:
+        sys.meta_path.append(_MissingPackage)
+
+
+_append_finder()
+
+
 def __getattr__(name):
     if name in _SUBMODULES:
         import importlib
-        try:
-            return importlib.import_module(f"{__name__}.{name}")
-        except ModuleNotFoundError as error:
-            if error.name != f"{__name__}.{name}" or name not in _ELSEWHERE:
-                raise
-            package = _ELSEWHERE[name]
-            raise AttributeError(f"module 'tack' has no attribute {name!r}: tack.{name} is "
-                                 f"in the {package} package, which is not installed:\n"
-                                 f"    pip install {package}") from error
+
+        # A package not installed raises ModuleNotFoundError (`_MissingPackage`),
+        # not AttributeError, so ``from tack import dataset`` says so: Python
+        # turns an AttributeError there into a bare "cannot import name".
+        return importlib.import_module(f"{__name__}.{name}")
     raise AttributeError(f"module 'tack' has no attribute {name!r}")
 
 

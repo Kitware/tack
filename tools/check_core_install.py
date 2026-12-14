@@ -29,21 +29,23 @@ out = tack.empty_like(x)
 double(x, out)
 assert np.array_equal(out.numpy(), 2 * np.arange(8, dtype=np.float32)), out.numpy()
 
-try:
-    tack.dataset  # noqa: B018  (the attribute is the check)
-except AttributeError as error:
-    message = str(error)
-    assert "pip install tack-dataset" in message, message
-else:
-    sys.exit("tack.dataset imported: tack-dataset is installed, so this checks nothing")
-
-try:
-    tack.rendering  # noqa: B018  (the attribute is the check)
-except AttributeError as error:
-    message = str(error)
-    assert "pip install tack-rendering" in message, message
-else:
-    sys.exit("tack.rendering imported: tack-rendering is installed, so this checks nothing")
+# Each form says which package to install (#539): the attribute, the import, the
+# from-import and a submodule, through tack's last finder on sys.meta_path.
+for form, package in (("tack.dataset", "tack-dataset"),
+                      ("import tack.dataset", "tack-dataset"),
+                      ("from tack import dataset", "tack-dataset"),
+                      ("import tack.dataset.views", "tack-dataset"),
+                      ("from tack.interop import vtk", "tack-dataset"),
+                      ("tack.expr", "tack-dataset"),
+                      ("tack.rendering", "tack-rendering"),
+                      ("from tack import rendering", "tack-rendering")):
+    try:
+        exec(form)
+    except ModuleNotFoundError as error:
+        message = str(error)
+        assert f"pip install {package}" in message, (form, message)
+    else:
+        sys.exit(f"{form!r} worked: {package} is installed, so this checks nothing")
 
 print(f"OK: tack-core {tack.__version__} alone runs a kernel on the CPU, and "
       "tack.dataset and tack.rendering name their packages' installs")

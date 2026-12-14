@@ -399,6 +399,15 @@ def _check_piece(i, piece):
         raise ValueError(f"partition {i} already has ghost cells; remove_ghosts first")
 
 
+def _on_device(values, device):
+    """``values`` (a piece's cell arrays: stored, implicit or NumPy) as a stored Tack
+    array on ``device``, for kernels."""
+    with device:                    # an implicit array is made on the default device
+        if isinstance(values, np.ndarray):
+            return tack.array(np.ascontiguousarray(values).reshape(-1))
+        return arrays.materialize(values)
+
+
 def _host(piece, with_rings=False):
     """What the matching and assembly read of a piece, on the host: its cells' points
     as CSR rows (a polyhedron's distinct points), and a polyhedral piece's cells
@@ -425,6 +434,7 @@ def _host(piece, with_rings=False):
             rings = (np.zeros(piece.num_cells + 1, np.int64), np.zeros(1, np.int64),
                      np.zeros(0, np.int64))
     return {
+        "device_cells": tuple(_on_device(a, piece.device) for a in (offsets, connectivity)),
         "num_points": piece.num_points,
         "num_cells": piece.num_cells,
         "positions": positions,
@@ -450,7 +460,7 @@ def _needed(blocks, hosts, partners, owners, layers):
     A piece asks for the cells around its frontier -- first its points other
     pieces share, then the points of the cells the last round brought that it
     had not seen -- by the points' identities. Every piece offers its cells
-    within ``layers`` steps of its boundary, each under its points' identities.
+    within ``layers`` steps of the points it shares, each under its points' identities.
     Requests and offers of one identity meet in a sort over every block
     (``_matching.match``); each offered cell a piece has not been sent goes to
     it, and it hears the identities of that cell's points for the next round."""
@@ -465,7 +475,11 @@ def _needed(blocks, hosts, partners, owners, layers):
         # 14 in four pieces.
         seen[g] = np.unique(owners[g][(owners[g] >> INDEX_BITS) != g])
         frontier[g] = np.unique(owners[g][np.unique(partners[g][0])])
-        offers[g] = _offers(host, owners[g], layers)
+        # Offered: the cells within ``layers`` of the points another piece holds
+        # too, not of every boundary point. A cell another piece asks for has a
+        # point a third piece (or the asker) holds too, so it is among them.
+        with blocks.device(g):
+            offers[g] = _offers(host, owners[g], layers, np.unique(partners[g][0]))
     for _ in range(layers):
         entries = {}
         for g in blocks.local:
@@ -488,9 +502,7 @@ def _needed(blocks, hosts, partners, owners, layers):
                 if not len(cells):
                     continue
                 needed[g][b] = np.union1d(needed[g].get(b, np.zeros(0, np.int64)), cells)
-                points = np.concatenate([host["connectivity"][host["offsets"][c]:
-                                                              host["offsets"][c + 1]]
-                                         for c in cells])
+                points, _ = _csr_rows(host["offsets"], host["connectivity"], cells)
                 outgoing[g][int(b)] = {"ids": tack.array(owners[g][np.unique(points)],
                                                          tack.i64, device=blocks.device(g))}
         incoming = blocks.exchange(outgoing)
@@ -503,22 +515,72 @@ def _needed(blocks, hosts, partners, owners, layers):
     return needed
 
 
-def _offers(host, identity, layers):
-    """A piece's cells within ``layers`` steps of its boundary, one entry per
-    (cell, point): ``(cells, point identities)``."""
-    offsets, connectivity = host["offsets"], host["connectivity"]
-    counts = np.diff(offsets)
-    cell_of = np.repeat(np.arange(host["num_cells"]), counts)
-    reached = np.zeros(host["num_points"], bool)
-    reached[host["candidates"]] = True
-    chosen = np.zeros(host["num_cells"], bool)
+@tack.kernel
+def _touching(offsets, connectivity, reached, chosen):
+    # A cell is chosen once it has a reached point.
+    for c in range(chosen.shape[0]):
+        if chosen[c] == 0:
+            for k in range(offsets[c], offsets[c + 1]):
+                if reached[connectivity[k]] == 1:
+                    chosen[c] = 1
+
+
+@tack.kernel
+def _reach(offsets, connectivity, chosen, reached):
+    # The points of the chosen cells are reached (every writer writes 1).
+    for c in range(chosen.shape[0]):
+        if chosen[c] == 1:
+            for k in range(offsets[c], offsets[c + 1]):
+                reached[connectivity[k]] = 1
+
+
+@tack.kernel
+def _chosen_sizes(offsets, chosen, sizes):
+    for c in range(chosen.shape[0]):
+        sizes[c] = offsets[c + 1] - offsets[c] if chosen[c] == 1 else 0
+
+
+@tack.kernel
+def _chosen_rows(offsets, connectivity, chosen, starts, identity, cells, ids):
+    # One row per (chosen cell, point): the cell and its point's identity.
+    for c in range(chosen.shape[0]):
+        if chosen[c] == 1:
+            at = starts[c]
+            for k in range(offsets[c], offsets[c + 1]):
+                cells[at] = c
+                ids[at] = identity[connectivity[k]]
+                at += 1
+
+
+def _offers(host, identity, layers, shared):
+    """A piece's cells within ``layers`` steps of its ``shared`` points, one entry per
+    (cell, point): ``(cells, point identities)``, host arrays. On the piece's
+    device (`_touching`, `_reach`, then the rows by a scan): on the host it swept
+    every cell's points twice a layer, 0.54 s of four 4M-cell pieces' ghost
+    cells."""
+    from tack.algorithms import exclusive_scan
+
+    offsets, connectivity = host["device_cells"]
+    n = host["num_cells"]
+    reached = tack.zeros((host["num_points"],), tack.i32)
+    chosen = tack.zeros((n,), tack.i32)
+    if len(shared):
+        reached_host = np.zeros(host["num_points"], np.int32)
+        reached_host[shared] = 1
+        reached = tack.array(reached_host, tack.i32)
     for _ in range(layers):
-        touching = np.zeros(host["num_cells"], bool)
-        touching[cell_of[reached[connectivity]]] = True
-        chosen |= touching
-        reached[connectivity[chosen[cell_of]]] = True
-    rows = chosen[cell_of]
-    return cell_of[rows].astype(np.int64), identity[connectivity[rows]].astype(np.int64)
+        if n:
+            _touching(offsets, connectivity, reached, chosen)
+            _reach(offsets, connectivity, chosen, reached)
+    starts = tack.empty((n + 1,), tack.i64)
+    if n:
+        _chosen_sizes(offsets, chosen, starts[:n])
+    total = exclusive_scan(starts, starts, n, close=True, total=True)
+    cells, ids = tack.empty((total,), tack.i64), tack.empty((total,), tack.i64)
+    if total:
+        _chosen_rows(offsets, connectivity, chosen, starts, tack.array(identity, tack.i64),
+                     cells, ids)
+    return cells.numpy(), ids.numpy()
 
 
 def _ghost_parts(blocks, pieces, hosts, needed, owners, names, numbered):

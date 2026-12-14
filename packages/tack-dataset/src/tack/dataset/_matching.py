@@ -227,7 +227,10 @@ def settled(blocks, identities, partners):
 
 def _runs_by_piece(piece):
     """Rows in order of piece (stable) and where each piece's run starts."""
-    order = np.argsort(piece, kind="stable")
+    # NumPy sorts 16-bit integers stably by radix, 13 ms for 3M rows against 175
+    # as i64; piece numbers are small.
+    narrow = piece.astype(np.uint16) if len(piece) and piece.max() < 1 << 16 else piece
+    order = np.argsort(narrow, kind="stable")
     ordered = piece[order]
     if not len(piece):
         return order, np.zeros(1, np.int64)

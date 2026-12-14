@@ -70,6 +70,9 @@ def bound(fields):
 
 
 class ExprError(ValueError):
+    """An expression that does not parse or check: its message names the column,
+    and shows the text with a caret under it (``pos``, from 0)."""
+
     def __init__(self, message, pos, text):
         super().__init__(f"{message} at column {pos + 1}\n  {text}\n  {' ' * pos}^")
         self.pos = pos

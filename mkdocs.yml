@@ -228,6 +228,7 @@ nav:
           - Units and quantities: vis-guide/reference/units.md
       - Visualization:
           - Algorithms: vis-guide/reference/algorithms.md
+          - Expressions: vis-guide/reference/expressions.md
           - Interoperability: vis-guide/reference/interop.md
           - Volume rendering: reference/rendering.md
       - Glossary: reference/glossary.md

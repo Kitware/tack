@@ -270,15 +270,14 @@ dataset, so any filter runs on one box.
 
 **The hierarchy is in index space alone.** This is AMReX's model. Which cells
 and points a finer level covers is a matter of integer boxes, not positions.
-That is what lets a box be a rectilinear or curvilinear grid, which VTK's
-images-only AMR cannot hold. From VTK the design takes `vtkAMRBox`'s
-cell-index boxes and the `vtkGhostType` bits; from AMReX, ratios per axis, the
-two named fills and `average_down`.
+Tack boxes can therefore be images, rectilinear grids or curvilinear grids.
+VTK's `vtkOverlappingAMR` can hold images and rectilinear grids. Tack uses
+VTK's `vtkAMRBox` cell-index boxes and `vtkGhostType` bits, and AMReX's
+ratios per axis, two named fills and `average_down`.
 
 **Image boxes of a level share one lattice.** A level's image boxes have one
-spacing and lie on one lattice from one origin, which is VTK's model. So a
-hierarchy of images always exports to `vtkOverlappingAMR`. Rectilinear and
-curvilinear boxes have no such constraint.
+spacing and lie on one lattice from one origin, which is VTK's model.
+Rectilinear and curvilinear boxes carry their own coordinates.
 
 **Proper nesting is required, with no buffer.** Each fine box, coarsened, lies
 within the union of the coarser level's boxes. Every fine cell then has a
@@ -369,10 +368,16 @@ reference for images: the marks are tested against
 `vtkAMRUtilities::BlankCells`, and a probe onto an image against
 `vtkAMRResampleFilter`. The same hierarchy as images, as rectilinear grids and
 as curvilinear grids must give identical marks, ghost cells and values.
-`dataset_to_vtk` gives a `vtkOverlappingAMR` for images and rectilinear grids
-with each ratio the same along every axis, and a
-`vtkPartitionedDataSetCollection` of one partitioned dataset per level for
-anything else.
+On export, VTK takes one refinement ratio per level. A 2D hierarchy of
+images refined by `(2, 2)` can export as `vtkOverlappingAMR`. Refining by
+`(2, 1)` gives a `vtkPartitionedDataSetCollection` with one partitioned
+dataset per level. A hierarchy with curvilinear boxes uses the same fallback.
+
+**Cell-field contours join across levels.** On a 3D hierarchy of axis-aligned
+image boxes in one process on one device, `td.contour` joins the centres of
+leaf cells into a dual mesh. A floating-point scalar cell field on that mesh
+gives a surface without cracks at coarse–fine boundaries. See the
+[crack-free AMR isosurfaces plan](../../design/plans/amr-crack-free-isosurfaces.md).
 
 ## Considered and not done
 
@@ -400,7 +405,7 @@ anything else.
   codes keep one allocation per box, and a hierarchy could make its box
   datasets on first access. Both are left for later; the plan's "Not in this
   plan" says why.
-- **Crack-free contours across levels, tagging and regridding, time
-  subcycling, periodic domains, non-overlapping AMR and embedded
-  boundaries.** Outside this design. A contour of a hierarchy still cracks
-  between levels.
+- **Crack-free point-field contours.** Point fields use the original boxes'
+  cells, so their surfaces can crack at level boundaries.
+- **Tagging and regridding, time subcycling, periodic domains,
+  non-overlapping AMR and embedded boundaries.** Outside this design.

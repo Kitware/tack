@@ -75,11 +75,11 @@ wrong unit.
 because it cannot be checked. Refusing it would refuse every dataset that
 arrives without units, which is most data.
 
-**One unit per field.** Mixed components, such as positions with a time beside
-them or a conserved state of density, momentum and energy, are several
-quantities stored together. The field quantities plan splits such a field into
-one field per quantity rather than giving a field a unit per component (its
-D3). VTK 9.7.1 keeps one `UNITS_LABEL` per array, so the interop loses nothing.
+**One unit per field.** In this design one unit applies to all components.
+D3 of the field quantities plan describes exposing a packed conserved state
+as separate density, momentum and energy fields, each with its own unit.
+A single geometry unit cannot describe coordinates whose X and Y are lengths
+and whose Z is time.
 
 **Plain strings in canonical spelling.** A unit is a string everywhere outside
 `units.py`, and Tack never hands out a unyt object. So the library stays
@@ -202,11 +202,14 @@ aarch64 and macOS x86_64 were missing when it was compared).
 
 ## How units cross to and from VTK
 
-VTK 9.7.1 keeps one unit per array, the free-text information key
-`UNITS_LABEL`. The interop reads and writes it on point and cell data, on the
-points' array, on a rectilinear grid's axes, and on a HyperTreeGrid's arrays
-and axes. An image has nowhere to keep its spatial unit, so it is lost on the
-way to VTK and unknown on the way back.
+VTK 9.7.1 keeps one free-text `UNITS_LABEL` per array. Tack reads and writes
+it on point and cell data and on the array of point coordinates. A rectilinear
+grid has a separate array for each axis. Tack reads only the X label as the
+geometry unit and writes that unit on all three axes. For example, axes
+labelled `m`, `cm`, `s` return from Tack labelled `m`, `m`, `m`, with the
+original coordinate values. The same rule applies to a HyperTreeGrid's root
+coordinates. An image loses its spatial unit on export and has an unknown
+spatial unit on import.
 
 - **A label that is no unit is dropped with a warning.** VTK's labels are free
   text. `_units_label` keeps a label only if it parses, and otherwise makes
@@ -258,9 +261,8 @@ factors.
   along with a small translation table (`h` to `hr` on the way in) and a
   shared list of test units for both projects. Until then, a label that both
   sides read differently passes silently.
-- **A unit per component.** VTK's proposed per-array units allow one per
-  component. Tack splits such a field into one field per quantity instead; see
-  the field quantities plan.
+- **A unit per component.** This design used one unit per field. VTK 9.7.1
+  also has only one label for all components of a single array.
 - **pint, LLNL's library, or an algebra of Tack's own.** See the comparison
   above. An algebra of Tack's own (SI base exponents and a scale) has no
   platform risk but is more work, and unyt with one registry entry gives most
@@ -275,15 +277,12 @@ factors.
   carry units from a kernel's parameters to its result, as VTK's calculator
   carries a stack of units through its bytecode. Not needed yet: a user's
   kernel states its result's unit.
-- **Logarithmic units.** Radar reflectivity (dBZ), sound levels (dB SPL), RF
-  power (dBm), pH and astronomical magnitudes appear in data Tack visualizes,
-  and no library handles them well. unyt knows only `dB`, `B` and `Np`, with
-  no reference levels, and LLNL's library converts several of them wrongly.
-  In Tack a logarithmic unit is a label: it is kept where the quantity is
-  kept, and a filter that would derive a unit from it fails, since unyt
-  refuses to multiply it. Making derived results unknown, and converting a
-  short tested list (dBZ, dBm and dBW, dB SPL, pH, AB magnitudes) to linear
-  units with Tack's own code, are not done.
+- **Logarithmic units and reference levels.** A field accepts `dB` and `Np`.
+  Multiplying either by a length raises a unit error. Creating a field with
+  `dBZ` or `dBm` raises `ValueError`. Importing either label from VTK warns
+  and leaves the unit unknown. The spelling `pH` parses as picohenries
+  (`1e-12 H`). For acidity, use `pH` in the field name and leave the unit
+  unset.
 - **Coordinate reference systems.** A CRS is more than a unit (a datum, a
   projection), and pyproj owns the transformations. The survey foot is the
   only part units need.

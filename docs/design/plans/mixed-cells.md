@@ -216,9 +216,10 @@ meshes this way, in one process and across MPI ranks.
 
 - **`vtk_to_dataset`** reads a grid with polyhedra or polygons as a mixed
   `UnstructuredTopology` by default. The types, offsets and connectivity are
-  shared with VTK where the ids allow. VTK keeps each face once per cell; the
-  polyhedra's copies are matched once, among the polyhedra only
-  (`_match_rings`, in `_mixed_polyhedra`). `orient=True` and `merge_points=`
+  shared with VTK where the ids allow. VTK 9.7 stores a copy of each face
+  per cell. VTK 9.8 can store a shared face once and reverse its orientation
+  for the other cell. Tack reads both forms and matches face rings among the
+  polyhedra (`_match_rings`, in `_mixed_polyhedra`). `orient=True` and `merge_points=`
   work as before. AhmedML needs both: 198,919 of its faces are wound the same
   way by both their cells, and 1.56M of its points are duplicates.
 - **`polyhedral="all"`** gives the old readings: a `PolyhedralTopology` of a

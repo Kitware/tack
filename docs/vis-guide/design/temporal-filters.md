@@ -140,9 +140,11 @@ numbers start at its rank shifted 40 bits up, so they are unique across ranks
 without communication.
 
 **The velocity between two steps is linear in time.** An integration stage at
-time `t` blends the previous step's velocity and this one's by `t`'s place in
-the interval. The paths are then exact for a velocity linear in time, which
-the tests check against the closed form.
+time `t` blends the two steps' velocities in proportion to the elapsed time.
+For a spatially uniform velocity with `vₓ(t) = t`, RK4 gives the exact
+displacement `(t₁² − t₀²) / 2`. Forward Euler uses the velocity at the start
+of each substep. For spatially varying velocities, the integration error
+depends on the method and step size.
 
 **Particles live on the host in double precision, and the integration runs
 where the meshes allow.** The particles' positions, times and status are

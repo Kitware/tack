@@ -78,11 +78,10 @@ too, is filtered whole, and each block that is one dataset alone (`_unit`).
 The output is a tree of the same shape, with the blocks' names and a
 collection's data assembly.
 
-**AMR.** A `vtkOverlappingAMR` is one Tack `AMRDataSet`. A filter whose Tack
-function takes one declares the port in `AMR_PORTS` and gets the hierarchy
-whole: `Probe` (as its source), `Statistics`, `Entropy`, `Integrate`,
-`Voxelize`, `GhostCells` and `AverageDown`. Every other filter runs box by box
-(`_by_box`), each level's boxes as the pieces of a partitioned dataset, the
+**AMR.** A `vtkOverlappingAMR` is one Tack `AMRDataSet`. Wrappers that take
+the hierarchy whole include `Probe` (as its source), `Statistics`, `Entropy`,
+`Integrate`, `Voxelize`, `GhostCells` and `AverageDown`. Wrappers using the
+default `_by_box` path take each level's boxes as the pieces of a partitioned dataset, the
 cells finer boxes cover left out by their marks. A field filter gives the
 hierarchy back with its fields. A filter that makes a dataset gives a
 `vtkPartitionedDataSetCollection`, a partitioned dataset per level, named
@@ -187,11 +186,12 @@ wheel, has no controller to ask, so there the world is `world=` or one
 process. `World(comm)` duplicates the communicator, so a communicator given as
 `world=` is kept with its `World`, one per communicator (`_given_worlds`).
 
-**Native AMR filters take the hierarchy whole.** A wrapper never unpacks a
-hierarchy into pieces for a Tack algorithm that takes one, so each region
-counts once and a hierarchy out has the input's boxes. The others run box by
-box, as Tack's filters do on AMR. Contours and slices of different levels do
-not join where the levels meet. `GenerateGlobalIds`, `Streamlines` and
+**A wrapper declares which ports take an AMR hierarchy.** A port listed in
+`AMR_PORTS` passes the whole hierarchy to the Tack algorithm. For example,
+`Statistics` can count each region once. The VTK `Contour` and
+`Slice` wrappers run box by box, so their surfaces can crack where levels
+meet. Native [AMR cell-field contouring](amr.md#the-decisions) takes the
+whole hierarchy. `GenerateGlobalIds`, `Streamlines` and
 `Advect` refuse a hierarchy (`BY_BOX = False`), since box by box their answers
 would mislead: ids repeated from level to level, paths ending where a finer
 box begins. Converting a hierarchy over ranks is collective, so if one rank

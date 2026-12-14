@@ -225,7 +225,18 @@ def same_dimensions(a, b):
         Whether they have; true if either is ``None``, which cannot be
         checked.
     """
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return _compare_components(same_dimensions, a, b)
     return a is None or b is None or _parsed(a).same_dimensions_as(_parsed(b))
+
+
+def _compare_components(compare, a, b):
+    """Compare labels in storage order, broadcasting a shared unit to every column."""
+    if not isinstance(a, tuple):
+        a = (a,) * len(b)
+    if not isinstance(b, tuple):
+        b = (b,) * len(a)
+    return len(a) == len(b) and all(compare(x, y) for x, y in zip(a, b))
 
 
 def compatible(a, b):
@@ -247,11 +258,7 @@ def compatible(a, b):
     if a is None or b is None or a == b:
         return True
     if isinstance(a, tuple) or isinstance(b, tuple):
-        if not isinstance(a, tuple):
-            a = (a,) * len(b)
-        if not isinstance(b, tuple):
-            b = (b,) * len(a)
-        return len(a) == len(b) and all(compatible(x, y) for x, y in zip(a, b))
+        return _compare_components(compatible, a, b)
     return same(a, b)
 
 
@@ -516,6 +523,12 @@ def magnitude(value, unit, what):
         differ.
     """
     found = quantity(value)
+    if isinstance(unit, tuple):
+        if found is not None and np.shape(found[0]) == (len(unit),):
+            values, label = found
+            return np.asarray([magnitude((v, label), u, what) for v, u in zip(values, unit)])
+        if found is None and isinstance(value, (tuple, list)) and len(value) == len(unit):
+            return type(value)(magnitude(v, u, what) for v, u in zip(value, unit))
     if found is None:
         if isinstance(value, (tuple, list)) and any(quantity(v) is not None
                                                     for v in value):

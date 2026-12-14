@@ -174,8 +174,57 @@ def test_mixed_unit_field():
     with pytest.raises(ValueError, match="expected 3 component units"):
         td.Field(coords.space, coords.values, ("m", "s"))
     assert units.common("survey", [("km", "s"), ("km", None)]) == ("km", None)
+    assert units.same_dimensions(("km", "s"), ("m", "ms"))
+    assert units.same_dimensions(("m", None), "cm")
+    assert not units.same_dimensions(("m", "s"), "cm")
     with pytest.raises(ValueError, match="survey, component 1"):
         units.common("survey", [("km", "s"), ("km", "m")])
+
+
+@pytest.mark.parametrize("layout", ["aos", "soa"])
+def test_converting_components_preserves_reconstructed_gradient(layout):
+    grid = td.uniform_grid((2, 2, 2), unit="m")
+    space = td.H1(grid)
+    state = np.tile([1., 2., 20.], (space.size, 1)).astype(np.float32)
+    tensor = np.arange(1, 10, dtype=np.float32).reshape(1, 3, 3).repeat(space.size, axis=0)
+    gradient = td.Field(space, tack.array(tensor, tack.mat(3, 3, tack.f32), layout=layout),
+                        ("dimensionless",) * 3 + ("s/m",) * 3 + ("K/m",) * 3)
+    field = td.Field(space, tack.array(state, tack.vec3(), layout=layout),
+                     ("m", "s", "degC"), gradient=gradient)
+    converted = td.convert(field, ("cm", "ms", "degF"))
+    np.testing.assert_allclose(converted.values.numpy()[0], [100., 2000., 68.])
+    assert converted.values.layout == layout
+    for row, (scale, unit) in enumerate(zip((100., 1000., 1.8), ("cm/m", "ms/m", "R/m"))):
+        component = converted.component(row)
+        assert units.same(component.gradient.unit, unit)
+        expected = tensor[:, row, :] * scale
+        np.testing.assert_allclose(component.gradient.values.numpy(), expected)
+        np.testing.assert_allclose(td.gradients(grid, component).values.numpy(), expected[:1])
+    assert td.convert(field, field.unit).gradient is gradient
+    np.testing.assert_array_equal(gradient.values.numpy(), tensor)
+
+
+def test_mixed_axis_plane_parameters_and_octree_fields():
+    grid = td.uniform_grid((2, 2, 2), unit=("m", "m", "s"))
+    cut = td.slice_plane(grid, ("20 cm", "10 cm", "250 ms"), (0, 0, 1), value="250 ms")
+    assert cut.num_points
+    np.testing.assert_allclose(cut.world_positions()[:, 2], .5)
+    octree = td.OctreeDataSet(grid, [0], [0], [0], fields={"state": [[1., 2., 3.]]},
+                              units={"state": ("kg", "m", "s")})
+    leaves = octree.leaves()
+    assert leaves.axis_units == grid.axis_units
+    assert leaves.fields["state"].component(2).unit == "s"
+    np.testing.assert_allclose(leaves.fields["state"].component(2).values.numpy(), [3.])
+
+
+def test_integrating_mixed_components():
+    grid = td.uniform_grid((2, 2, 2), spacing=(2., 2., 2.), unit="m")
+    grid.fields["state"] = td.Field(td.Constant(grid), tack.array([[1., 2., 3.]], tack.vec3()),
+                                    ("kg/m**3", "1/s", None))
+    for data in (grid, td.PartitionedDataSet([grid])):
+        integral = td.integrate(data, ["state"])
+        np.testing.assert_allclose(integral.values["state"], [8., 16., 24.])
+        assert integral.units["state"] == ("kg", "m**3/s", None)
 
 
 def test_conversions_and_sameness():

@@ -127,8 +127,8 @@ class Field:
         *components : int
             One column for a scalar, or two to four columns in output order
             for a vector. Column indices start at zero.
-        unit : str, optional
-            Physical unit of the selected quantity.
+        unit : str or sequence of str or None, optional
+            Shared unit or one label per selected column, in output order.
         kind : tack.dataset.Kind or str, optional
             Kind of the selected quantity, checked as for any field.
 
@@ -2062,8 +2062,8 @@ def point_cloud(positions, fields=None, origin=None, dtype=None, device=None, un
         given as device arrays, else the default device.
     unit : str or sequence of str or None, optional
         Coordinate units in x, y, z order, or one shared unit.
-    units : dict of str to str, optional
-        The fields' units, by name.
+    units : dict, optional
+        Each field's shared unit or ordered component units, by name.
 
     Returns
     -------

@@ -5,6 +5,7 @@
 code generation, so the kernels compute over real fields with the conversions in place.
 Units are Tack's: Field.unit, DataSet.unit and tack.dataset.units."""
 
+import numpy as np
 import pytest
 from _expr_checks import assert_close, values
 
@@ -101,6 +102,22 @@ def test_space_time_coordinate_expressions():
     assert fx.evaluate("coords", grid, at="points").unit == grid.axis_units
     with pytest.raises(fx.ExprError, match="common unit"):
         fx.evaluate("mag(coords)", grid, at="points")
+
+
+@pytest.mark.parametrize("width, entries", [(9, np.arange(9).reshape(3, 3)),
+                                            (6, np.array([[0, 3, 5], [3, 1, 4], [5, 4, 2]]))])
+def test_tensor_component_units(width, entries):
+    data = td.uniform_grid((2, 2, 2))
+    labels = ("m", "s", "kg", "K", "Pa", "A", "J", "V", "N")[:width]
+    values = np.tile(np.arange(width, dtype=np.float32), (data.num_points, 1))
+    data.fields["T"] = td.Field(td.H1(data), tack.array(values, tack.vec(width, tack.f32)), labels)
+    for expr, indices in (("T", entries), ("transpose(T)", entries.T), ("T[1]", entries[1])):
+        field = fx.evaluate(expr, data, at="points")
+        assert field.component_units == tuple(labels[k] for k in indices.flat)
+        np.testing.assert_equal(field.values.numpy()[0], indices)
+    selected = fx.evaluate("T_XZ", data, at="points")
+    assert selected.unit == labels[entries[0, 2]]
+    np.testing.assert_equal(selected.values.numpy(), values[:, entries[0, 2]])
 
 
 def test_complex_parts_come_before_a_component(data):

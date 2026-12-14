@@ -11,7 +11,7 @@ import numpy as np
 
 import tack
 from tack.communication import World
-from tack.dataset import AMRDataSet
+from tack.dataset import AMRDataSet, units
 from tack.dataset.partitioned import agree
 from tack.io._particles import clouds, selected
 
@@ -68,6 +68,13 @@ def _queue_record(record, start, end, total):
     return pending
 
 
+def _record_unit(record):
+    """SI unit of values after applying each component's unit_SI scale."""
+    bases = ("m", "kg", "s", "A", "K", "mol", "cd")
+    return units.derived(*((base, power) for base, power in
+                           zip(bases, record.unit_dimension, strict=True) if power))
+
+
 def _particles(series, it, fields, species, world, dtype, device, coordinates):
     names = selected(species, list(it.particles), "species")
     records = {s: [n for n in it.particles[s] if n not in ("position", "positionOffset")]
@@ -112,7 +119,9 @@ def _particles(series, it, fields, species, world, dtype, device, coordinates):
         for n, rec in data.items():
             cols = [a if unit == 1 else a * unit for a, unit in rec.values()]
             arrays[n] = cols[0] if len(cols) == 1 else np.column_stack(cols)
-        result[s] = clouds(xyz, arrays, it.time * it.time_unit_SI, world, dtype, device, unit="m", time_unit="s")
+        field_units = {n: _record_unit(sp[n]) for n in data}
+        result[s] = clouds(xyz, arrays, it.time * it.time_unit_SI, world, dtype, device,
+                           unit="m", time_unit="s", units=field_units)
     return result
 
 
@@ -151,6 +160,7 @@ def read_series(path, fields=None, *, iteration=None, mode="mesh", species=None,
     -------
     AMRDataSet or dict of str to PartitionedDataSet
         Mesh hierarchy or point clouds keyed by species, with physical time in seconds.
+        Mesh and particle fields carry the SI unit given by the record's dimensions.
     """
     from tack.io._openpmd_mesh import mesh_levels
 

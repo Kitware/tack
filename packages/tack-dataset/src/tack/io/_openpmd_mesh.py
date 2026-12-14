@@ -17,8 +17,9 @@ import numpy as np
 
 import tack
 from tack.arrays import UniformCoordinates
-from tack.dataset import H1, Constant, DataSet, Field, StructuredTopology
+from tack.dataset import H1, Constant, DataSet, Field, StructuredTopology, units
 from tack.io._particles import selected
+from tack.io.openpmd import _record_unit
 from tack.lang.types import from_numpy_dtype
 
 
@@ -343,6 +344,8 @@ def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
         offsets = list(itertools.accumulate(counts, initial=0))
         angles = (planes[:-1] + planes[1:]) / 2 if refined else planes
         for name in names:
+            unit = units.common(f"openPMD mesh {name!r} across levels",
+                                (_record_unit(meshes[name]) for _, meshes, _, _ in layouts))
             if all(not grid.modes and not staggered for grid, _, _, staggered in layouts):
                 host = _cartesian_values(series, layouts, name, offsets, dtype)
             else:
@@ -353,5 +356,5 @@ def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
             typ = from_numpy_dtype(host.dtype)
             values = tack.array(host, tack.vec(host.shape[1], typ) if host.ndim == 2 else typ)
             for box, v in zip(pieces, values._row_views(offsets)):
-                box.fields[name] = Field(Constant(box) if refined else H1(box), v)
+                box.fields[name] = Field(Constant(box) if refined else H1(box), v, unit=unit)
     return levels, ratios, domain

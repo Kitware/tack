@@ -16,10 +16,10 @@ def selected(requested, available, kind):
     return names
 
 
-def clouds(positions, fields, time, world, dtype, device, *, unit=None, time_unit=None):
+def clouds(positions, fields, time, world, dtype, device, *, unit=None, time_unit=None, units=None):
     pieces = []
     if len(positions):
-        data = point_cloud(positions, fields, dtype=dtype, device=device, unit=unit)
+        data = point_cloud(positions, fields, dtype=dtype, device=device, unit=unit, units=units)
         data.time = time
         data.time_unit = time_unit
         pieces.append(data)

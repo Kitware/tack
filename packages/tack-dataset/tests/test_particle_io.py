@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import tack
+from tack.dataset import units
 from tack.io.amrex import read_plotfile
 from tack.io.openpmd import read_series, read_steps
 
@@ -169,6 +170,7 @@ def mixed_openpmd(path):
         it = series.snapshots()[index]
         it.time, it.time_unit_SI = index / 2, 2
         mesh = it.meshes["rho"]
+        mesh.unit_dimension = {io.Unit_Dimension.M: 1, io.Unit_Dimension.L: -3}
         mesh.axis_labels = ["z", "x"]
         mesh.grid_spacing = [2., 3.]
         mesh.grid_global_offset = [10., 20.]
@@ -190,6 +192,13 @@ def mixed_openpmd(path):
             ids = np.arange(n, dtype="u8") + 2**54
             sp["id"].reset_dataset(io.Dataset(ids.dtype, ids.shape))
             sp["id"].store_chunk(ids)
+            velocity = sp["velocity"]
+            velocity.unit_dimension = {io.Unit_Dimension.L: 1, io.Unit_Dimension.T: -1}
+            for axis, scale in (("x", 0.5), ("y", 2.0)):
+                component = velocity[axis]
+                component.reset_dataset(io.Dataset(np.dtype("f8"), [n]))
+                component.make_constant(4.0)
+                component.unit_SI = scale
         it.close()
     series.close()
     marker = path.with_suffix(".pmd")
@@ -202,15 +211,19 @@ def test_openpmd_native(tmp_path):
     assert [(s.iteration, s.time) for s in read_steps(path)] == [(3, 3.), (8, 8.)]
     a = read_series(path, "rho", iteration=8)
     box = a.levels[0][0]
+    assert units.same(box.fields["rho"].unit, "kg/m**3")
     np.testing.assert_array_equal(box.fields["rho"].values.numpy(), np.arange(12) + 8)
     np.testing.assert_allclose(box.world_positions()[[0, -1]], [[21.5, 0, 11], [27.5, 0, 17]])
     assert box.time == 8
-    p = read_series(path, "id", mode="particles", species=["electrons"], iteration=3)
+    p = read_series(path, ["id", "velocity"], mode="particles", species=["electrons"], iteration=3)
     assert list(p) == ["electrons"]
     cloud = p["electrons"][0]
     k = np.arange(5)
     np.testing.assert_array_equal(cloud.world_positions(), np.column_stack((2*k+1, 0*k, 4*k+2)))
     np.testing.assert_array_equal(cloud.fields["id"].values.numpy(), 2**54+k.astype("u8"))
+    assert cloud.fields["id"].unit == "dimensionless"
+    assert units.same(cloud.fields["velocity"].unit, "m/s")
+    np.testing.assert_array_equal(cloud.fields["velocity"].values.numpy(), np.tile([2., 8.], (5, 1)))
 
 
 @pytest.mark.parametrize("kind", ["openpmd", "amrex"])
@@ -271,7 +284,8 @@ def test_particle_mpi(tmp_path, mpiexec):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def test_openpmd_refinement(tmp_path):
+@pytest.mark.parametrize("consistent_units", [True, False])
+def test_openpmd_refinement(tmp_path, consistent_units):
     io = pytest.importorskip("openpmd_api")
     if not io.variants["adios2"]:
         pytest.skip("uses ADIOS2 written chunk metadata")
@@ -282,12 +296,14 @@ def test_openpmd_refinement(tmp_path):
     it = series.snapshots()[0]
     for lv, n in enumerate((4, 8)):
         mesh = it.meshes["E" if lv == 0 else "E_lvl1"]
+        mesh.unit_dimension = {io.Unit_Dimension.L: 1 if consistent_units or lv == 0 else 2}
         # First axis is x, so x must become fastest after reading each block.
         mesh.axis_labels = ["x", "y"]
         mesh.grid_spacing = [1./(1 + lv)] * 2
         mesh.grid_global_offset = [10., 20.]
         for k, name in enumerate(("x", "y")):
             c = mesh[name]
+            c.unit_SI = k + 1
             c.reset_dataset(io.Dataset(np.dtype("f8"), [n, n]))
             c.position = [.5, .5]
             for start in (0, 2):
@@ -296,6 +312,10 @@ def test_openpmd_refinement(tmp_path):
                 c.store_chunk(a, [start, 0], list(a.shape))
     it.close()
     series.close()
+    if not consistent_units:
+        with pytest.raises(ValueError, match="openPMD mesh 'E' across levels"):
+            read_series(path)
+        return
     data = read_series(path, dtype=tack.f64)
     assert data.num_levels == 2 and data.ratios == ((2, 2, 1),)
     for lv, box in data:
@@ -303,8 +323,9 @@ def test_openpmd_refinement(tmp_path):
         lo = box.topology.offset
         x, y = np.indices(dims)
         expected = (1000*lv + (x+lo[0])*10 + y + lo[1]).ravel(order="F")
+        assert box.fields["E"].unit == "m"
         np.testing.assert_array_equal(box.fields["E"].values.numpy(),
-                                      np.column_stack((expected, expected+100)))
+                                      np.column_stack((expected, 2*(expected+100))))
     joined = tack.arrays._joined_view([box.fields["E"].values for _, box in data])
     assert joined is not None
     assert sum(np.count_nonzero(b.ghosts.cells.numpy() & Ghosts.REFINEDCELL)
@@ -319,6 +340,7 @@ def test_theta_mode_reconstruction(tmp_path):
     series = io.Series(str(path), io.Access.create)
     it = series.snapshots()[0]
     mesh = it.meshes["rho"]
+    mesh.unit_dimension = {io.Unit_Dimension.M: 0.5}
     mesh.geometry = io.Geometry.thetaMode
     mesh.geometry_parameters = "m=2;imag=-"
     mesh.axis_labels = ["z", "r"]
@@ -332,6 +354,7 @@ def test_theta_mode_reconstruction(tmp_path):
     it.close()
     series.close()
     box = read_series(path, number_of_thetas=5, dtype=tack.f64).levels[0][0]
+    assert units.same(box.fields["rho"].unit, "kg**0.5")
     np.testing.assert_allclose(box.fields["rho"].values.numpy(),
                                np.tile([3., -2., -1., 4., 3.], 6))
     np.testing.assert_allclose(box.world_positions()[:3], [[1,0,3], [0,1,3], [-1,0,3]], atol=1e-14)

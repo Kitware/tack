@@ -458,7 +458,12 @@ def _needed(blocks, hosts, partners, owners, layers):
     seen, frontier, offers = {}, {}, {}
     for g in blocks.local:
         host = hosts[g]
-        seen[g] = np.unique(owners[g])
+        # The identities a piece has: every one it owns (an identity names its
+        # owner, so one of this piece's is one of its points) and the others'
+        # its shared points carry, kept here. The set of every identity was
+        # sorted again in each union and difference: 11 s of a 16M-cell mesh's
+        # 14 in four pieces.
+        seen[g] = np.unique(owners[g][(owners[g] >> INDEX_BITS) != g])
         frontier[g] = np.unique(owners[g][np.unique(partners[g][0])])
         offers[g] = _offers(host, owners[g], layers)
     for _ in range(layers):
@@ -491,8 +496,8 @@ def _needed(blocks, hosts, partners, owners, layers):
         incoming = blocks.exchange(outgoing)
         for g in blocks.local:
             ids = [m["ids"].numpy() for m in incoming[g].values()]
-            new = np.setdiff1d(np.unique(np.concatenate(ids)) if ids else
-                               np.zeros(0, np.int64), seen[g])
+            new = np.unique(np.concatenate(ids)) if ids else np.zeros(0, np.int64)
+            new = np.setdiff1d(new[(new >> INDEX_BITS) != g], seen[g], assume_unique=True)
             frontier[g] = new
             seen[g] = np.union1d(seen[g], new)
     return needed

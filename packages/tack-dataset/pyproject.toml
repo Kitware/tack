@@ -19,7 +19,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Visualization",
 ]
 dependencies = [
-    "tack-core>=0.8.0",
+    # The CPU backend too: the default device is the CPU, and the converters,
+    # sources and readers make their datasets on the default device (#538).
+    "tack-core[cpu]>=0.8.0",
     "unyt>=3.0",
 ]
 

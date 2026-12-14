@@ -1852,7 +1852,7 @@ name = "tack-dataset"
 version = "0.8.0"
 source = { editable = "packages/tack-dataset" }
 dependencies = [
-    { name = "tack-core" },
+    { name = "tack-core", extra = ["cpu"] },
     { name = "unyt" },
 ]
 
@@ -1868,7 +1868,7 @@ warp = [
 [package.metadata]
 requires-dist = [
     { name = "openpmd-api", marker = "extra == 'openpmd'", specifier = ">=0.17" },
-    { name = "tack-core", editable = "packages/tack-core" },
+    { name = "tack-core", extras = ["cpu"], editable = "packages/tack-core" },
     { name = "tack-core", extras = ["warp"], marker = "extra == 'warp'", editable = "packages/tack-core" },
     { name = "unyt", specifier = ">=3.0" },
     { name = "warp-simdata", marker = "(platform_machine == 'arm64' and extra == 'warp') or (sys_platform != 'darwin' and extra == 'warp')", specifier = ">=0.2" },

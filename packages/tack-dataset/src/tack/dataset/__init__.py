@@ -163,6 +163,7 @@ from tack.dataset.temporal import (
     RunningStatistics,
     Streaklines,
     TimeDerivative,
+    Trajectories,
     extend_paths,
 )
 from tack.dataset.topology import StructuredTopology, UnstructuredTopology
@@ -218,6 +219,7 @@ __all__ = [
     "StructuredTopology",
     "Take",
     "TimeDerivative",
+    "Trajectories",
     "Transformed",
     "Union",
     "UnstructuredTopology",

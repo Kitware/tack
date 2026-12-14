@@ -190,6 +190,25 @@ def test_jump_of_a_pyramid_field_is_its_own():
     np.testing.assert_allclose(td.jump(data, "w").values.numpy(), 0.0, rtol=0, atol=1e-12)
 
 
+@pytest.mark.parametrize("kind", ["pyramids", "conforming"])
+@pytest.mark.parametrize("order", [3, 4])
+def test_the_surface_keeps_the_order(kind, order):
+    """Every other cell, so that pyramids' triangle faces are on the surface: an H1
+    field of order 3 and up stays at its order there, each face's nodes copied from
+    its cell's (a triangle face's from the layers of the pyramid's collapsed
+    coordinates), and a cubic stays itself (#418)."""
+    whole = _mesh(kind)
+    data = td.extract_cells(whole, np.arange(0, whole.num_cells, 2))
+    data.fields["u"] = td.interpolate(data, _cubic, td.H1(data, order=order), dtype=tack.f64)
+    surface = td.extract_surface(data)
+    assert int(td.shapes.TRIANGLE) in set(surface.topology.types.numpy().tolist())
+    u = surface.fields["u"]
+    assert u.space.order == order
+    np.testing.assert_allclose(
+        u.values.numpy(), td.interpolate(surface, _cubic, u.space, dtype=tack.f64).values.numpy(),
+        rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("level", [2, 3, 4, 5])
 def test_the_subdivision_fills_the_pyramid(level):
     """Upright and upside-down pyramids and tetrahedra, layer by layer, each of

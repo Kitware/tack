@@ -733,6 +733,73 @@ def _l2_mesh(mesh):
     return _wedges(data) if mesh == "wedges" else data
 
 
+@tack.func
+def _bend_at(x):
+    return tack.vec3(x[0] + 0.1 * x[1] * x[1], x[1] + 0.1 * x[2] * x[2] * x[0],
+                     x[2] + 0.1 * x[0] * x[0])
+
+
+@pytest.mark.parametrize("mesh", ["rectilinear", "explicit", "tetrahedra", "wedges"])
+@pytest.mark.parametrize("order, basis", [(2, "bernstein"), (3, "equispaced"),
+                                          (4, "gauss_lobatto"), (5, "gauss_lobatto"),
+                                          (3, "bernstein")])
+def test_h1_fields_and_geometry_keep_their_order_on_the_surface(backend, mesh, order, basis):
+    """An H1 field and a curved geometry of any order keep their order and basis on
+    the surface, each face's nodes copied from its cell's, as
+    vtkUnstructuredGridGeometryFilter keeps a higher-order cell's faces. Above order
+    2 the surface kept only the corners' values (#418)."""
+    if basis == "gauss_lobatto" and mesh in ("tetrahedra", "wedges"):
+        pytest.skip("simplices and wedges have equispaced nodes only above order 2")
+    data = _l2_mesh(mesh)
+    space = td.H1(data, order=order, basis=basis)
+    data.fields["u"] = td.interpolate(data, _cubic_at, space)
+    surface = td.extract_surface(data)
+    u = surface.fields["u"]
+    assert u.space == td.H1(surface, order=order, basis=basis)
+    np.testing.assert_allclose(u.values.numpy(),
+                               td.interpolate(surface, _cubic_at, u.space).values.numpy(),
+                               atol=2e-5)
+    data.geometry = td.interpolate(data, _bend_at, space, dtype=tack.vec3())
+    curved = td.extract_surface(data, fields=[])
+    assert curved.geometry.space == td.H1(curved, order=order, basis=basis)
+    np.testing.assert_allclose(
+        curved.geometry.values.numpy(),
+        td.interpolate(surface, _bend_at, u.space, dtype=tack.vec3()).values.numpy(), atol=2e-5)
+
+
+@pytest.mark.parametrize("mesh", ["rectilinear", "explicit"])
+def test_a_serendipity_field_keeps_its_basis_on_the_surface(backend, mesh):
+    """A serendipity field stores its corners and edges alone: so does its surface,
+    each value copied from the solid's."""
+    data = _l2_mesh(mesh)
+    data.fields["u"] = td.interpolate(data, _cubic_at, td.H1(data, order=2, basis="serendipity"))
+    surface = td.extract_surface(data)
+    u = surface.fields["u"]
+    assert u.space == td.H1(surface, order=2, basis="serendipity")
+    np.testing.assert_allclose(u.values.numpy(),
+                               td.interpolate(surface, _cubic_at, u.space).values.numpy(),
+                               atol=2e-5)
+
+
+def test_a_high_order_surface_around_hidden_cells(backend):
+    """Hidden cells are left out before the faces are found, so the faces around a
+    hidden cell are on the surface, at the field's order."""
+    data = _l2_mesh("explicit")
+    data.fields["u"] = td.interpolate(data, _cubic_at, td.H1(data, order=3))
+    fresh = td.extract_surface(data)
+    marks = np.zeros(data.num_cells, np.uint8)
+    marks[13] = td.Ghosts.HIDDENCELL
+    data.ghosts = td.Ghosts(cells=tack.array(marks))
+    for _ in range(2):              # the second from the boundary the first kept
+        around = td.extract_surface(data)
+        assert around.num_cells == fresh.num_cells + 6
+        u = around.fields["u"]
+        assert u.space == td.H1(around, order=3)
+        np.testing.assert_allclose(u.values.numpy(),
+                                   td.interpolate(around, _cubic_at, u.space).values.numpy(),
+                                   atol=2e-5)
+
+
 @pytest.mark.parametrize("mesh", ["rectilinear", "explicit", "tetrahedra", "wedges"])
 @pytest.mark.parametrize("order, basis", [(1, None), (2, None), (3, "equispaced"),
                                           (4, "gauss_lobatto"), (3, "bernstein")])

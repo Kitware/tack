@@ -33,6 +33,14 @@ def layout(request):
     _LAYOUT = "views"
 
 
+@pytest.fixture
+def on_cpu():
+    """For a test of memory NumPy shares (DLPack), which is the host's: on the CPU,
+    whatever the run's default device."""
+    with tack.device("cpu"):
+        yield
+
+
 def pytest_generate_tests(metafunc):
     import inspect
 
@@ -763,6 +771,7 @@ def test_writing_a_copied_join_preserves_the_boxes(backend):
     np.testing.assert_array_equal(again.ghosts.points.numpy(), 0)
 
 
+@pytest.mark.usefixtures("on_cpu")
 def test_a_copied_join_exported_through_dlpack_is_rebuilt():
     """A copied join handed out through DLPack may be written outside Tack: it is not
     kept, and the next box set is the boxes' values again (the marks, which the box
@@ -824,6 +833,7 @@ def test_a_box_set_keeps_its_joined_fields_while_the_boxes_hold_them():
         np.concatenate([b.ghosts.cells.numpy() for b in _boxes(amr)]))
 
 
+@pytest.mark.usefixtures("on_cpu")
 def test_a_kept_join_sees_writes_through_shared_memory():
     """A box's values in storage shared outside Tack (handed out through DLPack, as to a
     solver that writes them itself) change no revision: a copied join of them is not
@@ -1249,6 +1259,7 @@ def test_boxes_of_separate_arrays_are_read_through_a_table():
         np.concatenate([b.fields["c"].values.numpy() for b in _boxes(amr)]))
 
 
+@pytest.mark.usefixtures("on_cpu")
 def test_a_table_over_borrowed_memory_is_made_again_each_call():
     """Boxes over memory Tack did not allocate (a simulation's, imported through
     DLPack): the table holds addresses the simulation may free after the step, so the
@@ -1268,3 +1279,28 @@ def test_a_table_over_borrowed_memory_is_made_again_each_call():
     again = amr.box_set(["c"]).fields["c"].values
     assert again is not first
     np.testing.assert_array_equal(again.numpy(), np.concatenate(held))
+
+
+def test_tables_are_read_by_box():
+    """Over boxes of separate arrays project's point means read each cell's value in
+    its box (box-set tables, D3; ``box_set.by_box``), with no search for its box. The
+    elementwise filters read by id: a box set's boxes come in many shapes, and a
+    launch a shape read by box cost more than the search on AMR-Wind."""
+    from tack.dataset.box_set import _BoxTable, _ByStart, by_box
+
+    levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+              for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
+    amr = AMRDataSet(levels, [2, 2])
+    data = amr.box_set(["c"])
+    assert by_box(data.fields["c"].values, data.topology.cell_start) is data.fields["c"].values
+    assert isinstance(by_box(tack.zeros(3, tack.f32), data.topology.cell_start), _ByStart)
+    assert isinstance(data.fields["c"].values, _BoxTable)
+    np.testing.assert_array_equal(
+        td.project(amr, "c", td.H1).values.numpy(),
+        td.project(hierarchy_of_views(), "c", td.H1).values.numpy())
+
+
+def hierarchy_of_views():
+    levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+              for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
+    return amr_of(levels, [2, 2])

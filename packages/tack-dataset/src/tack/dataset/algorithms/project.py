@@ -278,11 +278,13 @@ class _GridPoints:
 def _cell_means_at_points(grid, values, out):
     # Each point the mean of the cells around it, at most 2^3, read in increasing
     # cell id, as the point links list them, and divided by their number: the
-    # links' sum, in the same order, so the same bits, with no links.
+    # links' sum, in the same order, so the same bits, with no links. ``values``
+    # read by grid and index (box_set.by_box): a box set's table of its boxes' own
+    # arrays with no search, else the one array.
     for p in grid:
         g = grid.grids[p[2] // grid.nz]
         k = p[2] % grid.nz
-        total = values[grid.cell_start[g]] * 0
+        total = values.get_box(g, 0) * 0
         n = 0
         for dk in range(2):
             ck = k - 1 + dk
@@ -293,8 +295,7 @@ def _cell_means_at_points(grid, values, out):
                         for di in range(2):
                             ci = p[0] - 1 + di
                             if ci >= 0 and ci < grid.cx:
-                                v = values[grid.cell_start[g] + ci
-                                           + grid.cx * (cj + grid.cy * ck)]
+                                v = values.get_box(g, ci + grid.cx * (cj + grid.cy * ck))
                                 if n == 0:
                                     total = v
                                 else:
@@ -313,10 +314,12 @@ def _onto_points(data, field, values):
     topology = data.topology
     grids = getattr(topology, "point_grids", None)
     if grids is not None and isinstance(field.space, Constant) and data.num_points:
+        from tack.dataset.box_set import by_box
+
         out = _like(values, data.num_points)
-        cells = materialize(field.values)
         for grid in grids():
-            _cell_means_at_points(_GridPoints(*grid), cells, out)
+            points = _GridPoints(*grid)
+            _cell_means_at_points(points, by_box(field.values, points.cell_start), out)
         return out
     groups = topology.groups() if isinstance(topology, UnstructuredTopology) else ()
     if (len(groups) == 1 and isinstance(field.space, Constant) and groups[0].count

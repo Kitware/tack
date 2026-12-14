@@ -325,6 +325,29 @@ def _box_table(values, starts):
                          int(starts[-1]))
 
 
+@tack.device_class
+class _ByStart:
+    """A box set's values in one array, the boxes end to end, read as a table of them
+    is (``get_box``): value ``k`` of box ``b`` at ``starts[b] + k``. So one kernel
+    reads by box whether the boxes' values are joined or each its own (`by_box`)."""
+
+    def __init__(self, values, starts):
+        self.values = values
+        self.starts = starts
+
+    @tack.func
+    def get_box(self, b, k):
+        return self.values[self.starts[b] + k]
+
+
+def by_box(values, starts):
+    """``values`` read by box and index (``get_box``): a table of the boxes' own arrays
+    as it is, else the array (materialized) with ``starts``, each box's first id."""
+    if isinstance(values, _BoxTable):
+        return values
+    return _ByStart(arrays.materialize(values), starts)
+
+
 @tack.kernel
 def _point_levels(indices, positions, levels, out, count):
     for i in range(count):

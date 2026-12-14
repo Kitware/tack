@@ -46,12 +46,33 @@ def _own_loops(cells, offsets, loops):
 
 @on_inputs_device
 def as_polygons(data, fields=None):
-    """A shape-based dataset of 2D cells -- triangles, quads, pixels -- as a polygonal
-    one: each cell's points in order become its loop. Fields carry as
-    ``as_polyhedra``'s do, but values on faces and edges, whose numbering the
-    polygonal topology derives afresh, are dropped. A polygonal dataset comes
-    back as it is (a new dataset on the same topology); polygons beside shapes
-    keep their loops."""
+    """Gives a dataset of 2D cells -- triangles, quads, pixels -- as a polygonal one.
+
+    Each cell's points in order become its loop.
+
+    Fields carry as ``as_polyhedra``'s do, but values on faces and edges,
+    whose numbering the polygonal topology derives afresh, are dropped.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The polygonal dataset; a polygonal dataset comes back as it is (a new
+        dataset on the same topology), and polygons beside shapes keep their
+        loops.
+
+    Raises
+    ------
+    ValueError
+        If a cell is not 2D.
+    """
     topology = data.topology
     if isinstance(topology, PolygonalTopology):
         return carry(data, topology, points=Same(), cells=Same(), fields=fields)

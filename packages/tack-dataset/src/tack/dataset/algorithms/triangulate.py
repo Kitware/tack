@@ -17,12 +17,36 @@ __all__ = ['triangulate']
 
 @on_inputs_device
 def triangulate(data, fields=None):
-    """Every 2D cell as triangles: a quad or pixel in 2, a polygon of ``n`` corners in
-    ``n - 2`` by ear cutting in its plane (as VTK's vtkTriangleFilter), so a concave
-    one is covered once, each triangle wound as the polygon; other cells are left
-    out. The points are the same; cell fields go to each cell's triangles. Hidden
-    and refined cells make no triangles, left out in place; the points stay all
-    of ``data``'s."""
+    """Splits every 2D cell into triangles.
+
+    A quad or pixel becomes 2, a polygon of ``n`` corners ``n - 2`` by ear
+    cutting in its plane (as VTK's vtkTriangleFilter), so a concave one is
+    covered once, each triangle wound as the polygon. The points are the
+    same; cell fields go to each cell's triangles.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, of 2D cells.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The triangles.
+
+    Raises
+    ------
+    NotImplementedError
+        If the topology is not 2D.
+
+    Notes
+    -----
+    Hidden and refined cells make no triangles, left out in place; the points
+    stay all of ``data``'s.
+    """
     t = data.topology
     if getattr(t, "reference_cells", True):
         return _split(data, "triangles", fields)

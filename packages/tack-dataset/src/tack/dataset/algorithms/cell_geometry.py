@@ -15,35 +15,62 @@ from tack.runtime.dispatch import on_inputs_device
 __all__ = ['CellGeometry', 'cell_geometry']
 
 
+@tack.func
+def _divergence_geometry(cells, c):
+    """Cell ``c``'s volume and centroid by the divergence theorem over its faces,
+    each walked outward and fanned from its points' mean, taken from the cell's
+    first point so cells far from the origin keep their precision."""
+    origin = cells.side_position(c, 0, 0)
+    six = 0.0
+    weighted = tack.vec3(0.0, 0.0, 0.0)
+    apexes = tack.vec3(0.0, 0.0, 0.0)
+    for k in range(cells.num_faces(c)):
+        size = cells.side_num_points(c, k)
+        apex = tack.vec3(0.0, 0.0, 0.0)
+        for j in range(size):
+            apex += cells.side_position(c, k, j) - origin
+        apex = apex / size
+        apexes += apex
+        for j in range(size):
+            a = cells.side_position(c, k, j) - origin
+            b = cells.side_position(c, k, j + 1 if j + 1 < size else 0) - origin
+            t = a.dot(b.cross(apex))
+            six += t
+            weighted += t * (a + b + apex)
+    centroid = origin + apexes / cells.num_faces(c)
+    if six != 0.0:
+        centroid = origin + weighted / (4.0 * six)
+    # (With no volume to weight by: the mean of its faces' centers of points.)
+    return six / 6.0, centroid
+
+
 @tack.kernel
 def _cell_geometry(cells, volumes, centroids):
     for c in cells:
-        # The divergence theorem over the cell's faces, each walked outward and
-        # fanned from its points' mean, taken from the cell's first point so
-        # cells far from the origin keep their precision.
-        origin = cells.side_position(c, 0, 0)
-        six = 0.0
-        weighted = tack.vec3(0.0, 0.0, 0.0)
-        apexes = tack.vec3(0.0, 0.0, 0.0)
-        for k in range(cells.num_faces(c)):
-            size = cells.side_num_points(c, k)
-            apex = tack.vec3(0.0, 0.0, 0.0)
-            for j in range(size):
-                apex += cells.side_position(c, k, j) - origin
-            apex = apex / size
-            apexes += apex
-            for j in range(size):
-                a = cells.side_position(c, k, j) - origin
-                b = cells.side_position(c, k, j + 1 if j + 1 < size else 0) - origin
-                t = a.dot(b.cross(apex))
-                six += t
-                weighted += t * (a + b + apex)
-        volumes[cells.entity_id(c)] = six / 6.0
-        if six != 0.0:
-            centroids[cells.entity_id(c)] = origin + weighted / (4.0 * six)
-        else:
-            # No volume to weight by: the mean of its faces' centers of points.
-            centroids[cells.entity_id(c)] = origin + apexes / cells.num_faces(c)
+        volume, centroid = _divergence_geometry(cells, c)
+        volumes[cells.entity_id(c)] = volume
+        centroids[cells.entity_id(c)] = centroid
+
+
+@tack.func
+def axis_box(cells, c):
+    """Whether hexahedron ``c`` is a box along the axes: its corners' coordinates
+    equal, exactly, along each axis where a box's are (VTK's corner order) -- what a
+    cell of an image, a rectilinear grid or a box set is, wherever it is held."""
+    p0 = cells.corner_position(c, 0)
+    p1 = cells.corner_position(c, 1)
+    p2 = cells.corner_position(c, 2)
+    p3 = cells.corner_position(c, 3)
+    p4 = cells.corner_position(c, 4)
+    p5 = cells.corner_position(c, 5)
+    p6 = cells.corner_position(c, 6)
+    p7 = cells.corner_position(c, 7)
+    return (p0[0] == p3[0] and p0[0] == p4[0] and p0[0] == p7[0]
+            and p1[0] == p2[0] and p1[0] == p5[0] and p1[0] == p6[0]
+            and p0[1] == p1[1] and p0[1] == p4[1] and p0[1] == p5[1]
+            and p3[1] == p2[1] and p3[1] == p6[1] and p3[1] == p7[1]
+            and p0[2] == p1[2] and p0[2] == p2[2] and p0[2] == p3[2]
+            and p4[2] == p5[2] and p4[2] == p6[2] and p4[2] == p7[2])
 
 
 @tack.func
@@ -193,7 +220,15 @@ def _corner_geometry(cells, lengths, centroids):
 
 
 class CellGeometry(NamedTuple):
-    """``cell_geometry``'s fields, on the cells."""
+    """Holds ``cell_geometry``'s fields, on the cells.
+
+    Parameters
+    ----------
+    measure : Field
+        Each cell's volume, area or length.
+    centroid : Field
+        Each cell's centroid.
+    """
 
     measure: Field
     centroid: Field
@@ -201,32 +236,50 @@ class CellGeometry(NamedTuple):
 
 @on_inputs_device
 def cell_geometry(data, level=None):
-    """``CellGeometry(measure, centroid)`` of each cell: fields on cells. A 3D cell's volume, by the
-    divergence theorem over its faces -- polyhedral or of a shape -- with faces
-    taken as fans from their points' means, so a cell with non-planar faces is
-    measured as that polyhedron (a hexahedron with warped faces is not quite its
-    trilinear volume); its faces must be wound out of it. A quad's area is its
-    bilinear patch's, by 4 x 4 Gauss points (within rounding unless it is
-    twisted far out of plane), as ``integrate`` integrates over it. A triangle's,
-    pixel's or polygon's is the fan of triangles from its points' mean, Tack's
-    model of a polygon, each triangle's own area. Both are signed by the cell's
-    Newell normal, so a planar cell that is not convex measures its own area,
-    and a non-planar one is not measured as its projection onto that normal
-    (which measured a contour's wrinkled free surface 1% small; VTK measures a
-    quad so). A line's or a polyline's length, and the
-    centroid of its segments; a vertex's point, with measure 0.
+    """Computes each cell's measure and centroid.
 
-    On a curved geometry (``H1`` above order 1, or an ``L2`` one of order 2 or
-    more) each cell is measured as it is, by quadrature through its own map
-    (``integrate.cell_measures``): its volume, area or length, and the centroid
-    those weigh. (A curved cell was measured by its corners.)
+    A 3D cell's volume is by the divergence theorem over its faces --
+    polyhedral or of a shape -- with faces taken as fans from their points'
+    means, so a cell with non-planar faces is measured as that polyhedron (a
+    hexahedron with warped faces is not quite its trilinear volume); its
+    faces must be wound out of it. A quad's area is its bilinear patch's, by
+    4 x 4 Gauss points, as ``integrate`` integrates over it. A triangle's,
+    pixel's or polygon's is the fan of triangles from its points' mean,
+    Tack's model of a polygon. Both are signed by the cell's Newell normal,
+    so a planar cell that is not convex measures its own area, and a
+    non-planar one is not measured as its projection onto that normal. A
+    line's or a polyline's measure is its length, with the centroid of its
+    segments; a vertex's is 0, at its point. On a curved geometry (``H1``
+    above order 1, or an ``L2`` one of order 2 or more) each cell is measured
+    as it is, by quadrature through its own map (``integrate.cell_measures``).
 
-    The fields are kept with the mesh (``mesh_kept``): computed once a mesh, and
-    again when its geometry changes.
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``):
+        every box at once, each box's own, bit for bit.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    Returns
+    -------
+    CellGeometry
+        ``(measure, centroid)``, fields on cells (on the box set's cells for
+        an ``AMRDataSet``, which ``amr.with_field`` puts on the boxes).
+
+    Raises
+    ------
+    ValueError
+        If ``level`` is given for a dataset that is not an ``AMRDataSet``.
+
+    Notes
+    -----
+    The fields are kept with the mesh (``mesh_kept``): computed once a mesh,
+    and again when its geometry changes. A quad's area by Gauss points is
+    within rounding unless it is twisted far out of plane. Measuring a
+    non-planar polygon by its projection measured a contour's wrinkled free
+    surface 1% small; VTK measures a quad so.
     """
     from tack.dataset.box_set import over_box_set
 
@@ -234,6 +287,37 @@ def cell_geometry(data, level=None):
     from tack.dataset.algorithms._common import mesh_kept
 
     return mesh_kept(data, "cell_geometry", lambda: _cell_geometry_of(data))
+
+
+@tack.func
+def _box_volume(extent):
+    # Multiply the shortest and longest edges first to keep intermediate products
+    # in range whenever the signed volume fits.
+    x, y, z = extent[0], extent[1], extent[2]
+    if abs(x) > abs(y):
+        x, y = y, x
+    if abs(y) > abs(z):
+        y, z = z, y
+    if abs(x) > abs(y):
+        x, y = y, x
+    return (x * z) * y
+
+
+@tack.kernel
+def _hexahedron_geometry(cells, volumes, centroids):
+    # The product of a box's extents and the midpoint of its opposite corners
+    # also give the measure and centroid when an extent is zero.
+    for c in cells:
+        e = cells.entity_id(c)
+        low = cells.corner_position(c, 0)
+        high = cells.corner_position(c, 6)
+        if axis_box(cells, c):
+            volumes[e] = _box_volume(high - low)
+            centroids[e] = low * 0.5 + high * 0.5
+        else:
+            v, centroid = _divergence_geometry(cells, c)
+            volumes[e] = v
+            centroids[e] = centroid
 
 
 def _cell_geometry_of(data):
@@ -250,7 +334,11 @@ def _cell_geometry_of(data):
     volumes = tack.empty((n,), data.dtype)
     centroids = _vectors(n, data.dtype)
     for group in data.launch_groups("cells", []):
-        if group.count and group.shape.DIMENSION == 3:
+        if group.count and group.shape is shapes.Hexahedron:
+            # Boxes along the axes measured as boxes, wherever they are held
+            # (AMR-Wind's box set: 3.0 s to 0.04).
+            _hexahedron_geometry(data.domain_view("cells", group), volumes, centroids)
+        elif group.count and group.shape.DIMENSION == 3:
             _cell_geometry(data.domain_view("cells", group), volumes, centroids)
         elif group.count and group.shape is shapes.Quad:
             from tack.dataset.algorithms.integrate import _QUAD_POINTS, _tables

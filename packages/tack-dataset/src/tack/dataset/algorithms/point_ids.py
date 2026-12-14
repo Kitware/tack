@@ -13,8 +13,19 @@ __all__ = ['point_ids']
 
 @on_inputs_device
 def point_ids(data):
-    """Each point's id, as values on points: an implicit array, nothing stored.
+    """Gives each point's id, as values on points: an implicit array, nothing stored.
 
-    Stored as a field, it reaches every filter's output as the id of the input
-    point each kept point is (``cell_ids`` does the same for cells)."""
+    Stored as a field, it reaches every filter's output as the id of the
+    input point each kept point is (``cell_ids`` does the same for cells).
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+
+    Returns
+    -------
+    Field
+        A field of ``Values`` on points over a ``CountingArray``.
+    """
     return Field(Values(data, "points"), CountingArray(data.num_points, dtype=data.id_dtype))

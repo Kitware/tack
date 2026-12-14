@@ -1,6 +1,15 @@
 # Clip and isovolume of structured grids by their edges
 
-**Status: proposed.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
+**Status: in progress.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
+
+Steps 2 and 3 are one pull request, by another route than D3 and D4 propose: each point owns four slots (itself, then its crossings along +x, +y and +z), each cell records the slots it uses in a private mask as it writes its pieces, and each point gathers the adjacent masks before a scan numbers its slots. That gives the general path's output in its order, which D2 did not ask for, and takes a box set's boxes as they are, so D6 (`appended` of any shapes) is not needed. Isovolume's first clip takes it (D5); the ternary path is not done.
+
+The implementation that gathers cell masks was checked on all five levels of
+AMR-Wind’s `plt255900`. Clipping projected `mag_vorticity` at 0.5 produced
+27,754,283 points and 42,862,216 cells. Point positions, cell types, offsets
+and connectivity matched the general path byte for byte. With three CPU
+threads, the warm clip took 2.13 s through the structured path and 3.32 s
+through the general path.
 
 ## Summary
 

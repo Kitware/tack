@@ -137,7 +137,9 @@ from tack.dataset.implicit import (
     Intersection,
     Plane,
     Planes,
+    SelectionLoop,
     Sphere,
+    Transformed,
     Union,
 )
 from tack.dataset.kinds import Kind
@@ -161,6 +163,7 @@ from tack.dataset.temporal import (
     RunningStatistics,
     Streaklines,
     TimeDerivative,
+    Trajectories,
     extend_paths,
 )
 from tack.dataset.topology import StructuredTopology, UnstructuredTopology
@@ -205,6 +208,7 @@ __all__ = [
     "PolylineTopology",
     "RunningStatistics",
     "Same",
+    "SelectionLoop",
     "Set",
     "SideTraces",
     "SizeBuckets",
@@ -215,6 +219,8 @@ __all__ = [
     "StructuredTopology",
     "Take",
     "TimeDerivative",
+    "Trajectories",
+    "Transformed",
     "Union",
     "UnstructuredTopology",
     "Values",

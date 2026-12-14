@@ -47,20 +47,50 @@ def _converted(given, target, what):
 
 @on_inputs_device
 def convert(data, unit, field=None):
-    """``data`` -- a ``Field``, or a dataset -- in ``unit``. A field gives a new
-    field in the same space, its values scaled (and offset, as from degrees
-    Celsius to kelvin) on the device. A dataset gives a new dataset with
-    ``field`` (a name) in ``unit``, or its geometry when ``field`` is ``None``,
-    the topology, sets, marks and other fields kept.
+    """Converts a field, or a dataset's field or geometry, to another unit.
 
-    The field's unit, or the spatial unit, must be known (``Field.unit``,
-    ``DataSet.unit``) and of ``unit``'s dimensions. Converting the geometry
-    scales the origin too, in double precision on the host, so survey
-    coordinates in US survey feet become metres without losing digits; an
-    image stays an image and a rectilinear grid keeps its axes. Positions are
-    the dataset's to convert: the geometry field alone would leave the origin
-    in the old unit. Integer fields are refused unless the conversion is a
-    relabelling (``"1000*m"`` to ``"km"``)."""
+    A field gives a new field in the same space, its values scaled (and
+    offset, as from degrees Celsius to kelvin) on the device. A dataset gives
+    a new dataset with ``field`` in ``unit``, or its geometry when ``field``
+    is ``None``, the topology, sets, marks and other fields kept. Converting
+    the geometry scales the origin too, in double precision on the host, so
+    survey coordinates in US survey feet become metres without losing
+    digits; an image stays an image and a rectilinear grid keeps its axes.
+
+    Parameters
+    ----------
+    data : Field or DataSet
+        The field, or the dataset.
+    unit : str
+        The unit, of the same dimensions as the field's (or the spatial
+        unit), which must be known (``Field.unit``, ``DataSet.unit``).
+    field : str or tuple, optional
+        A dataset's field to convert, by key; the geometry by default. Not
+        with a field.
+
+    Returns
+    -------
+    Field or DataSet
+        The converted field, or the dataset with it.
+
+    Raises
+    ------
+    TypeError
+        If ``field`` is given with a field, or is not a field's key; or an
+        integer field's conversion is not a relabelling (``"1000*m"`` to
+        ``"km"``).
+    ValueError
+        If ``unit`` is ``None`` or not a unit, the field's (or the positions')
+        unit is unknown or of another dimension than ``unit``, or the
+        positions' unit is not a length with a zero.
+    KeyError
+        If the dataset has no such field.
+
+    Notes
+    -----
+    Positions are the dataset's to convert: converting the geometry field
+    alone would leave the origin in the old unit.
+    """
     from tack.dataset.algorithms._moving import _moved
 
     target = units.canonical(unit)

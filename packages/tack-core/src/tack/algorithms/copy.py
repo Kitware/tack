@@ -42,15 +42,47 @@ def _copy_offset_kernel(src, dst, dst_offset, n):
 
 
 def copy(src, dst, n):
-    """Copy n elements from src array to dst array with a kernel."""
+    """Copies the first ``n`` elements of one array into another with a kernel.
+
+    Parameters
+    ----------
+    src : tack.Array or tack.arrays implicit array
+        Array to read.
+    dst : tack.Array
+        Array to write, of at least ``n`` elements.
+    n : int
+        Number of elements to copy.
+    """
     _copy_kernel(src, dst, n)
 
 
 def copy_with_offset(src, dst, dst_offset, n):
-    """Copy n elements from src into dst starting at dst_offset with a kernel."""
+    """Copies the first ``n`` elements of ``src`` into ``dst`` from an offset, with a kernel.
+
+    Parameters
+    ----------
+    src : tack.Array or tack.arrays implicit array
+        Array to read.
+    dst : tack.Array
+        Array to write, of at least ``dst_offset + n`` elements.
+    dst_offset : int
+        Index in ``dst`` of the first element written.
+    n : int
+        Number of elements to copy.
+    """
     _copy_offset_kernel(src, dst, dst_offset, n)
 
 
 def fill_value(dst, value, n):
-    """Fill n elements of dst array with a scalar value with a kernel."""
+    """Fills the first ``n`` elements of an array with a value, with a kernel.
+
+    Parameters
+    ----------
+    dst : tack.Array
+        Array to write.
+    value : int or float
+        Value to store, converted to the array's element type.
+    n : int
+        Number of elements to fill.
+    """
     _fill_kernel(dst, value, n)

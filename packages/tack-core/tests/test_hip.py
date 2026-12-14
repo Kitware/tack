@@ -647,6 +647,39 @@ def test_cache_target_reads_the_device_strings():
     assert "gfx" in target and "hip-python" in target
 
 
+GEP_SPLIT_OFF = [b"-mllvm", b"-disable-separate-const-offset-from-gep"]
+
+
+@pytest.mark.parametrize("arch, runtime_version, turned_off", [
+    ("gfx942:sramecc+:xnack-", 70051831, True),     # ROCm 7.0.2: faults without it
+    ("gfx942:sramecc+:xnack-", 70101000, True),     # 7.1.1's clang faults the same way
+    ("gfx942", 70200000, False),                    # 7.2's clang 22 compiles it right
+    ("gfx90a:sramecc+:xnack-", 70101000, False),    # MI210 on 7.1.1: never faulted
+    ("gfx1100", 70051831, False),
+])
+def test_gep_splitting_is_off_on_gfx942_before_rocm_72(arch, runtime_version, turned_off):
+    """ROCm 7.0 and 7.1's clang miscompiles gfx942 kernels in
+    SeparateConstOffsetFromGEP (tack-dataset's order-3 wedge `_gradients`
+    and `_values_from_points` faulted with HIP error 700); the HIP backend
+    turns that one pass off there, and nowhere else."""
+    from tack.runtime import hip_backend
+    options = hip_backend._compile_options(arch, runtime_version)
+    assert options[:len(hip_backend._HIPRTC_OPTIONS)] == hip_backend._HIPRTC_OPTIONS
+    assert (options[-2:] == GEP_SPLIT_OFF) == turned_off
+    assert len(options) == len(hip_backend._HIPRTC_OPTIONS) + 2 * turned_off
+
+
+def test_the_device_compiles_and_caches_with_its_options():
+    """The device's options reach hipRTC and the disk cache's target, so a
+    code object compiled before the pass was turned off is not reused."""
+    from tack.runtime import dispatch, hip_backend
+    backend = dispatch.get_backend()
+    arch, runtime_version = backend._arch()[1], backend._runtime_version()
+    options = hip_backend._compile_options(arch, runtime_version)
+    assert backend._hiprtc_options == options
+    assert "options [" + " ".join(o.decode() for o in options) + "]" in backend.cache_target()
+
+
 def test_memory_for_a_gpu_aware_mpi():
     """HIP arrays come from the stream-ordered pool, which MVAPICH-Plus's UCX takes
     for host memory; tack.communication hands a GPU-aware MPI copies in

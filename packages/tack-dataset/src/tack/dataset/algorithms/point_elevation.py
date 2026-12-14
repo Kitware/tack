@@ -25,15 +25,45 @@ def _elevations(positions, lx, ly, lz, dx, dy, dz, length2, low, span, out):
 @on_inputs_device
 def point_elevation(data, low_point=(0, 0, 0), high_point=(0, 0, 1), range=(0.0, 1.0),
                     level=None):
-    """Each geometry value's position along the line from ``low_point`` to
-    ``high_point``, clamped to it and mapped to ``range`` (VTK's
-    vtkElevationFilter, Viskores' PointElevation): a field in the geometry's
-    space. The two points are world positions, taken relative to the dataset's
-    origin in double precision.
+    """Maps each geometry value's position along a line to a range.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    It is VTK's vtkElevationFilter.
+
+    The position is taken along the line from ``low_point`` to
+    ``high_point``, clamped to it, and mapped to ``range``; Viskores'
+    PointElevation computes the same.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    low_point : sequence of float, optional
+        The line's start, a world position (default the origin), taken
+        relative to the dataset's origin in double precision.
+    high_point : sequence of float, optional
+        The line's end, a world position (default ``(0, 0, 1)``).
+    range : tuple of float, optional
+        The values at the two ends (default ``(0, 1)``).
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        A field in the geometry's space.
+
+    Raises
+    ------
+    ValueError
+        If the two points are the same, or ``level`` is given for a
+        dataset that is not an ``AMRDataSet``.
+
+    Notes
+    -----
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

@@ -20,10 +20,56 @@ def _flag_ids(ids, flags):
 
 
 @on_inputs_device
-def extract_cells(data, cells, fields=None):
-    """The cells with the given ids (a host array, an integer field, or a cell
-    ``Set`` or its name in ``data.sets``), with only the points they use; cells
-    keep their order, not the order given."""
+def extract_cells(data, cells, fields=None, level=None, level_field=False):
+    """Extracts the cells with the given ids, with only the points they use.
+
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or one
+    ``level``'s), and ``cells`` are the box set's cell ids, its boxes' cells
+    end to end.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    cells : array_like or Field or Set or str
+        The ids: a host array, an integer field, or a cell ``Set`` or its name
+        in ``data.sets``.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each output cell its level, a
+        cell field ``level`` (default false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The cells, in their order in ``data``, not the order given. Of an
+        ``AMRDataSet``, one dataset; over MPI ranks one a rank.
+
+    Raises
+    ------
+    ValueError
+        If the set is not a set of this dataset's cells, or ``level`` or
+        ``level_field`` is given for a dataset that is not an ``AMRDataSet``.
+    TypeError
+        If the ids are not integers.
+    IndexError
+        If an id is outside the dataset's cells.
+    KeyError
+        If ``cells`` names no set in ``data.sets``.
+    """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        from tack.dataset.algorithms.contour import _of_hierarchy
+
+        return _of_hierarchy(extract_cells, data, None, (cells,), fields, level, level_field)
+    if level is not None or level_field:
+        raise ValueError("level and level_field are for an AMRDataSet")
     from tack.dataset.sets import Set
 
     if isinstance(cells, str):

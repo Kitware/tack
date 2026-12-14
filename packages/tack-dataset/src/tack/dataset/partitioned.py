@@ -24,18 +24,27 @@ __all__ = ["PartitionedDataSet"]
 
 
 class PartitionedDataSet:
-    """A dataset in pieces: an ordered list of ``DataSet``s (``partitions``), each
-    with its own topology, fields, sets and device, as VTK's
-    ``vtkPartitionedDataSet``. A piece may have no cells. Pieces may be on
-    different devices; an algorithm given the partitioned dataset runs on each
-    piece where the piece is.
+    """Holds a dataset in pieces, as VTK's ``vtkPartitionedDataSet``.
 
-    It is a container, not a dataset: iterate over it (``for piece in pds``),
-    index it (``pds[i]``) or take its length.
+    Each piece is a ``DataSet`` with its own topology, fields, sets and
+    device, and may have no cells. Pieces may be on different devices; an
+    algorithm given the partitioned dataset runs on each piece where the
+    piece is. It is a container, not a dataset: iterate over it
+    (``for piece in pds``), index it (``pds[i]``) or take its length.
 
-    Across MPI ranks, it holds this rank's pieces, and ``world`` (a
-    ``tack.communication.World``; this process alone by default) is where the
-    others are, for the algorithms that combine pieces."""
+    Parameters
+    ----------
+    partitions : sequence of DataSet, optional
+        This rank's pieces, in order (default none).
+    world : tack.communication.World, optional
+        Where the other ranks' pieces are, for the algorithms that combine
+        pieces; by default this process alone.
+
+    Raises
+    ------
+    TypeError
+        If a piece is not a ``DataSet``.
+    """
 
     def __init__(self, partitions=(), world=None):
         partitions = tuple(partitions)
@@ -51,7 +60,7 @@ class PartitionedDataSet:
 
     @property
     def partitions(self):
-        """The pieces, a tuple of ``DataSet``s."""
+        """Gives the pieces, a tuple of ``DataSet``s."""
         return self._partitions
 
     def __len__(self):
@@ -63,10 +72,82 @@ class PartitionedDataSet:
     def __getitem__(self, index):
         return self._partitions[index]
 
+    def to_device(self, device):
+        """Gives these pieces on another device.
+
+        Each piece is as ``DataSet.to_device`` gives it; of the pieces copied
+        there, the positions and each field the pieces share (one name, kind of
+        space, element type, a stored array each) are one allocation an array,
+        each piece's values a view of it. So what reads a rank's pieces as one
+        (``advect`` and ``streamlines``' piece set) reads them in place there:
+        one copy on the device, not the pieces' and another of them all.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device.
+
+        Returns
+        -------
+        PartitionedDataSet
+            The pieces there, with the same ``world``; pieces already there are
+            left as they are.
+        """
+        from tack.runtime.dispatch import as_device, backend_of
+
+        target = as_device(backend_of(device))
+        if all(piece.device._backend.memory_domain != target._backend.memory_domain
+               for piece in self._partitions):
+            # Unstructured pieces as one set there, each a view of it (topology too).
+            from tack.dataset.algorithms._piece_set import on_device
+
+            made = on_device(list(self._partitions), target)
+            if made is not None:
+                out = PartitionedDataSet(made[0], self.world)
+                out._piece_mesh = made[1]
+                return out
+        moved = [piece.to_device(target) for piece in self._partitions]
+        copied = [new for new, old in zip(moved, self._partitions) if new is not old]
+        if len(copied) > 1:
+            _in_one_allocation(copied, target)
+        return PartitionedDataSet(moved, self.world)
+
     def __repr__(self):
         cells = sum(piece.num_cells for piece in self._partitions)
         return (f"PartitionedDataSet({len(self._partitions)} partitions, "
                 f"{cells} cells)")
+
+
+def _in_one_allocation(pieces, device):
+    """Put ``pieces``' positions, and each field they all hold alike (the same name at
+    the same place, one kind of space, one element type, a stored array each), in one
+    array on ``device`` each, every piece's values a view of it, in place."""
+    import itertools
+
+    import tack
+    from tack.dataset.dataset import _same_space
+    from tack.lang.array import Array
+
+    def join(fields):
+        first = fields[0].values
+        if not all(type(f.values) is Array and f.values.ndim == 1
+                   and f.values.dtype == first.dtype
+                   and getattr(f.values, "_vector_n", None) == getattr(first, "_vector_n", None)
+                   for f in fields):
+            return
+        with device:
+            whole = tack.concat([f.values for f in fields])
+        views = whole._row_views(list(itertools.accumulate(
+            (f.values.shape[0] for f in fields), initial=0)))
+        for field, view in zip(fields, views):
+            field.values = view
+
+    join([piece.geometry for piece in pieces])
+    for name, first in pieces[0].fields.entries():
+        matches = [[f for f in piece.fields.named(name) if _same_space(f.space, first.space)]
+                   for piece in pieces]
+        if all(len(fields) == 1 for fields in matches):
+            join([fields[0] for fields in matches])
 
 
 def fields_of(data, field, what):

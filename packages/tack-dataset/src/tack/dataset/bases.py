@@ -74,8 +74,28 @@ def _legendre_roots(polynomial, guesses):
 
 @functools.cache
 def nodes(family, order):
-    """The ``order + 1`` nodes of ``family`` on ``[0, 1]``, increasing, as an f64 array,
-    symmetric about ``0.5`` to the last bit."""
+    """Gives a family's nodes of an order on ``[0, 1]``.
+
+    Parameters
+    ----------
+    family : str
+        The node family: ``"gauss_lobatto"``, ``"equispaced"``,
+        ``"gauss_legendre"``, ``"bernstein"`` or ``"serendipity"`` (whose 1D
+        nodes are the equispaced ones).
+    order : int
+        The polynomial order, at least 0.
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``order + 1`` nodes, increasing, f64, symmetric about ``0.5`` to
+        the last bit.
+
+    Raises
+    ------
+    ValueError
+        If ``family`` is not a basis, or ``order`` is negative.
+    """
     if family not in FAMILIES:
         raise ValueError(f"a basis is one of {', '.join(FAMILIES)}, not {family!r}")
     if family in (BERNSTEIN, SERENDIPITY):
@@ -105,10 +125,27 @@ def nodes(family, order):
 
 @functools.cache
 def weights(family, order):
-    """The barycentric weights of ``nodes(family, order)``: ``1 / prod(x_j - x_m)``
-    over ``m != j``, so the Lagrange polynomial of node ``j`` at ``t`` is
-    ``weights[j] * prod(t - x_m)``. Bernstein's are ``C(p, j)``: its polynomial ``j``
-    is ``weights[j] * t^j (1 - t)^(p - j)``."""
+    """Gives the barycentric weights of a family's nodes.
+
+    The Lagrange polynomial of node ``j`` at ``t`` is
+    ``weights[j] * prod(t - x_m)`` over ``m != j``.
+
+    Parameters
+    ----------
+    family : str
+        The node family: ``"gauss_lobatto"``, ``"equispaced"``,
+        ``"gauss_legendre"``, ``"bernstein"`` or ``"serendipity"`` (whose 1D
+        nodes are the equispaced ones).
+    order : int
+        The polynomial order, at least 0.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``1 / prod(x_j - x_m)`` over ``m != j`` for each node ``x_j`` of
+        ``nodes(family, order)``; Bernstein's are ``C(p, j)``, its polynomial
+        ``j`` being ``weights[j] * t^j (1 - t)^(p - j)``.
+    """
     if family == BERNSTEIN:
         from math import comb
 
@@ -127,11 +164,27 @@ def weights(family, order):
 
 @functools.cache
 def bernstein(family, order):
-    """The matrix taking a 1D polynomial's values at ``nodes(family, order)`` to its
-    Bernstein coefficients, row ``i`` the ``i``-th coefficient. The polynomial lies
-    between its least and greatest coefficients (the convex hull property), so a
-    tensor product of these bounds a cell's geometry, or a field over the cell.
-    Bernstein's own is the identity."""
+    """Gives the matrix from a 1D polynomial's values at a family's nodes to its Bernstein form.
+
+    The polynomial lies between its least and greatest coefficients (the
+    convex hull property), so a tensor product of these bounds a cell's
+    geometry, or a field over the cell.
+
+    Parameters
+    ----------
+    family : str
+        The node family: ``"gauss_lobatto"``, ``"equispaced"``,
+        ``"gauss_legendre"``, ``"bernstein"`` or ``"serendipity"`` (whose 1D
+        nodes are the equispaced ones).
+    order : int
+        The polynomial order, at least 0.
+
+    Returns
+    -------
+    numpy.ndarray
+        The matrix, row ``i`` giving the ``i``-th coefficient; Bernstein's
+        own is the identity.
+    """
     from math import comb
 
     if family == BERNSTEIN:
@@ -167,7 +220,18 @@ _SHAPES = {
 
 
 def tensor_shape(shape):
-    """Whether ``shape`` has tensor bases of any order here."""
+    """Tells whether a shape has tensor bases of any order here.
+
+    Parameters
+    ----------
+    shape : type
+        The shape.
+
+    Returns
+    -------
+    bool
+        Whether it has them.
+    """
     return shape in _SHAPES
 
 
@@ -867,23 +931,41 @@ def entity_coordinates(shape, level):
 
 
 def dof_tables(shape, order):
-    """For each of a ``shape`` cell's ``(order + 1)^d`` nodes, in node order, where its
-    value lives: four i32 arrays ``(kind, entity, a, b)``.
+    """Gives where the value of each of a cell's nodes lives.
+
+    The nodes are in node order. A node's ``kind`` says what its ``entity``,
+    ``a`` and ``b`` mean:
 
     - ``CORNER``: ``entity`` is the cell's corner (its point).
-    - ``EDGE``: ``entity`` is the cell's local edge and ``a`` (1 to ``order - 1``)
-      the node's place along it from the edge's corner 0.
-    - ``FACE``: ``entity`` is the cell's local face, ``(a, b)`` the node's place
-      from the face's corner 0, ``a`` toward its corner 1 and ``b`` toward its
-      corner 3.
-    - ``INTERIOR``: ``a`` is the node's place among the cell's interior nodes,
-      lexicographic, the first axis fastest.
+    - ``EDGE``: ``entity`` is the cell's local edge and ``a`` (1 to
+      ``order - 1``) the node's place along it from the edge's corner 0.
+    - ``FACE``: ``entity`` is the cell's local face, ``(a, b)`` the node's
+      place from the face's corner 0, ``a`` toward its corner 1 and ``b``
+      toward its corner 3. A simplex's faces are triangles: ``(a, b)`` counts
+      steps from the face's corner 0 toward its corners 1 and 2.
+    - ``INTERIOR``: ``a`` is the node's place among the cell's interior
+      nodes, lexicographic, the first axis fastest.
 
-    Also ``corner_node``: corner ``j``'s node, an i32 array of ``NUM_POINTS``.
+    Parameters
+    ----------
+    shape : type
+        The cell's shape.
+    order : int
+        The order.
 
-    A simplex's nodes are ``simplex_lattice``'s, and its faces triangles: a face
-    node's ``(a, b)`` counts steps from the face's corner 0 toward its corners 1
-    and 2 (see ``_simplex_dof_tables``)."""
+    Returns
+    -------
+    tuple of numpy.ndarray
+        ``(kind, entity, a, b, corner_node)``, ``i32`` arrays: the first four
+        one entry a node (``(order + 1)^d`` on a tensor shape, a simplex's
+        ``simplex_lattice``), ``corner_node`` corner ``j``'s node, one entry
+        a corner.
+
+    Raises
+    ------
+    NotImplementedError
+        If the shape has no bases of any order.
+    """
     if shape in _SIMPLICES:
         return _simplex_dof_tables(shape, order)
     if shape is shapes.Wedge:

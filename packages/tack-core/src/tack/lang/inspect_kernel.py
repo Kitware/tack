@@ -119,21 +119,35 @@ def _prepare_ir(kernel, args, *, backend=None):
 
 
 def inspect(kernel, *args, mode="source"):
-    """Return generated code for a kernel without executing it.
+    """Returns the generated code for a kernel without running it.
 
-    Args:
-        kernel: A @tack.kernel decorated function.
-        *args: The arguments the kernel would be called with.
-        mode: What to return:
-            "ir"        — Tack intermediate representation
-            "source"    — backend-specific source code (MSL, CUDA C, LLVM IR, etc.)
-            "optimized" — LLVM IR after O3; CPU only, since the GPU backends'
-                          vendor compilers optimize past anything Tack sees
+    Parameters
+    ----------
+    kernel : tack.lang.kernel.Kernel
+        A ``@tack.kernel`` function, or a kernel method of a device-class
+        object.
+    *args : object
+        The arguments the kernel would be called with.
+    mode : str, optional
+        What to return: ``"ir"`` for Tack's intermediate representation,
+        ``"source"`` (default) for the backend's source code (MSL, CUDA C,
+        LLVM IR, ...), ``"optimized"`` for the LLVM IR after O3, on the CPU
+        only.
 
-    Returns:
-        The generated code as a string, for the device the call would run
-        on (``dispatch.launch_backend``, as ``Kernel.__call__`` chooses): the
+    Returns
+    -------
+    str
+        The generated code, for the device the call would run on: the
         default device if it can address the arrays, otherwise theirs.
+
+    Raises
+    ------
+    TypeError
+        If ``kernel`` is not a Tack kernel.
+    ValueError
+        If ``mode`` is unknown, or ``"optimized"`` on a GPU backend.
+    NotImplementedError
+        If the device's backend cannot show its kernels (Warp).
     """
     from tack.lang.kernel import Kernel
     bound_to = getattr(kernel, '__self__', None)

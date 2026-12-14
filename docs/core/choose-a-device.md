@@ -275,6 +275,10 @@ error. Use a ROCm release newer than 7.1 if you can. On 7.0 and 7.1, check
 integer-heavy kernels against the CPU. Go by the ROCm release, not by
 `hiprtcVersion()`, which reports 9.0 on 7.0.2.
 
+The same releases also miscompile some kernels for the MI300X (gfx942).
+Tack turns off the compiler pass at fault there, so you don't need to do
+anything; ROCm 7.2 and later don't need it.
+
 Tack compiles HIP kernels with ROCm's compiler library, comgr, directly,
 which takes about a quarter of hipRTC's time. Kernels that use textures still
 compile through hipRTC. Set `TACK_HIP_COMPILER=hiprtc` to compile every kernel

@@ -93,97 +93,352 @@ from tack.runtime.dispatch import (
 
 # Shared memory, barrier, thread_id — only usable inside @tack.kernel
 def shared(dtype, size):
-    """Allocate threadgroup shared memory. Only usable inside a @tack.kernel."""
+    """Allocates threadgroup shared memory inside a kernel.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType
+        Element type of the allocation.
+    size : int
+        Number of elements, a constant.
+
+    Returns
+    -------
+    shared array
+        An array every thread of the workgroup reads and writes.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("shared() can only be used inside a @tack.kernel")
 
 def shared_like(array, size):
-    """Allocate shared memory with the same dtype as an array. Only usable inside a @tack.kernel."""
+    """Allocates threadgroup shared memory of an array's element type inside a kernel.
+
+    Parameters
+    ----------
+    array : tack.Array
+        Array whose element type the allocation takes.
+    size : int
+        Number of elements, a constant.
+
+    Returns
+    -------
+    shared array
+        An array every thread of the workgroup reads and writes.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("shared_like() can only be used inside a @tack.kernel")
 
 def select(mask, a, b):
-    """``a`` where ``mask`` is true, else ``b``, component by component.
+    """Selects ``a`` where ``mask`` is true, else ``b``, component by component.
 
-    Only usable inside a kernel or device function. ``mask`` is a scalar
-    or a comparison vector such as ``v > 0.0``; ``a`` and ``b`` are scalars
-    or vectors of one shape, a scalar standing for every component.
+    Parameters
+    ----------
+    mask : scalar or vector mask
+        A scalar condition, or a comparison vector such as ``v > 0.0``.
+    a : scalar or vector
+        Value taken where ``mask`` is true; a scalar stands for every component.
+    b : scalar or vector
+        Value taken where ``mask`` is false; a scalar stands for every component.
+
+    Returns
+    -------
+    scalar or vector
+        The selected value, of the shape of ``mask``, ``a`` or ``b``, whichever
+        are vectors (vectors among them have one shape).
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a kernel or device function.
     """
     raise RuntimeError("tack.select() can only be used inside a @tack.kernel")
 
 
 def barrier():
-    """Threadgroup synchronization barrier. Only usable inside a @tack.kernel."""
+    """Synchronizes the threads of a workgroup inside a kernel.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("barrier() can only be used inside a @tack.kernel")
 
 def thread_id():
-    """Thread index within workgroup. Only usable inside a @tack.kernel."""
+    """Gives the calling thread's index within its workgroup inside a kernel.
+
+    Returns
+    -------
+    int
+        The thread's index, in ``[0, 256)``.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("thread_id() can only be used inside a @tack.kernel")
 
 # Atomic operations — only usable inside @tack.kernel
 def atomic_add(array, index, value):
-    """Atomic add: array[index] += value. Only usable inside a @tack.kernel."""
+    """Adds ``value`` to ``array[index]`` atomically inside a kernel.
+
+    Parameters
+    ----------
+    array : tack.Array
+        Array holding the target element.
+    index : int or tuple of int
+        Index of the target element.
+    value : int or float
+        Value to add, converted to the array's element type.
+
+    Returns
+    -------
+    int or float
+        The element's value before the addition.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("atomic_add() can only be used inside a @tack.kernel")
 
 def atomic_min(array, index, value):
-    """Atomic min: array[index] = min(array[index], value). Only usable inside a @tack.kernel."""
+    """Replaces ``array[index]`` by ``min(array[index], value)`` atomically inside a kernel.
+
+    Parameters
+    ----------
+    array : tack.Array
+        Array holding the target element.
+    index : int or tuple of int
+        Index of the target element.
+    value : int or float
+        Value to compare, converted to the array's element type.
+
+    Returns
+    -------
+    int or float
+        The element's value before the operation.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("atomic_min() can only be used inside a @tack.kernel")
 
 def atomic_max(array, index, value):
-    """Atomic max: array[index] = max(array[index], value). Only usable inside a @tack.kernel."""
+    """Replaces ``array[index]`` by ``max(array[index], value)`` atomically inside a kernel.
+
+    Parameters
+    ----------
+    array : tack.Array
+        Array holding the target element.
+    index : int or tuple of int
+        Index of the target element.
+    value : int or float
+        Value to compare, converted to the array's element type.
+
+    Returns
+    -------
+    int or float
+        The element's value before the operation.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("atomic_max() can only be used inside a @tack.kernel")
 
 # ndindex for multi-dimensional parallel iteration
 def ndindex(*args):
-    """Multi-dimensional parallel iteration, as ``np.ndindex``.
+    """Iterates over a multi-dimensional range in parallel, as ``np.ndindex``.
 
-    Used in kernels: ``for i, j in tack.ndindex(w, h)``; each argument is a
-    size or a ``(start, end)`` pair. Cannot be called from Python directly.
+    A kernel writes ``for i, j in tack.ndindex(w, h)`` as its parallel loop.
+
+    Parameters
+    ----------
+    *args : int or tuple of (int, int)
+        One argument per dimension, slowest first: a size, or a
+        ``(start, end)`` pair.
+
+    Returns
+    -------
+    iterator of tuple of int
+        The index of each iteration, one entry per dimension.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
     """
     raise RuntimeError("ndindex() can only be used inside a @tack.kernel")
 
 
 def identity(n):
-    """The n-by-n identity matrix, as ``np.identity``. Only usable inside a @tack.kernel."""
+    """Builds the ``n``-by-``n`` identity matrix inside a kernel, as ``np.identity``.
+
+    Parameters
+    ----------
+    n : int
+        Number of rows and columns, a literal from 1 to 4.
+
+    Returns
+    -------
+    matrix
+        The identity matrix.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("identity() can only be used inside a @tack.kernel")
 
 def block_sum(value):
-    """Sum a value across all threads in the workgroup. Only usable inside a @tack.kernel."""
+    """Sums a value across all threads of the workgroup inside a kernel.
+
+    Parameters
+    ----------
+    value : float
+        The calling thread's value.
+
+    Returns
+    -------
+    float
+        The sum over the workgroup, the same on every thread.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("block_sum() can only be used inside a @tack.kernel")
 
 def block_max(value):
-    """Max of a value across all threads in the workgroup. Only usable inside a @tack.kernel."""
+    """Finds the greatest of a value across all threads of the workgroup inside a kernel.
+
+    Parameters
+    ----------
+    value : float
+        The calling thread's value.
+
+    Returns
+    -------
+    float
+        The greatest value over the workgroup, the same on every thread.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("block_max() can only be used inside a @tack.kernel")
 
 def block_min(value):
-    """Min of a value across all threads in the workgroup. Only usable inside a @tack.kernel."""
+    """Finds the least of a value across all threads of the workgroup inside a kernel.
+
+    Parameters
+    ----------
+    value : float
+        The calling thread's value.
+
+    Returns
+    -------
+    float
+        The least value over the workgroup, the same on every thread.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("block_min() can only be used inside a @tack.kernel")
 
 def local_array(dtype, size):
-    """Allocate a per-thread local array. Only usable inside a @tack.kernel.
+    """Allocates a per-thread local array inside a kernel.
 
-    Usage: arr = tack.local_array(tack.f32, 8)
-    Then: arr[i] = value, value = arr[i]
+    ``arr = tack.local_array(tack.f32, 8)`` then reads and writes ``arr[i]``.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType
+        Element type of the array.
+    size : int
+        Number of elements, a constant.
+
+    Returns
+    -------
+    local array
+        An array private to the calling thread.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
     """
     raise RuntimeError("local_array() can only be used inside a @tack.kernel")
 
 def local_array_like(array, size):
-    """Allocate a per-thread local array with the same dtype as an array. Only usable inside a @tack.kernel."""
+    """Allocates a per-thread local array of an array's element type inside a kernel.
+
+    Parameters
+    ----------
+    array : tack.Array
+        Array whose element type the local array takes.
+    size : int
+        Number of elements, a constant.
+
+    Returns
+    -------
+    local array
+        An array private to the calling thread.
+
+    Raises
+    ------
+    RuntimeError
+        If called from Python rather than inside a ``@tack.kernel``.
+    """
     raise RuntimeError("local_array_like() can only be used inside a @tack.kernel")
 
 def texture3d(source_array, shape=None, interp='linear'):
-    """Create a 3D texture from an array for hardware-accelerated sampling.
+    """Creates a 3D texture from an array for hardware-accelerated sampling.
 
     The texture copies the array's data now. Later writes to the array --
-    kernel stores, ``from_numpy``, external or DLPack writes -- are not
-    visible to it until ``tex.update()`` copies the array again. That holds
-    on every backend, including CPU.
+    kernel stores, ``from_numpy``, external or DLPack writes -- reach the
+    texture only when ``tex.update()`` copies the array again, on every
+    backend.
 
-    Args:
-        source_array: A Tack array with f32 dtype holding W*H*D elements,
-               x varying fastest.
-        shape: (W, H, D) tuple for the 3D dimensions.  If the array's shape
-               is already 3D, this can be omitted.
-        interp: Interpolation mode. Only 'linear' (the default) is
-               implemented.
+    Parameters
+    ----------
+    source_array : tack.Array
+        An f32 array of ``W * H * D`` elements, x varying fastest.
+    shape : tuple of (int, int, int), optional
+        The ``(W, H, D)`` dimensions; by default the array's own shape,
+        which must then be 3D.
+    interp : str, optional
+        Interpolation mode (default ``'linear'``, the only one implemented).
+
+    Returns
+    -------
+    tack.lang.array.Texture3D
+        The texture, on the array's device.
+
+    Raises
+    ------
+    ValueError
+        If the shape is not 3D, does not hold the array's elements, the array
+        is not f32, or ``interp`` is not ``'linear'``.
     """
     if shape is None:
         shape = source_array.shape

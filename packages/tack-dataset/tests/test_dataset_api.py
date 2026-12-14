@@ -1354,6 +1354,25 @@ def test_a_grids_poly_vertices_are_its_vertices():
 
 
 @needs_vtk
+def test_a_grids_triangle_strips_are_its_triangles():
+    """In a vtkUnstructuredGrid too, a triangle strip is its triangles, every other one
+    turned to wind as the first, each taking its cell data, beside poly vertices
+    and cells that stay as they are; a strip of two points is no cell (#346)."""
+    points = np.arange(24, dtype=np.float64).reshape(8, 3) ** 2
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+    grid.cells = (vtk.vtkUnsignedCharArray(np.array([5, 2, 6, 6, 1], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 3, 6, 11, 13, 14]),
+                                   connectivity=np.array([0, 1, 2, 7, 0, 4, 3, 4, 5, 6, 7,
+                                                          0, 1, 2])))
+    grid.cell_data["c"] = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    data = vtk_to_dataset(grid)
+    np.testing.assert_array_equal(data.topology.types.numpy(), [5, 1, 1, 1, 5, 5, 5, 1])
+    np.testing.assert_array_equal(data.topology.connectivity.numpy(),
+                                  [0, 1, 2, 7, 0, 4, 3, 4, 5, 5, 4, 6, 5, 6, 7, 2])
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [1, 2, 2, 2, 3, 3, 3, 5])
+
+
+@needs_vtk
 def test_vtk_constant_and_affine_fields_stay_implicit():
     """VTK's implicit arrays in point and cell data are Tack's implicit arrays, and
     back: nothing stored on either side."""

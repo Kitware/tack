@@ -228,6 +228,7 @@ nav:
           - Units and quantities: vis-guide/reference/units.md
       - Visualization:
           - Algorithms: vis-guide/reference/algorithms.md
+          - Expressions: vis-guide/reference/expressions.md
           - Interoperability: vis-guide/reference/interop.md
           - Volume rendering: reference/rendering.md
       - Glossary: reference/glossary.md
@@ -269,6 +270,7 @@ nav:
           - Finite-difference data: design/plans/finite-difference-data.md
           - Public quadrature: design/plans/public-quadrature.md
           - VTK wrappers of one's own filters: design/plans/vtk-wrappers-of-ones-own.md
+          - Crack-free AMR isosurfaces: design/plans/amr-crack-free-isosurfaces.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

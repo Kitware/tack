@@ -8,6 +8,7 @@ re-exports only what ``__all__`` names, as far as type checkers go: a name
 missing from it reads to pyright as private.
 """
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -63,3 +64,49 @@ def test_both_packages_are_marked_typed():
     assert (packages / "tack-core" / "src" / "tack" / "py.typed").exists()
     for sub in ("dataset", "interop", "expr"):
         assert (packages / "tack-dataset" / "src" / "tack" / sub / "py.typed").exists()
+
+
+# Each form of reaching another package's module, run with that package hidden.
+_FORMS = ("import tack.dataset", "from tack import dataset", "import tack.dataset.views",
+          "from tack.interop import vtk", "import tack; tack.expr", "import tack; tack.rendering")
+
+
+@pytest.mark.parametrize("form", _FORMS)
+def test_a_module_of_a_package_not_installed_says_which_to_install(form):
+    """``import tack.dataset``, ``from tack import dataset`` and the attribute all say
+    which package to install when it is not (#539), through the last finder on
+    ``sys.meta_path``; core's own modules load as before. The other packages are
+    hidden by leaving every other directory holding a ``tack/`` off the path."""
+    import tack
+
+    core = os.path.dirname(os.path.dirname(tack.__file__))
+    hide = (f"import os, sys; sys.path = [p for p in sys.path if p == {core!r} or not "
+            f"os.path.isdir(os.path.join(p or '.', 'tack'))]; sys.path.insert(0, {core!r}); ")
+    run = subprocess.run([sys.executable, "-c", hide + form], capture_output=True, text=True,
+                         cwd=os.path.dirname(core))
+    package = "tack-rendering" if "rendering" in form else "tack-dataset"
+    assert run.returncode != 0
+    assert "ModuleNotFoundError" in run.stderr and f"pip install {package}" in run.stderr, \
+        run.stderr
+    ok = subprocess.run([sys.executable, "-c", hide + "import tack; tack.arrays; tack.algorithms"],
+                        capture_output=True, text=True, cwd=os.path.dirname(core))
+    assert ok.returncode == 0, ok.stderr
+
+
+def test_find_spec_still_says_a_package_not_installed_is_none():
+    """``importlib.util.find_spec``, the way to ask whether a package is installed,
+    gets ``None`` for a package that is not, before and after ``import tack``,
+    rather than the import's error."""
+    import tack
+
+    core = os.path.dirname(os.path.dirname(tack.__file__))
+    hide = (f"import os, sys; sys.path = [p for p in sys.path if p == {core!r} or not "
+            f"os.path.isdir(os.path.join(p or '.', 'tack'))]; sys.path.insert(0, {core!r}); ")
+    probe = ("import importlib.util as u; "
+             "assert u.find_spec('tack.rendering') is None; "
+             "assert u.find_spec('tack.dataset') is None; import tack; "
+             "assert u.find_spec('tack.expr') is None; "
+             "assert u.find_spec('tack.arrays') is not None; print('ok')")
+    run = subprocess.run([sys.executable, "-c", hide + probe], capture_output=True, text=True,
+                         cwd=os.path.dirname(core))
+    assert run.returncode == 0 and run.stdout.strip() == "ok", run.stderr

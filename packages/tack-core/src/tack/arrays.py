@@ -159,23 +159,23 @@ class _Implicit:
     # extrema propagate NaNs, integer sums wrap in 64 bits.
     def sum(self):
         """The sum of every component, as ``Array.sum``."""
-        return materialize(self).sum()
+        return _computed(self).sum()
 
     def min(self):
         """The least component, as ``Array.min``."""
-        return materialize(self).min()
+        return _computed(self).min()
 
     def max(self):
         """The greatest component, as ``Array.max``."""
-        return materialize(self).max()
+        return _computed(self).max()
 
     def mean(self):
         """The mean of every component, as ``Array.mean``."""
-        return materialize(self).mean()
+        return _computed(self).mean()
 
     def numpy(self):
         """The values as a host array: ``(size,)``, or ``(size, width)`` for vectors."""
-        return to_host(materialize(self))
+        return to_host(_computed(self))
 
     def __array__(self, dtype=None, copy=None):
         """``np.asarray(values)``: the values computed on the host."""
@@ -1280,10 +1280,20 @@ def materialize(values):
 
     Returns
     -------
-    tack.Array
-        ``values`` itself if it is a stored array, else a new array a kernel
-        computed.
+    tack.Array or tack.arrays implicit array
+        ``values`` itself if it is a stored array, or an implicit array that reads
+        as cheaply as one (``STORED_READ``: a box set's table of the boxes' own
+        arrays); else a new array a kernel computed.
     """
+    if not isinstance(values, _Implicit) or getattr(values, "STORED_READ", False):
+        return values
+    return _computed(values)
+
+
+def _computed(values):
+    """``values`` in a device array: itself if stored, else a new array a kernel
+    computed, whatever the implicit array (an implicit array's own host methods,
+    ``numpy`` and the reductions, which `materialize` would hand back unchanged)."""
     if not isinstance(values, _Implicit):
         return values
     if isinstance(values, _Explicit):

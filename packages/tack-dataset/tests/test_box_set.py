@@ -14,8 +14,30 @@ from test_amr import amr_of, image
 import tack
 import tack.dataset as td
 from tack.dataset.amr import AMRDataSet
+from tack.dataset.box_set import _BoxTable
 
 pytestmark = pytest.mark.quick
+
+#: How ``hierarchy`` holds its boxes' values: ``"views"`` of one buffer, which the
+#: box set joins as a view; ``"tables"``, an array a box, which it reads through a
+#: table of their addresses (box-set tables, D6). Every test building a hierarchy
+#: runs with both (`pytest_generate_tests`).
+_LAYOUT = "views"
+
+
+@pytest.fixture(autouse=True)
+def layout(request):
+    global _LAYOUT
+    _LAYOUT = getattr(request, "param", "views")
+    yield _LAYOUT
+    _LAYOUT = "views"
+
+
+def pytest_generate_tests(metafunc):
+    import inspect
+
+    if "hierarchy(" in inspect.getsource(metafunc.function):
+        metafunc.parametrize("layout", ["views", "tables"], indirect=True)
 
 #: Three levels, ratio 2, in 2D and in 3D: two root boxes, level-1 boxes of two shapes
 #: (one across the root boxes' seam), a level-2 box; refined cells under each.
@@ -40,6 +62,10 @@ def _with_vectors(box):
 def hierarchy(d):
     levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
               for level, h in zip(SPECS[d], (1.0, 0.5, 0.25))]
+    if _LAYOUT == "tables":
+        amr = AMRDataSet(levels, [2, 2])           # each box its own arrays
+        assert tack.arrays._joined_view([b.fields["c"].values for _, b in amr]) is None
+        return amr
     return amr_of(levels, [2, 2])
 
 
@@ -716,8 +742,9 @@ def test_the_surface_of_a_hierarchy_is_its_boundary():
 
 def test_writing_a_copied_join_preserves_the_boxes(backend):
     """A copied join is stamped with its own revision too: a filter writing into the
-    box set's field or marks in place leaves the boxes alone, and the next box set
-    joins them again rather than handing out the written copy."""
+    box set's marks in place leaves the boxes alone, and the next box set joins them
+    again rather than handing out the written copy. The boxes' separate field arrays
+    are no copy: a table reads them where they are (box-set tables, D6), read-only."""
     boxes = [image((x, 0), (3, 3), 1.0) for x in (0, 3)]
     amr = AMRDataSet([boxes], [])
     for _, box in amr:
@@ -726,7 +753,8 @@ def test_writing_a_copied_join_preserves_the_boxes(backend):
     assert tack.arrays._joined_view([b.ghosts.cells for _, b in amr]) is None
     first = amr.box_set(["c"])
     expected = first.fields["c"].values.numpy().copy()
-    first.fields["c"].values.fill(77)
+    assert isinstance(first.fields["c"].values, _BoxTable)
+    assert not hasattr(first.fields["c"].values, "fill")
     first.ghosts.cells.fill(1)
     first.ghosts.points.fill(1)
     again = amr.box_set(["c"])
@@ -737,13 +765,17 @@ def test_writing_a_copied_join_preserves_the_boxes(backend):
 
 def test_a_copied_join_exported_through_dlpack_is_rebuilt():
     """A copied join handed out through DLPack may be written outside Tack: it is not
-    kept, and the next box set is the boxes' values again."""
+    kept, and the next box set is the boxes' values again (the marks, which the box
+    set joins by a copy where the boxes hold their own)."""
     amr = AMRDataSet([[image((x, 0), (3, 3), 1.0) for x in (0, 3)]], [])
-    joined = amr.box_set(["c"]).fields["c"].values
+    for _, box in amr:
+        box.ghosts = td.Ghosts(cells=tack.zeros((box.num_cells,), tack.u8),
+                               points=tack.zeros((box.num_points,), tack.u8))
+    joined = amr.box_set(["c"]).ghosts.cells
     expected = joined.numpy().copy()
     shared = np.from_dlpack(joined)
-    shared[:] = 77
-    np.testing.assert_array_equal(amr.box_set(["c"]).fields["c"].values.numpy(), expected)
+    shared[:] = 1
+    np.testing.assert_array_equal(amr.box_set(["c"]).ghosts.cells.numpy(), expected)
 
 
 @pytest.mark.parametrize("vector", [False, True])
@@ -1196,3 +1228,43 @@ def test_finite_differences_of_a_hierarchy_are_its_grown_boxes(d, name, order, d
     np.testing.assert_array_equal(ours.values.numpy(), np.concatenate(expected))
     moved = amr.with_field("fd", ours)
     assert moved.box_set(["fd"]).fields["fd"].values.numpy().shape == ours.values.numpy().shape
+
+
+def test_boxes_of_separate_arrays_are_read_through_a_table():
+    """Each box its own arrays: the box set's fields read them where they are, through
+    a table (box-set tables, D6), no copy; a write into a box's values is seen."""
+    levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+              for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
+    amr = AMRDataSet(levels, [2, 2])
+    data = amr.box_set()
+    assert all(isinstance(f.values, _BoxTable) for f in data.fields.values())
+    assert amr.box_set().fields["c"].values is data.fields["c"].values     # kept
+    np.testing.assert_array_equal(
+        data.fields["v"].values.numpy(),
+        np.concatenate([b.fields["v"].values.numpy() for b in _boxes(amr)]))
+    box = _boxes(amr)[2]
+    box.fields["c"].values.fill(9.0)
+    np.testing.assert_array_equal(
+        amr.box_set().fields["c"].values.numpy(),
+        np.concatenate([b.fields["c"].values.numpy() for b in _boxes(amr)]))
+
+
+def test_a_table_over_borrowed_memory_is_made_again_each_call():
+    """Boxes over memory Tack did not allocate (a simulation's, imported through
+    DLPack): the table holds addresses the simulation may free after the step, so the
+    box set makes it again on each call rather than keep it (D1)."""
+    held = []
+    boxes = []
+    for x in (0, 3):
+        box = image((x, 0), (3, 3), 1.0)
+        values = np.ascontiguousarray(box.fields["c"].values.numpy())
+        held.append(values)
+        box.fields["c"] = td.Field(box.fields["c"].space, tack.from_dlpack(values))
+        boxes.append(box)
+    amr = AMRDataSet([boxes], [])
+    first = amr.box_set(["c"]).fields["c"].values
+    assert isinstance(first, _BoxTable)
+    held[1][:] = 5.0
+    again = amr.box_set(["c"]).fields["c"].values
+    assert again is not first
+    np.testing.assert_array_equal(again.numpy(), np.concatenate(held))

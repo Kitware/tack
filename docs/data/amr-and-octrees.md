@@ -138,6 +138,13 @@ order, with the fields and marks joined, so refined cells are masked as they
 are in each box. Positions are implicit, each box's from its image. Any filter
 runs over it as over any dataset, every box in one launch.
 
+A field's join copies nothing. Where the boxes' values are views of one
+buffer, as the readers and `vtk_to_dataset` lay them out, the join is a view of
+it. Where each box holds an array of its own, as a simulation's patches or
+arrays shared box by box do, the box set reads them where they are, through a
+table of their addresses (`tack.ArrayTable`; Warp devices copy). Either way a
+write into a box's values is seen by the next filter.
+
 ```python
 data = amr.box_set()                     # image boxes, 2D or 3D
 kept = td.threshold(amr, "density", 0.5, 2.0)   # over the box set, one dataset

@@ -20,7 +20,8 @@ python -c "import tack; print(tack.device('cpu'))"          # prints: cpu
 ```
 
 Install `tack-core` first, with the extras for your devices (below), then
-`tack-dataset`, which depends on it. Use a virtual environment (`python -m venv
+`tack-dataset`, which depends on it and brings the CPU backend (`tack-core[cpu]`)
+itself. Use a virtual environment (`python -m venv
 .venv`, then activate it) rather than the system's Python.
 
 ## Choose the extras for your devices
@@ -29,7 +30,8 @@ Each backend is an *extra* of `tack-core`, a named set of optional
 dependencies. Add the extra for each kind of device you have. Keep the `cpu`
 extra beside a GPU one, because the CPU is the default device until you choose
 another. A plain `tack-core` without the `cpu` extra cannot run kernels on the
-CPU.
+CPU; `tack-dataset` requires the `cpu` extra, so with it installed the CPU is
+always there.
 
 ```bash
 python -m pip install 'tack-core[cpu,cuda]'      # the CPU and an NVIDIA GPU

@@ -1394,7 +1394,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     become linear cells on their corner points, with the geometry and point
     data in ``H1(order=p, basis="equispaced")`` (VTK's Lagrange nodes).
     Polyhedra stand beside the shapes, their faces matched once. A poly vertex
-    (``VTK_POLY_VERTEX``) is read as its vertices, which take its cell data. A grid of
+    (``VTK_POLY_VERTEX``) is read as its vertices and a triangle strip
+    (``VTK_TRIANGLE_STRIP``) as its triangles, which take its cell data. A grid of
     polylines becomes a ``PolylineTopology`` (its lines two-point polylines,
     and no other cells allowed). Polygons (``VTK_POLYGON``) stand beside
     triangles and quads, as polyhedra beside solids (no other cells allowed
@@ -1711,15 +1712,17 @@ def _polydata_as_grid(polydata):
     return grid
 
 
-#: VTK's cells read as others: a poly vertex as its vertices.
-_READ_AS = {2: 1}
+#: VTK's cells read as others: a poly vertex as its vertices and a triangle strip
+#: as its triangles.
+_READ_AS = {2: 1, 6: 5}
 
 
 def _as_cells_tack_has(grid):
-    """``grid`` (a ``vtkUnstructuredGrid``) with its poly vertices read as cells Tack
-    has (``_READ_AS``), on the same points and point data; ``grid`` itself where it
-    has none. Split cells take their cell's data, and the cell global ids are
-    dropped where a cell becomes several. The grid's polyhedra keep their faces."""
+    """``grid`` (a ``vtkUnstructuredGrid``) with its poly vertices and triangle strips
+    read as cells Tack has (``_READ_AS``), on the same points and point data;
+    ``grid`` itself where it has none. Split cells take their cell's data, and the
+    cell global ids are dropped where a cell becomes several. The grid's polyhedra
+    keep their faces."""
     import numpy as np
     from vtkmodules.numpy_interface.vtk_constant_array import VTKConstantArray
     from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
@@ -1743,13 +1746,25 @@ def _as_cells_tack_has(grid):
     offsets = np.asarray(grid.cells.offsets_array, np.int64)
     connectivity = np.asarray(grid.cells.connectivity_array, np.int64)
     sizes = np.diff(offsets)
-    split = types == 2
-    # A poly vertex's points are a cell each, where they are: the connectivity stays.
-    made = np.where(split, sizes, 1)                                # cells of each cell
-    width = np.where(split, 1, sizes)                               # points of each
+    starts = offsets[:-1]
+    vertices, strips = types == 2, types == 6
+    # A poly vertex's points are a cell each, where they are; a strip's triangles
+    # take its points' place.
+    triangles = np.maximum(sizes - 2, 0)
+    made = np.where(vertices, sizes, np.where(strips, triangles, 1))    # cells of each cell
+    width = np.where(vertices, 1, np.where(strips, 3, sizes))           # points of each
     source = np.repeat(np.arange(n), made)
     new_offsets = np.concatenate([[0], np.cumsum(width[source])])
     new_connectivity = connectivity
+    if strips.any():
+        first = np.concatenate([[0], np.cumsum(made * width)])[:-1]    # each cell's first point
+        new_connectivity = np.empty(int(new_offsets[-1]), np.int64)
+        kept = ~strips
+        new_connectivity[_ranges(first[kept], sizes[kept])] = connectivity[
+            _ranges(starts[kept], sizes[kept])]
+        rows, _ = _strip_triangles(np.concatenate([[0], np.cumsum(sizes[strips])]),
+                                   connectivity[_ranges(starts[strips], sizes[strips])])
+        new_connectivity[_ranges(first[strips], 3 * triangles[strips])] = rows.reshape(-1)
     read = np.arange(256, dtype=np.uint8)
     read[list(_READ_AS)] = list(_READ_AS.values())
     new_types = vtkUnsignedCharArray(read[types[source]])

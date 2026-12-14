@@ -591,7 +591,7 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 | interop | `vtk_to_dataset(vtkOverlappingAMR)` gives an `AMRDataSet` (blocks placed by their `vtkAMRBox`); `dataset_to_vtk(amr)` a `vtkOverlappingAMR` when every box is an image or a rectilinear grid and each ratio is the same along every axis, else a `vtkPartitionedDataSetCollection` of a partitioned dataset per level. VTK's `BlankCells` marks the export as Tack does |
 
 Not here: crack-free contouring across levels, periodic domains, tagging and
-regridding, conservative interpolation (the vault's AMR proposal).
+regridding, conservative interpolation (see the [AMR design record](../design/amr.md#considered-and-not-done)).
 
 ## Octrees
 
@@ -899,9 +899,8 @@ with ghost layers, their marks, work in a loop, reductions of the grid and
 of the pieces' isosurfaces checked against the whole, pieces spread over
 several GPUs where there are, and `.vtpd` files for ParaView.
 
-**Next** (the partitioned-data proposal's later phases): more than one generated layer, and
-the algorithms that need more than ghosts (particles across pieces, probe of
-a partitioned source), on `tack.communication`.
+Why it is built this way is recorded in
+[Partitioned data and ghosts](../design/partitioned-data.md).
 
 ## Kernels
 

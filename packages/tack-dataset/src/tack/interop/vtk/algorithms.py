@@ -199,8 +199,10 @@ _TREES = (vtkMultiBlockDataSet, vtkPartitionedDataSetCollection)
 # Python wrapper (``_CACHE``): VTK keeps a wrapper's attributes while its C++ object
 # lives, on every later wrapper of it (the one GetInputData gives in the next
 # filter), and frees them with the object, so an entry lives exactly as long as its
-# dataset, with no observer to call (a DeleteEvent observer crashed Python's
-# collector, VTK bugs 19 in the vault). On VTK master a wrapper costs the same however
+# dataset, with no observer to call (not a DeleteEvent observer: when Python's
+# collector frees a cycle holding the dataset's wrapper, it clears the observer,
+# which only the dataset refers to, first, and the DeleteEvent then called the
+# cleared function and crashed Python). On VTK master a wrapper costs the same however
 # many objects keep attributes (0.6 us); VTK 9.7.1 sweeps them at every wrapper (50 us
 # with 10,000), as it does the attributes the pythonic API gives every wrapper.
 #

@@ -486,7 +486,7 @@ def test_what_the_wrapper_supplies_is_no_parameter_of_the_functions():
 
 
 def test_a_required_argument_unset_is_named():
-    source = _wavelet()             # held: a temporary's port outlives it (VTK bugs)
+    source = _wavelet()             # held: a port does not keep its producer alive
     threshold = ta.Threshold(lower=0.0, upper=1.0)
     threshold.SetInputConnection(source.GetOutputPort())
     threshold.Update()
@@ -1423,8 +1423,7 @@ def test_particles_go_from_piece_to_piece(make):
 def test_a_dataset_the_collector_frees_takes_its_entry():
     """A dataset an algorithm read, freed by Python's collector in a cycle made after
     it was read (as a traceback's frames hold one): a DeleteEvent observer, referenced
-    only by it, was cleared as garbage first and calling it crashed Python (VTK bugs
-    19). The entry is the wrapper's attribute, no observer: it goes with the dataset."""
+    only by it, was cleared as garbage first and calling it crashed Python. The entry is the wrapper's attribute, no observer: it goes with the dataset."""
     import gc
     import weakref
 

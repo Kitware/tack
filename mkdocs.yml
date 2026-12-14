@@ -243,6 +243,7 @@ nav:
       - Runtime: developers-guide/06-runtime.md
       - Templates: developers-guide/07-templates.md
       - Adding features: developers-guide/08-adding-features.md
+      - Writing Tack code: developers-guide/writing-tack-code.md
       - Conformance and validation: contracts/conformance.md
   - Design notes:
       - design/index.md
@@ -254,8 +255,10 @@ nav:
       - Memory and aliasing: design/memory-and-aliasing.md
       - CPU threading policy: design/cpu-threading.md
       - Backend implementations: design/backend-implementations.md
+      - Warp backend: design/warp-backend.md
       - Vendor workarounds: design/vendor-workarounds.md
       - Interoperability: design/interoperability.md
+      - Communication layer: design/communication-layer.md
       - Plans:
           - design/plans/index.md
           - Cut filters' memory: design/plans/cut-filters-memory.md
@@ -268,10 +271,19 @@ nav:
           - Finite-difference data: design/plans/finite-difference-data.md
           - Public quadrature: design/plans/public-quadrature.md
           - VTK wrappers of one's own filters: design/plans/vtk-wrappers-of-ones-own.md
+          - Mixed cells: design/plans/mixed-cells.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md
+      - Polyhedral interpolation: vis-guide/design/polyhedral-interpolation.md
+      - Higher order: vis-guide/design/higher-order.md
       - Coefficient layout of L2 fields: vis-guide/design/coefficient-layout.md
+      - Units: vis-guide/design/units.md
+      - Partitioned data and ghosts: vis-guide/design/partitioned-data.md
+      - AMR: vis-guide/design/amr.md
+      - Point clouds and SPH: vis-guide/design/point-clouds.md
+      - Temporal filters: vis-guide/design/temporal-filters.md
+      - VTK algorithms: vis-guide/design/vtk-algorithms.md
       - View storage and composition: vis-guide/design/view-composition.md
 
 extra:

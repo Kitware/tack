@@ -305,8 +305,10 @@ def test_vtk_round_trip(backend, make):
 @needs_vtk
 def test_vtk_refuses_faces_wound_the_same_way(backend):
     poly = td.as_polyhedra(_two_hexes_and_a_pyramid())
+    from tack.interop.vtk import _polyhedron_arrays
+
     grid = dataset_to_vtk(poly)
-    faces = grid.polyhedron_faces
+    faces = _polyhedron_arrays(grid)[1]
     connectivity = np.asarray(faces.connectivity_array)     # views: writes reach the grid
     offsets = np.asarray(faces.offsets_array)
     # Turn one copy of the shared hex-hex face around: both cells then claim it.
@@ -954,12 +956,20 @@ def test_cgns_in_both_polyhedral_conventions(backend):
 
 @needs_vtk
 def test_a_real_cfd_mesh_needs_orienting(backend):
-    """EngineSector.cgns, as VTK's reader gives it, is wound inward almost everywhere
-    and inconsistently in 65 cells: refused, then repaired by orient."""
+    """EngineSector.cgns, as VTK 9.7's reader gives it, is wound inward almost
+    everywhere and inconsistently in 65 cells: refused, then repaired by orient.
+    VTK 9.8's reader orients it and stores each face once, the second cell listing
+    it as ``-(n+1)`` (12646 such): read through the oriented arrays, it is outward
+    and consistent as it is (#523)."""
+    from tack.interop.vtk import _polyhedron_arrays
+
     grid = _cgns("EngineSector.cgns")
-    with pytest.raises(ValueError, match="orient=True"):
-        vtk_to_dataset(grid)
-    data = vtk_to_dataset(grid, orient=True, polyhedral="all")
+    if (np.asarray(_polyhedron_arrays(grid)[0].connectivity_array) < 0).any():
+        data = vtk_to_dataset(grid, polyhedral="all")
+    else:
+        with pytest.raises(ValueError, match="orient=True"):
+            vtk_to_dataset(grid)
+        data = vtk_to_dataset(grid, orient=True, polyhedral="all")
     assert data.num_cells == 1956 and len(td.check_winding(data)) == 0
     assert (td.algorithms.cell_geometry(data)[0].values.numpy() > 0).all()
     surface = vtk.vtkGeometryFilter()(dataset_to_vtk(data))
@@ -1774,11 +1784,11 @@ def test_inside_out_polyhedra_warn_and_orient_turns_them_outward():
     import vtkmodules.vtkCommonDataModel as dm
     from vtkmodules.vtkFiltersSources import vtkCellTypeSource
 
-    from tack.interop.vtk import vtk_to_dataset
+    from tack.interop.vtk import _polyhedron_arrays, vtk_to_dataset
 
     grid = vtkCellTypeSource(cell_type=dm.VTK_POLYHEDRON, blocks_dimensions=(3, 2, 2))()
     expected = td.cell_geometry(vtk_to_dataset(grid)).measure.values.numpy()
-    faces = grid.polyhedron_faces
+    faces = _polyhedron_arrays(grid)[1]
     offsets = np.asarray(faces.offsets_array)
     points = np.asarray(faces.connectivity_array)
     for f in range(len(offsets) - 1):                    # every face listed the other way

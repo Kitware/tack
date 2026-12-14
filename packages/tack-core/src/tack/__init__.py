@@ -84,11 +84,13 @@ from tack.runtime.dispatch import (
     device,
     device_count,
     get_default_device,
+    run_on,
     set_debug,
     set_default_device,
     sync,
     sync_async,
 )
+from tack.runtime.memory_stats import MemoryInfo, memory_info, memory_peak, reset_peak_memory
 
 
 # Shared memory, barrier, thread_id — only usable inside @tack.kernel
@@ -525,6 +527,7 @@ __all__ = [
     "Device",
     "ElementType",
     "ExportedMemory",
+    "MemoryInfo",
     "ScalarType",
     "SoaArray",
     "TackDeprecationWarning",
@@ -570,10 +573,14 @@ __all__ = [
     "mat2",
     "mat3",
     "mat4",
+    "memory_info",
+    "memory_peak",
     "memory_space",
     "ndindex",
     "ones",
     "ones_like",
+    "reset_peak_memory",
+    "run_on",
     "select",
     "set_debug",
     "set_default_device",

@@ -307,6 +307,22 @@ class Backend:
         (``lang.array._allocate``). This default frees nothing.
         """
 
+    #: Whether the device's memory is the host's (Apple silicon, an integrated
+    #: GPU): `tack.memory_info` reports it, and spilling to host memory would
+    #: only copy within one RAM (the device-memory plan's D4).
+    integrated = False
+
+    def memory_cached(self) -> int:
+        """Bytes this backend keeps for reuse beyond its live arrays (a cache of
+        dropped arrays' buffers, a pool's reserve), for `tack.memory_info`. 0 by
+        default."""
+        return 0
+
+    def device_memory(self):
+        """``(free, total)`` bytes of the device's memory as its driver reports
+        them, for `tack.memory_info`; ``None`` for either it does not."""
+        return None, None
+
     def synchronize(self):
         """Waits until every kernel launched so far has finished.
 

@@ -201,7 +201,7 @@ def _field(data, field):
 
     if is_field_key(field):
         field = data.fields[field]
-    elif not isinstance(field, Field) and callable(getattr(field, "on", None)):
+    elif _expression(field):
         field = field.on(data)
     if not isinstance(field, Field):
         raise TypeError("a field argument is a tack.dataset.Field, its name, or an object "
@@ -209,6 +209,15 @@ def _field(data, field):
     if field.space.topology is not data.topology:
         raise ValueError("a field argument belongs to another topology")
     return field
+
+
+def _expression(field):
+    """Whether ``field`` is an object whose ``on(data)`` gives a ``Field`` (a field
+    expression's): not a ``Field``, nor a Tack array, whose ``on(device)`` is
+    another thing (`tack.Array.on`)."""
+    from tack.dataset.dataset import Field
+
+    return not isinstance(field, (Field, tack.Array)) and callable(getattr(field, "on", None))
 
 
 def _stored_field(data, field):

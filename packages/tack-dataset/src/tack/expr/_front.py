@@ -694,21 +694,35 @@ def _scaled(node, factor, offset=0.0):
     return node
 
 
+def _scaled_vector(node, conversions):
+    """Scale and shift each component inside the expression kernel."""
+    factors, offsets = zip(*conversions, strict=True)
+    if any(f != 1.0 for f in factors):
+        node = O._Binary("*", node, O._Vector(*factors))
+    if any(c != 0.0 for c in offsets):
+        node = O._Binary("+", node, O._Vector(*offsets))
+    return node
+
+
+def _vector_units(unit):
+    return unit if isinstance(unit, tuple) else (unit,) * 3
+
+
 class _Units(_Pass):
     """Each node's unit, shared or per component, None for unknown or _BARE for a plain number."""
 
-    def __init__(self, text, length):
+    def __init__(self, text, length, shapes):
         super().__init__(text)
+        self.shapes = shapes
         self.length = length   # the geometry's unit, None if unknown
 
-    def fail(self, node, error):
-        self.error(str(error.args[0]) if error.args else str(error), node)
-
-    def derived(self, node, *terms):
+    def derived(self, node, *terms, component=None):
+        from unyt.exceptions import InvalidUnitOperation
         try:
             return U.derived(*((_NONE_UNIT if u is _BARE else u, k) for u, k in terms))
-        except ValueError as error:
-            self.fail(node, error)
+        except (ValueError, InvalidUnitOperation) as error:
+            where = "" if component is None else f"component {component}: "
+            self.error(where + str(error), node)
 
     def conversions(self, node, units, *, component=None):
         """Affine conversions to the first known unit and the resulting unit."""
@@ -732,29 +746,14 @@ class _Units(_Pass):
         conversions, unit = self.conversions(node, [u for _, u in items])
         return [_scaled(n, *conversion) for (n, _), conversion in zip(items, conversions, strict=True)], unit
 
-    def vector_arithmetic(self, node, a, b):
-        """Apply the scalar unit rules to corresponding components of a three-vector."""
-        left, right = (u if isinstance(u, tuple) else (u,) * 3 for _, u in (a, b))
-        pairs = zip(left, right, strict=True)
-        if node.op in ("*", "/"):
-            power = 1 if node.op == "*" else -1
-            units = [self.derived(node, (u, 1), (v, power)) for u, v in pairs]
-            return _like(node, a[0], b[0]), U.for_components(units, 3)
-
-        units, factors, offsets = [], [], []
-        for k, pair in enumerate(pairs):
-            # In a binary sum, only the right value can need conversion.
+    def vector_common(self, node, a, b):
+        """Bring corresponding components to the first known unit in each pair."""
+        units, rhs_conversions = [], []
+        for k, pair in enumerate(zip(_vector_units(a[1]), _vector_units(b[1]), strict=True)):
             conversions, unit = self.conversions(node, pair, component=k)
-            factor, offset = conversions[1]
             units.append(unit)
-            factors.append(factor)
-            offsets.append(offset)
-        rhs = b[0]
-        if any(f != 1.0 for f in factors):
-            rhs = O._Binary("*", rhs, O._Vector(*factors))
-        if any(c != 0.0 for c in offsets):
-            rhs = O._Binary("+", rhs, O._Vector(*offsets))
-        return _like(node, a[0], rhs), U.for_components(units, 3)
+            rhs_conversions.append(conversions[1])
+        return (a[0], _scaled_vector(b[0], rhs_conversions)), U.for_components(units, 3)
 
     def dimensionless(self, node, what, child, unit):
         """child as a pure number, converted when its unit is one with a scale (mm/m)."""
@@ -792,8 +791,9 @@ class _Units(_Pass):
         if isinstance(node, (O._Unary, O._Index)):
             a, u = self.check(node.a)
             if isinstance(node, O._Index) and isinstance(u, tuple):
-                if not 0 <= node.k < len(u):
-                    self.error(f"component {node.k} is outside a field of width {len(u)}", node)
+                width = 3 if len(u) == 9 else len(u)
+                if not 0 <= node.k < width:
+                    self.error(f"component {node.k} is outside a field of width {width}", node)
                 if len(u) == 9:
                     start = 3 * node.k
                     u = U.for_components(u[start:start + 3], 3)
@@ -802,6 +802,21 @@ class _Units(_Pass):
             return _like(node, a), u
         if isinstance(node, O._Vector):
             parts = [self.check(p) for p in node.parts]
+            labels = [u for _, u in parts]
+            known = [u for u in labels if u not in (None, _BARE)]
+            # Keep the usual common-unit literal when the entries can be converted.
+            # Mixed dimensions describe independent components (or tensor rows).
+            mixed = any(isinstance(u, tuple) for u in known) or any(
+                not U.same_dimensions(known[0], u) for u in known[1:])
+            if len(parts) == 3 and known and (mixed or None in labels):
+                bare_unit = _NONE_UNIT if mixed else known[0]
+                labels = [bare_unit if u is _BARE else u for u in labels]
+                shapes = {self.shapes.shape(part) for part in node.parts}
+                if shapes == {P.V}:
+                    labels = [entry for row in labels for entry in _vector_units(row)]
+                elif shapes != {P.S}:
+                    self.error("a vector needs three scalars, and a tensor three vectors (its rows)", node)
+                return _like(node, *(n for n, _ in parts)), U.for_components(labels, len(labels))
             nodes, unit = self.common(node, parts)
             return _like(node, *nodes), unit
         if isinstance(node, O._Binary):
@@ -814,8 +829,15 @@ class _Units(_Pass):
         op = node.op
         a, b = self.check(node.a), self.check(node.b)
         component_units = [u for _, u in (a, b) if isinstance(u, tuple)]
-        if component_units and all(len(u) == 3 for u in component_units) and op in ("+", "-", "*", "/"):
-            return self.vector_arithmetic(node, a, b)
+        if component_units and all(len(u) == 3 for u in component_units):
+            if op in ("+", "-"):
+                parts, unit = self.vector_common(node, a, b)
+                return _like(node, *parts), unit
+            if op in ("*", "/"):
+                pairs = zip(_vector_units(a[1]), _vector_units(b[1]), strict=True)
+                power = 1 if op == "*" else -1
+                units = [self.derived(node, (u, 1), (v, power), component=k) for k, (u, v) in enumerate(pairs)]
+                return _like(node, a[0], b[0]), U.for_components(units, 3)
         if op in ("+", "-", "%", "<", "<=", ">", ">=", "==", "!="):
             (na, nb), unit = self.common(node, [a, b])
             new = _like(node, na, nb)
@@ -887,7 +909,12 @@ class _Units(_Pass):
             parts, _ = self.common(node, checked)
             return _like(node, *parts), _NONE_UNIT
         if fn == "if":
-            parts, unit = self.common(node, checked[1:])
+            if len(checked) == 3 and any(isinstance(u, tuple) and len(u) == 3 for u in units[1:]):
+                if any(self.shapes.shape(branch) != P.V for branch in node.args[1:]):
+                    self.error("both branches must have the same type", node)
+                parts, unit = self.vector_common(node, *checked[1:])
+            else:
+                parts, unit = self.common(node, checked[1:])
             return _like(node, nodes[0], *parts), unit
         if fn == "pow":
             return self.binary(_at(O._Binary("^", *node.args), getattr(node, "pos", 0)))
@@ -952,29 +979,44 @@ def prepare(source, data, fields=None, units=None, names=None):
     tree, imaginary = _Lowering(text).lower(tree)
     if imaginary is not None:
         raise P.ExprError("the result is complex: take real(), imag(), abs(), arg() or phase(z, angle)", 0, text)
-    tree = _Tensors(text, data).expand(tree)
+    tensors = _Tensors(text, data)
+    tree = tensors.expand(tree)
     unit = None
     length = getattr(data, "unit", None)
     if length is None and dictionary is not None and dictionary.length is not None:
         length = U.canonical(dictionary.length)
     if (units is not None or _known_units(tree) or (length is not None and _reads_coords(tree))
             or (isinstance(length, tuple) and _calls(tree).intersection(_DERIVATIVE))):
-        tree, unit = _Units(text, length).check(tree)
+        tree, unit = _Units(text, length, tensors).check(tree)
         if unit is _BARE:
             unit = _NONE_UNIT
         if units is not None:
-            try:
-                target = U.canonical(units)
-            except (ValueError, TypeError) as error:
-                raise P.ExprError(str(error), 0, text) from None
-            if unit is None:
-                raise P.ExprError(f"the result's unit is unknown, so it cannot be given in {target}: give the "
-                                  "fields it reads a unit", 0, text)
-            try:
-                factor, offset = U.conversion(unit, target)
-            except ValueError as error:
-                raise P.ExprError(f"the result is in {U.named(unit)}, not {target}: {error.args[0]}", 0, text) from None
-            tree = _scaled(tree, factor, offset)
-            unit = target
+            if isinstance(units, (list, tuple)) and tensors.shape(tree) != P.V:
+                raise P.ExprError("per-component output units require a three-vector result", 0, text)
+            tree, unit = _convert_result(tree, unit, units, text)
     rendered, names = tree.render(data, names)
     return rendered, names, unit
+
+
+def _convert_result(tree, unit, units, text):
+    """Convert a result to the requested unit, or one target per vector component."""
+    try:
+        target = U.for_components(units, 3)
+    except (TypeError, ValueError) as error:
+        raise P.ExprError(str(error), 0, text) from None
+    if unit is None:
+        raise P.ExprError(f"the result's unit is unknown, so it cannot be given in {target}: give the "
+                          "fields it reads a unit", 0, text)
+    if isinstance(target, tuple) or (isinstance(unit, tuple) and len(unit) == 3):
+        conversions = []
+        for k, (source, dest) in enumerate(zip(_vector_units(unit), _vector_units(target), strict=True)):
+            try:
+                conversions.append(U.conversion(source, dest))
+            except ValueError as error:
+                raise P.ExprError(f"component {k}: {error}", 0, text) from None
+        return _scaled_vector(tree, conversions), target
+    try:
+        factor, offset = U.conversion(unit, target)
+    except ValueError as error:
+        raise P.ExprError(f"the result is in {U.named(unit)}, not {target}: {error.args[0]}", 0, text) from None
+    return _scaled(tree, factor, offset), target

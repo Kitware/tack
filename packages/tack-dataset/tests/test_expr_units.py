@@ -156,6 +156,76 @@ def test_shared_unit_on_one_vector(mixed_vectors):
         assert_close(got.values.numpy(), np.tile(row, (mixed_vectors.num_points, 1)))
 
 
+def test_compiled_and_stored_mixed_arithmetic(mixed_vectors):
+    grid = mixed_vectors
+    for expr in (grid.fields["offset"] + grid.fields["other"], fx.ref("offset") + fx.ref("other")):
+        got = expr.compile(grid, at="points")(grid)
+        assert got.unit == ("m", "m", "s")
+        assert_close(got.values.numpy(), np.tile([2, 4, 6], (grid.num_points, 1)))
+        lazy = expr.z.field(grid, units="ms")
+        stored = lazy.space.stored(lazy, grid)
+        assert stored.unit == "ms"
+        assert_close(stored.values.numpy(), np.full(grid.num_points, 6000))
+
+
+def test_mixed_arithmetic_inside_device_functions(mixed_vectors):
+    @tack.kernel
+    def sample(cells, expression, out):
+        for c in cells:
+            out[cells.entity_id(c)] = expression.value(cells, c, cells.parametric_center())
+
+    grid = mixed_vectors
+    expr = (fx.ref("offset") + fx.ref("other")).y
+    for fn in (expr.function(grid), fx.function("(offset + other)[1]", grid)):
+        out = tack.zeros((grid.num_cells,))
+        fx.for_each(sample, grid, fn, out)
+        assert_close(out.numpy(), np.full(grid.num_cells, 4))
+
+
+def test_mixed_vector_targets(mixed_vectors):
+    grid = mixed_vectors
+    with_unit(grid, "offset", ("degC", "cm", "s"))
+    got = fx.evaluate("offset", grid, at="points", units=("degF", "mm", "ms"))
+    assert got.unit == U.for_components(("degF", "mm", "ms"), 3)
+    assert_close(got.values.numpy(), np.tile([33.8, 20, 3000], (grid.num_points, 1)))
+    with_unit(grid, "offset", ("m", "cm", "km"))
+    got = fx.evaluate("offset * 2", grid, at="points", units="m")
+    assert got.unit == "m"
+    assert_close(got.values.numpy(), np.tile([2, .04, 6000], (grid.num_points, 1)))
+    with pytest.raises(fx.ExprError, match="component 2"):
+        fx.evaluate("offset * 2", grid, units=("cm", "m", "s"))
+    with pytest.raises(fx.ExprError, match="three-vector"):
+        fx.evaluate("offset[0]", grid, units=("m", "m", "m"))
+    with_unit(grid, "offset", ("m", None, "km"))
+    with pytest.raises(fx.ExprError, match="component 1.*unknown"):
+        fx.evaluate("offset * 2", grid, units="m")
+
+
+def test_mixed_vector_literals_and_choices(mixed_vectors):
+    grid = mixed_vectors
+    for expr in ("offset + {100[cm], .002[km], 3000[ms]}", "if(0, offset, 2 * other)",
+                 "if(1, offset * 2, other)"):
+        got = fx.evaluate(expr, grid, at="points")
+        assert got.unit == ("m", "m", "s")
+        assert_close(got.values.numpy(), np.tile([2, 4, 6], (grid.num_points, 1)))
+    row = fx.evaluate("{offset, other, offset}[1]", grid, at="points")
+    assert row.unit == grid.fields["other"].unit
+    assert_close(row.values.numpy(), grid.fields["other"].values.numpy())
+    got = fx.evaluate("{1[m], 2[cm], 3[mm]}", grid, at="points")
+    assert got.unit == "m"
+    assert_close(got.values.numpy(), np.tile([1, .02, .003], (grid.num_points, 1)))
+    with_unit(grid, "offset", ("m", None, "cm"))
+    rebuilt = fx.evaluate("{offset_X, offset_Y, offset_Z}", grid, at="points")
+    assert rebuilt.unit == ("m", None, "cm")
+    assert_close(rebuilt.values.numpy(), grid.fields["offset"].values.numpy())
+    for expr in ("if(1, offset, 2)", "{offset, 1, 2}", "{offset, other, offset}[3]"):
+        with pytest.raises(fx.ExprError):
+            fx.evaluate(expr, grid)
+    with_unit(grid, "offset", ("m", "degC", "s"))
+    with pytest.raises(fx.ExprError, match="component 1.*offset zero"):
+        fx.evaluate("2 * offset", grid)
+
+
 def test_complex_parts_come_before_a_component(data):
     """U_Z with U_Z_re and U_Z_im stored is the complex field, as the binder reads it,
     not U's Z component."""

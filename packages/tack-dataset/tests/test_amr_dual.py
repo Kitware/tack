@@ -176,6 +176,20 @@ def test_several_values_and_a_cell_launch(monkeypatch):
     np.testing.assert_array_equal(by_cell.positions(), one.positions())
 
 
+@pytest.mark.parametrize("most", [100, 300])
+def test_indices_past_32_bits(monkeypatch, most):
+    """Past the 32-bit limit (lowered here) the starts go to 64 bits (300: the
+    hierarchy's 208 cells still index in 32), and then the indices and corners
+    too (100): the same surface."""
+    amr = _radial(_levels3(), (3.2, 2.0, 1.9))
+    expected = td.contour(amr, "r", 1.4)
+    monkeypatch.setattr(dual_module, "_I32_MOST", most)
+    wide = td.contour(amr, "r", 1.4)
+    np.testing.assert_array_equal(wide.topology.connectivity.numpy(),
+                                  expected.topology.connectivity.numpy())
+    np.testing.assert_array_equal(wide.positions(), expected.positions())
+
+
 def test_fields_carried_and_refusals():
     """The cell fields come along as point fields; a point field, a level or a
     subdivision is refused, and so is a 2D hierarchy."""

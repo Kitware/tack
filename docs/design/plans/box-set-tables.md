@@ -58,9 +58,12 @@ each.
 
 Two findings on the way, outside this plan: the box set's kept-join check
 ([#572](https://github.com/Kitware/tack/pull/572)) reads every box's revision on each
-call, 120 ms for 15,598 boxes held through an implicit array (6 ms for stored ones);
-and CUDA's out-of-memory retry does not trim the stream-ordered pool, so a large
-request can fail with freed memory still reserved.
+call, 120 ms for 15,598 boxes held through an implicit array (6 ms for stored ones).
+A second suspicion, that CUDA's out-of-memory retry not trimming the stream-ordered
+pool made large requests fail, did not hold: the pool hands freed memory to larger
+requests and the driver trims it for allocations outside it
+([#610](https://github.com/Kitware/tack/issues/610)); the study's failures were memory
+in use.
 
 ## Decisions
 

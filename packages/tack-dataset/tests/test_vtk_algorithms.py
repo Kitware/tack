@@ -1653,6 +1653,21 @@ def test_average_down_puts_the_fine_values_in_the_coarse_cells_and_leaves_its_in
     assert changed                              # the coarse box's refined cells
 
 
+def test_dual_grid_gives_the_hierarchys_dual_mesh_and_refuses_a_dataset():
+    """``DualGrid`` gives ``td.dual_grid``'s mesh as an unstructured grid, the cell
+    arrays as point arrays, and refuses anything but a hierarchy."""
+    amr = _pulse()
+    out = ta.DualGrid(fields=[PULSE])(amr)
+    assert isinstance(out, vtk.vtkUnstructuredGrid)
+    expected = td.dual_grid(_hierarchy(amr), [PULSE])
+    assert (out.number_of_cells, out.number_of_points) == (expected.num_cells,
+                                                            expected.num_points)
+    np.testing.assert_array_equal(np.asarray(out.point_data["Gaussian-Pulse"]),
+                                  expected.fields["Gaussian-Pulse"].values.numpy())
+    with pytest.raises(TypeError, match="AMR hierarchy"):
+        ta.DualGrid().compute(td.uniform_grid((3, 3, 3)))
+
+
 def test_a_field_filter_runs_box_by_box_and_keeps_the_hierarchy():
     """Each block gets the fields the filter computes on it alone; the output is the
     input's hierarchy, its blocks shallow copies, and the next filter takes it."""

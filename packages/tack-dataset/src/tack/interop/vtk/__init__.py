@@ -717,10 +717,11 @@ _ORIENTATION = {10: ((1, 2, 3), (0, 2, 1, 3)),                      # tetrahedro
 
 
 @tack.kernel
-def _suspect_frames(types, offsets, connectivity, positions, flags):
+def _suspect_frames(types, offsets, connectivity, positions, flags, count):
     # The screen of _oriented_connectivity, a cell a thread: 1 where a tetrahedron's,
     # hexahedron's, wedge's or pyramid's frame at corner 0 (_ORIENTATION's edges) is
-    # negative or nearly flat, which only the volume then decides.
+    # negative or nearly flat, which only the volume then decides; count[0] the
+    # flagged cells, almost always none (an atomic only for those).
     for c in range(flags.shape[0]):
         kind = types[c]
         flag = 0
@@ -738,12 +739,14 @@ def _suspect_frames(types, offsets, connectivity, positions, flags):
             frame = a.dot(b.cross(d))
             if frame < 1e-4 * tack.sqrt(a.dot(a) * b.dot(b) * d.dot(d)):
                 flag = 1
+                tack.atomic_add(count, 0, 1)
         flags[c] = flag
 
 
 def _suspects(types, offsets, connectivity, x):
     """``_suspect_frames`` over every cell, on the CPU device, reading VTK's arrays where
-    they lie: each cell's flag."""
+    they lie: each cell's flag, or ``None`` where no cell is flagged (a mesh in VTK's
+    order, nearly always), so nothing more is read."""
     import numpy as np
 
     cpu = tack.device("cpu")
@@ -755,10 +758,14 @@ def _suspects(types, offsets, connectivity, x):
     from tack.lang.types import from_numpy_dtype
 
     flags = tack.empty((types.size,), tack.u8, device=cpu)
+    count = tack.zeros((1,), tack.i64, device=cpu)
     _suspect_frames(wrapped(types.astype(np.uint8, copy=False), tack.u8),
                     wrapped(offsets, tack.i64),
                     wrapped(connectivity, from_numpy_dtype(connectivity.dtype)),
-                    wrapped(x, tack.vec(3, from_numpy_dtype(x.dtype)), (x.shape[0],)), flags)
+                    wrapped(x, tack.vec(3, from_numpy_dtype(x.dtype)), (x.shape[0],)), flags,
+                    count)
+    if not int(count[0]):
+        return None
     return flags.numpy().astype(bool)
 
 
@@ -827,6 +834,8 @@ def _oriented_connectivity(grid, orient, cells=None):
     if x.dtype not in (np.float32, np.float64):
         x = x.astype(np.float64)
     flagged = _suspects(np.asarray(grid.cell_types), offsets, connectivity, x)
+    if flagged is None:
+        return None
     inverted = {}
     for kind in kinds:
         cells = np.flatnonzero(types == kind) if every else chosen[types == kind]
@@ -1481,8 +1490,9 @@ _HEXAHEDRON_EDGE_ENDS = tack.constant(tuple(k for edge in _HEXAHEDRON_EDGES for 
 
 
 @tack.kernel
-def _collapsed_edges(types, offsets, connectivity, flags):
-    # 1 for a hexahedron with an edge whose two corners are one point.
+def _collapsed_edges(types, offsets, connectivity, flags, count):
+    # 1 for a hexahedron with an edge whose two corners are one point; count[0] such
+    # hexahedra, almost always none (an atomic only for those).
     for c in range(flags.shape[0]):
         flag = 0
         if types[c] == 12:
@@ -1491,6 +1501,8 @@ def _collapsed_edges(types, offsets, connectivity, flags):
                 if (connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e]]
                         == connectivity[s + _HEXAHEDRON_EDGE_ENDS[2 * e + 1]]):
                     flag = 1
+            if flag == 1:
+                tack.atomic_add(count, 0, 1)
         flags[c] = flag
 
 
@@ -1504,9 +1516,11 @@ def _collapsed_hexahedra(types, offsets, connectivity):
     where there is none; any other collapse stays a hexahedron."""
     import numpy as np
 
-    from tack.arrays import to_host
+    from tack.arrays import ConstantArray, to_host
 
     def host(values):
+        if isinstance(values, ConstantArray):    # one cell type: no kernel to spread it
+            return np.full(len(values), values.value.numpy().reshape(-1)[0])
         return np.asarray(values if isinstance(values, np.ndarray) else to_host(values))
 
     from tack.lang.types import from_numpy_dtype
@@ -1526,8 +1540,11 @@ def _collapsed_hexahedra(types, offsets, connectivity):
                                    device=cpu)
 
     flags = tack.empty((t.size,), tack.u8, device=cpu)
+    count = tack.zeros((1,), tack.i64, device=cpu)
     if t.size:
-        _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags)
+        _collapsed_edges(wrapped(t), wrapped(o), wrapped(c), flags, count)
+    if not int(count[0]):
+        return None
     hexes = np.flatnonzero(flags.numpy())
     if not len(hexes):
         return None

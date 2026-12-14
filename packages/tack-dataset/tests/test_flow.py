@@ -755,11 +755,14 @@ def test_particles_stay_on_the_device(backend, monkeypatch):
     there, and the streamlines' paths are chosen and numbered there: nothing is
     read back but counts. The particles went to the host and back, the seeds
     too, and the paths' choice ran in NumPy. (Debug mode reads each launch's
-    bounds check back, so it is off here.)"""
+    bounds check back, so it is off here; and on Metal a run of a few particles
+    finishes on the CPU by design, so that tail, tested by itself above, is off.)"""
+    from tack.dataset.algorithms import _advection
     from tack.lang.array import Array
     from tack.runtime import dispatch
 
     monkeypatch.setattr(dispatch, "_debug", False)
+    monkeypatch.setattr(_advection, "_CPU_TAIL", 0)
 
     data = _rotation(_grid())
     host = np.array([[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [5.0, 5.0, 5.0]], np.float32)

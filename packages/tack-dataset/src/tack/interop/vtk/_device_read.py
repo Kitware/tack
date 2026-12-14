@@ -188,8 +188,9 @@ def _convert(grid, options, shift, device):
     # ── hexahedra with collapsed edges: the host conversion's ────────
     if 12 in present:
         flags = tack.empty((ncells,), tack.u8)
-        _collapsed_edges(types_d, offsets_d, connectivity_d, flags)
-        if flags.numpy().any():
+        found = tack.zeros((1,), tack.i32)
+        _collapsed_edges(types_d, offsets_d, connectivity_d, flags, found)
+        if int(found[0]):
             return None
     # ── polyhedra: their faces matched among themselves ──────────────
     polyhedra = inside_out_polyhedra = None
@@ -253,8 +254,11 @@ def _convert(grid, options, shift, device):
     kinds = [k for k in _ORIENTATION if k in present]
     if kinds:
         flags = tack.empty((ncells,), tack.u8)
-        _suspect_frames(types_d, offsets_d, connectivity_d, positions, flags)
-        suspects = np.flatnonzero(flags.numpy())     # cells of these kinds alone
+        found = tack.zeros((1,), tack.i32)
+        _suspect_frames(types_d, offsets_d, connectivity_d, positions, flags, found)
+        # The flags come to the host only when a cell is flagged, almost never.
+        suspects = (np.flatnonzero(flags.numpy()) if int(found[0])   # these kinds alone
+                    else np.zeros(0, np.int64))
         del flags
         suspect_kinds = types[suspects]
         for kind in kinds:

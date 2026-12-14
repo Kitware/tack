@@ -5217,6 +5217,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#tack.dataset.algorithms.dual_grid.dual_grid" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        dual_grid
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7972,6 +7983,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#tack.dataset.algorithms.dual_grid.dual_grid" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        dual_grid
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -10133,11 +10155,15 @@ flying edges: crossings counted along the grid's rows, numbered by a scan
 and written once, with no per-corner arrays and no sort. Its triangles,
 points and carried values are the ones the general path makes, up to
 their order. A 2D structured grid's lines go by flying edges too.</p>
-<p>Of an <code>AMRDataSet</code> (<code>field</code> by name, on points), it runs over the box
+<p>Of an <code>AMRDataSet</code> (<code>field</code> by name), a cell field's contour is its
+dual mesh's (<code>dual_grid</code>, only the dual cells the values cross made):
+points at the cells' centres, joined across boxes and levels, so the
+surface does not crack between levels and is a manifold (a crossing made a
+point only where its value is the level). A point field's runs over the box
 set (<code>amr.box_set()</code>): each group of same-shaped boxes stacked into one
 structured grid, so flying edges runs on it, the layers between boxes
-hidden; each box's surface as box by box gives it, no point merged
-between boxes.</p>
+hidden; each box's surface as box by box gives it, no point merged between
+boxes.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -10388,7 +10414,8 @@ cell field <code>level</code> (default false).</p>
                 <p>If <code>value</code> is empty, <code>dimension</code> is not 3, 2 or 1, <code>level</code> or
 <code>level_field</code> is given for a dataset that is not an
 <code>AMRDataSet</code>, <code>subdivision</code> and <code>tolerance</code> are both given, or polyhedra's iso-polygons do not
-close.</p>
+close; or, of a hierarchy's cell field, <code>level</code>, <code>level_field</code>,
+<code>subdivision</code> or <code>tolerance</code> is given.</p>
               </div>
             </td>
           </tr>
@@ -10412,7 +10439,9 @@ cells, a polyhedral topology's field is not point data, or an
               <div class="doc-md-description">
                 <p>If an <code>H1</code> field above order 1 is on cells subdivision does not
 take, or a 1D mesh's field is not point data on positions on the
-points.</p>
+points; or, of a hierarchy's cell field, the hierarchy spans MPI ranks,
+is not 3D, or has boxes other than images along the axes or on more
+than one device.</p>
               </div>
             </td>
           </tr>
@@ -10436,15 +10465,14 @@ where elsewhere the rest are extracted, a structured grid's into
 unstructured cells, first. On an 11M-cell image at ten values it peaked
 at 0.32 GB above the input against the general path's 2.24 (CPU, M1 Max);
 on a 4096^2 image at ten values, 0.18 GB against 14.1.</p>
-<p>A hierarchy's contour does not meet between levels (a point field's
-contour cracks there).</p>
+<p>A hierarchy's point field's contour does not meet between levels (it
+cracks there); its cell field's does (the dual mesh's). The dual mesh is one
+process's, of image boxes in 3D.</p>
 </details>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/contour.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">491</span>
-<span class="normal">492</span>
-<span class="normal">493</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">493</span>
 <span class="normal">494</span>
 <span class="normal">495</span>
 <span class="normal">496</span>
@@ -10668,7 +10696,15 @@ contour cracks there).</p>
 <span class="normal">714</span>
 <span class="normal">715</span>
 <span class="normal">716</span>
-<span class="normal">717</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">717</span>
+<span class="normal">718</span>
+<span class="normal">719</span>
+<span class="normal">720</span>
+<span class="normal">721</span>
+<span class="normal">722</span>
+<span class="normal">723</span>
+<span class="normal">724</span>
+<span class="normal">725</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">dimension</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
             <span class="n">subdivision</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">exact</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes where a field crosses a value: surfaces, lines or vertices.</span>
@@ -10716,11 +10752,15 @@ contour cracks there).</p>
 <span class="sd">    points and carried values are the ones the general path makes, up to</span>
 <span class="sd">    their order. A 2D structured grid&#39;s lines go by flying edges too.</span>
 
-<span class="sd">    Of an ``AMRDataSet`` (``field`` by name, on points), it runs over the box</span>
+<span class="sd">    Of an ``AMRDataSet`` (``field`` by name), a cell field&#39;s contour is its</span>
+<span class="sd">    dual mesh&#39;s (``dual_grid``, only the dual cells the values cross made):</span>
+<span class="sd">    points at the cells&#39; centres, joined across boxes and levels, so the</span>
+<span class="sd">    surface does not crack between levels and is a manifold (a crossing made a</span>
+<span class="sd">    point only where its value is the level). A point field&#39;s runs over the box</span>
 <span class="sd">    set (``amr.box_set()``): each group of same-shaped boxes stacked into one</span>
 <span class="sd">    structured grid, so flying edges runs on it, the layers between boxes</span>
-<span class="sd">    hidden; each box&#39;s surface as box by box gives it, no point merged</span>
-<span class="sd">    between boxes.</span>
+<span class="sd">    hidden; each box&#39;s surface as box by box gives it, no point merged between</span>
+<span class="sd">    boxes.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -10774,7 +10814,8 @@ contour cracks there).</p>
 <span class="sd">        If ``value`` is empty, ``dimension`` is not 3, 2 or 1, ``level`` or</span>
 <span class="sd">        ``level_field`` is given for a dataset that is not an</span>
 <span class="sd">        ``AMRDataSet``, ``subdivision`` and ``tolerance`` are both given, or polyhedra&#39;s iso-polygons do not</span>
-<span class="sd">        close.</span>
+<span class="sd">        close; or, of a hierarchy&#39;s cell field, ``level``, ``level_field``,</span>
+<span class="sd">        ``subdivision`` or ``tolerance`` is given.</span>
 <span class="sd">    TypeError</span>
 <span class="sd">        If the field is not a scalar floating field with a basis on the</span>
 <span class="sd">        cells, a polyhedral topology&#39;s field is not point data, or an</span>
@@ -10782,7 +10823,9 @@ contour cracks there).</p>
 <span class="sd">    NotImplementedError</span>
 <span class="sd">        If an ``H1`` field above order 1 is on cells subdivision does not</span>
 <span class="sd">        take, or a 1D mesh&#39;s field is not point data on positions on the</span>
-<span class="sd">        points.</span>
+<span class="sd">        points; or, of a hierarchy&#39;s cell field, the hierarchy spans MPI ranks,</span>
+<span class="sd">        is not 3D, or has boxes other than images along the axes or on more</span>
+<span class="sd">        than one device.</span>
 
 <span class="sd">    Notes</span>
 <span class="sd">    -----</span>
@@ -10803,8 +10846,9 @@ contour cracks there).</p>
 <span class="sd">    at 0.32 GB above the input against the general path&#39;s 2.24 (CPU, M1 Max);</span>
 <span class="sd">    on a 4096^2 image at ten values, 0.18 GB against 14.1.</span>
 
-<span class="sd">    A hierarchy&#39;s contour does not meet between levels (a point field&#39;s</span>
-<span class="sd">    contour cracks there).</span>
+<span class="sd">    A hierarchy&#39;s point field&#39;s contour does not meet between levels (it</span>
+<span class="sd">    cracks there); its cell field&#39;s does (the dual mesh&#39;s). The dual mesh is one</span>
+<span class="sd">    process&#39;s, of image boxes in 3D.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">BoxSetTopology</span>
@@ -10812,6 +10856,13 @@ contour cracks there).</p>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;contour of an AMRDataSet takes the field by name&quot;</span><span class="p">)</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.dual_grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">_on_cells</span>
+
+        <span class="k">if</span> <span class="n">_on_cells</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
+            <span class="c1"># A cell field: its dual mesh&#39;s contour, which does not crack between</span>
+            <span class="c1"># levels (#557).</span>
+            <span class="k">return</span> <span class="n">_dual_contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">subdivision</span><span class="p">,</span>
+                                 <span class="n">tolerance</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">level_field</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_of_hierarchy</span><span class="p">(</span>
             <span class="k">lambda</span> <span class="n">d</span><span class="p">,</span> <span class="n">fields</span><span class="p">:</span> <span class="n">contour</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="p">,</span> <span class="n">fields</span><span class="p">,</span> <span class="n">dimension</span><span class="p">,</span>
                                       <span class="n">subdivision</span><span class="p">,</span> <span class="n">tolerance</span><span class="p">,</span> <span class="n">exact</span><span class="p">),</span>
@@ -10884,17 +10935,8 @@ contour cracks there).</p>
         <span class="k">return</span> <span class="n">_mixed_contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">levels</span><span class="p">,</span> <span class="n">nlevels</span><span class="p">,</span> <span class="n">several</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="s2">&quot;reference_cells&quot;</span><span class="p">,</span> <span class="kc">True</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">_polyhedral_contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">levels</span><span class="p">,</span> <span class="n">nlevels</span><span class="p">,</span> <span class="n">several</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
-    <span class="n">field</span> <span class="o">=</span> <span class="n">_with_basis</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span>
-    <span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">count</span><span class="p">,</span> <span class="n">edges</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">triangle_cells</span><span class="p">,</span> <span class="n">triangle_levels</span><span class="p">,</span>
-     <span class="n">triangles</span><span class="p">)</span> <span class="o">=</span> <span class="n">_triangle_parts</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">levels</span><span class="p">,</span> <span class="n">nlevels</span><span class="p">,</span> <span class="n">merge_points</span><span class="p">)</span>
-    <span class="c1"># Every cell a triangle, three points each: the types and offsets are</span>
-    <span class="c1"># implicit, and the connectivity is the triangles&#39; rows of merged points.</span>
-    <span class="n">types</span><span class="p">,</span> <span class="n">tri_offsets</span> <span class="o">=</span> <span class="n">uniform_cells</span><span class="p">(</span><span class="n">shapes</span><span class="o">.</span><span class="n">TRIANGLE</span><span class="p">,</span> <span class="n">triangles</span><span class="p">,</span> <span class="n">arrays</span><span class="o">.</span><span class="n">dtype_of</span><span class="p">(</span><span class="n">rows</span><span class="p">))</span>
-    <span class="n">surface</span> <span class="o">=</span> <span class="n">UnstructuredTopology</span><span class="p">(</span><span class="n">types</span><span class="p">,</span> <span class="n">tri_offsets</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">num_points</span><span class="o">=</span><span class="n">count</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">_with_levels</span><span class="p">(</span><span class="n">carry</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">surface</span><span class="p">,</span> <span class="n">points</span><span class="o">=</span><span class="n">Interpolate</span><span class="p">(</span><span class="n">edges</span><span class="p">,</span> <span class="n">weights</span><span class="p">),</span>
-                              <span class="n">cells</span><span class="o">=</span><span class="n">Pieces</span><span class="p">(</span><span class="n">triangle_cells</span><span class="p">),</span> <span class="n">geometry</span><span class="o">=</span><span class="n">Field</span><span class="p">(</span><span class="n">H1</span><span class="p">(</span><span class="n">surface</span><span class="p">),</span> <span class="n">points</span><span class="p">),</span>
-                              <span class="n">fields</span><span class="o">=</span><span class="n">fields</span><span class="p">),</span> <span class="n">levels</span><span class="p">,</span> <span class="n">triangle_levels</span><span class="p">,</span> <span class="n">several</span><span class="p">,</span>
-                        <span class="n">field</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_shaped_surface</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">_with_basis</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">),</span> <span class="n">levels</span><span class="p">,</span> <span class="n">nlevels</span><span class="p">,</span> <span class="n">several</span><span class="p">,</span>
+                           <span class="n">merge_points</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -39396,6 +39438,13 @@ different pieces.</p>
 <td>—</td>
 <td>—</td>
 </tr>
+<tr>
+<td><a href="#tack.dataset.algorithms.dual_grid.dual_grid"><code>dual_grid</code></a></td>
+<td>the dual mesh: cells' centres joined across boxes and levels, whose contours do not crack</td>
+<td>AMR</td>
+<td>vtkAMRDualGridHelper (ParaView)</td>
+<td>—</td>
+</tr>
 </tbody>
 </table>
 
@@ -39728,6 +39777,250 @@ refinement ratio gives a coarse cell too many fine cells.</p>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">targets</span><span class="p">):</span>
                 <span class="k">with</span> <span class="n">groups</span><span class="o">.</span><span class="n">devices</span><span class="p">[</span><span class="n">i</span><span class="p">]:</span>
                     <span class="n">_divide</span><span class="p">(</span><span class="n">weighted</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">sums</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">targets</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">i64</span><span class="p">),</span> <span class="n">values</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="tack.dataset.algorithms.dual_grid.dual_grid" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">dual_grid</span>
+
+
+<a href="#tack.dataset.algorithms.dual_grid.dual_grid" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">dual_grid</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents first">
+
+        <p>Makes an AMR hierarchy's dual mesh: the cells' centres joined across boxes and levels.</p>
+<p>Its points are every cell's centre, carrying the cell fields as point fields,
+and its cells are hexahedra, one about each corner shared by leaf cells, their
+corners snapped to the finest leaf holding them, so some collapse into wedges,
+pyramids and tetrahedra where levels meet (Wald, 2020). Unlike the boxes' own
+cells, the dual mesh is continuous across boxes and levels: a contour of it
+does not crack where levels meet, which is what <code>contour</code> of a hierarchy's
+cell field runs on (making only the dual cells its values cross).</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>amr</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The hierarchy: image boxes along the axes in 3D, on one device, in one
+process.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>fields</code>
+            </td>
+            <td>
+                  <code>sequence of str or tuple</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell fields to carry, by key (a name, or a name and its space, as
+<code>("u", td.Constant)</code>); every cell field by default.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The dual mesh: an unstructured topology of hexahedra (collapsed where
+corners repeat), its points the cells' centres, its fields the cell
+fields as point fields (<code>H1</code>). Point <code>g</code> is the hierarchy's cell
+<code>g</code>, its boxes' cells end to end. It stops half a cell inside the
+domain's faces, and leaves out the cells around a hole (hidden cells).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If a field named is not a cell field.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the hierarchy has no boxes.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the hierarchy is not 3D, spans MPI ranks, or has boxes other than images
+along the axes, or on more than one device.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/dual_grid.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">53</span>
+<span class="normal">54</span>
+<span class="normal">55</span>
+<span class="normal">56</span>
+<span class="normal">57</span>
+<span class="normal">58</span>
+<span class="normal">59</span>
+<span class="normal">60</span>
+<span class="normal">61</span>
+<span class="normal">62</span>
+<span class="normal">63</span>
+<span class="normal">64</span>
+<span class="normal">65</span>
+<span class="normal">66</span>
+<span class="normal">67</span>
+<span class="normal">68</span>
+<span class="normal">69</span>
+<span class="normal">70</span>
+<span class="normal">71</span>
+<span class="normal">72</span>
+<span class="normal">73</span>
+<span class="normal">74</span>
+<span class="normal">75</span>
+<span class="normal">76</span>
+<span class="normal">77</span>
+<span class="normal">78</span>
+<span class="normal">79</span>
+<span class="normal">80</span>
+<span class="normal">81</span>
+<span class="normal">82</span>
+<span class="normal">83</span>
+<span class="normal">84</span>
+<span class="normal">85</span>
+<span class="normal">86</span>
+<span class="normal">87</span>
+<span class="normal">88</span>
+<span class="normal">89</span>
+<span class="normal">90</span>
+<span class="normal">91</span>
+<span class="normal">92</span>
+<span class="normal">93</span>
+<span class="normal">94</span>
+<span class="normal">95</span>
+<span class="normal">96</span>
+<span class="normal">97</span>
+<span class="normal">98</span>
+<span class="normal">99</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dual_grid</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Makes an AMR hierarchy&#39;s dual mesh: the cells&#39; centres joined across boxes and levels.</span>
+
+<span class="sd">    Its points are every cell&#39;s centre, carrying the cell fields as point fields,</span>
+<span class="sd">    and its cells are hexahedra, one about each corner shared by leaf cells, their</span>
+<span class="sd">    corners snapped to the finest leaf holding them, so some collapse into wedges,</span>
+<span class="sd">    pyramids and tetrahedra where levels meet (Wald, 2020). Unlike the boxes&#39; own</span>
+<span class="sd">    cells, the dual mesh is continuous across boxes and levels: a contour of it</span>
+<span class="sd">    does not crack where levels meet, which is what ``contour`` of a hierarchy&#39;s</span>
+<span class="sd">    cell field runs on (making only the dual cells its values cross).</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    amr : AMRDataSet</span>
+<span class="sd">        The hierarchy: image boxes along the axes in 3D, on one device, in one</span>
+<span class="sd">        process.</span>
+<span class="sd">    fields : sequence of str or tuple, optional</span>
+<span class="sd">        The cell fields to carry, by key (a name, or a name and its space, as</span>
+<span class="sd">        ``(&quot;u&quot;, td.Constant)``); every cell field by default.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    DataSet</span>
+<span class="sd">        The dual mesh: an unstructured topology of hexahedra (collapsed where</span>
+<span class="sd">        corners repeat), its points the cells&#39; centres, its fields the cell</span>
+<span class="sd">        fields as point fields (``H1``). Point ``g`` is the hierarchy&#39;s cell</span>
+<span class="sd">        ``g``, its boxes&#39; cells end to end. It stops half a cell inside the</span>
+<span class="sd">        domain&#39;s faces, and leaves out the cells around a hole (hidden cells).</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If a field named is not a cell field.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the hierarchy has no boxes.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If the hierarchy is not 3D, spans MPI ranks, or has boxes other than images</span>
+<span class="sd">        along the axes, or on more than one device.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._amr_dual</span><span class="w"> </span><span class="kn">import</span> <span class="n">dual_mesh</span>
+
+    <span class="k">if</span> <span class="n">amr</span><span class="o">.</span><span class="n">world</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">&quot;the dual mesh of a hierarchy over MPI ranks is not &quot;</span>
+                                  <span class="s2">&quot;built yet (#557, step 2)&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">list</span><span class="p">(</span><span class="n">amr</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;the hierarchy has no boxes&quot;</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">dual_mesh</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">_cell_names</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">fields</span><span class="p">))</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

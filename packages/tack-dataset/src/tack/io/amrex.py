@@ -65,7 +65,7 @@ def _levels(header, boxes, fields, vectors, dtype, device, threads):
 
 
 def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None, device=None,
-                  world=None, threads=16, partition="file"):
+                  world=None, threads=16, partition="file", mode="mesh", species=None):
     """Read one 2D or 3D cell-centred AMReX plotfile as an `AMRDataSet`.
 
     Parameters
@@ -93,9 +93,14 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
     partition : {"file", "space"}, optional
         Balance cells in file-offset order or along the longest spatial axis.
 
+    mode : {"mesh", "particles"}, optional
+        Read mesh fields or particle point clouds.
+    species : str or sequence of str, optional
+        Particle species to read. Defaults to all species.
+
     Returns
     -------
-    tack.dataset.AMRDataSet
+    tack.dataset.AMRDataSet or dict of str to PartitionedDataSet
         Hierarchy with physical time, refinement marks and shared field storage for
         each rank's boxes.
 
@@ -105,6 +110,12 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
     stored ghost layers.
     """
     world = World() if world is None else world
+
+    if mode == "particles":
+        from tack.io._amrex_particles import read
+        return read(path, fields, species, max_level, world, dtype, device)
+    if mode != "mesh" or species is not None:
+        raise ValueError("use mode='mesh' or mode='particles' (with optional species)")
 
     def layout():
         if world.rank == 0:

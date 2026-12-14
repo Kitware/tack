@@ -5,11 +5,11 @@
 
 import numpy as np
 from vtkmodules.util.numpy_support import get_vtk_array_type
-from vtkmodules.vtkCommonCore import VTK_OVERLAPPING_AMR
+from vtkmodules.vtkCommonCore import VTK_OVERLAPPING_AMR, VTK_PARTITIONED_DATA_SET_COLLECTION
 from vtkmodules.vtkCommonDataModel import vtkDataObject
 
 from tack import arrays
-from tack.dataset import AMRDataSet, Constant, Ghosts
+from tack.dataset import H1, AMRDataSet, Constant, Ghosts
 
 try:
     from vtkmodules.vtkFiltersPython import vtkPythonDataObject
@@ -21,11 +21,12 @@ except ImportError as exc:
 class vtkTackAMRDataSet(vtkPythonDataObject):
     """VTK external data object holding an `AMRDataSet` in its native representation.
 
-    The pipeline can inspect the hierarchy or request conversion to vtkOverlappingAMR.
+    The pipeline can inspect the hierarchy or request conversion to a native VTK object.
     Copies of the wrapper retain the same native hierarchy.
     """
 
     def __init__(self, dataset=None):
+        self._convert_as_collection = False
         self.dataset = dataset
 
     @property
@@ -43,6 +44,7 @@ class vtkTackAMRDataSet(vtkPythonDataObject):
         self.dataset = None
 
     def OnShallowCopy(self, source):
+        self._convert_as_collection = getattr(source, "_convert_as_collection", False)
         self.dataset = getattr(source, "dataset", None)
 
     def OnDeepCopy(self, source):
@@ -72,17 +74,30 @@ class vtkTackAMRDataSet(vtkPythonDataObject):
         if first is not None:
             _, box = first
             for name, field in box.fields.entries():
-                if isinstance(field.space, Constant):
+                if isinstance(field.space, (Constant, H1)):
                     values = field.values
-                    summary.AddArray(name, cells, arrays.width_of(values) or 1,
+                    assoc = cells if isinstance(field.space, Constant) else vtkDataObject.FIELD_ASSOCIATION_POINTS
+                    summary.AddArray(name, assoc, arrays.width_of(values) or 1,
                                      get_vtk_array_type(arrays.dtype_of(values).numpy_dtype))
+            if any(isinstance(f.space, H1) for _, f in box.fields.entries()):
+                count = 0
+                for _, part in amr:
+                    marks = part.ghosts.points if part.ghosts is not None else None
+                    count += part.num_points if marks is None else np.count_nonzero(
+                        (marks.numpy() & Ghosts.SKIPPED_POINTS) == 0)
+                summary.SetNumberOfElements(vtkDataObject.FIELD_ASSOCIATION_POINTS, int(count))
         if amr._image_lattice is not None:
             spacing, zero = amr._image_lattice
             lo, hi = amr.level_domain(0)
             bounds = np.column_stack((zero + lo * spacing, zero + hi * spacing))
-            if amr.dimension == 2:
-                bounds[2] = zero[2]
+            bounds[amr.dimension:] = zero[amr.dimension:, None]
             summary.SetBounds(np.sort(bounds, axis=1).ravel())
+        elif first is not None:
+            low, high = np.full(3, np.inf), np.full(3, -np.inf)
+            for _, box in amr:
+                xyz = box.world_positions()
+                low, high = np.minimum(low, xyz.min(axis=0)), np.maximum(high, xyz.max(axis=0))
+            summary.SetBounds(np.column_stack((low, high)).ravel())
         return True
 
     def OnGetActualMemorySize(self):
@@ -93,20 +108,23 @@ class vtkTackAMRDataSet(vtkPythonDataObject):
 
     def OnComputeRange(self, name, association, component):
         """Range on this piece, excluding hidden, duplicate and refined cells."""
-        if self.dataset is None or association != vtkDataObject.FIELD_ASSOCIATION_CELLS:
+        cell = association == vtkDataObject.FIELD_ASSOCIATION_CELLS
+        if self.dataset is None or not (cell or association == vtkDataObject.FIELD_ASSOCIATION_POINTS):
             return None
         lo, hi = np.inf, -np.inf
         for _, box in self.dataset:
-            field = box.fields.get((name, Constant))
+            field = box.fields.get((name, Constant if cell else H1))
             if field is None:
                 continue
             width = arrays.width_of(field.values) or 1
             if component < -1 or component >= width:
                 return None
             values = field.values.numpy().reshape(-1, width)
-            marks = box.ghosts.cells if box.ghosts is not None else None
-            if marks is not None:
-                values = values[(marks.numpy() & Ghosts.SKIPPED_CELLS) == 0]
+            if box.ghosts is not None:
+                marks = box.ghosts.cells if cell else box.ghosts.points
+                skipped = Ghosts.SKIPPED_CELLS if cell else Ghosts.SKIPPED_POINTS
+                if marks is not None:
+                    values = values[(marks.numpy() & skipped) == 0]
             values = (np.linalg.norm(values.astype(np.float64), axis=1) if component == -1
                       else values[:, component])
             usable = values[~np.isnan(values)]
@@ -115,12 +133,17 @@ class vtkTackAMRDataSet(vtkPythonDataObject):
         return (float(lo), float(hi)) if lo <= hi else None
 
     def OnGetConvertedDataObjectType(self):
-        return VTK_OVERLAPPING_AMR
+        return VTK_PARTITIONED_DATA_SET_COLLECTION if self._convert_as_collection else VTK_OVERLAPPING_AMR
 
     def OnConvertTo(self, output):
         from tack.interop.vtk import dataset_to_vtk
 
-        if self.dataset is None or not output.IsA("vtkOverlappingAMR"):
+        if self.dataset is None:
+            return False
+        if self._convert_as_collection and output.IsA("vtkPartitionedDataSetCollection"):
+            output.ShallowCopy(dataset_to_vtk({f"level{i}": lv for i, lv in enumerate(self.dataset.levels)}))
+            return True
+        if not output.IsA("vtkOverlappingAMR"):
             return False
         if any(len(set(r[:self.dataset.dimension])) > 1 for r in self.dataset.ratios):
             return False

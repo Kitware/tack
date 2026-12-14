@@ -127,6 +127,59 @@ A directory of plotfiles exposes their header times to the pipeline.
 The output holds the native hierarchy until a consumer requests conversion.
 Isotropically refined image hierarchies can be converted to `vtkOverlappingAMR`.
 
+### Reading openPMD and particle species
+
+Install `tack-dataset[openpmd]` to read an openPMD data file, a series pattern
+such as `openpmd_%T.bp`, or a `.pmd` file containing that pattern.
+`read_steps` lists iteration indices and their physical times in seconds.
+
+```python
+from tack.io.openpmd import read_series, read_steps
+
+path = "diags/diag1/paraview.pmd"
+step = read_steps(path)[0]
+mesh = read_series(path, fields=["rho"], iteration=step.iteration)
+clouds = read_series(path, mode="particles", species="electrons", fields=["id"],
+                     iteration=step.iteration)
+electrons = clouds["electrons"]  # PartitionedDataSet of Tack point clouds
+```
+
+Cartesian and cylindrical thetaMode meshes both produce an `AMRDataSet`.
+A single-level mesh has point fields at the sampled locations. The reader
+interpolates staggered components to nodes and reconstructs thetaMode Fourier
+planes in 3D. WarpX refinement records such as `rho_lvl1` supply cell fields on
+refined boxes. ADIOS2 records their written extents. For HDF5 the reader warns
+and returns level zero, since the backend omits those extents.
+
+AMReX plotfiles use the same particle-mode interface:
+`read_plotfile("plt00020", mode="particles", species="electrons", fields=["id"])`.
+Species names are the AMReX particle subdirectory names. Each particle becomes
+a vertex with its selected records as point fields. Passing a Tack `world` to
+either native reader divides the particles among ranks.
+
+For a file containing both meshes and particles, create two VTK sources.
+Each has one output port and its own selections and requested timestep.
+
+```python
+from tack.interop.vtk.openpmd import TackOpenPMDReader
+
+mesh = TackOpenPMDReader()
+particles = TackOpenPMDReader(mode="particles")
+mesh.SetFileName(path)
+particles.SetFileName(path)
+particles.GetSpeciesSelection().DisableAllArrays()
+particles.GetSpeciesSelection().EnableArray("electrons")
+particles.GetPointDataArraySelection().DisableAllArrays()
+particles.GetPointDataArraySelection().EnableArray("id")
+mesh.Update()
+particles.Update()
+```
+
+`TackAMReXReader` takes the same mode argument. Mesh output is a
+`vtkTackAMRDataSet` holding the native Tack hierarchy. Particle output is
+a `vtkPartitionedDataSetCollection` with a named entry per enabled species.
+Particle mode works with standard VTK.
+
 ### The hierarchy lives in index space
 
 A box is placed in its level by cell indices alone. Its topology's `offset`

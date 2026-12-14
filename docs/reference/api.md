@@ -125,6 +125,12 @@ A vector or matrix array stored one scalar array per component
 
 ::: tack.SoaArray
 
+### Tables of arrays
+
+Many arrays, allocated apart, read by one kernel as `table[b, k]`.
+
+::: tack.ArrayTable
+
 ### Copying values
 
 ::: tack.copyto

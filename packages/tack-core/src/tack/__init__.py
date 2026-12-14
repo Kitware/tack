@@ -49,6 +49,7 @@ from tack.lang.array import (
     zeros,
     zeros_like,
 )
+from tack.lang.array_table import ArrayTable
 from tack.lang.constant import constant
 from tack.lang.device_class import device_class
 from tack.lang.func import func
@@ -524,6 +525,7 @@ def __getattr__(name):
 
 __all__ = [
     "Array",
+    "ArrayTable",
     "Device",
     "ElementType",
     "ExportedMemory",

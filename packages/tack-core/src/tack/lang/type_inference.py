@@ -47,7 +47,10 @@ def infer_param_types(ir_func: ir.IRFunction, args: tuple) -> list[ScalarType]:
     # Python float scalars should be f64 to avoid silent precision loss.
     float_context = f32
     for arg in args:
-        if isinstance(arg, (Array, Texture3D)) and _storage_dtype(arg) is f64:
+        # ...or an array table of f64 elements (`ArrayTable`), stored as entries.
+        if isinstance(arg, (Array, Texture3D)) and (
+                _storage_dtype(arg) is f64
+                or getattr(arg, '_table_element', (None,))[0] is f64):
             float_context = f64
             break
 

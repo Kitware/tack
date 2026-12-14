@@ -358,6 +358,45 @@ interleaved array. Two things need one buffer and so work only on the
 interleaved layout: an atomic at a flat component index, and exporting the
 whole array to another library. Its components export individually.
 
+## Tables of arrays
+
+Some data comes as many arrays allocated apart: a simulation's patches, one
+array each, or arrays shared one by one from another library. Joining them
+into one array means a copy, and on a GPU twice the memory.
+`tack.ArrayTable(arrays)` passes them to a kernel as one argument instead.
+`table[b, k]` reads element `k` of array `b` where it is, and `len(table)` is
+the number of arrays.
+
+<!-- tack-check: array-tables -->
+```python
+import numpy as np
+import tack
+
+tack.set_default_device("cpu")
+
+@tack.kernel
+def totals(table, n, out):
+    for b in range(len(table)):
+        s = 0.0
+        for k in range(n):
+            s += table[b, k]
+        out[b] = s
+
+patches = [tack.array(np.full(4, float(b), np.float32)) for b in range(3)]
+table = tack.ArrayTable(patches)
+out = tack.zeros(3, tack.f32)
+totals(table, 4, out)
+assert np.allclose(out.numpy(), [0.0, 4.0, 8.0])
+```
+
+The arrays are 1-D, of one element type (scalars or vectors), on one device;
+views and read-only imports may be among them. A kernel reads a table and never
+writes through it. One compiled kernel serves any number of arrays. Debug mode
+checks both indices, and the CPU's alias check counts a table's arrays as read.
+The table records its arrays' addresses when it is made. So memory Tack did not
+allocate must stay where it is while the table is in use: a table over a
+simulation's arrays belongs to one step. Kernels read tables on the CPU so far.
+
 ## Implicit arrays
 
 An *implicit array* computes each value from its index instead of storing it.

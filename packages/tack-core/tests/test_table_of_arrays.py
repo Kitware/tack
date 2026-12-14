@@ -1,0 +1,314 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""``tack.ArrayTable``: many separately allocated arrays read by one launch.
+
+A kernel reads ``table[b, k]``, element ``k`` of the table's array ``b``,
+through the arrays' addresses (`IRIndirectLoad`), with no copy and one
+compiled kernel for any number of arrays. Dispatch knows the argument:
+debug mode checks both indices, a write through a table is refused, and
+the CPU's alias check counts a table's arrays as read
+(``docs/design/plans/box-set-tables.md``, D1 and D2). The CPU only so far.
+"""
+
+import numpy as np
+import pytest
+
+import tack
+from tack.lang.source_validation import UnsupportedSyntaxError
+from tack.runtime import dispatch
+from tack.runtime.kernel_utils import (
+    _array_slots,
+    _disjoint_by_slots,
+    arrays_disjoint,
+    kernel_cache_slot,
+)
+
+pytestmark = pytest.mark.quick
+
+LENGTHS = (3, 5, 1, 4)
+
+
+@pytest.fixture(autouse=True)
+def _cpu():
+    with tack.device("cpu"):
+        yield
+
+
+def _arrays(dtype=np.float32, lengths=LENGTHS):
+    return [np.arange(n).astype(dtype) + 10 * b for b, n in enumerate(lengths)]
+
+
+def _pairs(lengths=LENGTHS):
+    """Every (array, index) of ``lengths``, in a shuffled order."""
+    pairs = [(b, k) for b, n in enumerate(lengths) for k in range(n)]
+    order = np.random.default_rng(3).permutation(len(pairs))
+    pairs = np.array(pairs)[order]
+    return tack.array(pairs[:, 0].astype(np.int32)), tack.array(pairs[:, 1].astype(np.int32)), \
+        pairs
+
+
+@tack.kernel
+def _gather(table, boxes, index, out):
+    for i in range(out.shape[0]):
+        out[i] = table[boxes[i], index[i]]
+
+
+@tack.kernel
+def _gather_vectors(table, boxes, index, out, norms):
+    for i in range(out.shape[0]):
+        v = table[boxes[i], index[i]]
+        out[i] = v
+        norms[i] = v.norm()
+
+
+@tack.kernel
+def _lengths(table, out):
+    for b in range(len(table)):
+        out[b] = len(table)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int32, np.uint8, np.int64])
+def test_a_kernel_reads_every_array_of_a_table(dtype):
+    """``table[b, k]`` is element ``k`` of array ``b``, for every element type."""
+    host = _arrays(dtype)
+    table = tack.ArrayTable([tack.array(a) for a in host])
+    assert len(table) == len(LENGTHS) and table.element_dtype == tack.array(host[0]).dtype
+    boxes, index, pairs = _pairs()
+    out = tack.zeros(len(pairs), table.element_dtype)
+    _gather(table, boxes, index, out)
+    np.testing.assert_array_equal(out.numpy(), [host[b][k] for b, k in pairs])
+
+
+def test_vector_elements():
+    """A table of vec3 arrays reads a vec3, whose methods work as any vector's."""
+    host = [np.random.default_rng(b).random((n, 3)).astype(np.float32)
+            for b, n in enumerate(LENGTHS)]
+    table = tack.ArrayTable([tack.array(a, tack.vec3(tack.f32)) for a in host])
+    boxes, index, pairs = _pairs()
+    out = tack.zeros(len(pairs), tack.vec3(tack.f32))
+    norms = tack.zeros(len(pairs), tack.f32)
+    _gather_vectors(table, boxes, index, out, norms)
+    expected = np.array([host[b][k] for b, k in pairs])
+    np.testing.assert_array_equal(out.numpy(), expected)
+    np.testing.assert_allclose(norms.numpy(), np.linalg.norm(expected, axis=1), rtol=1e-6)
+
+
+def test_views_and_read_only_arrays_are_read_where_they_are():
+    """Views of one buffer, and read-only imports, are read in place: the table
+    holds their addresses, so a later write to them is seen."""
+    whole = tack.array(np.arange(12, dtype=np.float32))
+    imported = tack.from_dlpack(np.arange(4, dtype=np.float32) + 100)
+    table = tack.ArrayTable([whole[2:5], whole[8:12], imported])
+    boxes = tack.array(np.array([0, 1, 2, 0], np.int32))
+    index = tack.array(np.array([0, 3, 1, 2], np.int32))
+    out = tack.zeros(4, tack.f32)
+    _gather(table, boxes, index, out)
+    np.testing.assert_array_equal(out.numpy(), [2, 11, 101, 4])
+    whole.fill(-1.0)
+    _gather(table, boxes, index, out)
+    np.testing.assert_array_equal(out.numpy(), [-1, -1, 101, -1])
+
+
+def test_one_kernel_for_any_number_of_arrays():
+    """The number of arrays is not part of the variant: a table of 2 and one of
+    5 arrays run the same compiled kernel. ``len(table)`` is the count."""
+    backend = dispatch.get_backend()
+    counts = []
+    for lengths in ((2, 3), (1, 1, 4, 2, 6), (7,)):
+        table = tack.ArrayTable([tack.array(a) for a in _arrays(lengths=lengths)])
+        boxes, index, pairs = _pairs(lengths)
+        out = tack.zeros(len(pairs), tack.f32)
+        _gather(table, boxes, index, out)
+        np.testing.assert_array_equal(out.numpy(), [10 * b + k for b, k in pairs])
+        counts.append(len(kernel_cache_slot(backend._cache, _gather)))
+        sizes = tack.zeros(len(lengths), tack.i32)
+        _lengths(table, sizes)
+        np.testing.assert_array_equal(sizes.numpy(), len(lengths))
+    assert counts[0] == counts[-1]
+
+
+@tack.kernel
+def _gather_typed(table, boxes, index, out):
+    for i in range(out.shape[0]):
+        out[i] = table[boxes[i], index[i]]
+
+
+def test_the_element_type_is_part_of_the_variant():
+    """Tables of f32 and of f64 arrays: two variants, each reading its own type."""
+    boxes, index, pairs = _pairs()
+    backend = dispatch.get_backend()
+    for dtype in (np.float32, np.float64, np.float32):
+        table = tack.ArrayTable([tack.array(a) for a in _arrays(dtype)])
+        out = tack.zeros(len(pairs), table.element_dtype)
+        _gather_typed(table, boxes, index, out)
+        np.testing.assert_array_equal(out.numpy(), [10 * b + k for b, k in pairs])
+    assert len(kernel_cache_slot(backend._cache, _gather_typed)) == 2
+
+
+def test_an_empty_table():
+    table = tack.ArrayTable([], tack.f32)
+    assert len(table) == 0
+    out = tack.zeros(0, tack.f32)
+    _gather(table, tack.zeros(0, tack.i32), tack.zeros(0, tack.i32), out)
+    sizes = tack.zeros(0, tack.i32)
+    _lengths(table, sizes)
+
+
+@tack.func
+def _read(table, b, k):
+    return table[b, k] + 1.0
+
+
+@tack.kernel
+def _through_a_function(table, boxes, index, out):
+    for i in range(out.shape[0]):
+        out[i] = _read(table, boxes[i], index[i])
+
+
+def test_a_table_passed_to_a_device_function():
+    host = _arrays()
+    table = tack.ArrayTable([tack.array(a) for a in host])
+    boxes, index, pairs = _pairs()
+    out = tack.zeros(len(pairs), tack.f32)
+    _through_a_function(table, boxes, index, out)
+    np.testing.assert_array_equal(out.numpy(), [host[b][k] + 1 for b, k in pairs])
+
+
+@tack.device_class
+class _Boxes:
+    def __init__(self, table, scale):
+        self.table = table
+        self.scale = scale
+
+    @tack.func
+    def get(self, b, k):
+        return self.table[b, k] * self.scale
+
+
+@tack.kernel
+def _through_a_device_class(boxes_of, boxes, index, out):
+    for i in range(out.shape[0]):
+        out[i] = boxes_of.get(boxes[i], index[i])
+
+
+def test_a_table_held_by_a_device_class():
+    """A device class holding a table reads it in its methods, as it would an
+    array; the fast path tells two of its tables' element types apart."""
+    boxes, index, pairs = _pairs()
+    for dtype in (np.float32, np.float64, np.float32):
+        host = _arrays(dtype)
+        holder = _Boxes(tack.ArrayTable([tack.array(a) for a in host]), 2.0)
+        out = tack.zeros(len(pairs), holder.table.element_dtype)
+        _through_a_device_class(holder, boxes, index, out)
+        np.testing.assert_array_equal(out.numpy(), [2 * host[b][k] for b, k in pairs])
+
+
+def test_debug_mode_checks_both_indices(monkeypatch):
+    """Out of the table, or past an array's length: an IndexError naming the
+    access and the dimension, the load skipped (0); each access counted once."""
+    monkeypatch.setattr(dispatch, "_debug", True)
+    table = tack.ArrayTable([tack.array(a) for a in _arrays()])
+    out = tack.full(2, 7.0, tack.f32)
+    boxes = tack.array(np.array([0, 1], np.int32))
+    with pytest.raises(IndexError, match=r"table\[boxes\[i\], index\[i\]\].*index 5 of "
+                                         r"dimension 1 is outside \[0, 5\)\. The access "
+                                         r"was skipped \(a load gives 0\)\.$"):
+        _gather(table, boxes, tack.array(np.array([2, 5], np.int32)), out)
+    np.testing.assert_array_equal(out.numpy(), [2, 0])
+    with pytest.raises(IndexError, match=r"index 4 of dimension 0 is outside \[0, 4\)\. "
+                                         r"The access was skipped \(a load gives 0\)\. "
+                                         r"1 more out-of-bounds access in the launch"):
+        _gather(table, tack.array(np.array([4, -1], np.int32)),
+                tack.array(np.array([0, 0], np.int32)), out)
+    np.testing.assert_array_equal(out.numpy(), [0, 0])
+    _gather(table, boxes, tack.array(np.array([2, 4], np.int32)), out)
+    np.testing.assert_array_equal(out.numpy(), [2, 14])
+
+
+@tack.kernel
+def _store(table, out):
+    for i in range(out.shape[0]):
+        table[0, i] = out[i]
+
+
+@tack.kernel
+def _store_entry(table, out):
+    for i in range(out.shape[0]):
+        table[i] = [0, 0]
+
+
+@tack.kernel
+def _atomic(table, out):
+    for i in range(out.shape[0]):
+        tack.atomic_add(table, i, 1)
+
+
+@tack.kernel
+def _one_index(table, out):
+    for i in range(out.shape[0]):
+        out[i] = table[i]
+
+
+@pytest.mark.parametrize("kernel, message", [
+    (_store, "writes through an array table"),
+    (_store_entry, "writes through an array table"),
+    (_atomic, "writes through an array table"),
+    (_one_index, r"takes two indices: table\[array, index\]"),
+])
+def test_tables_are_read_as_table_of_array_and_index(kernel, message):
+    table = tack.ArrayTable([tack.array(a) for a in _arrays()])
+    with pytest.raises((UnsupportedSyntaxError, TypeError, NotImplementedError),
+                       match=message):
+        kernel(table, tack.zeros(3, tack.f32))
+
+
+def test_the_table_is_a_read_only_array():
+    table = tack.ArrayTable([tack.array(a) for a in _arrays()])
+    with pytest.raises(RuntimeError, match="read-only"):
+        table.fill(0)
+
+
+@tack.kernel
+def _shift(table, out):
+    for i in range(out.shape[0]):
+        out[i] = table[0, i + 1]
+
+
+def test_a_written_array_overlapping_a_tables_array_is_not_disjoint():
+    """The CPU's noalias variant only for calls where no written array shares a
+    byte with a table's array; read arrays may overlap them freely."""
+    whole = tack.array(np.arange(16, dtype=np.float32))
+    table = tack.ArrayTable([whole[0:6], whole[10:12]])
+    ir = _shift.get_ir({"table": ("table", tack.f32, None)}, template_args=None,
+                       texture_arrays={}).functions[0]
+    elsewhere = tack.zeros(5, tack.f32)
+    for args, disjoint in (([table, elsewhere], True), ([table, whole[6:10]], True),
+                           ([table, whole[5:8]], False), ([table, whole[11:13]], False),
+                           ([table, whole], False)):
+        assert arrays_disjoint(ir, args) is disjoint
+        assert _disjoint_by_slots(args, _array_slots(ir, args)) is disjoint
+    # In place: each element read before the one before it is written, as
+    # without the table.
+    out = whole[0:5]
+    _shift(table, out)
+    np.testing.assert_array_equal(whole.numpy()[:6], [1, 2, 3, 4, 5, 5])
+
+
+@pytest.mark.parametrize("arrays, error, message", [
+    ([np.zeros(2, np.float32), np.zeros(2, np.float64)], TypeError, "one element type"),
+    ([np.zeros((2, 2), np.float32)], ValueError, "1-D arrays"),
+    ([], TypeError, "needs its element type"),
+])
+def test_what_a_table_holds(arrays, error, message):
+    with pytest.raises(error, match=message):
+        tack.ArrayTable([tack.array(a) for a in arrays])
+
+
+def test_a_table_holds_arrays_of_whole_elements():
+    with pytest.raises(TypeError, match="holds arrays; item 0"):
+        tack.ArrayTable([np.zeros(3, np.float32)])
+    with pytest.raises(TypeError, match="layout='soa'"):
+        tack.ArrayTable([tack.zeros(3, tack.vec3(tack.f32), layout="soa")])
+    with pytest.raises(TypeError, match="matrix elements"):
+        tack.ArrayTable([tack.zeros(3, tack.mat2(tack.f32))])

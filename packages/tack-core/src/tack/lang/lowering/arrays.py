@@ -12,12 +12,18 @@ structure-of-arrays array, whose name is never an IR value.
 """
 
 import ast
+import copy
 
 from tack.lang import ir
 from tack.lang.array import soa_param_names
+from tack.lang.array_table import ENTRY
 from tack.lang.ir_traversal import walk_ir
 from tack.lang.lowering.values import VectorValue, _describe_value, _size
 from tack.lang.types import i64
+
+#: The bound debug mode checks an array table's element index against when
+#: the array index is outside the table, which has recorded the violation.
+_NO_BOUND = 2**62
 
 
 class ArrayAccess:
@@ -39,7 +45,15 @@ class ArrayAccess:
         # name -> the parameters standing for its components, in order.
         # The name itself is no parameter and never a value in the IR.
         self._soa_arrays: dict[str, tuple] = {}
+        # An array table (``("table", scalar type, width)``, `ArrayTable`):
+        # name -> (scalar type, element width or None). Its parameter is the
+        # array of entries, a vector array of ENTRY components.
+        self._table_arrays: dict[str, tuple] = {}
         for name, width in (vector_arrays or {}).items():
+            if isinstance(width, tuple) and width[0] == "table":
+                self._table_arrays[name] = width[1:]
+                self._vector_arrays[name] = ENTRY
+                continue
             if isinstance(width, tuple) and width[0] == "soa":
                 width = width[1]
                 self._soa_arrays[name] = soa_param_names(
@@ -140,6 +154,44 @@ class ArrayAccess:
             left=ir.IRBinOp(op="*", left=element, right=ir.IRConstant(ndim)),
             right=ir.IRConstant(c),
         )
+
+    def _table_load(self, node: ast.Subscript, name: str):
+        """``table[b, k]`` on an `ArrayTable`: element ``k`` of the table's array
+        ``b``, a scalar or a vector. The address is entry ``b``'s first value;
+        debug mode checks ``b`` against the entries and ``k`` against entry
+        ``b``'s length (read only when ``b`` is inside, else no bound, so the
+        access counts once), and a load out of bounds is skipped, its address
+        unread (`ir_bounds.guard_accesses`)."""
+        scalar, width = self._table_arrays[name]
+        if not (isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2):
+            raise self._source_error(
+                node, "subscript", "reads an array table, which takes two indices: "
+                "table[array, index]")
+        values = self._visit_ordered(node.slice.elts)
+        if any(isinstance(v, list) for v in values):
+            raise self._source_error(node, "subscript", "indexes an array table with a "
+                                     "vector; it takes two scalar indices")
+        entry, element = (self._capture_value(self._element_index(v), self._pre_stmts)
+                          for v in values)
+        address = ir.IRArrayLoad(array=ir.IRName(name),
+                                 index=self._component_index(entry, ENTRY, 0))
+        index = element
+        if self._debug:
+            count = ir.IRArrayExtent(name, ir.IRArrayExtent.ELEMENTS)
+            inside = ir.IRBoolOp("and", [
+                ir.IRCompare(">=", copy.deepcopy(entry), ir.IRConstant(0)),
+                ir.IRCompare("<", copy.deepcopy(entry), copy.deepcopy(count))])
+            length = ir.IRIfExp(inside, ir.IRCast(ir.IRArrayLoad(
+                array=ir.IRName(name), index=self._component_index(entry, ENTRY, 1)), i64),
+                ir.IRConstant(_NO_BOUND))
+            index = self._checked(node, name, [entry, element], element,
+                                  extents=[count, length])
+        if width is None:
+            return ir.IRIndirectLoad(address, index, scalar)
+        return VectorValue(
+            ir.IRIndirectLoad(copy.deepcopy(address),
+                              self._component_index(copy.deepcopy(index), width, c), scalar)
+            for c in range(width))
 
     def _is_array_component(self, target) -> bool:
         """``vf[i][c]``: one component of an element of a vector array."""

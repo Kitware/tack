@@ -52,6 +52,7 @@ CHILD_FIELDS = {
                        ('errors', 'expr')),
     ir.IRTextureSample: (('coords', 'exprs'),),
     ir.IRTableLoad: (('index', 'expr'),),
+    ir.IRIndirectLoad: (('address', 'expr'), ('index', 'expr')),
 }
 
 LIST_ROLES = {'functions', 'params', 'stmts', 'exprs'}

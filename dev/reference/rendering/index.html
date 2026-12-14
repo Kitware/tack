@@ -6097,23 +6097,187 @@ VTK.</p>
 
 
 
-        <p>An <code>AMRDataSet</code>'s cell field <code>field</code> as a volume: tents across levels
-(<code>tack.rendering.Tents</code>), macrocells <code>macrocells</code> along the longest axis, the
-values as 32-bit floats or, with <code>bits</code> 16, as 16-bit codes. <code>keep</code> holds some
-boxes only (per level their indices; a coarse cell stands in for a finer box left
-out). Image boxes in 3D, no ghost layers.</p>
-<p>Over MPI ranks (a hierarchy whose <code>world</code> has more than one), every rank makes it
-and calls <code>render</code> together: each rank renders its region of a kd-tree of the
-domain from the boxes that reach it, received once here, and the pictures are
-composited by direct send (<code>tack.rendering._ranks</code>); <code>render</code> gives the picture
-on rank 0 and <code>None</code> on the others. The value range and the unit of opacity (the
-finest cell) are the whole hierarchy's. <code>keep</code> is for one process.</p>
-<p>The regions balance the boxes' cells, unless <code>balance</code> is a transfer function
-<code>(table, lo, hi)</code>: then what a march of it spends, the active cells the table
-shows, each by its size squared (<code>_ranks.visible_weights</code>), so a rank whose
-region the table mostly hides takes more of the domain. <code>rebalance</code> cuts the
-regions again for another table, moving boxes between ranks once.</p>
+        <p>Renders an <code>AMRDataSet</code>'s cell field as a volume.</p>
+<p>The field is sampled by tents across levels (<code>tack.rendering.Tents</code>),
+continuous where levels meet.</p>
 
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>amr</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet" href="../../vis-guide/reference/data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The hierarchy: image boxes in 3D, without ghost layers, in one
+process or over MPI ranks.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>field</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Name of a scalar cell field.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>macrocells</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Number of macrocells along the longest axis (default 64).</p>
+              </div>
+            </td>
+            <td>
+                  <code>64</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>bits</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>32 (default) to keep the values as 32-bit floats, 16 to keep them as
+16-bit codes.</p>
+              </div>
+            </td>
+            <td>
+                  <code>32</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>keep</code>
+            </td>
+            <td>
+                  <code>sequence of sequence of int</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Per level, the indices of the boxes to keep; a coarse cell stands in
+for a finer box left out. By default every box. In one process only.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>balance</code>
+            </td>
+            <td>
+                  <code>tuple of (numpy.ndarray, float, float)</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Over MPI ranks, a transfer function <code>(table, lo, hi)</code> to balance the
+regions by (see Notes); by default they balance the boxes' cells.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the hierarchy is not 3D, has ghost layers or boxes off its
+lattice, <code>bits</code> is neither 16 nor 32, or <code>balance</code> is given in
+one process.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If a box is not an image, or the field is not a scalar cell field.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>keep</code> is given over MPI ranks.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<details class="note" open>
+  <summary>Notes</summary>
+  <p>Over MPI ranks (a hierarchy whose <code>world</code> has more than one), every rank
+makes it and calls <code>render</code> together: each rank renders its region of a
+kd-tree of the domain from the boxes that reach it, received once here,
+and the pictures are composited by direct send (<code>tack.rendering._ranks</code>);
+<code>render</code> gives the picture on rank 0 and <code>None</code> on the others. The
+value range and the unit of opacity (the finest cell) are the whole
+hierarchy's.</p>
+<p>The regions balance the boxes' cells, unless <code>balance</code> is a transfer
+function: then what a march of it spends, the active cells the table
+shows, each by its size squared (<code>_ranks.visible_weights</code>), so a rank
+whose region the table mostly hides takes more of the domain.
+<code>rebalance</code> cuts the regions again for another table, moving boxes
+between ranks once.</p>
+</details>
 
 
 
@@ -6123,19 +6287,19 @@ regions again for another table, moving boxes between ranks once.</p>
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">370</span>
-<span class="normal">371</span>
-<span class="normal">372</span>
-<span class="normal">373</span>
-<span class="normal">374</span>
-<span class="normal">375</span>
-<span class="normal">376</span>
-<span class="normal">377</span>
-<span class="normal">378</span>
-<span class="normal">379</span>
-<span class="normal">380</span>
-<span class="normal">381</span>
-<span class="normal">382</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">macrocells</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="n">bits</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">keep</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">balance</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">577</span>
+<span class="normal">578</span>
+<span class="normal">579</span>
+<span class="normal">580</span>
+<span class="normal">581</span>
+<span class="normal">582</span>
+<span class="normal">583</span>
+<span class="normal">584</span>
+<span class="normal">585</span>
+<span class="normal">586</span>
+<span class="normal">587</span>
+<span class="normal">588</span>
+<span class="normal">589</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">macrocells</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="n">bits</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">keep</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">balance</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">world</span> <span class="o">=</span> <span class="n">amr</span><span class="o">.</span><span class="n">world</span>
     <span class="k">if</span> <span class="n">amr</span><span class="o">.</span><span class="n">world</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_made</span> <span class="o">=</span> <span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">macrocells</span><span class="p">,</span> <span class="n">bits</span><span class="p">)</span>
@@ -6177,59 +6341,203 @@ regions again for another table, moving boxes between ranks once.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Over MPI ranks, the regions cut again and each rank's boxes received anew
-(collective): for the transfer function <code>table</code> over <code>[lo, hi]</code> (the field's
-range by default), as <code>balance</code> cuts them; with <code>measured</code>, the weights
-the regions were last cut by corrected by each rank's last march
-(<code>timings["march_ms"]</code>, so render a frame first), so that a view whose cost
-the table alone does not tell is balanced too; <code>table</code> then may be None.</p>
+        <p>Cuts the MPI ranks' regions again and receives each rank's boxes anew.</p>
+<p>It is collective: every rank calls it. The regions are cut for a
+transfer function, as <code>balance</code> cuts them, or by the weights they were
+last cut by corrected by each rank's last march, so that a view whose
+cost the table alone does not tell is balanced too.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>table</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The transfer function, <code>(n, 4)</code> RGBA over <code>[lo, hi]</code>; may be
+<code>None</code> with <code>measured</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lo</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's first entry; by default the field's least.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>hi</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's last entry; by default the field's greatest.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>measured</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Whether to correct the weights by each rank's last march
+(<code>timings["march_ms"]</code>; default false).</p>
+              </div>
+            </td>
+            <td>
+                  <code>False</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the hierarchy is in one process, <code>measured</code> is asked for before
+a frame was rendered, or neither <code>table</code> nor <code>measured</code> is given.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">421</span>
-<span class="normal">422</span>
-<span class="normal">423</span>
-<span class="normal">424</span>
-<span class="normal">425</span>
-<span class="normal">426</span>
-<span class="normal">427</span>
-<span class="normal">428</span>
-<span class="normal">429</span>
-<span class="normal">430</span>
-<span class="normal">431</span>
-<span class="normal">432</span>
-<span class="normal">433</span>
-<span class="normal">434</span>
-<span class="normal">435</span>
-<span class="normal">436</span>
-<span class="normal">437</span>
-<span class="normal">438</span>
-<span class="normal">439</span>
-<span class="normal">440</span>
-<span class="normal">441</span>
-<span class="normal">442</span>
-<span class="normal">443</span>
-<span class="normal">444</span>
-<span class="normal">445</span>
-<span class="normal">446</span>
-<span class="normal">447</span>
-<span class="normal">448</span>
-<span class="normal">449</span>
-<span class="normal">450</span>
-<span class="normal">451</span>
-<span class="normal">452</span>
-<span class="normal">453</span>
-<span class="normal">454</span>
-<span class="normal">455</span>
-<span class="normal">456</span>
-<span class="normal">457</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">rebalance</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">table</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">measured</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Over MPI ranks, the regions cut again and each rank&#39;s boxes received anew</span>
-<span class="sd">    (collective): for the transfer function ``table`` over ``[lo, hi]`` (the field&#39;s</span>
-<span class="sd">    range by default), as ``balance`` cuts them; with ``measured``, the weights</span>
-<span class="sd">    the regions were last cut by corrected by each rank&#39;s last march</span>
-<span class="sd">    (``timings[&quot;march_ms&quot;]``, so render a frame first), so that a view whose cost</span>
-<span class="sd">    the table alone does not tell is balanced too; ``table`` then may be None.&quot;&quot;&quot;</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">628</span>
+<span class="normal">629</span>
+<span class="normal">630</span>
+<span class="normal">631</span>
+<span class="normal">632</span>
+<span class="normal">633</span>
+<span class="normal">634</span>
+<span class="normal">635</span>
+<span class="normal">636</span>
+<span class="normal">637</span>
+<span class="normal">638</span>
+<span class="normal">639</span>
+<span class="normal">640</span>
+<span class="normal">641</span>
+<span class="normal">642</span>
+<span class="normal">643</span>
+<span class="normal">644</span>
+<span class="normal">645</span>
+<span class="normal">646</span>
+<span class="normal">647</span>
+<span class="normal">648</span>
+<span class="normal">649</span>
+<span class="normal">650</span>
+<span class="normal">651</span>
+<span class="normal">652</span>
+<span class="normal">653</span>
+<span class="normal">654</span>
+<span class="normal">655</span>
+<span class="normal">656</span>
+<span class="normal">657</span>
+<span class="normal">658</span>
+<span class="normal">659</span>
+<span class="normal">660</span>
+<span class="normal">661</span>
+<span class="normal">662</span>
+<span class="normal">663</span>
+<span class="normal">664</span>
+<span class="normal">665</span>
+<span class="normal">666</span>
+<span class="normal">667</span>
+<span class="normal">668</span>
+<span class="normal">669</span>
+<span class="normal">670</span>
+<span class="normal">671</span>
+<span class="normal">672</span>
+<span class="normal">673</span>
+<span class="normal">674</span>
+<span class="normal">675</span>
+<span class="normal">676</span>
+<span class="normal">677</span>
+<span class="normal">678</span>
+<span class="normal">679</span>
+<span class="normal">680</span>
+<span class="normal">681</span>
+<span class="normal">682</span>
+<span class="normal">683</span>
+<span class="normal">684</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">rebalance</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">table</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">measured</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Cuts the MPI ranks&#39; regions again and receives each rank&#39;s boxes anew.</span>
+
+<span class="sd">    It is collective: every rank calls it. The regions are cut for a</span>
+<span class="sd">    transfer function, as ``balance`` cuts them, or by the weights they were</span>
+<span class="sd">    last cut by corrected by each rank&#39;s last march, so that a view whose</span>
+<span class="sd">    cost the table alone does not tell is balanced too.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    table : numpy.ndarray, optional</span>
+<span class="sd">        The transfer function, ``(n, 4)`` RGBA over ``[lo, hi]``; may be</span>
+<span class="sd">        ``None`` with ``measured``.</span>
+<span class="sd">    lo : float, optional</span>
+<span class="sd">        Value at the table&#39;s first entry; by default the field&#39;s least.</span>
+<span class="sd">    hi : float, optional</span>
+<span class="sd">        Value at the table&#39;s last entry; by default the field&#39;s greatest.</span>
+<span class="sd">    measured : bool, optional</span>
+<span class="sd">        Whether to correct the weights by each rank&#39;s last march</span>
+<span class="sd">        (``timings[&quot;march_ms&quot;]``; default false).</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the hierarchy is in one process, ``measured`` is asked for before</span>
+<span class="sd">        a frame was rendered, or neither ``table`` nor ``measured`` is given.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;region&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;rebalance is for a hierarchy over MPI ranks&quot;</span><span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.rendering._ranks</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_extents</span><span class="p">,</span> <span class="n">measured_weights</span>
@@ -6303,30 +6611,226 @@ the table alone does not tell is balanced too; <code>table</code> then may be No
 
 
 
-        <p>A volume as the march draws it.</p>
-<ul>
-<li><code>sampler</code>: a device class with <code>sample(p, first, stop)</code>: the value at
-  <code>p</code>, the size of the data there (the march's step is <code>sample_distance</code> of
-  it), and 1 where any data reaches <code>p</code> (0 in empty space, which shows nothing);</li>
-<li><code>bounds</code>: the volume's box, <code>(x0, x1, y0, y1, z0, z1)</code>;</li>
-<li><code>cell</code>: the finest cell's size, the unit opacity is given per
-  (<code>unit_distance</code> of them);</li>
-<li><code>grid</code>: the macrocells, <code>{"origin", "size", "dims"}</code>;</li>
-<li><code>lows</code>, <code>highs</code>: per macrocell the least and greatest value a sample there
-  can take (f32; greatest below least where none);</li>
-<li><code>firsts</code>, <code>lasts</code>: per macrocell the levels reaching it (i32), handed to
-  <code>sample</code> as <code>first</code> and <code>stop = last + 1</code>; None gives every macrocell
-  level 0 alone (<code>first</code> 0, <code>stop</code> 1);</li>
-<li><code>value_range</code>: the field's, the default <code>[lo, hi]</code> of a table;</li>
-<li><code>device</code>: the device of the sampler's arrays (the default device if None);</li>
-<li><code>sample_origin</code>: the point the sampler and <code>grid</code> measure from (their
-  coordinates are the world's less it), so that a volume far from the world's
-  origin is marched in small numbers; <code>bounds</code> and a render's region stay the
-  world's;</li>
-<li><code>extent</code>: the box the march covers, within <code>bounds</code> (<code>bounds</code> if None):
-  where the data is, when <code>bounds</code> reaches far into empty space.</li>
-</ul>
+        <p>Holds a volume as the march draws it: a sampler and its macrocells.</p>
 <p>A subclass may divide macrocells again (<code>divided</code>), for finer skipping.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>sampler</code>
+            </td>
+            <td>
+                  <code><span title="object">object</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A device class with <code>sample(p, first, stop)</code>, which returns the
+value at <code>p</code>, the size of the data there (the march's step is
+<code>sample_distance</code> of it), and 1 where any data reaches <code>p</code> (0 in
+empty space, which shows nothing).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>bounds</code>
+            </td>
+            <td>
+                  <code>tuple of float</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The volume's box, <code>(x0, x1, y0, y1, z0, z1)</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>cell</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The finest cell's size, the unit opacity is given per
+(<code>unit_distance</code> of them).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>grid</code>
+            </td>
+            <td>
+                  <code><span title="dict">dict</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocells, <code>{"origin", "size", "dims"}</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lows</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Per macrocell the least value a sample there can take (f32; above
+<code>highs</code> where none).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>highs</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Per macrocell the greatest value a sample there can take (f32).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>firsts</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Per macrocell the first level reaching it (i32), handed to <code>sample</code>
+as <code>first</code>; by default level 0 alone.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lasts</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Per macrocell the last level reaching it (i32), handed to <code>sample</code>
+as <code>stop = last + 1</code>; by default level 0 alone.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>value_range</code>
+            </td>
+            <td>
+                  <code>tuple of (float, float)</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The field's range, the default <code>[lo, hi]</code> of a table.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>device</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span> or <a class="autorefs autorefs-internal" title="tack.Device" href="../api/#tack.Device">Device</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The device of the sampler's arrays; by default <code>lows</code>' device.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>sample_origin</code>
+            </td>
+            <td>
+                  <code>tuple of float</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The point the sampler and <code>grid</code> measure from (their coordinates are
+the world's less it), so that a volume far from the world's origin is
+marched in small numbers; <code>bounds</code> and a render's region stay the
+world's. By default the origin.</p>
+              </div>
+            </td>
+            <td>
+                  <code>(0.0, 0.0, 0.0)</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>extent</code>
+            </td>
+            <td>
+                  <code>tuple of float</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The box the march covers, within <code>bounds</code>, where the data is when
+<code>bounds</code> reaches far into empty space; by default <code>bounds</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
 
@@ -6337,31 +6841,31 @@ the table alone does not tell is balanced too; <code>table</code> then may be No
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">140</span>
-<span class="normal">141</span>
-<span class="normal">142</span>
-<span class="normal">143</span>
-<span class="normal">144</span>
-<span class="normal">145</span>
-<span class="normal">146</span>
-<span class="normal">147</span>
-<span class="normal">148</span>
-<span class="normal">149</span>
-<span class="normal">150</span>
-<span class="normal">151</span>
-<span class="normal">152</span>
-<span class="normal">153</span>
-<span class="normal">154</span>
-<span class="normal">155</span>
-<span class="normal">156</span>
-<span class="normal">157</span>
-<span class="normal">158</span>
-<span class="normal">159</span>
-<span class="normal">160</span>
-<span class="normal">161</span>
-<span class="normal">162</span>
-<span class="normal">163</span>
-<span class="normal">164</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">cell</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">lows</span><span class="p">,</span> <span class="n">highs</span><span class="p">,</span> <span class="n">firsts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">lasts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">227</span>
+<span class="normal">228</span>
+<span class="normal">229</span>
+<span class="normal">230</span>
+<span class="normal">231</span>
+<span class="normal">232</span>
+<span class="normal">233</span>
+<span class="normal">234</span>
+<span class="normal">235</span>
+<span class="normal">236</span>
+<span class="normal">237</span>
+<span class="normal">238</span>
+<span class="normal">239</span>
+<span class="normal">240</span>
+<span class="normal">241</span>
+<span class="normal">242</span>
+<span class="normal">243</span>
+<span class="normal">244</span>
+<span class="normal">245</span>
+<span class="normal">246</span>
+<span class="normal">247</span>
+<span class="normal">248</span>
+<span class="normal">249</span>
+<span class="normal">250</span>
+<span class="normal">251</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sampler</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="n">cell</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">lows</span><span class="p">,</span> <span class="n">highs</span><span class="p">,</span> <span class="n">firsts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">lasts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
              <span class="n">value_range</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sample_origin</span><span class="o">=</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">),</span> <span class="n">extent</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">sampler</span> <span class="o">=</span> <span class="n">sampler</span>
     <span class="c1">#: What the march samples, in coordinates less ``sample_origin`` as ``grid`` is.</span>
@@ -6415,24 +6919,97 @@ the table alone does not tell is balanced too; <code>table</code> then may be No
 
     <div class="doc doc-contents ">
 
-        <p>The macrocells divided again, <code>1 &lt;&lt; shift</code> cells along each axis: a dict of
-<code>index</code> (per macrocell its place among the divided, or -1; host i32),
-<code>lows</code>, <code>highs</code> (per cell of those) and <code>shift</code>; None where there are
-none. The base renderer divides none.</p>
+        <p>Divides the macrocells again, <code>1 &lt;&lt; shift</code> cells along each axis.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>shift</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The division's power of two.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="dict">dict</span> or None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>index</code> (per macrocell its place among the divided, or -1; host
+i32), <code>lows</code>, <code>highs</code> (per cell of those) and <code>shift</code>; or
+<code>None</code> where there are none. The base renderer divides none.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">166</span>
-<span class="normal">167</span>
-<span class="normal">168</span>
-<span class="normal">169</span>
-<span class="normal">170</span>
-<span class="normal">171</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">divided</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">shift</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;The macrocells divided again, ``1 &lt;&lt; shift`` cells along each axis: a dict of</span>
-<span class="sd">    ``index`` (per macrocell its place among the divided, or -1; host i32),</span>
-<span class="sd">    ``lows``, ``highs`` (per cell of those) and ``shift``; None where there are</span>
-<span class="sd">    none. The base renderer divides none.&quot;&quot;&quot;</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">253</span>
+<span class="normal">254</span>
+<span class="normal">255</span>
+<span class="normal">256</span>
+<span class="normal">257</span>
+<span class="normal">258</span>
+<span class="normal">259</span>
+<span class="normal">260</span>
+<span class="normal">261</span>
+<span class="normal">262</span>
+<span class="normal">263</span>
+<span class="normal">264</span>
+<span class="normal">265</span>
+<span class="normal">266</span>
+<span class="normal">267</span>
+<span class="normal">268</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">divided</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">shift</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Divides the macrocells again, ``1 &lt;&lt; shift`` cells along each axis.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    shift : int</span>
+<span class="sd">        The division&#39;s power of two.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict or None</span>
+<span class="sd">        ``index`` (per macrocell its place among the divided, or -1; host</span>
+<span class="sd">        i32), ``lows``, ``highs`` (per cell of those) and ``shift``; or</span>
+<span class="sd">        ``None`` where there are none. The base renderer divides none.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">return</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -6466,79 +7043,417 @@ none. The base renderer divides none.</p>
 
     <div class="doc doc-contents ">
 
-        <p>The volume seen through <code>view</code> (a world-to-clip matrix, <code>perspective</code>) at
-<code>size</code> (w, h): <code>(h, w, 4)</code> f32 RGBA, premultiplied, row 0 at the top.</p>
-<ul>
-<li><code>table</code>: <code>(n, 4)</code> RGBA over <code>[lo, hi]</code> (the field's range by default),
-  opacity per <code>unit_distance</code> finest cells;</li>
-<li><code>depth</code>: the frame's depth buffer (<code>(h, w)</code>, row 0 at the top, 0 the near
-  plane), each ray ending at the surface drawn there;</li>
-<li>steps of <code>sample_distance</code> local cells, at least <code>min_step</code>; <code>jitter</code>
-  (0 to 1) shortens each ray's first step by a hash of its pixel;</li>
-<li><code>divide</code>: how finely macrocells are divided to skip what cannot show
-  (<code>1 &lt;&lt; divide</code> cells along each axis), -1 not at all;</li>
-<li><code>region</code> <code>(x0, x1, y0, y1, z0, z1)</code>: only the part of the volume in that
-  box, the rays clipped to it (a fragment, to composite pieces in order).</li>
-</ul>
+        <p>Renders the volume seen through a view.</p>
 
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>view</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(4, 4)</code> world-to-clip matrix (<code>perspective</code>, <code>vtk_view</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>size</code>
+            </td>
+            <td>
+                  <code>tuple of (int, int)</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The picture's <code>(w, h)</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>table</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The transfer function, <code>(n, 4)</code> RGBA over <code>[lo, hi]</code>, opacity per
+<code>unit_distance</code> finest cells (<code>vtk_table</code> makes one).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lo</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's first entry; by default the field's least.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>hi</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's last entry; by default the field's greatest.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>depth</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The frame's <code>(h, w)</code> depth buffer, row 0 at the top, 0 at the near
+plane; each ray ends at the surface drawn there.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>sample_distance</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Step length in local cells (default 0.5).</p>
+              </div>
+            </td>
+            <td>
+                  <code>0.5</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>unit_distance</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Number of finest cells the table's opacity is per (default 1.0).</p>
+              </div>
+            </td>
+            <td>
+                  <code>1.0</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>min_step</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The shortest step (default 0.0).</p>
+              </div>
+            </td>
+            <td>
+                  <code>0.0</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>jitter</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>From 0 (default) to 1: how much a hash of each ray's pixel shortens
+its first step.</p>
+              </div>
+            </td>
+            <td>
+                  <code>0.0</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>divide</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>How finely macrocells are divided to skip what cannot show
+(<code>1 &lt;&lt; divide</code> cells along each axis; default 3), -1 not at all.</p>
+              </div>
+            </td>
+            <td>
+                  <code>3</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>region</code>
+            </td>
+            <td>
+                  <code>tuple of float</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>(x0, x1, y0, y1, z0, z1)</code>: only the part of the volume in that box,
+the rays clipped to it (a fragment, to composite pieces in order).</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span> or None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(h, w, 4)</code> f32 RGBA picture, premultiplied, row 0 at the top.
+Over MPI ranks (an <code>AMRRenderer</code> of a hierarchy on more than one),
+every rank calls it together and the pictures are composited on rank
+0, which gets the picture; the others get <code>None</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>lo</code> and <code>hi</code> are needed and not given, the range is reversed,
+<code>depth</code> is not <code>(h, w)</code>, no step is positive, or (over ranks) the
+ranks render different picture sizes.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<details class="note" open>
+  <summary>Notes</summary>
+  <p>Over ranks, an error on any rank is raised on every rank, before any
+enters the compositor.</p>
+</details>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">270</span>
-<span class="normal">271</span>
-<span class="normal">272</span>
-<span class="normal">273</span>
-<span class="normal">274</span>
-<span class="normal">275</span>
-<span class="normal">276</span>
-<span class="normal">277</span>
-<span class="normal">278</span>
-<span class="normal">279</span>
-<span class="normal">280</span>
-<span class="normal">281</span>
-<span class="normal">282</span>
-<span class="normal">283</span>
-<span class="normal">284</span>
-<span class="normal">285</span>
-<span class="normal">286</span>
-<span class="normal">287</span>
-<span class="normal">288</span>
-<span class="normal">289</span>
-<span class="normal">290</span>
-<span class="normal">291</span>
-<span class="normal">292</span>
-<span class="normal">293</span>
-<span class="normal">294</span>
-<span class="normal">295</span>
-<span class="normal">296</span>
-<span class="normal">297</span>
-<span class="normal">298</span>
-<span class="normal">299</span>
-<span class="normal">300</span>
-<span class="normal">301</span>
-<span class="normal">302</span>
-<span class="normal">303</span>
-<span class="normal">304</span>
-<span class="normal">305</span>
-<span class="normal">306</span>
-<span class="normal">307</span>
-<span class="normal">308</span>
-<span class="normal">309</span>
-<span class="normal">310</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">render</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">view</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">table</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">depth</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sample_distance</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">367</span>
+<span class="normal">368</span>
+<span class="normal">369</span>
+<span class="normal">370</span>
+<span class="normal">371</span>
+<span class="normal">372</span>
+<span class="normal">373</span>
+<span class="normal">374</span>
+<span class="normal">375</span>
+<span class="normal">376</span>
+<span class="normal">377</span>
+<span class="normal">378</span>
+<span class="normal">379</span>
+<span class="normal">380</span>
+<span class="normal">381</span>
+<span class="normal">382</span>
+<span class="normal">383</span>
+<span class="normal">384</span>
+<span class="normal">385</span>
+<span class="normal">386</span>
+<span class="normal">387</span>
+<span class="normal">388</span>
+<span class="normal">389</span>
+<span class="normal">390</span>
+<span class="normal">391</span>
+<span class="normal">392</span>
+<span class="normal">393</span>
+<span class="normal">394</span>
+<span class="normal">395</span>
+<span class="normal">396</span>
+<span class="normal">397</span>
+<span class="normal">398</span>
+<span class="normal">399</span>
+<span class="normal">400</span>
+<span class="normal">401</span>
+<span class="normal">402</span>
+<span class="normal">403</span>
+<span class="normal">404</span>
+<span class="normal">405</span>
+<span class="normal">406</span>
+<span class="normal">407</span>
+<span class="normal">408</span>
+<span class="normal">409</span>
+<span class="normal">410</span>
+<span class="normal">411</span>
+<span class="normal">412</span>
+<span class="normal">413</span>
+<span class="normal">414</span>
+<span class="normal">415</span>
+<span class="normal">416</span>
+<span class="normal">417</span>
+<span class="normal">418</span>
+<span class="normal">419</span>
+<span class="normal">420</span>
+<span class="normal">421</span>
+<span class="normal">422</span>
+<span class="normal">423</span>
+<span class="normal">424</span>
+<span class="normal">425</span>
+<span class="normal">426</span>
+<span class="normal">427</span>
+<span class="normal">428</span>
+<span class="normal">429</span>
+<span class="normal">430</span>
+<span class="normal">431</span>
+<span class="normal">432</span>
+<span class="normal">433</span>
+<span class="normal">434</span>
+<span class="normal">435</span>
+<span class="normal">436</span>
+<span class="normal">437</span>
+<span class="normal">438</span>
+<span class="normal">439</span>
+<span class="normal">440</span>
+<span class="normal">441</span>
+<span class="normal">442</span>
+<span class="normal">443</span>
+<span class="normal">444</span>
+<span class="normal">445</span>
+<span class="normal">446</span>
+<span class="normal">447</span>
+<span class="normal">448</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">render</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">view</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">table</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">depth</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sample_distance</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
            <span class="n">unit_distance</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">min_step</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">jitter</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">divide</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">region</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;The volume seen through ``view`` (a world-to-clip matrix, ``perspective``) at</span>
-<span class="sd">    ``size`` (w, h): ``(h, w, 4)`` f32 RGBA, premultiplied, row 0 at the top.</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Renders the volume seen through a view.</span>
 
-<span class="sd">    - ``table``: ``(n, 4)`` RGBA over ``[lo, hi]`` (the field&#39;s range by default),</span>
-<span class="sd">      opacity per ``unit_distance`` finest cells;</span>
-<span class="sd">    - ``depth``: the frame&#39;s depth buffer (``(h, w)``, row 0 at the top, 0 the near</span>
-<span class="sd">      plane), each ray ending at the surface drawn there;</span>
-<span class="sd">    - steps of ``sample_distance`` local cells, at least ``min_step``; ``jitter``</span>
-<span class="sd">      (0 to 1) shortens each ray&#39;s first step by a hash of its pixel;</span>
-<span class="sd">    - ``divide``: how finely macrocells are divided to skip what cannot show</span>
-<span class="sd">      (``1 &lt;&lt; divide`` cells along each axis), -1 not at all;</span>
-<span class="sd">    - ``region`` ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that</span>
-<span class="sd">      box, the rays clipped to it (a fragment, to composite pieces in order).&quot;&quot;&quot;</span>
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    view : numpy.ndarray</span>
+<span class="sd">        The ``(4, 4)`` world-to-clip matrix (``perspective``, ``vtk_view``).</span>
+<span class="sd">    size : tuple of (int, int)</span>
+<span class="sd">        The picture&#39;s ``(w, h)``.</span>
+<span class="sd">    table : numpy.ndarray</span>
+<span class="sd">        The transfer function, ``(n, 4)`` RGBA over ``[lo, hi]``, opacity per</span>
+<span class="sd">        ``unit_distance`` finest cells (``vtk_table`` makes one).</span>
+<span class="sd">    lo : float, optional</span>
+<span class="sd">        Value at the table&#39;s first entry; by default the field&#39;s least.</span>
+<span class="sd">    hi : float, optional</span>
+<span class="sd">        Value at the table&#39;s last entry; by default the field&#39;s greatest.</span>
+<span class="sd">    depth : numpy.ndarray, optional</span>
+<span class="sd">        The frame&#39;s ``(h, w)`` depth buffer, row 0 at the top, 0 at the near</span>
+<span class="sd">        plane; each ray ends at the surface drawn there.</span>
+<span class="sd">    sample_distance : float, optional</span>
+<span class="sd">        Step length in local cells (default 0.5).</span>
+<span class="sd">    unit_distance : float, optional</span>
+<span class="sd">        Number of finest cells the table&#39;s opacity is per (default 1.0).</span>
+<span class="sd">    min_step : float, optional</span>
+<span class="sd">        The shortest step (default 0.0).</span>
+<span class="sd">    jitter : float, optional</span>
+<span class="sd">        From 0 (default) to 1: how much a hash of each ray&#39;s pixel shortens</span>
+<span class="sd">        its first step.</span>
+<span class="sd">    divide : int, optional</span>
+<span class="sd">        How finely macrocells are divided to skip what cannot show</span>
+<span class="sd">        (``1 &lt;&lt; divide`` cells along each axis; default 3), -1 not at all.</span>
+<span class="sd">    region : tuple of float, optional</span>
+<span class="sd">        ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that box,</span>
+<span class="sd">        the rays clipped to it (a fragment, to composite pieces in order).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray or None</span>
+<span class="sd">        The ``(h, w, 4)`` f32 RGBA picture, premultiplied, row 0 at the top.</span>
+<span class="sd">        Over MPI ranks (an ``AMRRenderer`` of a hierarchy on more than one),</span>
+<span class="sd">        every rank calls it together and the pictures are composited on rank</span>
+<span class="sd">        0, which gets the picture; the others get ``None``.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``lo`` and ``hi`` are needed and not given, the range is reversed,</span>
+<span class="sd">        ``depth`` is not ``(h, w)``, no step is positive, or (over ranks) the</span>
+<span class="sd">        ranks render different picture sizes.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    Over ranks, an error on any rank is raised on every rank, before any</span>
+<span class="sd">    enters the compositor.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">read_local</span><span class="p">():</span>
         <span class="n">out</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_march</span><span class="p">(</span><span class="n">view</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">table</span><span class="p">,</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span><span class="p">,</span> <span class="n">depth</span><span class="p">,</span> <span class="n">sample_distance</span><span class="p">,</span> <span class="n">unit_distance</span><span class="p">,</span>
                           <span class="n">min_step</span><span class="p">,</span> <span class="n">jitter</span><span class="p">,</span> <span class="n">divide</span><span class="p">,</span> <span class="n">region</span><span class="p">)</span>
@@ -6593,41 +7508,312 @@ none. The base renderer divides none.</p>
 
     <div class="doc doc-contents ">
 
-        <p>The volume blended over <code>frame</code> (<code>(h, w, 4)</code> u8, row 0 at the top, drawn
-with <code>view</code>) on the device: <code>(h, w, 4)</code> u8, alpha by source-over too.
-<code>options</code> are <code>render</code>'s.</p>
+        <p>Renders the volume blended over a frame, on the device.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>frame</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(h, w, 4)</code> u8 RGBA frame, row 0 at the top, drawn with
+<code>view</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>view</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(4, 4)</code> world-to-clip matrix (<code>perspective</code>, <code>vtk_view</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>size</code>
+            </td>
+            <td>
+                  <code>tuple of (int, int)</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The picture's <code>(w, h)</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>table</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The transfer function, <code>(n, 4)</code> RGBA over <code>[lo, hi]</code>, opacity per
+<code>unit_distance</code> finest cells (<code>vtk_table</code> makes one).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lo</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's first entry; by default the field's least.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>hi</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's last entry; by default the field's greatest.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>depth</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The frame's <code>(h, w)</code> depth buffer, row 0 at the top, 0 at the near
+plane; each ray ends at the surface drawn there.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>**options</code>
+            </td>
+            <td>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>render</code>'s other options.</p>
+              </div>
+            </td>
+            <td>
+                  <code>{}</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span> or None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(h, w, 4)</code> u8 RGBA blend, source over in all four channels.
+Over MPI ranks, on rank 0, and <code>None</code> on the others, as <code>render</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If an option is not <code>render</code>'s.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>As <code>render</code>, or if the frame is not <code>(h, w, 4)</code> (over ranks, on
+any rank).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">323</span>
-<span class="normal">324</span>
-<span class="normal">325</span>
-<span class="normal">326</span>
-<span class="normal">327</span>
-<span class="normal">328</span>
-<span class="normal">329</span>
-<span class="normal">330</span>
-<span class="normal">331</span>
-<span class="normal">332</span>
-<span class="normal">333</span>
-<span class="normal">334</span>
-<span class="normal">335</span>
-<span class="normal">336</span>
-<span class="normal">337</span>
-<span class="normal">338</span>
-<span class="normal">339</span>
-<span class="normal">340</span>
-<span class="normal">341</span>
-<span class="normal">342</span>
-<span class="normal">343</span>
-<span class="normal">344</span>
-<span class="normal">345</span>
-<span class="normal">346</span>
-<span class="normal">347</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">render_over</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">frame</span><span class="p">,</span> <span class="n">view</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">table</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">depth</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;The volume blended over ``frame`` (``(h, w, 4)`` u8, row 0 at the top, drawn</span>
-<span class="sd">    with ``view``) on the device: ``(h, w, 4)`` u8, alpha by source-over too.</span>
-<span class="sd">    ``options`` are ``render``&#39;s.&quot;&quot;&quot;</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">461</span>
+<span class="normal">462</span>
+<span class="normal">463</span>
+<span class="normal">464</span>
+<span class="normal">465</span>
+<span class="normal">466</span>
+<span class="normal">467</span>
+<span class="normal">468</span>
+<span class="normal">469</span>
+<span class="normal">470</span>
+<span class="normal">471</span>
+<span class="normal">472</span>
+<span class="normal">473</span>
+<span class="normal">474</span>
+<span class="normal">475</span>
+<span class="normal">476</span>
+<span class="normal">477</span>
+<span class="normal">478</span>
+<span class="normal">479</span>
+<span class="normal">480</span>
+<span class="normal">481</span>
+<span class="normal">482</span>
+<span class="normal">483</span>
+<span class="normal">484</span>
+<span class="normal">485</span>
+<span class="normal">486</span>
+<span class="normal">487</span>
+<span class="normal">488</span>
+<span class="normal">489</span>
+<span class="normal">490</span>
+<span class="normal">491</span>
+<span class="normal">492</span>
+<span class="normal">493</span>
+<span class="normal">494</span>
+<span class="normal">495</span>
+<span class="normal">496</span>
+<span class="normal">497</span>
+<span class="normal">498</span>
+<span class="normal">499</span>
+<span class="normal">500</span>
+<span class="normal">501</span>
+<span class="normal">502</span>
+<span class="normal">503</span>
+<span class="normal">504</span>
+<span class="normal">505</span>
+<span class="normal">506</span>
+<span class="normal">507</span>
+<span class="normal">508</span>
+<span class="normal">509</span>
+<span class="normal">510</span>
+<span class="normal">511</span>
+<span class="normal">512</span>
+<span class="normal">513</span>
+<span class="normal">514</span>
+<span class="normal">515</span>
+<span class="normal">516</span>
+<span class="normal">517</span>
+<span class="normal">518</span>
+<span class="normal">519</span>
+<span class="normal">520</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">render_over</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">frame</span><span class="p">,</span> <span class="n">view</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">table</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">depth</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Renders the volume blended over a frame, on the device.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    frame : numpy.ndarray</span>
+<span class="sd">        The ``(h, w, 4)`` u8 RGBA frame, row 0 at the top, drawn with</span>
+<span class="sd">        ``view``.</span>
+<span class="sd">    view : numpy.ndarray</span>
+<span class="sd">        The ``(4, 4)`` world-to-clip matrix (``perspective``, ``vtk_view``).</span>
+<span class="sd">    size : tuple of (int, int)</span>
+<span class="sd">        The picture&#39;s ``(w, h)``.</span>
+<span class="sd">    table : numpy.ndarray</span>
+<span class="sd">        The transfer function, ``(n, 4)`` RGBA over ``[lo, hi]``, opacity per</span>
+<span class="sd">        ``unit_distance`` finest cells (``vtk_table`` makes one).</span>
+<span class="sd">    lo : float, optional</span>
+<span class="sd">        Value at the table&#39;s first entry; by default the field&#39;s least.</span>
+<span class="sd">    hi : float, optional</span>
+<span class="sd">        Value at the table&#39;s last entry; by default the field&#39;s greatest.</span>
+<span class="sd">    depth : numpy.ndarray, optional</span>
+<span class="sd">        The frame&#39;s ``(h, w)`` depth buffer, row 0 at the top, 0 at the near</span>
+<span class="sd">        plane; each ray ends at the surface drawn there.</span>
+<span class="sd">    **options</span>
+<span class="sd">        ``render``&#39;s other options.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray or None</span>
+<span class="sd">        The ``(h, w, 4)`` u8 RGBA blend, source over in all four channels.</span>
+<span class="sd">        Over MPI ranks, on rank 0, and ``None`` on the others, as ``render``.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If an option is not ``render``&#39;s.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        As ``render``, or if the frame is not ``(h, w, 4)`` (over ranks, on</span>
+<span class="sd">        any rank).</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;region&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.partitioned</span><span class="w"> </span><span class="kn">import</span> <span class="n">agree</span>
 
@@ -6679,16 +7865,44 @@ with <code>view</code>) on the device: <code>(h, w, 4)</code> u8, alpha by sourc
 
 
 
-        <p>The tents laid out for the march (the module's docstring); <code>sample(p, first,
-stop)</code> is the sampler.</p>
-<ul>
-<li><code>values</code>: every brick's cells with its border, one brick after another,
-  <code>REFINED</code> where refined or in no box;</li>
-<li><code>levels</code>: 8 ints a level: its bricks' first cell, the bricks along each axis,
-  and where its bricks start in <code>bricks</code>;</li>
-<li><code>sizes</code>: 4 floats a level: one over the cell size per axis, and the smallest;</li>
-<li><code>bricks</code>: each brick's place in <code>values</code>, or -1 where no box meets it.</li>
-</ul>
+        <p>Lays out an AMR hierarchy's cells for the march; <code>sample(p, first, stop)</code> is the sampler.</p>
+<p>Its arrays are <code>values</code>, every brick's cells with its border, one brick
+after another, <code>REFINED</code> where refined or in no box; <code>levels</code>, 8 ints
+a level: its bricks' first cell, the bricks along each axis, and where its
+bricks start in <code>bricks</code>; <code>sizes</code>, 4 floats a level: one over the cell
+size per axis, and the smallest; <code>bricks</code>, each brick's place in
+<code>values</code>, or -1 where no box meets it.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>hierarchy</code>
+            </td>
+            <td>
+                  <code><span title="object">object</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The hierarchy's boxes and spacings, as <code>amr_tents</code> gathers them.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
 
@@ -6699,12 +7913,7 @@ stop)</code> is the sampler.</p>
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">495</span>
-<span class="normal">496</span>
-<span class="normal">497</span>
-<span class="normal">498</span>
-<span class="normal">499</span>
-<span class="normal">500</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">500</span>
 <span class="normal">501</span>
 <span class="normal">502</span>
 <span class="normal">503</span>
@@ -6740,7 +7949,12 @@ stop)</code> is the sampler.</p>
 <span class="normal">533</span>
 <span class="normal">534</span>
 <span class="normal">535</span>
-<span class="normal">536</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hierarchy</span><span class="p">):</span>
+<span class="normal">536</span>
+<span class="normal">537</span>
+<span class="normal">538</span>
+<span class="normal">539</span>
+<span class="normal">540</span>
+<span class="normal">541</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hierarchy</span><span class="p">):</span>
     <span class="n">host</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">hierarchy</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span>
             <span class="p">(</span><span class="s2">&quot;box_lo&quot;</span><span class="p">,</span> <span class="s2">&quot;box_dims&quot;</span><span class="p">,</span> <span class="s2">&quot;box_level&quot;</span><span class="p">,</span> <span class="s2">&quot;spacing&quot;</span><span class="p">)}</span>
     <span class="n">lo</span> <span class="o">=</span> <span class="n">host</span><span class="p">[</span><span class="s2">&quot;box_lo&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
@@ -6811,17 +8025,93 @@ stop)</code> is the sampler.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Value <code>n</code> of the bricks' cells.</p>
+        <p>Reads value <code>n</code> of the bricks' cells.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>n</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Index in <code>values</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The value.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">538</span>
-<span class="normal">539</span>
-<span class="normal">540</span>
-<span class="normal">541</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">543</span>
+<span class="normal">544</span>
+<span class="normal">545</span>
+<span class="normal">546</span>
+<span class="normal">547</span>
+<span class="normal">548</span>
+<span class="normal">549</span>
+<span class="normal">550</span>
+<span class="normal">551</span>
+<span class="normal">552</span>
+<span class="normal">553</span>
+<span class="normal">554</span>
+<span class="normal">555</span>
+<span class="normal">556</span>
+<span class="normal">557</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">value</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Value ``n`` of the bricks&#39; cells.&quot;&quot;&quot;</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Reads value ``n`` of the bricks&#39; cells.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    n : int</span>
+<span class="sd">        Index in ``values``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    float</span>
+<span class="sd">        The value.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">values</span><span class="p">[</span><span class="n">n</span><span class="p">]</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -6842,31 +8132,164 @@ stop)</code> is the sampler.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Where in <code>values</code> the brick of <code>level</code> holding cell <code>(i, j, k)</code> starts,
-or -1 where there is none.</p>
+        <p>Finds where the brick of a level holding a cell starts in <code>values</code>.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>level</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>i</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along x, on the level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>j</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along y.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>k</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along z.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The brick's first index in <code>values</code>, or -1 where there is none.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">543</span>
-<span class="normal">544</span>
-<span class="normal">545</span>
-<span class="normal">546</span>
-<span class="normal">547</span>
-<span class="normal">548</span>
-<span class="normal">549</span>
-<span class="normal">550</span>
-<span class="normal">551</span>
-<span class="normal">552</span>
-<span class="normal">553</span>
-<span class="normal">554</span>
-<span class="normal">555</span>
-<span class="normal">556</span>
-<span class="normal">557</span>
-<span class="normal">558</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">559</span>
+<span class="normal">560</span>
+<span class="normal">561</span>
+<span class="normal">562</span>
+<span class="normal">563</span>
+<span class="normal">564</span>
+<span class="normal">565</span>
+<span class="normal">566</span>
+<span class="normal">567</span>
+<span class="normal">568</span>
+<span class="normal">569</span>
+<span class="normal">570</span>
+<span class="normal">571</span>
+<span class="normal">572</span>
+<span class="normal">573</span>
+<span class="normal">574</span>
+<span class="normal">575</span>
+<span class="normal">576</span>
+<span class="normal">577</span>
+<span class="normal">578</span>
+<span class="normal">579</span>
+<span class="normal">580</span>
+<span class="normal">581</span>
+<span class="normal">582</span>
+<span class="normal">583</span>
+<span class="normal">584</span>
+<span class="normal">585</span>
+<span class="normal">586</span>
+<span class="normal">587</span>
+<span class="normal">588</span>
+<span class="normal">589</span>
+<span class="normal">590</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">brick_of</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="n">k</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Where in ``values`` the brick of ``level`` holding cell ``(i, j, k)`` starts,</span>
-<span class="sd">    or -1 where there is none.&quot;&quot;&quot;</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Finds where the brick of a level holding a cell starts in ``values``.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    level : int</span>
+<span class="sd">        The level.</span>
+<span class="sd">    i : int</span>
+<span class="sd">        The cell&#39;s index along x, on the level.</span>
+<span class="sd">    j : int</span>
+<span class="sd">        The cell&#39;s index along y.</span>
+<span class="sd">    k : int</span>
+<span class="sd">        The cell&#39;s index along z.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        The brick&#39;s first index in ``values``, or -1 where there is none.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">r</span> <span class="o">=</span> <span class="mi">8</span> <span class="o">*</span> <span class="n">level</span>
     <span class="n">nx</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">levels</span><span class="p">[</span><span class="n">r</span> <span class="o">+</span> <span class="mi">3</span><span class="p">]</span>
     <span class="n">ny</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">levels</span><span class="p">[</span><span class="n">r</span> <span class="o">+</span> <span class="mi">4</span><span class="p">]</span>
@@ -6898,21 +8321,157 @@ or -1 where there is none.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Cell <code>(i, j, k)</code>'s place in its brick of <code>level</code>.</p>
+        <p>Gives a cell's place in its brick of a level.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>level</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>i</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along x, on the level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>j</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along y.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>k</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along z.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's offset in its brick.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">560</span>
-<span class="normal">561</span>
-<span class="normal">562</span>
-<span class="normal">563</span>
-<span class="normal">564</span>
-<span class="normal">565</span>
-<span class="normal">566</span>
-<span class="normal">567</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">592</span>
+<span class="normal">593</span>
+<span class="normal">594</span>
+<span class="normal">595</span>
+<span class="normal">596</span>
+<span class="normal">597</span>
+<span class="normal">598</span>
+<span class="normal">599</span>
+<span class="normal">600</span>
+<span class="normal">601</span>
+<span class="normal">602</span>
+<span class="normal">603</span>
+<span class="normal">604</span>
+<span class="normal">605</span>
+<span class="normal">606</span>
+<span class="normal">607</span>
+<span class="normal">608</span>
+<span class="normal">609</span>
+<span class="normal">610</span>
+<span class="normal">611</span>
+<span class="normal">612</span>
+<span class="normal">613</span>
+<span class="normal">614</span>
+<span class="normal">615</span>
+<span class="normal">616</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">within</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="n">k</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Cell ``(i, j, k)``&#39;s place in its brick of ``level``.&quot;&quot;&quot;</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives a cell&#39;s place in its brick of a level.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    level : int</span>
+<span class="sd">        The level.</span>
+<span class="sd">    i : int</span>
+<span class="sd">        The cell&#39;s index along x, on the level.</span>
+<span class="sd">    j : int</span>
+<span class="sd">        The cell&#39;s index along y.</span>
+<span class="sd">    k : int</span>
+<span class="sd">        The cell&#39;s index along z.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        The cell&#39;s offset in its brick.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">r</span> <span class="o">=</span> <span class="mi">8</span> <span class="o">*</span> <span class="n">level</span>
     <span class="n">last</span> <span class="o">=</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="n">BRICK</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
     <span class="k">return</span> <span class="p">(((</span><span class="n">i</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">levels</span><span class="p">[</span><span class="n">r</span><span class="p">])</span> <span class="o">&amp;</span> <span class="n">last</span><span class="p">)</span>
@@ -6937,24 +8496,157 @@ or -1 where there is none.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Cell <code>(i, j, k)</code> of <code>level</code>: its value, <code>REFINED</code> where it is refined
-or in no box.</p>
+        <p>Reads a cell of a level.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>level</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>i</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along x, on the level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>j</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along y.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>k</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's index along z.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's value, <code>REFINED</code> where it is refined or in no box.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">569</span>
-<span class="normal">570</span>
-<span class="normal">571</span>
-<span class="normal">572</span>
-<span class="normal">573</span>
-<span class="normal">574</span>
-<span class="normal">575</span>
-<span class="normal">576</span>
-<span class="normal">577</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">618</span>
+<span class="normal">619</span>
+<span class="normal">620</span>
+<span class="normal">621</span>
+<span class="normal">622</span>
+<span class="normal">623</span>
+<span class="normal">624</span>
+<span class="normal">625</span>
+<span class="normal">626</span>
+<span class="normal">627</span>
+<span class="normal">628</span>
+<span class="normal">629</span>
+<span class="normal">630</span>
+<span class="normal">631</span>
+<span class="normal">632</span>
+<span class="normal">633</span>
+<span class="normal">634</span>
+<span class="normal">635</span>
+<span class="normal">636</span>
+<span class="normal">637</span>
+<span class="normal">638</span>
+<span class="normal">639</span>
+<span class="normal">640</span>
+<span class="normal">641</span>
+<span class="normal">642</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">cell</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="n">k</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Cell ``(i, j, k)`` of ``level``: its value, ``REFINED`` where it is refined</span>
-<span class="sd">    or in no box.&quot;&quot;&quot;</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Reads a cell of a level.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    level : int</span>
+<span class="sd">        The level.</span>
+<span class="sd">    i : int</span>
+<span class="sd">        The cell&#39;s index along x, on the level.</span>
+<span class="sd">    j : int</span>
+<span class="sd">        The cell&#39;s index along y.</span>
+<span class="sd">    k : int</span>
+<span class="sd">        The cell&#39;s index along z.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    float</span>
+<span class="sd">        The cell&#39;s value, ``REFINED`` where it is refined or in no box.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">out</span> <span class="o">=</span> <span class="n">REFINED</span>
     <span class="n">at</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">brick_of</span><span class="p">(</span><span class="n">level</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="n">k</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">at</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
@@ -6979,79 +8671,103 @@ or in no box.</p>
 
     <div class="doc doc-contents ">
 
-        <p>The tents of <code>level</code> at <code>p</code>: the sums of weight times value and of weight
-over its active cells around <code>p</code>, and whether the cell holding <code>p</code> is one
-of them (1 or 0).</p>
+        <p>Sums the tents of a level at a point.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>level</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The level.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>p</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.vec3 (tack.lang.types.vec3)" href="../api/#tack.vec3">vec3</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The point.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+<th>Name</th>          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+<td><code>weighted</code></td>            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The sum of weight times value over the level's active cells around
+<code>p</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td><code>weight</code></td>            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The sum of weight over those cells.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td><code>holds</code></td>            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>1 if the cell holding <code>p</code> is one of them, else 0.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">579</span>
-<span class="normal">580</span>
-<span class="normal">581</span>
-<span class="normal">582</span>
-<span class="normal">583</span>
-<span class="normal">584</span>
-<span class="normal">585</span>
-<span class="normal">586</span>
-<span class="normal">587</span>
-<span class="normal">588</span>
-<span class="normal">589</span>
-<span class="normal">590</span>
-<span class="normal">591</span>
-<span class="normal">592</span>
-<span class="normal">593</span>
-<span class="normal">594</span>
-<span class="normal">595</span>
-<span class="normal">596</span>
-<span class="normal">597</span>
-<span class="normal">598</span>
-<span class="normal">599</span>
-<span class="normal">600</span>
-<span class="normal">601</span>
-<span class="normal">602</span>
-<span class="normal">603</span>
-<span class="normal">604</span>
-<span class="normal">605</span>
-<span class="normal">606</span>
-<span class="normal">607</span>
-<span class="normal">608</span>
-<span class="normal">609</span>
-<span class="normal">610</span>
-<span class="normal">611</span>
-<span class="normal">612</span>
-<span class="normal">613</span>
-<span class="normal">614</span>
-<span class="normal">615</span>
-<span class="normal">616</span>
-<span class="normal">617</span>
-<span class="normal">618</span>
-<span class="normal">619</span>
-<span class="normal">620</span>
-<span class="normal">621</span>
-<span class="normal">622</span>
-<span class="normal">623</span>
-<span class="normal">624</span>
-<span class="normal">625</span>
-<span class="normal">626</span>
-<span class="normal">627</span>
-<span class="normal">628</span>
-<span class="normal">629</span>
-<span class="normal">630</span>
-<span class="normal">631</span>
-<span class="normal">632</span>
-<span class="normal">633</span>
-<span class="normal">634</span>
-<span class="normal">635</span>
-<span class="normal">636</span>
-<span class="normal">637</span>
-<span class="normal">638</span>
-<span class="normal">639</span>
-<span class="normal">640</span>
-<span class="normal">641</span>
-<span class="normal">642</span>
-<span class="normal">643</span>
-<span class="normal">644</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">644</span>
 <span class="normal">645</span>
 <span class="normal">646</span>
 <span class="normal">647</span>
@@ -7076,11 +8792,108 @@ of them (1 or 0).</p>
 <span class="normal">666</span>
 <span class="normal">667</span>
 <span class="normal">668</span>
-<span class="normal">669</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+<span class="normal">669</span>
+<span class="normal">670</span>
+<span class="normal">671</span>
+<span class="normal">672</span>
+<span class="normal">673</span>
+<span class="normal">674</span>
+<span class="normal">675</span>
+<span class="normal">676</span>
+<span class="normal">677</span>
+<span class="normal">678</span>
+<span class="normal">679</span>
+<span class="normal">680</span>
+<span class="normal">681</span>
+<span class="normal">682</span>
+<span class="normal">683</span>
+<span class="normal">684</span>
+<span class="normal">685</span>
+<span class="normal">686</span>
+<span class="normal">687</span>
+<span class="normal">688</span>
+<span class="normal">689</span>
+<span class="normal">690</span>
+<span class="normal">691</span>
+<span class="normal">692</span>
+<span class="normal">693</span>
+<span class="normal">694</span>
+<span class="normal">695</span>
+<span class="normal">696</span>
+<span class="normal">697</span>
+<span class="normal">698</span>
+<span class="normal">699</span>
+<span class="normal">700</span>
+<span class="normal">701</span>
+<span class="normal">702</span>
+<span class="normal">703</span>
+<span class="normal">704</span>
+<span class="normal">705</span>
+<span class="normal">706</span>
+<span class="normal">707</span>
+<span class="normal">708</span>
+<span class="normal">709</span>
+<span class="normal">710</span>
+<span class="normal">711</span>
+<span class="normal">712</span>
+<span class="normal">713</span>
+<span class="normal">714</span>
+<span class="normal">715</span>
+<span class="normal">716</span>
+<span class="normal">717</span>
+<span class="normal">718</span>
+<span class="normal">719</span>
+<span class="normal">720</span>
+<span class="normal">721</span>
+<span class="normal">722</span>
+<span class="normal">723</span>
+<span class="normal">724</span>
+<span class="normal">725</span>
+<span class="normal">726</span>
+<span class="normal">727</span>
+<span class="normal">728</span>
+<span class="normal">729</span>
+<span class="normal">730</span>
+<span class="normal">731</span>
+<span class="normal">732</span>
+<span class="normal">733</span>
+<span class="normal">734</span>
+<span class="normal">735</span>
+<span class="normal">736</span>
+<span class="normal">737</span>
+<span class="normal">738</span>
+<span class="normal">739</span>
+<span class="normal">740</span>
+<span class="normal">741</span>
+<span class="normal">742</span>
+<span class="normal">743</span>
+<span class="normal">744</span>
+<span class="normal">745</span>
+<span class="normal">746</span>
+<span class="normal">747</span>
+<span class="normal">748</span>
+<span class="normal">749</span>
+<span class="normal">750</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">level_sum</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">level</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;The tents of ``level`` at ``p``: the sums of weight times value and of weight</span>
-<span class="sd">    over its active cells around ``p``, and whether the cell holding ``p`` is one</span>
-<span class="sd">    of them (1 or 0).&quot;&quot;&quot;</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Sums the tents of a level at a point.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    level : int</span>
+<span class="sd">        The level.</span>
+<span class="sd">    p : vec3</span>
+<span class="sd">        The point.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    weighted : float</span>
+<span class="sd">        The sum of weight times value over the level&#39;s active cells around</span>
+<span class="sd">        ``p``.</span>
+<span class="sd">    weight : float</span>
+<span class="sd">        The sum of weight over those cells.</span>
+<span class="sd">    holds : int</span>
+<span class="sd">        1 if the cell holding ``p`` is one of them, else 0.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">s</span> <span class="o">=</span> <span class="mi">4</span> <span class="o">*</span> <span class="n">level</span>
     <span class="n">ux</span> <span class="o">=</span> <span class="p">(</span><span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">ox</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">sizes</span><span class="p">[</span><span class="n">s</span><span class="p">]</span> <span class="o">-</span> <span class="mf">0.5</span>
     <span class="n">uy</span> <span class="o">=</span> <span class="p">(</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">oy</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">sizes</span><span class="p">[</span><span class="n">s</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mf">0.5</span>
@@ -7186,44 +8999,185 @@ of them (1 or 0).</p>
 
     <div class="doc doc-contents ">
 
-        <p>The value at <code>p</code> from levels <code>first</code> up to <code>stop</code> (the levels whose
-tents reach <code>p</code>'s macrocell), the cell size of the finest level with an
-active cell holding <code>p</code> (level 0's where none does), and 1 where any tent
-reaches <code>p</code>, 0 in empty space (between boxes, or where every cell is hidden),
-whose value of 0 is no sample.</p>
+        <p>Samples the levels whose tents reach a point.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>p</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.vec3 (tack.lang.types.vec3)" href="../api/#tack.vec3">vec3</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The point.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>first</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The first level to sample.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>stop</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>One past the last level to sample (the levels whose tents reach
+<code>p</code>'s macrocell).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+<th>Name</th>          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+<td><code>value</code></td>            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The value at <code>p</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td><code>size</code></td>            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell size of the finest level with an active cell holding <code>p</code>
+(level 0's where none does).</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td><code>valid</code></td>            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>1 where any tent reaches <code>p</code>; 0 in empty space (between boxes, or
+where every cell is hidden), whose value of 0 is no sample.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">671</span>
-<span class="normal">672</span>
-<span class="normal">673</span>
-<span class="normal">674</span>
-<span class="normal">675</span>
-<span class="normal">676</span>
-<span class="normal">677</span>
-<span class="normal">678</span>
-<span class="normal">679</span>
-<span class="normal">680</span>
-<span class="normal">681</span>
-<span class="normal">682</span>
-<span class="normal">683</span>
-<span class="normal">684</span>
-<span class="normal">685</span>
-<span class="normal">686</span>
-<span class="normal">687</span>
-<span class="normal">688</span>
-<span class="normal">689</span>
-<span class="normal">690</span>
-<span class="normal">691</span>
-<span class="normal">692</span>
-<span class="normal">693</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">752</span>
+<span class="normal">753</span>
+<span class="normal">754</span>
+<span class="normal">755</span>
+<span class="normal">756</span>
+<span class="normal">757</span>
+<span class="normal">758</span>
+<span class="normal">759</span>
+<span class="normal">760</span>
+<span class="normal">761</span>
+<span class="normal">762</span>
+<span class="normal">763</span>
+<span class="normal">764</span>
+<span class="normal">765</span>
+<span class="normal">766</span>
+<span class="normal">767</span>
+<span class="normal">768</span>
+<span class="normal">769</span>
+<span class="normal">770</span>
+<span class="normal">771</span>
+<span class="normal">772</span>
+<span class="normal">773</span>
+<span class="normal">774</span>
+<span class="normal">775</span>
+<span class="normal">776</span>
+<span class="normal">777</span>
+<span class="normal">778</span>
+<span class="normal">779</span>
+<span class="normal">780</span>
+<span class="normal">781</span>
+<span class="normal">782</span>
+<span class="normal">783</span>
+<span class="normal">784</span>
+<span class="normal">785</span>
+<span class="normal">786</span>
+<span class="normal">787</span>
+<span class="normal">788</span>
+<span class="normal">789</span>
+<span class="normal">790</span>
+<span class="normal">791</span>
+<span class="normal">792</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">sample</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">first</span><span class="p">,</span> <span class="n">stop</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;The value at ``p`` from levels ``first`` up to ``stop`` (the levels whose</span>
-<span class="sd">    tents reach ``p``&#39;s macrocell), the cell size of the finest level with an</span>
-<span class="sd">    active cell holding ``p`` (level 0&#39;s where none does), and 1 where any tent</span>
-<span class="sd">    reaches ``p``, 0 in empty space (between boxes, or where every cell is hidden),</span>
-<span class="sd">    whose value of 0 is no sample.&quot;&quot;&quot;</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Samples the levels whose tents reach a point.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    p : vec3</span>
+<span class="sd">        The point.</span>
+<span class="sd">    first : int</span>
+<span class="sd">        The first level to sample.</span>
+<span class="sd">    stop : int</span>
+<span class="sd">        One past the last level to sample (the levels whose tents reach</span>
+<span class="sd">        ``p``&#39;s macrocell).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    value : float</span>
+<span class="sd">        The value at ``p``.</span>
+<span class="sd">    size : float</span>
+<span class="sd">        The cell size of the finest level with an active cell holding ``p``</span>
+<span class="sd">        (level 0&#39;s where none does).</span>
+<span class="sd">    valid : int</span>
+<span class="sd">        1 where any tent reaches ``p``; 0 in empty space (between boxes, or</span>
+<span class="sd">        where every cell is hidden), whose value of 0 is no sample.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">num</span> <span class="o">=</span> <span class="mf">0.0</span>
     <span class="n">den</span> <span class="o">=</span> <span class="mf">0.0</span>
     <span class="n">size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">coarse</span>
@@ -7272,9 +9226,57 @@ whose value of 0 is no sample.</p>
 
 
 
-        <p><code>Tents</code> with the values as 16-bit codes (<code>codes</code>: 0 a refined cell, else one
-more than the value's place among 65,535 evenly over <code>value_range</code>): half the
-memory a sample reads, the values within half a step (<code>qstep</code>) of <code>Tents</code>'.</p>
+        <p>Holds <code>Tents</code> with the values as 16-bit codes, for half the memory a sample reads.</p>
+<p><code>codes</code> holds 0 for a refined cell, else one more than the value's
+place among 65,535 evenly over <code>value_range</code>; values come back within
+half a step (<code>qstep</code>) of <code>Tents</code>'.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>hierarchy</code>
+            </td>
+            <td>
+                  <code><span title="object">object</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The hierarchy's boxes and spacings, as for <code>Tents</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>value_range</code>
+            </td>
+            <td>
+                  <code>tuple of (float, float)</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The range the codes divide.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
 
@@ -7285,16 +9287,16 @@ memory a sample reads, the values within half a step (<code>qstep</code>) of <co
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_amr.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">711</span>
-<span class="normal">712</span>
-<span class="normal">713</span>
-<span class="normal">714</span>
-<span class="normal">715</span>
-<span class="normal">716</span>
-<span class="normal">717</span>
-<span class="normal">718</span>
-<span class="normal">719</span>
-<span class="normal">720</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hierarchy</span><span class="p">,</span> <span class="n">value_range</span><span class="p">):</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">820</span>
+<span class="normal">821</span>
+<span class="normal">822</span>
+<span class="normal">823</span>
+<span class="normal">824</span>
+<span class="normal">825</span>
+<span class="normal">826</span>
+<span class="normal">827</span>
+<span class="normal">828</span>
+<span class="normal">829</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hierarchy</span><span class="p">,</span> <span class="n">value_range</span><span class="p">):</span>
     <span class="n">Tents</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hierarchy</span><span class="p">)</span>
     <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span> <span class="o">=</span> <span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">value_range</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">qlo</span> <span class="o">=</span> <span class="n">lo</span>
@@ -7350,11 +9352,158 @@ memory a sample reads, the values within half a step (<code>qstep</code>) of <co
 
     <div class="doc doc-contents ">
 
-        <p>The world-to-clip matrix of a perspective camera at <code>position</code> looking at
-<code>focal_point</code>, <code>view_up</code> up, seeing <code>view_angle</code> degrees vertically through a
-viewport <code>aspect</code> wide over high, clipped to <code>near</code> and <code>far</code> from the camera:
-<code>(4, 4)</code> f64, depth 0 at <code>near</code> and 1 at <code>far</code>. VTK's camera of those settings
-gives the same matrix (<code>vtk_view</code>).</p>
+        <p>Computes the world-to-clip matrix of a perspective camera.</p>
+<p>VTK's camera of the same settings gives the same matrix (<code>vtk_view</code>).</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>position</code>
+            </td>
+            <td>
+                  <code><span title="array_like">array_like</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The camera's position, three coordinates.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>focal_point</code>
+            </td>
+            <td>
+                  <code><span title="array_like">array_like</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The point the camera looks at.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>view_up</code>
+            </td>
+            <td>
+                  <code><span title="array_like">array_like</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The direction that is up in the picture.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>view_angle</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The vertical field of view, in degrees.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>aspect</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The viewport's width over its height.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>near</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Distance from the camera to the near clipping plane.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>far</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Distance from the camera to the far clipping plane.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(4, 4)</code> f64 matrix, depth 0 at <code>near</code> and 1 at <code>far</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
@@ -7381,12 +9530,54 @@ gives the same matrix (<code>vtk_view</code>).</p>
 <span class="normal">59</span>
 <span class="normal">60</span>
 <span class="normal">61</span>
-<span class="normal">62</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">perspective</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">focal_point</span><span class="p">,</span> <span class="n">view_up</span><span class="p">,</span> <span class="n">view_angle</span><span class="p">,</span> <span class="n">aspect</span><span class="p">,</span> <span class="n">near</span><span class="p">,</span> <span class="n">far</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;The world-to-clip matrix of a perspective camera at ``position`` looking at</span>
-<span class="sd">    ``focal_point``, ``view_up`` up, seeing ``view_angle`` degrees vertically through a</span>
-<span class="sd">    viewport ``aspect`` wide over high, clipped to ``near`` and ``far`` from the camera:</span>
-<span class="sd">    ``(4, 4)`` f64, depth 0 at ``near`` and 1 at ``far``. VTK&#39;s camera of those settings</span>
-<span class="sd">    gives the same matrix (``vtk_view``).&quot;&quot;&quot;</span>
+<span class="normal">62</span>
+<span class="normal">63</span>
+<span class="normal">64</span>
+<span class="normal">65</span>
+<span class="normal">66</span>
+<span class="normal">67</span>
+<span class="normal">68</span>
+<span class="normal">69</span>
+<span class="normal">70</span>
+<span class="normal">71</span>
+<span class="normal">72</span>
+<span class="normal">73</span>
+<span class="normal">74</span>
+<span class="normal">75</span>
+<span class="normal">76</span>
+<span class="normal">77</span>
+<span class="normal">78</span>
+<span class="normal">79</span>
+<span class="normal">80</span>
+<span class="normal">81</span>
+<span class="normal">82</span>
+<span class="normal">83</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">perspective</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">focal_point</span><span class="p">,</span> <span class="n">view_up</span><span class="p">,</span> <span class="n">view_angle</span><span class="p">,</span> <span class="n">aspect</span><span class="p">,</span> <span class="n">near</span><span class="p">,</span> <span class="n">far</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes the world-to-clip matrix of a perspective camera.</span>
+
+<span class="sd">    VTK&#39;s camera of the same settings gives the same matrix (``vtk_view``).</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    position : array_like</span>
+<span class="sd">        The camera&#39;s position, three coordinates.</span>
+<span class="sd">    focal_point : array_like</span>
+<span class="sd">        The point the camera looks at.</span>
+<span class="sd">    view_up : array_like</span>
+<span class="sd">        The direction that is up in the picture.</span>
+<span class="sd">    view_angle : float</span>
+<span class="sd">        The vertical field of view, in degrees.</span>
+<span class="sd">    aspect : float</span>
+<span class="sd">        The viewport&#39;s width over its height.</span>
+<span class="sd">    near : float</span>
+<span class="sd">        Distance from the camera to the near clipping plane.</span>
+<span class="sd">    far : float</span>
+<span class="sd">        Distance from the camera to the far clipping plane.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        The ``(4, 4)`` f64 matrix, depth 0 at ``near`` and 1 at ``far``.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">eye</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
     <span class="n">forward</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">focal_point</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span> <span class="o">-</span> <span class="n">eye</span>
     <span class="n">forward</span> <span class="o">/=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">forward</span><span class="p">)</span>
@@ -7423,19 +9614,115 @@ gives the same matrix (<code>vtk_view</code>).</p>
 
     <div class="doc doc-contents ">
 
-        <p>A <code>vtkCamera</code>'s world-to-clip matrix for a viewport <code>aspect</code> wide over high,
-depth 0 at the near clipping plane and 1 at the far (VTK is not imported).</p>
+        <p>Computes a <code>vtkCamera</code>'s world-to-clip matrix, without importing VTK.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>camera</code>
+            </td>
+            <td>
+                  <code><span title="vtkCamera">vtkCamera</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The camera.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>aspect</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The viewport's width over its height.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(4, 4)</code> f64 matrix, depth 0 at the near clipping plane and 1 at
+the far.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">65</span>
-<span class="normal">66</span>
-<span class="normal">67</span>
-<span class="normal">68</span>
-<span class="normal">69</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">vtk_view</span><span class="p">(</span><span class="n">camera</span><span class="p">,</span> <span class="n">aspect</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;A ``vtkCamera``&#39;s world-to-clip matrix for a viewport ``aspect`` wide over high,</span>
-<span class="sd">    depth 0 at the near clipping plane and 1 at the far (VTK is not imported).&quot;&quot;&quot;</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 86</span>
+<span class="normal"> 87</span>
+<span class="normal"> 88</span>
+<span class="normal"> 89</span>
+<span class="normal"> 90</span>
+<span class="normal"> 91</span>
+<span class="normal"> 92</span>
+<span class="normal"> 93</span>
+<span class="normal"> 94</span>
+<span class="normal"> 95</span>
+<span class="normal"> 96</span>
+<span class="normal"> 97</span>
+<span class="normal"> 98</span>
+<span class="normal"> 99</span>
+<span class="normal">100</span>
+<span class="normal">101</span>
+<span class="normal">102</span>
+<span class="normal">103</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">vtk_view</span><span class="p">(</span><span class="n">camera</span><span class="p">,</span> <span class="n">aspect</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes a ``vtkCamera``&#39;s world-to-clip matrix, without importing VTK.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    camera : vtkCamera</span>
+<span class="sd">        The camera.</span>
+<span class="sd">    aspect : float</span>
+<span class="sd">        The viewport&#39;s width over its height.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        The ``(4, 4)`` f64 matrix, depth 0 at the near clipping plane and 1 at</span>
+<span class="sd">        the far.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">m</span> <span class="o">=</span> <span class="n">camera</span><span class="o">.</span><span class="n">GetCompositeProjectionTransformMatrix</span><span class="p">(</span><span class="n">aspect</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="n">m</span><span class="o">.</span><span class="n">GetElement</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">)</span> <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">4</span><span class="p">)]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">4</span><span class="p">)])</span>
 </code></pre></div></td></tr></table></div>
@@ -7457,24 +9744,174 @@ depth 0 at the near clipping plane and 1 at the far (VTK is not imported).</p>
 
     <div class="doc doc-contents ">
 
-        <p>VTK's transfer functions (a <code>vtkColorTransferFunction</code> and a
-<code>vtkPiecewiseFunction</code>) sampled over <code>[lo, hi]</code>: <code>(size, 4)</code> f32 RGBA, the
-table <code>render</code> takes.</p>
+        <p>Samples VTK's transfer functions into the table <code>render</code> takes.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>color</code>
+            </td>
+            <td>
+                  <code><span title="vtkColorTransferFunction">vtkColorTransferFunction</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The colour transfer function.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>opacity</code>
+            </td>
+            <td>
+                  <code><span title="vtkPiecewiseFunction">vtkPiecewiseFunction</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The opacity transfer function.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lo</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's first entry.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>hi</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Value at the table's last entry.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>size</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Number of entries (default 256).</p>
+              </div>
+            </td>
+            <td>
+                  <code>256</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(size, 4)</code> f32 RGBA table.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">72</span>
-<span class="normal">73</span>
-<span class="normal">74</span>
-<span class="normal">75</span>
-<span class="normal">76</span>
-<span class="normal">77</span>
-<span class="normal">78</span>
-<span class="normal">79</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">vtk_table</span><span class="p">(</span><span class="n">color</span><span class="p">,</span> <span class="n">opacity</span><span class="p">,</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="mi">256</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;VTK&#39;s transfer functions (a ``vtkColorTransferFunction`` and a</span>
-<span class="sd">    ``vtkPiecewiseFunction``) sampled over ``[lo, hi]``: ``(size, 4)`` f32 RGBA, the</span>
-<span class="sd">    table ``render`` takes.&quot;&quot;&quot;</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span>
+<span class="normal">113</span>
+<span class="normal">114</span>
+<span class="normal">115</span>
+<span class="normal">116</span>
+<span class="normal">117</span>
+<span class="normal">118</span>
+<span class="normal">119</span>
+<span class="normal">120</span>
+<span class="normal">121</span>
+<span class="normal">122</span>
+<span class="normal">123</span>
+<span class="normal">124</span>
+<span class="normal">125</span>
+<span class="normal">126</span>
+<span class="normal">127</span>
+<span class="normal">128</span>
+<span class="normal">129</span>
+<span class="normal">130</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">vtk_table</span><span class="p">(</span><span class="n">color</span><span class="p">,</span> <span class="n">opacity</span><span class="p">,</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="mi">256</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Samples VTK&#39;s transfer functions into the table ``render`` takes.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    color : vtkColorTransferFunction</span>
+<span class="sd">        The colour transfer function.</span>
+<span class="sd">    opacity : vtkPiecewiseFunction</span>
+<span class="sd">        The opacity transfer function.</span>
+<span class="sd">    lo : float</span>
+<span class="sd">        Value at the table&#39;s first entry.</span>
+<span class="sd">    hi : float</span>
+<span class="sd">        Value at the table&#39;s last entry.</span>
+<span class="sd">    size : int, optional</span>
+<span class="sd">        Number of entries (default 256).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        The ``(size, 4)`` f32 RGBA table.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">x</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="n">lo</span><span class="p">,</span> <span class="n">hi</span><span class="p">,</span> <span class="n">size</span><span class="p">)</span>
     <span class="n">rgb</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">color</span><span class="o">.</span><span class="n">GetColor</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">x</span><span class="p">])</span>
     <span class="n">a</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">opacity</span><span class="o">.</span><span class="n">GetValue</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">x</span><span class="p">])</span>
@@ -7498,22 +9935,151 @@ table <code>render</code> takes.</p>
 
     <div class="doc doc-contents ">
 
-        <p><code>picture</code> (premultiplied f32 RGBA, <code>render</code>'s) over <code>frame</code> (u8 RGBA, the
-same rows, row 0 at the top): u8 RGBA, on the host, alpha by source-over too.</p>
+        <p>Blends a picture over a frame on the host, source over in all four channels.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>frame</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(h, w, 4)</code> u8 RGBA frame, row 0 at the top.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>picture</code>
+            </td>
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(h, w, 4)</code> premultiplied f32 RGBA picture, as <code>render</code> gives
+it.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(h, w, 4)</code> u8 RGBA blend.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the frame and the picture differ in shape or are not RGBA.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_renderer.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 93</span>
-<span class="normal"> 94</span>
-<span class="normal"> 95</span>
-<span class="normal"> 96</span>
-<span class="normal"> 97</span>
-<span class="normal"> 98</span>
-<span class="normal"> 99</span>
-<span class="normal">100</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">blend</span><span class="p">(</span><span class="n">frame</span><span class="p">,</span> <span class="n">picture</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;``picture`` (premultiplied f32 RGBA, ``render``&#39;s) over ``frame`` (u8 RGBA, the</span>
-<span class="sd">    same rows, row 0 at the top): u8 RGBA, on the host, alpha by source-over too.&quot;&quot;&quot;</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">144</span>
+<span class="normal">145</span>
+<span class="normal">146</span>
+<span class="normal">147</span>
+<span class="normal">148</span>
+<span class="normal">149</span>
+<span class="normal">150</span>
+<span class="normal">151</span>
+<span class="normal">152</span>
+<span class="normal">153</span>
+<span class="normal">154</span>
+<span class="normal">155</span>
+<span class="normal">156</span>
+<span class="normal">157</span>
+<span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span>
+<span class="normal">161</span>
+<span class="normal">162</span>
+<span class="normal">163</span>
+<span class="normal">164</span>
+<span class="normal">165</span>
+<span class="normal">166</span>
+<span class="normal">167</span>
+<span class="normal">168</span>
+<span class="normal">169</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">blend</span><span class="p">(</span><span class="n">frame</span><span class="p">,</span> <span class="n">picture</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Blends a picture over a frame on the host, source over in all four channels.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    frame : numpy.ndarray</span>
+<span class="sd">        The ``(h, w, 4)`` u8 RGBA frame, row 0 at the top.</span>
+<span class="sd">    picture : numpy.ndarray</span>
+<span class="sd">        The ``(h, w, 4)`` premultiplied f32 RGBA picture, as ``render`` gives</span>
+<span class="sd">        it.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        The ``(h, w, 4)`` u8 RGBA blend.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the frame and the picture differ in shape or are not RGBA.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">_frame_shape</span><span class="p">(</span><span class="s2">&quot;the picture&quot;</span><span class="p">,</span> <span class="n">picture</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">frame</span><span class="p">)[</span><span class="mi">1</span><span class="p">::</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="mi">4</span><span class="p">)</span>
     <span class="n">_frame_shape</span><span class="p">(</span><span class="s2">&quot;the frame&quot;</span><span class="p">,</span> <span class="n">frame</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">picture</span><span class="p">)[</span><span class="mi">1</span><span class="p">::</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="mi">4</span><span class="p">)</span>
     <span class="n">under</span> <span class="o">=</span> <span class="n">frame</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span> <span class="o">/</span> <span class="mi">255</span>
@@ -7568,23 +10134,499 @@ same rows, row 0 at the top): u8 RGBA, on the host, alpha by source-over too.</p
 
     <div class="doc doc-contents ">
 
-        <p>Each ray's premultiplied colour and opacity (<code>out</code>, RGBA).</p>
-<ul>
-<li>Steps of <code>factor</code> times the size <code>sampler.sample</code> gives, at least
-  <code>min_step</code>, sampled at each step's start; the transfer function <code>tf</code>
-  over <code>[lo, hi]</code>; opacity per <code>unit</code> of length.</li>
-<li><code>macro</code> is the macrocells' words (<code>macro_words</code>) on a grid of <code>(gx, gy,
-  gz)</code> cells <code>(mx, my, mz)</code> wide from <code>(ox, oy, oz)</code>; a ray leaves a block
-  of hidden ones in one step, <code>skip</code> past its face.</li>
-<li>Within a divided macrocell, <code>near</code> (<code>sub_away</code>) skips blocks of its cells;
-  <code>shift</code> -1 does not ask.</li>
-<li><code>jitter</code> (0 to 1) shortens each ray's first step by its pixel's hash, the
-  pixel <code>k</code> being <code>(k % width, k // width)</code>.</li>
-<li>At most <code>most</code> steps a ray, skips included (enough for the whole volume at
-  the smallest step, which the renderer works out); a ray stopped by it before
-  its end, still not opaque, counts one in <code>truncated[0]</code>.</li>
-</ul>
+        <p>Marches each ray through the volume, writing its premultiplied colour and opacity.</p>
+<p>Each ray steps <code>factor</code> times the size <code>sampler.sample</code> gives, at
+least <code>min_step</code>, sampled at each step's start. A ray leaves a block of
+hidden macrocells in one step, <code>skip</code> past its face.</p>
 
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>sampler</code>
+            </td>
+            <td>
+                  <code>device class</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The sampler, with <code>sample(p, first, stop)</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>starts</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Each ray's entry point (3-vectors).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>dirs</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Each ray's direction (3-vectors).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>tmins</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Where each ray's march starts along it.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>tmaxs</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Where each ray's march ends along it.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>tf</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The transfer function's RGBA table (4-vectors) over <code>[lo, hi]</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>macro</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocells' words (<code>macro_words</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>lo</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The value the table's first entry is at.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>hi</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The value the table's last entry is at.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>factor</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The step as a multiple of the size the sampler gives.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>min_step</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The shortest step.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>unit</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The length opacity is given per.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>gx</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocell grid's cells along each axis.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>gy</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocell grid's cells along each axis.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>gz</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocell grid's cells along each axis.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>ox</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocell grid's origin.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>oy</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocell grid's origin.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>oz</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The macrocell grid's origin.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>mx</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A macrocell's width along each axis.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>my</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A macrocell's width along each axis.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>mz</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A macrocell's width along each axis.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>skip</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>How far past a hidden block's face a ray lands.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>jitter</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>From 0 to 1: how much each ray's first step is shortened by its
+pixel's hash.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>width</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The picture's width, so pixel <code>k</code> is <code>(k % width, k // width)</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>near</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The blocks of a divided macrocell's cells that can be skipped
+(<code>sub_away</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>shift</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The division level asked of <code>near</code>, or -1 not to ask.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>most</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The most steps a ray takes, skips included.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>truncated</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A one-element <code>i32</code> counter of the rays stopped by <code>most</code> before
+their end, still not opaque.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>out</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.Array" href="../api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Each ray's RGBA (4-vectors), written.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<details class="note" open>
+  <summary>Notes</summary>
+  <p>The renderer makes <code>most</code> enough for the whole volume at the smallest
+step.</p>
+</details>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-rendering/src/tack/rendering/_march.py</code></summary>
@@ -7733,25 +10775,121 @@ same rows, row 0 at the top): u8 RGBA, on the host, alpha by source-over too.</p
 <span class="normal">291</span>
 <span class="normal">292</span>
 <span class="normal">293</span>
-<span class="normal">294</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">kernel</span>
+<span class="normal">294</span>
+<span class="normal">295</span>
+<span class="normal">296</span>
+<span class="normal">297</span>
+<span class="normal">298</span>
+<span class="normal">299</span>
+<span class="normal">300</span>
+<span class="normal">301</span>
+<span class="normal">302</span>
+<span class="normal">303</span>
+<span class="normal">304</span>
+<span class="normal">305</span>
+<span class="normal">306</span>
+<span class="normal">307</span>
+<span class="normal">308</span>
+<span class="normal">309</span>
+<span class="normal">310</span>
+<span class="normal">311</span>
+<span class="normal">312</span>
+<span class="normal">313</span>
+<span class="normal">314</span>
+<span class="normal">315</span>
+<span class="normal">316</span>
+<span class="normal">317</span>
+<span class="normal">318</span>
+<span class="normal">319</span>
+<span class="normal">320</span>
+<span class="normal">321</span>
+<span class="normal">322</span>
+<span class="normal">323</span>
+<span class="normal">324</span>
+<span class="normal">325</span>
+<span class="normal">326</span>
+<span class="normal">327</span>
+<span class="normal">328</span>
+<span class="normal">329</span>
+<span class="normal">330</span>
+<span class="normal">331</span>
+<span class="normal">332</span>
+<span class="normal">333</span>
+<span class="normal">334</span>
+<span class="normal">335</span>
+<span class="normal">336</span>
+<span class="normal">337</span>
+<span class="normal">338</span>
+<span class="normal">339</span>
+<span class="normal">340</span>
+<span class="normal">341</span>
+<span class="normal">342</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@tack</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">march</span><span class="p">(</span><span class="n">sampler</span><span class="p">,</span> <span class="n">starts</span><span class="p">,</span> <span class="n">dirs</span><span class="p">,</span> <span class="n">tmins</span><span class="p">,</span> <span class="n">tmaxs</span><span class="p">,</span> <span class="n">tf</span><span class="p">,</span> <span class="n">macro</span><span class="p">,</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span><span class="p">,</span> <span class="n">factor</span><span class="p">,</span> <span class="n">min_step</span><span class="p">,</span> <span class="n">unit</span><span class="p">,</span> <span class="n">gx</span><span class="p">,</span>
           <span class="n">gy</span><span class="p">,</span> <span class="n">gz</span><span class="p">,</span> <span class="n">ox</span><span class="p">,</span> <span class="n">oy</span><span class="p">,</span> <span class="n">oz</span><span class="p">,</span> <span class="n">mx</span><span class="p">,</span> <span class="n">my</span><span class="p">,</span> <span class="n">mz</span><span class="p">,</span> <span class="n">skip</span><span class="p">,</span> <span class="n">jitter</span><span class="p">,</span> <span class="n">width</span><span class="p">,</span> <span class="n">near</span><span class="p">,</span> <span class="n">shift</span><span class="p">,</span> <span class="n">most</span><span class="p">,</span> <span class="n">truncated</span><span class="p">,</span>
           <span class="n">out</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Each ray&#39;s premultiplied colour and opacity (``out``, RGBA).</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Marches each ray through the volume, writing its premultiplied colour and opacity.</span>
 
-<span class="sd">    - Steps of ``factor`` times the size ``sampler.sample`` gives, at least</span>
-<span class="sd">      ``min_step``, sampled at each step&#39;s start; the transfer function ``tf``</span>
-<span class="sd">      over ``[lo, hi]``; opacity per ``unit`` of length.</span>
-<span class="sd">    - ``macro`` is the macrocells&#39; words (``macro_words``) on a grid of ``(gx, gy,</span>
-<span class="sd">      gz)`` cells ``(mx, my, mz)`` wide from ``(ox, oy, oz)``; a ray leaves a block</span>
-<span class="sd">      of hidden ones in one step, ``skip`` past its face.</span>
-<span class="sd">    - Within a divided macrocell, ``near`` (``sub_away``) skips blocks of its cells;</span>
-<span class="sd">      ``shift`` -1 does not ask.</span>
-<span class="sd">    - ``jitter`` (0 to 1) shortens each ray&#39;s first step by its pixel&#39;s hash, the</span>
-<span class="sd">      pixel ``k`` being ``(k % width, k // width)``.</span>
-<span class="sd">    - At most ``most`` steps a ray, skips included (enough for the whole volume at</span>
-<span class="sd">      the smallest step, which the renderer works out); a ray stopped by it before</span>
-<span class="sd">      its end, still not opaque, counts one in ``truncated[0]``.&quot;&quot;&quot;</span>
+<span class="sd">    Each ray steps ``factor`` times the size ``sampler.sample`` gives, at</span>
+<span class="sd">    least ``min_step``, sampled at each step&#39;s start. A ray leaves a block of</span>
+<span class="sd">    hidden macrocells in one step, ``skip`` past its face.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    sampler : device class</span>
+<span class="sd">        The sampler, with ``sample(p, first, stop)``.</span>
+<span class="sd">    starts : tack.Array</span>
+<span class="sd">        Each ray&#39;s entry point (3-vectors).</span>
+<span class="sd">    dirs : tack.Array</span>
+<span class="sd">        Each ray&#39;s direction (3-vectors).</span>
+<span class="sd">    tmins : tack.Array</span>
+<span class="sd">        Where each ray&#39;s march starts along it.</span>
+<span class="sd">    tmaxs : tack.Array</span>
+<span class="sd">        Where each ray&#39;s march ends along it.</span>
+<span class="sd">    tf : tack.Array</span>
+<span class="sd">        The transfer function&#39;s RGBA table (4-vectors) over ``[lo, hi]``.</span>
+<span class="sd">    macro : tack.Array</span>
+<span class="sd">        The macrocells&#39; words (``macro_words``).</span>
+<span class="sd">    lo : float</span>
+<span class="sd">        The value the table&#39;s first entry is at.</span>
+<span class="sd">    hi : float</span>
+<span class="sd">        The value the table&#39;s last entry is at.</span>
+<span class="sd">    factor : float</span>
+<span class="sd">        The step as a multiple of the size the sampler gives.</span>
+<span class="sd">    min_step : float</span>
+<span class="sd">        The shortest step.</span>
+<span class="sd">    unit : float</span>
+<span class="sd">        The length opacity is given per.</span>
+<span class="sd">    gx, gy, gz : int</span>
+<span class="sd">        The macrocell grid&#39;s cells along each axis.</span>
+<span class="sd">    ox, oy, oz : float</span>
+<span class="sd">        The macrocell grid&#39;s origin.</span>
+<span class="sd">    mx, my, mz : float</span>
+<span class="sd">        A macrocell&#39;s width along each axis.</span>
+<span class="sd">    skip : float</span>
+<span class="sd">        How far past a hidden block&#39;s face a ray lands.</span>
+<span class="sd">    jitter : float</span>
+<span class="sd">        From 0 to 1: how much each ray&#39;s first step is shortened by its</span>
+<span class="sd">        pixel&#39;s hash.</span>
+<span class="sd">    width : int</span>
+<span class="sd">        The picture&#39;s width, so pixel ``k`` is ``(k % width, k // width)``.</span>
+<span class="sd">    near : tack.Array</span>
+<span class="sd">        The blocks of a divided macrocell&#39;s cells that can be skipped</span>
+<span class="sd">        (``sub_away``).</span>
+<span class="sd">    shift : int</span>
+<span class="sd">        The division level asked of ``near``, or -1 not to ask.</span>
+<span class="sd">    most : int</span>
+<span class="sd">        The most steps a ray takes, skips included.</span>
+<span class="sd">    truncated : tack.Array</span>
+<span class="sd">        A one-element ``i32`` counter of the rays stopped by ``most`` before</span>
+<span class="sd">        their end, still not opaque.</span>
+<span class="sd">    out : tack.Array</span>
+<span class="sd">        Each ray&#39;s RGBA (4-vectors), written.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    The renderer makes ``most`` enough for the whole volume at the smallest</span>
+<span class="sd">    step.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">starts</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]):</span>
         <span class="n">p0</span> <span class="o">=</span> <span class="n">starts</span><span class="p">[</span><span class="n">k</span><span class="p">]</span>
         <span class="n">d</span> <span class="o">=</span> <span class="n">dirs</span><span class="p">[</span><span class="n">k</span><span class="p">]</span>

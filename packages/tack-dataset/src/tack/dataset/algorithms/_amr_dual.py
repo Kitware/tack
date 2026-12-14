@@ -341,24 +341,18 @@ def _centres(snap, origin, spacing, row_box, row_local, nrows, out):
 
 def _agreed(amr, compute):
     """``compute(boxes)`` (this rank's ``(level, box)`` pairs) on each rank that has
-    boxes, as every rank gets it (collective): the first such rank's answer, or the
-    first rank's exception, raised on every rank, so a refusal on one rank does not
-    leave the others waiting in an exchange. ``ValueError`` where no rank has
-    boxes."""
+    boxes, as every rank gets it (collective): the first such rank's answer. Any
+    exception on any rank is raised on every rank (``partitioned.agree``: the rank
+    that raised its own, the others one of its kind and message), so no rank leaves
+    the others waiting in an exchange; in situ, a hang is worse than an error.
+    ``ValueError`` where no rank has boxes."""
+    from tack.dataset.partitioned import agree
+
     boxes = list(amr)
-    answer = None
-    if boxes:
-        try:
-            answer = ("ok", compute(boxes))
-        except (TypeError, ValueError, NotImplementedError, KeyError) as error:
-            answer = ("error", error)
-    if amr.world.size > 1:
-        every = [a for a in amr.world._allgather(answer) if a is not None]
-        answer = next((a for a in every if a[0] == "error"), every[0] if every else None)
+    answers = agree(amr.world, lambda: ("ok", compute(boxes)) if boxes else None)
+    answer = next((a for a in answers if a is not None), None)
     if answer is None:
         raise ValueError("the hierarchy has no boxes")
-    if answer[0] == "error":
-        raise answer[1]
     return answer[1]
 
 

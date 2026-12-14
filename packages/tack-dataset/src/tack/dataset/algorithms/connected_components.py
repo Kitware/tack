@@ -356,7 +356,7 @@ def _join_across_edges(data, feature_angle, labels, changed):
 
 @on_inputs_device
 def connected_components(data, radius=None, min_size=None, periodic=None, locator=None,
-                         feature_angle=None):
+                         feature_angle=None, within=None):
     """Labels the regions of cells connected through shared points.
 
     It is VTK's vtkConnectivityFilter (``RegionId``, all regions) and
@@ -376,6 +376,20 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     itself with copies of the other pieces' points within ``radius``
     (``ghost_points``), and a copy joins its region to its owner's.
 
+    Of an ``AMRDataSet``, two visible cells are connected where they touch, at
+    a face, an edge or a corner, within a level or between levels, whatever
+    the refinement ratio (a fine cell against a coarse face need share no
+    point with it at a ratio of 4), found by index through the hierarchy's
+    box table; refined and hidden cells are in no region. The result is the
+    hierarchy's box set (``amr.box_set()``), each box's cells and points end
+    to end, regions numbered in order of their lowest cell in the
+    hierarchy's order (levels in order, each level's boxes, each box's cells
+    x fastest), and ``with_field`` puts ``region`` back on the boxes.
+    ``min_size`` counts a region's finest-level cells there: a cell of a
+    coarser level counts as the finest cells it covers, so a region's size is
+    its volume whatever levels it lies on. ``within`` labels only the cells
+    a cell field puts in a range, so a threshold's regions come from one call.
+
     Parameters
     ----------
     data : DataSet or PartitionedDataSet
@@ -388,7 +402,8 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     min_size : int, optional
         The fewest points a region's cells may use: smaller regions get -1,
         the rest numbered again in the same order. Over pieces, each point
-        counts once, where it is owned.
+        counts once, where it is owned. Of an ``AMRDataSet``, the fewest
+        finest-level cells a region may cover.
     periodic : box, optional
         A box, as ``PointLocator`` takes it, across whose faces points join,
         as a cosmology box needs; with ``radius``.
@@ -399,12 +414,17 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
         "split face" split a model's faces. Two cells join only through an
         edge they share, and only where their normals are less than
         ``feature_angle`` apart.
+    within : tuple, optional
+        Of an ``AMRDataSet``: ``(name, lower, upper)``, a cell field and a
+        closed range; only the cells whose value lies in it are labelled, the
+        rest are in no region, as a ``threshold`` of it would leave them.
 
     Returns
     -------
     DataSet or PartitionedDataSet
         ``data`` with ``region`` on its cells and ``point_region`` on its
-        points, the regions numbered from 0 in order of their lowest cell id.
+        points, the regions numbered from 0 in order of their lowest cell id;
+        of an ``AMRDataSet``, its box set with them.
 
     Raises
     ------
@@ -433,6 +453,14 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     20, 20, 15, 15, 12 and 12 points); a point whose lowest cell's region is
     dropped takes its lowest kept cell's.
     """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        return _components_hierarchy(data, radius, min_size, periodic, locator,
+                                     feature_angle, within)
+    if within is not None:
+        raise ValueError("within is for an AMRDataSet: of a dataset, a threshold of the "
+                         "field first gives the cells in range")
     if feature_angle is not None:
         if not 0.0 <= feature_angle <= 180.0:
             raise ValueError(f"the feature angle is in degrees, 0 to 180, not "
@@ -514,6 +542,35 @@ def _renumber(sizes, count, least, regions):
     for region in regions:
         if region.shape[0]:
             _renumbered(region, flags, index)
+
+
+def _components_hierarchy(amr, radius, min_size, periodic, locator, feature_angle, within):
+    """``connected_components`` of an ``AMRDataSet`` (``_amr_components``), on one rank."""
+    from tack.dataset.algorithms._amr_components import hierarchy_regions
+    from tack.dataset.spaces import Constant, Values
+
+    if radius is not None or periodic is not None or locator is not None:
+        raise ValueError("a hierarchy's cells are connected where they touch: radius, "
+                         "periodic and locator are for point clouds")
+    if feature_angle is not None:
+        raise ValueError("feature_angle splits a surface; a hierarchy's cells are volumes")
+    if amr.world.size > 1:
+        raise NotImplementedError("connected_components of a hierarchy over MPI ranks is "
+                                  "not built yet (#580, step 2)")
+    names = []
+    if within is not None:
+        if len(within) != 3:
+            raise ValueError(f"within is (field, lower, upper), not {within!r}")
+        names = [within[0]]
+        box = next(iter(amr), (None, None))[1]
+        if box is not None:
+            space = box.fields[within[0]].space
+            if not (isinstance(space, Constant)
+                    or (isinstance(space, Values) and space.on == "cells")):
+                raise TypeError(f"within takes a cell field, not {within[0]!r} on {space!r}")
+    data = amr.box_set(fields=names)
+    cell_region, point_region = hierarchy_regions(amr, data, min_size, within)
+    return _with_regions(data, cell_region, point_region)
 
 
 def _with_regions(data, cell_region, point_region):

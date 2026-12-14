@@ -39,7 +39,7 @@ __all__ = ["FILTERS", "BoxSetTopology", "box_set"]
 #: hierarchy-aware ones, its own way; each on the list with a test that it gives what
 #: it gives box by box (D5). Any other filter refuses a hierarchy by name.
 FILTERS = ("advect", "average_down", "cell_centers", "cell_geometry", "cell_quality",
-           "clip", "contour", "cross", "dot", "entropy", "extract_cells",
+           "clip", "connected_components", "contour", "cross", "dot", "entropy", "extract_cells",
            "extract_geometry", "extract_points", "extract_surface", "finite_differences",
            "flow_quantities", "ghost_cells", "gradients", "implicit_values", "integrate",
            "isovolume", "log_values", "magnitude", "mask", "mask_points",

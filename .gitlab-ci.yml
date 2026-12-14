@@ -3,7 +3,8 @@
 # result back to GitHub as the "Frank CI (GPU)" status. Runner tags are listed
 # at https://gitlab.spack.io/groups/hpsf/-/wikis/supported-tags
 #
-# Both jobs are placeholders: they only show the device the runner gave us.
+# Part of Kitware/tack#332. Metal is not here: the supported tags list no macOS
+# runner, so Metal stays on GitHub's.
 
 default:
   interruptible: true
@@ -12,6 +13,9 @@ stages:
   - build  # the github-sync component's job runs here
   - test
 
+variables:
+  UV_VERSION: "0.11.11"
+
 .common:
   stage: test
   rules:
@@ -19,36 +23,52 @@ stages:
       when: on_success
     - when: never
 
+# Per device: install uv, sync the backend's extra, check the device is found,
+# run the quick tier. DEVICE and EXTRA come from the job.
+.gpu-test:
+  extends: [.common]
+  timeout: 1h
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git
+    - curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+    - export PATH="$HOME/.local/bin:$PATH"
+    - uv sync --extra cpu --extra dev --extra "$EXTRA"
+    - uv run python -c "import tack; tack.set_default_device('$DEVICE'); print(tack.get_default_device())"
+    - uv run pytest -m quick -n 4
+
 # AMD GPU (ROCm/HIP). x86_64-amdgpu is any AMD GPU on an x86_64 host; narrow it
 # with amd-mi210, gfx90a, gfx942, ... when a test needs a specific part.
+# hip-python's version follows ROCm's: move the image with the extra's bound.
 test:frank-rocm:
-  extends: [.common]
+  extends: [.gpu-test]
   tags:
     - x86_64-amdgpu
   image:
-    name: rocm/dev-ubuntu-24.04:latest
-    pull_policy: always
-  script:
+    name: rocm/dev-ubuntu-24.04:7.0.2
+  variables:
+    DEVICE: hip
+    EXTRA: hip
+  before_script:
     - rocminfo | grep -E "Name:|Marketing"
-    - echo "TODO run the HIP tests (uv run pytest packages/tack-core/tests/test_hip.py)"
 
 # NVIDIA GPU (CUDA). x86_64-nvidiagpu is any NVIDIA GPU on an x86_64 host; narrow
 # it with nvidia-a100, nvidia-h100, cuda120, ... when a test needs a specific part.
 test:frank-cuda:
-  extends: [.common]
+  extends: [.gpu-test]
   tags:
     - x86_64-nvidiagpu
   image:
     name: nvidia/cuda:12.6.3-devel-ubuntu24.04
-    pull_policy: always
-  script:
+  variables:
+    DEVICE: cuda
+    EXTRA: cuda
+  before_script:
     - nvidia-smi
-    - echo "TODO run the CUDA tests (uv run pytest packages/tack-core/tests/test_cuda.py)"
 
 include:
   - component: $CI_SERVER_FQDN/dav-sdk/gh-gl-sync/github-sync@~latest
     inputs:
-      github_project: vicentebolea/tack  # TODO the upstream GitHub project
+      github_project: Kitware/tack
       gitlab_repo: git@ssh.gitlab.spack.io:tac/tac.git
       gitlab_host: https://gitlab.spack.io/
       gitlab_project: tac/tac

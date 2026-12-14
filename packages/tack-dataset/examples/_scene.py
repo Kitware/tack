@@ -44,7 +44,8 @@ def has_views():
         return False
     try:
         table = vtkLookupTableManager()["a name"]
-    except (AttributeError, LookupError, RuntimeError, TypeError):
+    except Exception:
+        # Older wrappers can expose indexing but reject an array name.
         return False
     return hasattr(table, "vector_mode") and hasattr(table, "SetRange")
 

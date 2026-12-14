@@ -43,7 +43,7 @@ def test_markdown_vtk_selection(tmp_path, monkeypatch):
     assert launched == list(blocks.values())
 
 
-def test_views_require_show_on_the_constructed_view(monkeypatch):
+def test_views_require_show_and_named_lookup_tables(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "packages/tack-dataset/examples"))
     import _scene
 
@@ -55,5 +55,13 @@ def test_views_require_show_on_the_constructed_view(monkeypatch):
     if not _scene.has_views():
         pytest.skip("this VTK lacks the full scene API")
     view = getattr(vtkScivisView, "__override__", None) or vtkScivisView
-    monkeypatch.setattr(view, "show", None)
+    with monkeypatch.context() as patch:
+        patch.setattr(view, "show", None)
+        assert not _scene.has_views()
+
+    class IndexOnlyManager:
+        def __getitem__(self, index):
+            return int(index)
+
+    monkeypatch.setattr("vtkmodules.vtkViewsScivis.vtkLookupTableManager", IndexOnlyManager)
     assert not _scene.has_views()

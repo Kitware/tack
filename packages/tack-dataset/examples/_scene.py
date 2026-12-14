@@ -21,29 +21,32 @@ BACKGROUND = (0.12, 0.12, 0.16)
 
 
 def has_views():
-    """Whether this VTK has views and representations (VTK master) in the form
-    `_with_views` calls: a view's ``lookup_table_manager``, indexed by an array's
-    name, and a surface representation's ``ColorBySolidColor``,
-    ``ColorByPointArray`` and ``ColorByCellArray``. A master of October 2026
-    (``9.7.1-1562``) has the module in an earlier form, with ``GetLookupTable``
-    and no ``ColorBySolidColor``; the examples then draw with actors (#526)."""
+    """Whether the installed VTK supports the view, coloring and screenshot APIs this scene uses."""
     try:
         from vtkmodules.vtkViewsScivis import (
             vtkLookupTableManager,
+            vtkScivisExporter,
             vtkScivisView,
             vtkSurfaceRepresentation,
         )
     except ImportError:
         return False
-    if not hasattr(vtkScivisView, "lookup_table_manager") or not all(
+    # show() and size are Python additions on the class VTK actually constructs.
+    # Inspect it without opening a render window during the capability check.
+    view = getattr(vtkScivisView, "__override__", None) or vtkScivisView
+    if not callable(getattr(view, "show", None)) or not all(
+            hasattr(view, name) for name in ("size", "background", "lookup_table_manager", "render_window",
+                                             "renderer", "camera", "exporter", "Render")):
+        return False
+    if not callable(getattr(vtkScivisExporter, "SaveScreenshot", None)) or not all(
             hasattr(vtkSurfaceRepresentation, name)
-            for name in ("ColorBySolidColor", "ColorByPointArray", "ColorByCellArray")):
+            for name in ("ColorBySolidColor", "ColorByPointArray", "ColorByCellArray", "property", "representation")):
         return False
     try:
-        vtkLookupTableManager()["a name"]       # a new manager makes the table asked for
-    except Exception:
+        table = vtkLookupTableManager()["a name"]
+    except (AttributeError, LookupError, RuntimeError, TypeError):
         return False
-    return True
+    return hasattr(table, "vector_mode") and hasattr(table, "SetRange")
 
 
 @dataclass

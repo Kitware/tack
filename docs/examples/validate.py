@@ -4,6 +4,7 @@
 """Run the guides' small numerical checks on one explicitly chosen backend."""
 
 import argparse
+import ast
 import re
 import subprocess
 import sys
@@ -19,14 +20,22 @@ GUIDES = ("core", "communication", "data", "visualization", "vis-guide",
           "users-guide/tutorials")
 
 
-#: A block that reads VTK: run only with --vtk, which makes a missing VTK a failure.
-_NEEDS_VTK = re.compile(r"\bvtkmodules\b|\btack\.interop\.vtk\b|from tack\.interop import vtk\b")
+def _imports_vtk(code, filename):
+    """Whether the block contains an absolute import of VTK or Tack's VTK adapter."""
+    for node in ast.walk(ast.parse(code, filename=filename)):
+        if isinstance(node, ast.Import):
+            names = (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            names = (f"{node.module}.{alias.name}" for alias in node.names)
+        else:
+            continue
+        if any((name + ".").startswith(("vtk.", "vtkmodules.", "tack.interop.vtk.")) for name in names):
+            return True
+    return False
 
 
 def check_quickstarts(with_vtk=False):
-    """Execute the pages' marked examples, the actual Markdown code. A block that
-    imports VTK runs only ``with_vtk``; the others are skipped, and returned by
-    name, so a machine without VTK still checks every other block (#537)."""
+    """Run marked Markdown examples and return the count and names of skipped VTK blocks."""
     docs = Path(__file__).resolve().parents[1]
     checked, skipped = 0, []
     with tempfile.TemporaryDirectory(prefix="tack-guide-check-") as temporary:
@@ -40,7 +49,7 @@ def check_quickstarts(with_vtk=False):
                 r"<!-- tack-check: ([a-z0-9-]+) -->\s*```python\n(.*?)```",
                 page.read_text(encoding="utf-8"), flags=re.S)
             for name, code in blocks:
-                if not with_vtk and _NEEDS_VTK.search(code):
+                if not with_vtk and _imports_vtk(code, f"{page}#{name}"):
                     skipped.append(f"{page.name}/{name}")
                     continue
                 script = Path(temporary) / f"{page.parent.name}-{page.stem}-{name}.py"

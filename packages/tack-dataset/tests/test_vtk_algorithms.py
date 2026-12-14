@@ -850,8 +850,9 @@ def _cloud_pieces():
 def _tack(vtk_data):
     """The Tack dataset (or pieces) a wrapper sees: a grid with polyhedra read with
     every cell a polyhedron (``algorithms._converted``)."""
-    faces = vtk_data.GetPolyhedronFaces() if hasattr(vtk_data, "GetPolyhedronFaces") else None
-    polyhedral = "all" if faces is not None and faces.GetNumberOfCells() else None
+    from tack.interop.vtk import _has_polyhedra
+
+    polyhedral = "all" if _has_polyhedra(vtk_data) else None
     return vtk_to_dataset(vtk_data, dtype=None, polyhedral=polyhedral)
 
 

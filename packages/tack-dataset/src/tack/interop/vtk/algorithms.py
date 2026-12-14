@@ -300,10 +300,9 @@ def _converted(vtk_data):
     """``vtk_to_dataset(vtk_data, dtype=None, copy=False)``, a grid with polyhedra read
     with every cell a polyhedron: most filters do not take polyhedra beside shaped
     cells yet (#307), and each wrapper keeps the reading it had."""
-    from tack.interop.vtk import vtk_to_dataset
+    from tack.interop.vtk import _has_polyhedra, vtk_to_dataset
 
-    faces = vtk_data.GetPolyhedronFaces() if hasattr(vtk_data, "GetPolyhedronFaces") else None
-    polyhedral = "all" if faces is not None and faces.GetNumberOfCells() else None
+    polyhedral = "all" if _has_polyhedra(vtk_data) else None
     return vtk_to_dataset(vtk_data, dtype=None, copy=False, polyhedral=polyhedral)
 
 

@@ -26,7 +26,7 @@ imports `tack.expr`, with a `tack.TackDeprecationWarning`, until 0.9.
 | Arithmetic | `+ - * / % ^` (`^` is a power, right-associative) |
 | Comparisons | `< <= > >= == != <>` (`=` is `==`), giving 1 or 0 |
 | Logic | `and or not`, `&& \|\| !`, `& \|` |
-| Choice | `condition ? a : b`, or `where(condition, a, b)` |
+| Choice | `condition ? a : b` (in Python, `fx.where(condition, a, b)`) |
 | Components | `velocity[0]`, `u_X`, `u_Y`, `u_Z`, a tensor's `T_XY` |
 | Scalar functions | `abs sqrt exp ln log log10 sin cos tan asin acos atan sinh cosh tanh ceil floor sign sgn min max clamp` |
 | Vectors | `vec dot cross mag mag2 norm outer`, `iHat jHat kHat` |
@@ -140,7 +140,7 @@ An expression is computed only when one of its methods is called:
 |---|---|
 | `expr.eval(data, at=...)` | a field, as `evaluate` gives (`eval_complex` for a complex one) |
 | `expr.compile(data, at=...)` | a `Compiled` expression, called on the dataset as often as its fields change |
-| `expr.field(data)` | a field computed wherever an algorithm reads it, as `field` gives |
+| `expr.field(data)` | a field computed wherever an algorithm reads it, as `field` gives (a scalar expression) |
 | `expr.function(data)` | a device class for a kernel of your own, as `function` gives |
 | `expr.render(data)` | the calculator text it compiles to, with the fields under their names |
 

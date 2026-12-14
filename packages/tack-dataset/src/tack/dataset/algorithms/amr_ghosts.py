@@ -93,7 +93,14 @@ class _Fill:
                     at = tack.empty((held,), tack.i64)
                     pairs = tack.empty((held, 2), tack.i64)
                     _remote_sources(part.groups, part.places, g, remote, at, pairs)
-                    keys, slot = np.unique(pairs.numpy(), axis=0, return_inverse=True)
+                    # Each (group, place) as one i64: NumPy's unique of rows sorts
+                    # them as opaque values, 12 s for the 11.6M points one rank of
+                    # two stages from the other on AMR-Wind, where this is 0.55.
+                    pairs = pairs.numpy()
+                    stride = int(pairs[:, 1].max()) + 1
+                    packed, slot = np.unique(pairs[:, 0] * stride + pairs[:, 1],
+                                             return_inverse=True)
+                    keys = np.stack([packed // stride, packed % stride], axis=1)
                     _put(at, tack.array(n + slot.reshape(-1).astype(np.int64), tack.i64),
                          entries)
                 picks = tack.empty((part.rows,), tack.i64)

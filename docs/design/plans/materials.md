@@ -52,13 +52,37 @@ block octrees, [#640](https://github.com/Kitware/tack/issues/640)) and octrees
   `voxelize`, `probe`.
 
 **What others have:**
-- **VisIt:** several reconstructions. The visualization-oriented ones (Meredith;
-  Meredith and Childs, 2010, "EquiZ" and "EquiT") average the fractions to the cell
-  corners and split cells where two materials' corner-interpolated fractions are
-  equal, so neighbouring cells agree on shared faces. VisIt's menu offers
-  Tetrahedral, Zoo-based (the default) and Isovolume. It also has the volume-accurate
-  "Discrete" method of Anderson et al. (2010), an active-interface model that is
-  smooth and volume-accurate but heavy in memory and time.
+- **VisIt:** several reconstructions. Meredith and Childs (2010) average each
+  material's fractions to the mesh's vertices. They add materials one at a time,
+  splitting each cell's pieces where the new material's vertex-interpolated fraction
+  equals the piece's material's: an *equi-surface*, not an isosurface, since the two
+  fractions are equal at whatever value they meet. Cells are cut by tables of the
+  2^n cases a cell type has, as marching cubes does, chosen so that neighbouring
+  cells divide shared faces alike. So the result is continuous across cells and
+  across materials.
+  - **Variants:** "Equi-T" cuts tetrahedra; "Equi-Z" keeps the finite element zoo
+    (hexahedra, wedges, pyramids, tetrahedra). Equi-Z is smoother and makes fewer
+    cells.
+  - **Iteration** ("Equi-Z/iN"): the input fractions are nudged by a share (the
+    damping, 0.1 to 0.4) of the gap between the wanted and the reconstructed volume,
+    then the reconstruction runs again. It is global, since vertex averages couple
+    neighbouring cells, and not guaranteed to converge, so it runs a fixed number of
+    times.
+  - **Their numbers:**
+    - On a single-slope interface, the median per-cell volume error is 1.3e-3
+      (2.3e-2 at most), and 7.2e-4 (1.0e-2) after two iterations.
+    - The whole problem's relative error falls from about 1e-3 to 1e-5 with
+      iteration.
+    - On a thin three-material shell, a single pass misses the shell but leaves no
+      hole; 20 iterations recover it.
+    - On a 3D grid of eight nested spheres, Equi-Z took 0.13 s (0.93 s with five
+      iterations), against 7.31 s for PLIC, 9.95 s for Discrete and 2.08 s for an
+      isovolume a material.
+
+  VisIt's menu offers Tetrahedral, Zoo-based (the default) and Isovolume. VisIt also
+  has the "Discrete" method of Anderson et al. (2008, 2010), which subdivides cells
+  into sub-voxels, has bounded error, and is axis-aligned and heavy in memory and
+  time.
 - **VTK:** `vtkYoungsMaterialInterface`, a PLIC (piecewise linear interface)
   reconstruction: one plane a material a cell, accurate in volume per cell, but not
   continuous across cells.
@@ -92,8 +116,8 @@ cell) are cell fields named alongside, `fields={"rock": {"density": "rho_rock"}}
 
 **Recommendation: on hierarchies, octrees and structured grids, the dual mesh (each
 cell's centre a point carrying its fractions exactly); on unstructured meshes, each
-point the volume-weighted mean of its cells' fractions, as Meredith and Childs
-average them.**
+point the mean of its cells' fractions, as Meredith and Childs average them (volume
+weighting is a choice to measure).**
 
 - **Continuity:** a reconstruction from point values agrees across shared faces by
   construction. That is what stops cracks between cells, and on a hierarchy, between
@@ -121,6 +145,13 @@ found by clipping the piece by their difference.**
   never from the pieces.
 - **Material order** decides ties and thin layers. The given order is the default,
   as in VisIt; ordering by each cell's fractions is a later option.
+- **Iteration, as Equi-Z/iN:** `iterations=0` by default, with a damping of 0.3
+  (within the paper's 0.1 to 0.4). With iterations, each round compares each cell's
+  pieces' volumes with its fractions, moves the input fractions by the damping times
+  the gap, and reconstructs again: whole-problem volume error about 1e-3 to 1e-5 in
+  the paper, and thin layers recovered.
+- **New points** take every material's fraction interpolated along the cut edge, as
+  clip interpolates point fields, so the next material is compared there.
 
 ### D4. A second reconstruction: PLIC, accurate in volume
 
@@ -240,6 +271,16 @@ surface is the input a mesher takes.
 
 ## Validation
 
+- **The paper's test set, rebuilt here,** each held to its numbers:
+  - "Linear": 35 single-slope interfaces through a 2D cell; median and maximum
+    volume errors.
+  - "Circle": a unit circle at 10x10 to 50x50; the area (pi), the perimeter (2 pi)
+    and the roughness (the sum of the boundary's absolute exterior angles, 2 pi for a
+    smooth one), converging with resolution.
+  - A thin three-material torus shell: no hole, and the shell recovered with
+    iteration.
+  - Eight nested spheres on a 3D grid: circles on the faces, and the time against
+    PLIC.
 - **Analytic fractions:** shapes (spheres, slabs, a three-material junction, thin
   sheets), each cell's fractions computed by subsampling it.
   - The reconstruction has no gaps or overlaps: each cell's pieces sum to it.
@@ -277,9 +318,13 @@ Each step a pull request:
 ## Sources
 
 - J. S. Meredith and H. Childs, "Visualization and Analysis-Oriented Reconstruction
-  of Material Interfaces", Computer Graphics Forum 29(3), EuroVis 2010. Not read for
-  this draft; its description here is from the 2022 comparison and VisIt's manual,
-  and is to be checked against the paper.
+  of Material Interfaces", Computer Graphics Forum 29(3), 1241-1250, EuroVis 2010
+  (LBNL's copy: https://dav.lbl.gov/archive/Publications/2010/EuroVis_2010_MIR.pdf).
+- J. S. Meredith, "Material Interface Reconstruction in VisIt", 2004 (the
+  algorithm the 2010 paper extends).
+- J. C. Anderson, C. Garth, M. A. Duchaineau and K. I. Joy, "Discrete Multi-Material
+  Interface Reconstruction for Volume Fraction Data", Computer Graphics Forum 27(3),
+  EuroVis 2008.
 - J. C. Anderson, C. Garth, M. A. Duchaineau and K. I. Joy, "Smooth, Volume-Accurate
   Material Interface Reconstruction", IEEE Transactions on Visualization and
   Computer Graphics 16, 2010.

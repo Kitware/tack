@@ -86,7 +86,13 @@ as integers. That skips everything dispatch does for arrays:
 - **Variants:** the variant key has the table's element type and that it is a table,
   never its length: one compiled kernel for any number of boxes.
 - **Residency and lifetimes:** the table holds its arrays, so they outlive the
-  launches that read them; on Metal, the table owns their residency (D4).
+  launches that read them; on Metal, the table owns their residency (D5).
+- **Borrowed memory:** for arrays over memory Tack did not allocate (a DLPack import,
+  `wrap_ptr`: a simulation's FABs), holding the `Array` keeps nothing alive, and the
+  simulation may free or regrid the FAB after the step. A table over borrowed arrays
+  is valid for one in situ execution (one Catalyst `execute`) and is made again each
+  step; the box set never keeps one across calls (D6: it keeps no table whose arrays
+  are borrowed, `arrays._outside`).
 
 Alternatives: keep `indirect_load` on raw addresses (the prototype), with the
 checks in the box set (none of dispatch's checks, and every caller repeating
@@ -132,6 +138,15 @@ the layers inside the grown array.**
 
 A FAB holds its box grown by its ghost layers; a hierarchy given grown boxes
 (`layers=n`) describes exactly that, and the box set's cells stay the boxes' own.
+
+**Components: a table entry carries its array's component stride.** AMReX stores a
+FAB's components slowest (`Array4`'s `(i, j, k, n)`): a 3-component velocity is three
+blocks of the box's extent in one allocation, not interleaved 3-vectors. Each entry
+records the elements between one component and the next: 1 for Tack's interleaved
+vectors, the box's (grown) point or cell count for a FAB. Component `c` of element `k`
+is then element `k + c * stride` of the box's array, so one table reads a
+multi-component FAB in place, with no table a component and no copy. The stride is
+per entry, beside the length (D1), never in the variant key.
 The prototype's `_FabCells` (an implicit array a box, per-box dimensions read on
 every access) goes; so does the `_revision` cost of an implicit part (above).
 
@@ -179,6 +194,10 @@ inputs (112 calls in `tack.dataset`, `_converted` among them) need not copy it.
 - **Checks:** debug mode refuses an index past one of a table's arrays; a kernel
   writing through a table is refused; a written array overlapping a table's array
   compiles without `noalias`.
+- **Components:** boxes whose vector fields are stored components slowest, as FABs
+  are, read in place and give the joined interleaved field's results bit for bit.
+- **Borrowed memory:** a box set over DLPack-imported boxes makes its table again on
+  each call.
 - **AMR-Wind on each backend:** the study's numbers as the baseline (above), on the
   CPU, Metal, CUDA and HIP.
 - **In situ:** the pyAMReX solver's FABs read in place on the CPU, then a GPU AMReX

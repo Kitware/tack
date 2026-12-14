@@ -47,5 +47,11 @@ for form, package in (("tack.dataset", "tack-dataset"),
     else:
         sys.exit(f"{form!r} worked: {package} is installed, so this checks nothing")
 
+# ...while find_spec, the way to ask whether a package is installed, says None.
+import importlib.util
+
+for name in ("tack.dataset", "tack.expr", "tack.rendering"):
+    assert importlib.util.find_spec(name) is None, name
+
 print(f"OK: tack-core {tack.__version__} alone runs a kernel on the CPU, and "
       "tack.dataset and tack.rendering name their packages' installs")

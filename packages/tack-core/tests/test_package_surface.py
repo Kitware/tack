@@ -91,3 +91,22 @@ def test_a_module_of_a_package_not_installed_says_which_to_install(form):
     ok = subprocess.run([sys.executable, "-c", hide + "import tack; tack.arrays; tack.algorithms"],
                         capture_output=True, text=True, cwd=os.path.dirname(core))
     assert ok.returncode == 0, ok.stderr
+
+
+def test_find_spec_still_says_a_package_not_installed_is_none():
+    """``importlib.util.find_spec``, the way to ask whether a package is installed,
+    gets ``None`` for a package that is not, before and after ``import tack``,
+    rather than the import's error."""
+    import tack
+
+    core = os.path.dirname(os.path.dirname(tack.__file__))
+    hide = (f"import os, sys; sys.path = [p for p in sys.path if p == {core!r} or not "
+            f"os.path.isdir(os.path.join(p or '.', 'tack'))]; sys.path.insert(0, {core!r}); ")
+    probe = ("import importlib.util as u; "
+             "assert u.find_spec('tack.rendering') is None; "
+             "assert u.find_spec('tack.dataset') is None; import tack; "
+             "assert u.find_spec('tack.expr') is None; "
+             "assert u.find_spec('tack.arrays') is not None; print('ok')")
+    run = subprocess.run([sys.executable, "-c", hide + probe], capture_output=True, text=True,
+                         cwd=os.path.dirname(core))
+    assert run.returncode == 0 and run.stdout.strip() == "ok", run.stderr

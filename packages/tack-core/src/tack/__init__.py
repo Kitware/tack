@@ -464,17 +464,39 @@ class _MissingPackage:
     tack.dataset``, ``from tack import dataset`` (through `__getattr__`) and
     ``tack.dataset`` all say it, and with the package installed it is never
     reached. A submodule (``import tack.dataset.views``) imports its parent first,
-    which is where it is said."""
+    which is where it is said. ``importlib.util.find_spec("tack.dataset")``, the
+    way to ask whether a package is installed, still gets ``None``
+    (`_asked_by_find_spec`)."""
 
     @staticmethod
     def find_spec(fullname, path=None, target=None):
         head, _, name = fullname.partition(".")
-        if head == __name__ and name in _ELSEWHERE:
+        if head == __name__ and name in _ELSEWHERE and not _asked_by_find_spec():
             package = _ELSEWHERE[name]
             raise ModuleNotFoundError(f"No module named {fullname!r}: {fullname} is in the "
                                       f"{package} package, which is not installed:\n"
                                       f"    pip install {package}", name=fullname)
         return
+
+
+def _asked_by_find_spec():
+    """Whether ``importlib.util.find_spec`` is asking (a few frames up: it calls the
+    import system's ``_find_spec``, which calls the finders), rather than an
+    import."""
+    import sys
+
+    util = sys.modules.get("importlib.util")
+    code = getattr(getattr(util, "find_spec", None), "__code__", None)
+    if code is None:
+        return False
+    frame = sys._getframe(2)
+    for _ in range(4):
+        if frame is None:
+            return False
+        if frame.f_code is code:
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _append_finder():

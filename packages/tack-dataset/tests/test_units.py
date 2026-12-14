@@ -204,6 +204,16 @@ def test_converting_components_preserves_reconstructed_gradient(layout):
     np.testing.assert_array_equal(gradient.values.numpy(), tensor)
 
 
+def test_converting_an_explicitly_labelled_logarithmic_gradient():
+    grid = td.uniform_grid((2, 2, 2), unit="m")
+    space = td.H1(grid)
+    gradient = td.Field(space, tack.ones((space.size,), tack.vec3()), "B/m")
+    level = td.Field(space, tack.ones((space.size,)), "B", gradient=gradient)
+    converted = td.convert(level, "dB")
+    assert converted.gradient.unit == "dB/m"
+    np.testing.assert_allclose(converted.gradient.values.numpy(), 10.)
+
+
 def test_mixed_axis_plane_parameters_and_octree_fields():
     grid = td.uniform_grid((2, 2, 2), unit=("m", "m", "s"))
     cut = td.slice_plane(grid, ("20 cm", "10 cm", "250 ms"), (0, 0, 1), value="250 ms")

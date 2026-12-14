@@ -79,9 +79,11 @@ def _converted_field(given, target, factor, offset, what):
         labels = []
         for i, label in enumerate(gradient.component_units):
             row = i // 3
-            if scales[row] != 1.0:
-                label = units.derived(label, units.delta(targets[row]),
-                                      (units.delta(sources[row]), -1))
+            if label is not None and scales[row] != 1.0:
+                old, new = units.delta(sources[row]), units.delta(targets[row])
+                # Relabel an already supplied derivative by the conversion ratio.
+                # Multiplying by the numerator alone is undefined for decibels.
+                label = None if old is None or new is None else f"({label})*({new})/({old})"
             labels.append(label)
         # A constant offset disappears on differentiation. Each row has one
         # derivative per world axis and uses its field component's scale.

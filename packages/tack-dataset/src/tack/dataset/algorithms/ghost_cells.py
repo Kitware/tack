@@ -697,16 +697,11 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
         start = n_cells + sum(len(t) for t in types[1:-1])
         cells_from[source] = (message["cells"].numpy(),
                               np.arange(start, start + len(types[-1]), dtype=np.int64))
-    types, sizes = np.concatenate(types), np.concatenate(sizes)
-    connectivity = np.concatenate(connectivity)
-    offsets = np.concatenate(([0], np.cumsum(sizes)))
     total_points = n_points + len(new_identity)
     sent_positions = [message["positions"].numpy().reshape(-1, 3) for _, message in sources]
     new_positions = (np.concatenate(sent_positions)[new_from] if sources
                      else np.zeros((0, 3)))
     geometry_dtype = arrays.dtype_of(piece.geometry.values)
-    positions = np.concatenate([host["positions"],
-                                new_positions.astype(geometry_dtype.numpy_dtype)])
     point_marks = np.concatenate([point_marks,
                                   np.full(len(new_identity), Ghosts.DUPLICATEPOINT, np.uint8)])
     cell_marks = np.concatenate(cell_marks)
@@ -731,13 +726,21 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
             topology = _polyhedra_with(host["rings"], sources, maps, total_points,
                                        piece.topology.id_dtype)
         elif host["rings"] is not None:
+            types, sizes = np.concatenate(types), np.concatenate(sizes)
+            offsets = np.concatenate(([0], np.cumsum(sizes)))
             topology = _polyhedra_with(host["rings"], sources, maps, total_points,
-                                       piece.topology.id_dtype, (types, offsets, connectivity),
-                                       piece=g)
+                                       piece.topology.id_dtype,
+                                       (types, offsets, np.concatenate(connectivity)), piece=g)
         else:
-            topology = UnstructuredTopology(types, offsets, connectivity,
-                                            num_points=total_points,
-                                            id_dtype=piece.topology.id_dtype)
+            topology = _grown_topology(piece, host, sources, maps, total_points)
+        new_positions = new_positions.astype(geometry_dtype.numpy_dtype)
+        if host["rings"] is None and arrays.size_of(piece.geometry.values) == n_points:
+            # The piece's positions as they are on its device, the new ones after
+            # (a geometry of higher order holds its nodes: positions() then).
+            positions = _joined([piece.geometry.values,
+                                 tack.array(new_positions, tack.vec3(geometry_dtype))])
+        else:
+            positions = np.concatenate([host["positions"], new_positions])
         out = DataSet(topology, positions, dtype=geometry_dtype,
                       ghosts=Ghosts(cells=cell_marks, points=point_marks), **piece._frame())
         # Fields of higher order: the piece's own cells' nodes, then each message's
@@ -792,6 +795,48 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
         if ids:
             out.global_ids = GlobalIds(cells=ids.get("cells"), points=ids.get("points"))
     return out, points_from, cells_from, (every_identity, cell_identity, owned)
+
+
+def _grown_topology(piece, host, sources, maps, total_points):
+    """An unstructured piece's topology with the cells its messages bring after its
+    own: its own arrays as they are on its device and the messages' after them,
+    one shape kept constant and evenly spaced offsets kept counting. Assembled on
+    the host and converted, the arrays were 0.25 s of four 4M-cell pieces' ghost
+    cells. Called on the piece's device."""
+    from tack.dataset import ids
+
+    own = piece.topology
+    n_cells = host["num_cells"]
+    own_ids = host["offsets"][-1] if n_cells else 0
+    ghost_types = (np.concatenate([message["types"].numpy() for _, message in sources])
+                   if sources else np.zeros(0, np.uint8))
+    ghost_sizes = (np.concatenate([message["sizes"].numpy() for _, message in sources])
+                   if sources else np.zeros(0, np.int64))
+    ghost_ids = (np.concatenate([maps[m][message["connectivity"].numpy()]
+                                 for m, (_, message) in enumerate(sources)])
+                 if sources else np.zeros(0, np.int64))
+    cells = n_cells + len(ghost_types)
+    id_dtype = ids.choose(own.id_dtype, max(total_points, own_ids + len(ghost_ids), 12 * cells))
+
+    def stored(values):
+        return ids.as_ids(arrays.materialize(values), id_dtype, check=False)
+
+    if (isinstance(own.types, arrays.ConstantArray)
+            and (ghost_types == int(own.types.value.numpy().reshape(-1)[0])).all()):
+        types = arrays.ConstantArray(int(own.types.value.numpy().reshape(-1)[0]), cells,
+                                     dtype=tack.u8)
+    else:
+        types = _joined([own.types, tack.array(ghost_types, tack.u8)])
+    if (isinstance(own.offsets, arrays.CountingArray) and int(own.offsets.start) == 0
+            and (ghost_sizes == int(own.offsets.step)).all()):
+        offsets = arrays.CountingArray(cells + 1, start=0, step=int(own.offsets.step),
+                                       dtype=id_dtype)
+    else:
+        offsets = _joined([stored(own.offsets),
+                           tack.array(own_ids + np.cumsum(ghost_sizes), id_dtype)])
+    connectivity = _joined([stored(own.connectivity), tack.array(ghost_ids, id_dtype)])
+    return UnstructuredTopology(types, offsets, connectivity, num_points=total_points,
+                                id_dtype=id_dtype)
 
 
 def _placed_field(out, field, kind, label, own, nodes, sources, new_from, n_points):

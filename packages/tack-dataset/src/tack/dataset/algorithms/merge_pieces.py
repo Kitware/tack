@@ -18,7 +18,7 @@ from tack.dataset.algorithms._cell_nodes import (
     nodes_placed,
     space_spec,
 )
-from tack.dataset.algorithms._common import _csr_rows, _tolerance
+from tack.dataset.algorithms._common import _csr_rows, _device_rows, _tolerance
 from tack.dataset.dataset import DataSet, Field, is_field_key
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.global_ids import GlobalIds
@@ -463,50 +463,6 @@ def _merged_unstructured(blocks, pieces, names, kind_of, target, device, toleran
         parts = _placed(messages, np_, nc)
         return _assembled(topology, parts["points"].pop("\0positions"), first, names,
                           kind_of, parts, messages)
-
-
-@tack.kernel
-def _row_sizes(offsets, cells, sizes):
-    for i in range(cells.shape[0]):
-        sizes[i] = offsets[cells[i] + 1] - offsets[cells[i]]
-
-
-@tack.kernel
-def _rows_mapped(offsets, connectivity, cells, starts, ids, out):
-    # Cell i's points, through ``ids``, at starts[i].
-    for i in range(cells.shape[0]):
-        at = starts[i]
-        for k in range(offsets[cells[i]], offsets[cells[i] + 1]):
-            out[at] = ids[connectivity[k]]
-            at += 1
-
-
-@tack.kernel
-def _rows(offsets, connectivity, cells, starts, out):
-    for i in range(cells.shape[0]):
-        at = starts[i]
-        for k in range(offsets[cells[i]], offsets[cells[i] + 1]):
-            out[at] = connectivity[k]
-            at += 1
-
-
-def _device_rows(offsets, connectivity, cells, ids=None):
-    """``_csr_rows`` on the device: ``cells``' sizes and their points one after
-    another (i64), each through ``ids`` if given."""
-    n = int(cells.shape[0])
-    sizes = tack.empty((n,), tack.i64)
-    starts = tack.empty((n + 1,), tack.i64)
-    total = 0
-    if n:
-        offsets, connectivity = arrays.materialize(offsets), arrays.materialize(connectivity)
-        _row_sizes(offsets, cells, sizes)
-        total = exclusive_scan(sizes, starts, n, close=True, total=True)
-    out = tack.empty((total,), tack.i64)
-    if total and ids is not None:
-        _rows_mapped(offsets, connectivity, cells, starts, arrays.materialize(ids), out)
-    elif total:
-        _rows(offsets, connectivity, cells, starts, out)
-    return sizes, out
 
 
 def _concat(parts, dtype):

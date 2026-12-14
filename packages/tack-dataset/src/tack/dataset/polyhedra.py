@@ -237,6 +237,45 @@ def _split_keys(keys, order, offsets, points, counts, n_runs):
 
 
 @tack.kernel
+def _sorted_distinct(cell_offsets, cell_faces, face_offsets, face_points, starts, scratch,
+                     counts, n_cells):
+    # Each cell's face points sorted into its own run of ``scratch``, once each: an
+    # insertion sort, which for the tens of points a cell has beats sorting all
+    # the (cell, point) pairs.
+    for c in range(n_cells):
+        at = starts[c]
+        m = 0
+        for e in range(cell_offsets[c], cell_offsets[c + 1]):
+            f = cell_faces[e]
+            for j in range(face_offsets[f], face_offsets[f + 1]):
+                p = face_points[j]
+                k = m
+                while k > 0 and scratch[at + k - 1] > p:
+                    k -= 1
+                if k == 0 or scratch[at + k - 1] != p:
+                    i = m
+                    while i > k:
+                        scratch[at + i] = scratch[at + i - 1]
+                        i -= 1
+                    scratch[at + k] = p
+                    m += 1
+        counts[c] = m
+
+
+@tack.kernel
+def _distinct_runs(starts, scratch, offsets, points, n_cells):
+    for c in range(n_cells):
+        first = offsets[c]
+        for i in range(offsets[c + 1] - first):
+            points[first + i] = scratch[starts[c] + i]
+
+
+#: The most face points a cell may list for ``_derive_cell_points`` to sort each
+#: cell's alone; past it, one sort of every (cell, point) pair.
+_PER_CELL_MAX = 1024
+
+
+@tack.kernel
 def _close(offsets, n, total):
     for i in range(1):
         offsets[n] = total
@@ -244,10 +283,14 @@ def _close(offsets, n, total):
 
 def _derive_cell_points(t, cell_offsets=None, cell_faces=None, face_offsets=None,
                         face_points=None):
-    """Each cell's points, sorted and unique: ``(offsets, point_ids)``. The pairs
-    ``(cell, point)`` of every cell's face points, sorted once: runs are the
+    """Each cell's points, sorted and unique: ``(offsets, point_ids)``. Each cell's
+    face points sorted on their own (``_sorted_distinct``), counted, scanned and
+    copied out; where a cell lists more than ``_PER_CELL_MAX``, the pairs ``(cell,
+    point)`` of every cell's face points sorted once instead: runs are the
     distinct pairs, in cell order and point order within a cell. The CSR arrays
-    default to the topology's own."""
+    default to the topology's own. On AhmedML's 21.5M cells as polyhedra, 2.7 s
+    against 5.8 for the one sort on a 16-thread Xeon, 0.6 on its RTX 4060 Ti,
+    where the sort's keys ran out of memory."""
     n = t.num_cells
     idt = t.id_dtype
     cell_offsets = t.cell_offsets if cell_offsets is None else cell_offsets
@@ -259,6 +302,16 @@ def _derive_cell_points(t, cell_offsets=None, cell_faces=None, face_offsets=None
     if n:
         _cell_sizes(cell_offsets, cell_faces, face_offsets, sizes, n)
     total = exclusive_scan(sizes, starts, n) if n else 0
+    if n and total and sizes.max() <= _PER_CELL_MAX:
+        scratch = tack.empty((total,), idt)
+        counts = tack.empty((n,), idt)
+        _sorted_distinct(cell_offsets, cell_faces, face_offsets, face_points, starts,
+                         scratch, counts, n)
+        offsets = tack.empty((n + 1,), idt)
+        runs = int(exclusive_scan(counts, offsets, n, close=True))
+        points = tack.empty((max(runs, 1),), idt)
+        _distinct_runs(starts, scratch, offsets, points, n)
+        return offsets, (points if runs else tack.empty((0,), idt))
     keys = tack.empty((total,), tack.vec(2, idt))
     if total:
         _cell_point_keys(cell_offsets, cell_faces, face_offsets, face_points, starts,

@@ -5507,14 +5507,16 @@ python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </sp
 python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;import tack; print(tack.device(&#39;cpu&#39;))&quot;</span><span class="w">          </span><span class="c1"># prints: cpu</span>
 </code></pre></div>
 <p>Install <code>tack-core</code> first, with the extras for your devices (below), then
-<code>tack-dataset</code>, which depends on it. Use a virtual environment (<code>python -m venv
+<code>tack-dataset</code>, which depends on it and brings the CPU backend (<code>tack-core[cpu]</code>)
+itself. Use a virtual environment (<code>python -m venv
 .venv</code>, then activate it) rather than the system's Python.</p>
 <h2 id="choose-the-extras-for-your-devices">Choose the extras for your devices<a class="headerlink" href="#choose-the-extras-for-your-devices" title="Permanent link">&para;</a></h2>
 <p>Each backend is an <em>extra</em> of <code>tack-core</code>, a named set of optional
 dependencies. Add the extra for each kind of device you have. Keep the <code>cpu</code>
 extra beside a GPU one, because the CPU is the default device until you choose
 another. A plain <code>tack-core</code> without the <code>cpu</code> extra cannot run kernels on the
-CPU.</p>
+CPU; <code>tack-dataset</code> requires the <code>cpu</code> extra, so with it installed the CPU is
+always there.</p>
 <div class="highlight"><pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;tack-core[cpu,cuda]&#39;</span><span class="w">      </span><span class="c1"># the CPU and an NVIDIA GPU</span>
 </code></pre></div>
 <table>

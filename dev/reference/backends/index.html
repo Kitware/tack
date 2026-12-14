@@ -5800,6 +5800,11 @@ pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;
 pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;tack-core[level_zero]&#39;</span><span class="w">   </span><span class="c1"># installs nothing — see below</span>
 pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;tack-core[warp]&#39;</span><span class="w">         </span><span class="c1"># warp-lang: the prototype Warp backend</span>
 </code></pre></div>
+<p>A GPU extra brings no llvmlite, so tack-core with a GPU extra alone has no CPU
+device, and the CPU is the default device until a program chooses another. With
+tack-core alone, add <code>cpu</code> beside a GPU extra (<code>pip install 'tack-core[cpu,cuda]'</code>).
+tack-dataset requires the CPU backend (<code>tack-core[cpu]</code>), so <code>pip install
+tack-dataset</code> brings it whatever GPU extra is beside it.</p>
 <p>Two of these need a word; the Warp backend is described in
 <a href="../../core/choose-a-device/">Backends</a>.</p>
 <p><strong>HIP.</strong> <code>hip-python</code>'s version tracks the ROCm release it binds to — 7.1.x

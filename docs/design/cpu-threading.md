@@ -74,8 +74,10 @@ ran each other's function and argument pack. A pool whose workers cannot
 all be started is dismantled, its workers joined, before the backend falls
 back. `TACK_CPU_POOL=python` selects the
 other pool, a `ThreadPoolExecutor` with one `call_range` task per chunk,
-which is also the fallback on Windows or when the JIT'd pool cannot be
-made.
+which is also the fallback when the JIT'd pool cannot be made. On Windows
+the JIT'd pool makes its threads with `CreateThread` and sleeps on
+`WaitOnAddress`; until it did, Windows always took the `ThreadPoolExecutor`,
+whose fan-outs (34-119 us) lost to one thread at 10k cells (#527).
 
 What a fan-out costs differs by an order of magnitude between the two.
 Through the executor every worker wakes, takes the GIL to reach its ctypes

@@ -14,8 +14,9 @@ Here the fan-out is one ctypes call. The pool is a small program in LLVM
 IR, built with ``llvmlite.ir`` (no C compiler, no binary wheel) and JIT'd
 beside the kernels: ``N - 1`` detached pthreads each wait on their own
 mailbox, a launch count, spinning for a while and then sleeping -- on a
-futex on Linux and on ``os_sync_wait_on_address`` on macOS 14.4+, woken
-by ``pool_run`` only when they sleep; elsewhere in ``nanosleep`` polls
+futex on Linux, on ``os_sync_wait_on_address`` on macOS 14.4+ and on
+``WaitOnAddress`` on Windows (where the threads come from ``CreateThread``),
+woken by ``pool_run`` only when they sleep; elsewhere in ``nanosleep`` polls
 that back off to a millisecond. ``pool_run`` with ``k`` threads posts to
 workers ``0 .. k - 2`` and no other, runs chunks on the calling thread as
 worker ``k - 1``, and waits for those ``k - 1``; a worker past that is
@@ -43,8 +44,10 @@ from the ``bind()`` prefix) and calls the kernel at its address, so the
 pool needs one calling convention for every kernel.
 
 ``TACK_CPU_POOL=python`` keeps the ThreadPoolExecutor path. The pool is
-also left alone where it cannot be built (Windows, or a JIT failure), so
-the Python path is the fallback everywhere.
+also left alone where it cannot be built (a JIT failure, a missing system
+call), so the Python path is the fallback everywhere. On Windows that path
+cost 34-119 us a fan-out where this pool costs a few, and the work after a
+fan-out paid for the GIL's handoffs too (#527).
 """
 import ctypes
 import ctypes.util
@@ -87,7 +90,10 @@ _FUTEX_WAIT_PRIVATE, _FUTEX_WAKE_PRIVATE = 128, 129
 # (it is built per process); `futex_nr` nonzero selects blocking at run
 # time, zero the polling fallback.
 _DARWIN = platform.system() == "Darwin"
+_WINDOWS = platform.system() == "Windows"
 _WAIT_ON_ADDRESS_NONE = 0
+# Windows: WaitForSingleObject's and WaitOnAddress's "no timeout".
+_INFINITE = 0xFFFFFFFF
 
 _i8, _i32, _i64 = ir.IntType(8), ir.IntType(32), ir.IntType(64)
 _ptr = _i8.as_pointer()
@@ -97,9 +103,7 @@ _chunk_fn_type = ir.FunctionType(ir.VoidType(), [_ptr, _i64, _i64])
 def enabled() -> bool:
     """Whether dispatches should try the pool at all."""
     choice = os.environ.get("TACK_CPU_POOL", "").strip().lower()
-    if choice in ("python", "0", "off", "no", "false"):
-        return False
-    return platform.system() != "Windows"
+    return choice not in ("python", "0", "off", "no", "false")
 
 
 # ── The pool program ───────────────────────────────────────────────
@@ -115,7 +119,11 @@ def _pause(builder, module):
         builder.asm(ir.FunctionType(ir.VoidType(), []), "yield", "~{memory}", [], True)
 
 
-def _pool_module() -> ir.Module:
+def _pool_module(system=None) -> ir.Module:
+    """The pool program for ``system`` (``platform.system()``'s name; this
+    host's by default): POSIX threads, sleeps and clocks, or Windows'."""
+    system = system or platform.system()
+    windows, darwin = system == "Windows", system == "Darwin"
     m = ir.Module(name="tack_cpu_pool")
     m.triple = llvm.get_default_triple()
 
@@ -152,16 +160,34 @@ def _pool_module() -> ir.Module:
     # instead of waiting for work, and pool_start joins them before it
     # returns, so none is left running code the caller is about to free.
     quit = glob("quit", _i32, 0)
-    tids = glob("tids", ir.ArrayType(_i64, MAX_WORKERS))
+    tids = glob("tids", ir.ArrayType(_i64, MAX_WORKERS))     # a pthread_t, or a HANDLE
     timespec = ir.LiteralStructType([_i64, _i64])
 
-    pthread_create = ir.Function(m, ir.FunctionType(_i32, [_ptr, _ptr, _ptr, _ptr]), "pthread_create")
-    pthread_detach = ir.Function(m, ir.FunctionType(_i32, [_i64]), "pthread_detach")
-    pthread_join = ir.Function(m, ir.FunctionType(_i32, [_i64, _ptr]), "pthread_join")
-    nanosleep = ir.Function(m, ir.FunctionType(_i32, [_ptr, _ptr]), "nanosleep")
-    clock_gettime = ir.Function(m, ir.FunctionType(_i32, [_i32, _ptr]), "clock_gettime")
-    syscall = ir.Function(m, ir.FunctionType(_i64, [_i64], var_arg=True), "syscall")
-    if _DARWIN:
+    if windows:
+        # HANDLE CreateThread(sa, stack, start, arg, flags, id); the start
+        # routine is DWORD WINAPI f(LPVOID), the C convention on x64.
+        create_thread = ir.Function(m, ir.FunctionType(_ptr, [_ptr, _i64, _ptr, _ptr, _i32, _ptr]),
+                                    "CreateThread")
+        wait_for_object = ir.Function(m, ir.FunctionType(_i32, [_ptr, _i32]), "WaitForSingleObject")
+        close_handle = ir.Function(m, ir.FunctionType(_i32, [_ptr]), "CloseHandle")
+        win_sleep = ir.Function(m, ir.FunctionType(ir.VoidType(), [_i32]), "Sleep")
+        qpc = ir.Function(m, ir.FunctionType(_i32, [_ptr]), "QueryPerformanceCounter")
+        qpf = ir.Function(m, ir.FunctionType(_i32, [_ptr]), "QueryPerformanceFrequency")
+        # BOOL WaitOnAddress(addr, compare, size, ms); void WakeByAddressAll(addr)
+        wait_on_address = ir.Function(m, ir.FunctionType(_i32, [_ptr, _ptr, _i64, _i32]),
+                                      "WaitOnAddress")
+        wake_by_address = ir.Function(m, ir.FunctionType(ir.VoidType(), [_ptr]),
+                                      "WakeByAddressAll")
+        qpc_freq = glob("qpc_freq", _i64, 0)
+    else:
+        pthread_create = ir.Function(m, ir.FunctionType(_i32, [_ptr, _ptr, _ptr, _ptr]),
+                                     "pthread_create")
+        pthread_detach = ir.Function(m, ir.FunctionType(_i32, [_i64]), "pthread_detach")
+        pthread_join = ir.Function(m, ir.FunctionType(_i32, [_i64, _ptr]), "pthread_join")
+        nanosleep = ir.Function(m, ir.FunctionType(_i32, [_ptr, _ptr]), "nanosleep")
+        clock_gettime = ir.Function(m, ir.FunctionType(_i32, [_i32, _ptr]), "clock_gettime")
+        syscall = ir.Function(m, ir.FunctionType(_i64, [_i64], var_arg=True), "syscall")
+    if darwin:
         # int os_sync_wait_on_address(void *addr, uint64_t value, size_t size, flags)
         # int os_sync_wake_by_address_all(void *addr, size_t size, flags)
         wait_on_address = ir.Function(m, ir.FunctionType(_i32, [_ptr, _i64, _i64, _i32]),
@@ -172,7 +198,12 @@ def _pool_module() -> ir.Module:
     def block_on(b, nr, word, last):
         """Block until the i32 at `word` changes from `last` (the caller has
         checked it still equals `last` under a fence)."""
-        if _DARWIN:
+        if windows:
+            compare = b.alloca(_i32)
+            b.store(last, compare)
+            b.call(wait_on_address, [b.bitcast(word, _ptr), b.bitcast(compare, _ptr), _i64(4),
+                                     _i32(_INFINITE)])
+        elif darwin:
             b.call(wait_on_address, [b.bitcast(word, _ptr), b.zext(last, _i64), _i64(4),
                                      _i32(_WAIT_ON_ADDRESS_NONE)])
         else:
@@ -180,7 +211,9 @@ def _pool_module() -> ir.Module:
                              b.sext(last, _i64), _i64(0), _i64(0), _i64(0)])
 
     def wake(b, nr, word):
-        if _DARWIN:
+        if windows:
+            b.call(wake_by_address, [b.bitcast(word, _ptr)])
+        elif darwin:
             b.call(wake_by_address, [b.bitcast(word, _ptr), _i64(4), _i32(_WAIT_ON_ADDRESS_NONE)])
         else:
             b.call(syscall, [nr, b.ptrtoint(word, _i64), _i64(_FUTEX_WAKE_PRIVATE),
@@ -214,15 +247,25 @@ def _pool_module() -> ir.Module:
         b.branch(loop)
         return ir.IRBuilder(out)
 
-    # now_ns(): CLOCK_MONOTONIC in nanoseconds.
+    # now_ns(): CLOCK_MONOTONIC (Windows: the performance counter) in nanoseconds.
     now = ir.Function(m, ir.FunctionType(_i64, []), "now_ns")
     now.linkage = "internal"
     b = ir.IRBuilder(now.append_basic_block("entry"))
-    ts = b.alloca(timespec)
-    b.call(clock_gettime, [b.load(clock_id), b.bitcast(ts, _ptr)])
-    sec = b.load(b.gep(ts, [_i32(0), _i32(0)]))
-    nsec = b.load(b.gep(ts, [_i32(0), _i32(1)]))
-    b.ret(b.add(b.mul(sec, _i64(1_000_000_000)), nsec))
+    if windows:
+        ticks = b.alloca(_i64)
+        b.call(qpc, [b.bitcast(ticks, _ptr)])
+        t, f = b.load(ticks), b.load(qpc_freq)
+        # Whole seconds, then the rest: ticks * 1e9 overflows within hours.
+        sec = b.sdiv(t, f)
+        rest = b.srem(t, f)
+        b.ret(b.add(b.mul(sec, _i64(1_000_000_000)),
+                    b.sdiv(b.mul(rest, _i64(1_000_000_000)), f)))
+    else:
+        ts = b.alloca(timespec)
+        b.call(clock_gettime, [b.load(clock_id), b.bitcast(ts, _ptr)])
+        sec = b.load(b.gep(ts, [_i32(0), _i32(0)]))
+        nsec = b.load(b.gep(ts, [_i32(0), _i32(1)]))
+        b.ret(b.add(b.mul(sec, _i64(1_000_000_000)), nsec))
 
     # run_chunks(id): claim chunks of the current range until none is left;
     # worker id's time and elements over them are recorded.
@@ -260,7 +303,10 @@ def _pool_module() -> ir.Module:
     b.ret_void()
 
     # worker(arg): wait for a post to its mailbox, run the chunks, count in.
-    worker = ir.Function(m, ir.FunctionType(_ptr, [_ptr]), "tack_pool_worker")
+    # A pthread start routine returns a pointer, a Windows one a DWORD.
+    worker_ret = _i32 if windows else _ptr
+    worker_done = ir.Constant(worker_ret, 0 if windows else None)
+    worker = ir.Function(m, ir.FunctionType(worker_ret, [_ptr]), "tack_pool_worker")
     worker.linkage = "internal"
     entry = worker.append_basic_block("entry")
     wait = worker.append_basic_block("wait")
@@ -303,8 +349,14 @@ def _pool_module() -> ir.Module:
                     block_on(b, nr, my_mail, last)
                 b.store_atomic(_i32(0), my_sleep, "seq_cst", 4)
             with poll:
-                b.call(nanosleep, [b.bitcast(ts, _ptr), ir.Constant(_ptr, None)])
                 nsec = b.gep(ts, [_i32(0), _i32(1)])
+                if windows:
+                    # Sleep takes milliseconds: at least one.
+                    ms = b.sdiv(b.load(nsec), _i64(1_000_000))
+                    ms = b.select(b.icmp_signed("<", ms, _i64(1)), _i64(1), ms)
+                    b.call(win_sleep, [b.trunc(ms, _i32)])
+                else:
+                    b.call(nanosleep, [b.bitcast(ts, _ptr), ir.Constant(_ptr, None)])
                 longer = b.mul(b.load(nsec), _i64(2))
                 cap = b.load(sleep_max)
                 b.store(b.select(b.icmp_signed(">", longer, cap), cap, longer), nsec)
@@ -317,7 +369,7 @@ def _pool_module() -> ir.Module:
     b.store(b.load_atomic(my_mail, "acquire", 4), seen)
     # A start that failed after this worker was made: leave, to be joined.
     with b.if_then(b.icmp_signed("!=", b.load_atomic(quit, "acquire", 4), _i32(0))):
-        b.ret(ir.Constant(_ptr, None))
+        b.ret(worker_done)
     # Only workers 0 .. active - 2 are posted to; the caller is worker
     # active - 1, and the rest sleep on, their slots cleared by pool_run.
     b.call(run_chunk, [wid])
@@ -341,6 +393,8 @@ def _pool_module() -> ir.Module:
     b.store(sleep_max_arg, sleep_max)
     b.store(futex_arg, futex_nr)
     b.store(grain_arg, grain)
+    if windows:
+        b.call(qpf, [b.bitcast(qpc_freq, _ptr)])
     b.store(want, n)
     i = b.alloca(_i32)
     b.store(_i32(0), i)
@@ -354,9 +408,16 @@ def _pool_module() -> ir.Module:
     b = ir.IRBuilder(body)
     tid = b.gep(tids, [_i32(0), b.load(i)])
     arg = b.inttoptr(b.sext(b.load(i), _i64), _ptr)
-    rc = b.call(pthread_create, [b.bitcast(tid, _ptr), ir.Constant(_ptr, None),
-                                 b.bitcast(worker, _ptr), arg])
-    with b.if_then(b.icmp_signed("!=", rc, _i32(0))):
+    if windows:
+        handle = b.call(create_thread, [ir.Constant(_ptr, None), _i64(0), b.bitcast(worker, _ptr),
+                                        arg, _i32(0), ir.Constant(_ptr, None)])
+        b.store(b.ptrtoint(handle, _i64), tid)
+        made = b.icmp_signed("!=", b.ptrtoint(handle, _i64), _i64(0))
+    else:
+        rc = b.call(pthread_create, [b.bitcast(tid, _ptr), ir.Constant(_ptr, None),
+                                     b.bitcast(worker, _ptr), arg])
+        made = b.icmp_signed("==", rc, _i32(0))
+    with b.if_then(b.not_(made)):
         b.branch(fail)
     b.store(b.add(b.load(i), _i32(1)), i)
     b.branch(loop)
@@ -375,7 +436,12 @@ def _pool_module() -> ir.Module:
     b = ir.IRBuilder(join_loop)
     b.cbranch(b.icmp_signed("<", b.load(j), b.load(i)), join_body, join_out)
     b = ir.IRBuilder(join_body)
-    b.call(pthread_join, [b.load(b.gep(tids, [_i32(0), b.load(j)])), ir.Constant(_ptr, None)])
+    joined = b.load(b.gep(tids, [_i32(0), b.load(j)]))
+    if windows:
+        b.call(wait_for_object, [b.inttoptr(joined, _ptr), _i32(_INFINITE)])
+        b.call(close_handle, [b.inttoptr(joined, _ptr)])
+    else:
+        b.call(pthread_join, [joined, ir.Constant(_ptr, None)])
     b.store(b.add(b.load(j), _i32(1)), j)
     b.branch(join_loop)
     b = ir.IRBuilder(join_out)
@@ -392,7 +458,11 @@ def _pool_module() -> ir.Module:
     b = ir.IRBuilder(detach_loop)
     b.cbranch(b.icmp_signed("<", b.load(i), b.sub(want, _i32(1))), detach_body, detach_out)
     b = ir.IRBuilder(detach_body)
-    b.call(pthread_detach, [b.load(b.gep(tids, [_i32(0), b.load(i)]))])
+    detached = b.load(b.gep(tids, [_i32(0), b.load(i)]))
+    if windows:
+        b.call(close_handle, [b.inttoptr(detached, _ptr)])      # the thread runs on
+    else:
+        b.call(pthread_detach, [detached])
     b.store(b.add(b.load(i), _i32(1)), i)
     b.branch(detach_loop)
     b = ir.IRBuilder(detach_out)
@@ -510,8 +580,23 @@ def _performance_cores() -> int | None:
     return None
 
 
+def _synch():
+    """Windows' library of WaitOnAddress and WakeByAddressAll (Windows 8 and
+    later), or None."""
+    for name in ("api-ms-win-core-synch-l1-2-0", "kernelbase"):
+        try:
+            return ctypes.WinDLL(name)
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
 def _blocking_available() -> bool:
     """Whether the pool can block rather than poll on this host."""
+    if _WINDOWS:
+        synch = _synch()
+        return bool(synch is not None and getattr(synch, "WaitOnAddress", None)
+                    and getattr(synch, "WakeByAddressAll", None))
     if platform.system() == "Linux":
         return platform.machine().lower() in _SYS_FUTEX
     if _DARWIN:
@@ -526,6 +611,9 @@ def _blocking_available() -> bool:
 def _register_libc_symbols():
     """MCJIT resolves the pool's libc calls through these, so it does not
     depend on how the process exports them."""
+    if _WINDOWS:
+        _register_windows_symbols()
+        return
     libc = ctypes.CDLL(None)
     names = ["pthread_create", "pthread_detach", "pthread_join", "nanosleep", "clock_gettime",
              "syscall"]
@@ -538,6 +626,21 @@ def _register_libc_symbols():
             # macOS before 14.4: the pool program still names them, so give
             # the JIT an address; `futex_nr` stays 0 and they are never called.
             address = ctypes.cast(libc.getpid, ctypes.c_void_p).value
+        llvm.add_symbol(name, address)
+
+
+def _register_windows_symbols():
+    """The pool's kernel32 and synchronization calls, by address."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    for name in ("CreateThread", "WaitForSingleObject", "CloseHandle", "Sleep",
+                 "QueryPerformanceCounter", "QueryPerformanceFrequency"):
+        llvm.add_symbol(name, ctypes.cast(getattr(kernel32, name), ctypes.c_void_p).value)
+    synch = _synch()
+    for name in ("WaitOnAddress", "WakeByAddressAll"):
+        found = getattr(synch, name, None) if synch is not None else None
+        # Without them the program still names them: `futex_nr` stays 0 and
+        # the workers poll, so they are never called.
+        address = ctypes.cast(found or kernel32.Sleep, ctypes.c_void_p).value
         llvm.add_symbol(name, address)
 
 
@@ -574,11 +677,12 @@ class CPool:
         spin = int(os.environ.get("TACK_CPU_POOL_SPIN", SPIN_ITERATIONS))
         if not _blocking_available():
             futex, self.waiter = 0, "poll"
-        elif _DARWIN:
+        elif _DARWIN or _WINDOWS:
             futex, self.waiter = 1, "wait_on_address"   # any nonzero: block
         else:
             futex, self.waiter = _SYS_FUTEX[platform.machine().lower()], "futex"
-        if self._start(threads, spin, time.CLOCK_MONOTONIC, SLEEP_NS, SLEEP_MAX_NS,
+        clock = getattr(time, "CLOCK_MONOTONIC", 0)      # Windows has none: unused there
+        if self._start(threads, spin, clock, SLEEP_NS, SLEEP_MAX_NS,
                        futex, GRAIN) != 0:
             raise RuntimeError(f"could not start a pool of {threads} threads")
         self.threads = threads

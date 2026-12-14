@@ -318,7 +318,7 @@ def _means_across_faces(faces, cells, global_of, values, halo, out):
         b = faces.grid.grids[q]
         g = global_of[b]
         level = cells.table.level[g]
-        total = values.get_box(b, 0) * 0
+        total = values.get_cell(b, 0, 0, 0, faces.grid.cx, faces.grid.cy) * 0
         n = 0
         last = tack.i64(-1)
         for dk in range(2):
@@ -327,11 +327,16 @@ def _means_across_faces(faces, cells, global_of, values, halo, out):
                     ci = pi - 1 + di
                     cj = pj - 1 + dj
                     ck = k - 1 + dk
-                    at = tack.i64(-1)          # the cell's index in box ``at_box``
+                    at = tack.i64(-1)          # 0: (ai, aj, ak) of box ``at_box``
                     at_box = b
+                    ai = ci
+                    aj = cj
+                    ak = ck
+                    ax = faces.grid.cx
+                    ay = faces.grid.cy
                     if ci >= 0 and ci < faces.grid.cx and cj >= 0 and cj < faces.grid.cy and ck >= 0 \
                             and ck < faces.grid.cz:
-                        at = ci + faces.grid.cx * (cj + faces.grid.cy * ck)
+                        at = tack.i64(0)
                     elif faces.grid.nz > 1 or ck == 0:
                         q0 = cells.slo[3 * g] + ci
                         q1 = cells.slo[3 * g + 1] + cj
@@ -345,7 +350,12 @@ def _means_across_faces(faces, cells, global_of, values, halo, out):
                             last = j
                             if cells.local[j] >= 0:
                                 at_box = cells.local[j]
-                                at = cells.stored_cell(j, q0, q1, q2) - cells.cell_start[j]
+                                at = tack.i64(0)
+                                ai = q0 - cells.slo[3 * j]
+                                aj = q1 - cells.slo[3 * j + 1]
+                                ak = q2 - cells.slo[3 * j + 2]
+                                ax = cells.sext[3 * j]
+                                ay = cells.sext[3 * j + 1]
                             elif cells.halo_start[j] >= 0:
                                 w0 = cells.win_lo[3 * j]
                                 w1 = cells.win_lo[3 * j + 1]
@@ -363,7 +373,7 @@ def _means_across_faces(faces, cells, global_of, values, halo, out):
                                         total += v
                                     n += 1
                     if at >= 0:
-                        v = values.get_box(at_box, at)
+                        v = values.get_cell(at_box, ai, aj, ak, ax, ay)
                         if n == 0:
                             total = v
                         else:

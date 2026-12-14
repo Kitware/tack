@@ -284,7 +284,7 @@ def _cell_means_at_points(grid, values, out):
     for p in grid:
         g = grid.grids[p[2] // grid.nz]
         k = p[2] % grid.nz
-        total = values.get_box(g, 0) * 0
+        total = values.get_cell(g, 0, 0, 0, grid.cx, grid.cy) * 0
         n = 0
         for dk in range(2):
             ck = k - 1 + dk
@@ -295,7 +295,7 @@ def _cell_means_at_points(grid, values, out):
                         for di in range(2):
                             ci = p[0] - 1 + di
                             if ci >= 0 and ci < grid.cx:
-                                v = values.get_box(g, ci + grid.cx * (cj + grid.cy * ck))
+                                v = values.get_cell(g, ci, cj, ck, grid.cx, grid.cy)
                                 if n == 0:
                                     total = v
                                 else:

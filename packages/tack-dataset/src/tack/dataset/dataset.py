@@ -242,7 +242,8 @@ def _space_parts(field, group, space_mixin=None, corners_only=False):
         raise TypeError(f"{space!r} is read cell by cell: on faces, take its traces "
                         "(tack.dataset.traces)")
     mixins = [space_mixin or space.mixin_for(group.keys.get(space), group.shape)]
-    if storage is views._ArrayBoxTableStorage and not hasattr(group.kind, "cell_box_index"):
+    if (issubclass(storage, views._ArrayBoxTableStorage)
+            and not hasattr(group.kind, "cell_box_index")):
         storage = views._ArrayStorage      # by box only for a box set's cells
     if isinstance(space, H1):
         # A grid's coordinates read a corner by (i, j, k) when their axes are

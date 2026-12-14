@@ -250,7 +250,7 @@ def _store(table, out):
 @tack.kernel
 def _store_entry(table, out):
     for i in range(out.shape[0]):
-        table[i] = [0, 0]
+        table[i] = [0, 0, 0, 0, 0, 0, 0, 0]
 
 
 @tack.kernel
@@ -300,7 +300,7 @@ def test_a_written_array_overlapping_a_tables_array_is_not_disjoint():
 def _overlapping_writes():
     whole = tack.array(np.arange(16, dtype=np.float32))
     table = tack.ArrayTable([whole[0:6], whole[10:12]])
-    ir = _shift.get_ir({"table": ("table", tack.f32, None)}, template_args=None,
+    ir = _shift.get_ir({"table": ("table", tack.f32, None, False, False)}, template_args=None,
                        texture_arrays={}).functions[0]
     elsewhere = tack.zeros(5, tack.f32)
     for args, disjoint in (([table, elsewhere], True), ([table, whole[6:10]], True),
@@ -326,10 +326,10 @@ def test_what_a_table_holds(backend, arrays, error, message):
 
 
 def test_a_table_holds_arrays_of_whole_elements(backend):
-    with pytest.raises(TypeError, match="holds arrays; item 0"):
+    with pytest.raises(TypeError, match="item 0 is ndarray"):
         tack.ArrayTable([np.zeros(3, np.float32)])
-    with pytest.raises(TypeError, match="layout='soa'"):
-        tack.ArrayTable([tack.zeros(3, tack.vec3(tack.f32), layout="soa")])
+    with pytest.raises(TypeError, match="layout"):
+        tack.ArrayTable([tack.zeros(3, tack.f32), _fabs(1, 3)[0][0]])
     with pytest.raises(TypeError, match="matrix elements"):
         tack.ArrayTable([tack.zeros(3, tack.mat2(tack.f32))])
 
@@ -369,3 +369,107 @@ def test_a_table_among_arrays_read_from_the_kernels_own_table(backend, monkeypat
     np.testing.assert_array_equal(out.numpy(), [host[b][k] for b, k in pairs])
     variants = list(kernel_cache_slot(device._cache, _gather_past_the_limit).values())
     assert variants and all(v.payload[3] is not None for v in variants)
+
+
+# ── Windows of grown grids, and components stored apart (AMReX FABs) ──
+
+
+def _fabs(count, n, g=1, width=None, seed=0):
+    """``count`` FAB-like boxes of ``n^3`` cells grown by ``g`` ghost layers, junk in
+    the ghosts: per box ``(item, own)``, ``item`` a ``Window`` of the grown grid (for
+    vectors, ``Components`` of windows of one allocation, components slowest) and
+    ``own`` its own values, x fastest, as a table reads them."""
+    rng = np.random.default_rng(seed)
+    grown = n + 2 * g
+    out = []
+    for _ in range(count):
+        comps = width or 1
+        fab = np.full((comps, grown, grown, grown), 1e30, np.float32)  # junk ghosts
+        fab[:, g:g + n, g:g + n, g:g + n] = rng.random((comps, n, n, n), np.float32)
+        base = tack.array(fab.reshape(-1))
+        size = grown ** 3
+        windows = [tack.arrays.Window(base[c * size:(c + 1) * size], (grown,) * 3,
+                                      (g,) * 3, (n,) * 3) for c in range(comps)]
+        own = fab[:, g:g + n, g:g + n, g:g + n].reshape(comps, -1).T
+        out.append((tack.arrays.Components(*windows) if width else windows[0],
+                    own if width else own[:, 0]))
+    return out
+
+
+@tack.kernel
+def _gather_ijk(table, boxes, i, j, k, out):
+    for e in range(out.shape[0]):
+        out[e] = table[boxes[e], i[e], j[e], k[e]]
+
+
+@pytest.mark.parametrize("width", [None, 3])
+def test_windows_of_grown_grids_read_their_own_cells(backend, width):
+    """A table of windows (``tack.arrays.Window``) reads each box's own cells inside
+    its grown array, the ghosts never: by the index in the window, and by (i, j, k);
+    a vector's components stored apart (a FAB's, slowest) read as one vector."""
+    n = 3
+    fabs = _fabs(4, n, width=width)
+    table = tack.ArrayTable([item for item, _ in fabs])
+    pairs = np.array([(b, k) for b in range(4) for k in range(n ** 3)])
+    pairs = pairs[np.random.default_rng(5).permutation(len(pairs))]
+    boxes = tack.array(pairs[:, 0].astype(np.int32))
+    out = tack.zeros(len(pairs), table.element_dtype)
+    _gather(table, boxes, tack.array(pairs[:, 1].astype(np.int32)), out)
+    expected = np.array([fabs[b][1][k] for b, k in pairs])
+    np.testing.assert_array_equal(out.numpy(), expected)
+    i, j, k = pairs[:, 1] % n, (pairs[:, 1] // n) % n, pairs[:, 1] // (n * n)
+    out = tack.zeros(len(pairs), table.element_dtype)
+    _gather_ijk(table, boxes, *(tack.array(a.astype(np.int32)) for a in (i, j, k)), out)
+    np.testing.assert_array_equal(out.numpy(), expected)
+
+
+def test_windows_in_debug_mode(backend, monkeypatch):
+    """Past a window's own cells is out of bounds, though the grown array holds it:
+    by index against the window's length, by (i, j, k) against its sizes."""
+    monkeypatch.setattr(dispatch, "_debug", True)
+    table = tack.ArrayTable([item for item, _ in _fabs(2, 3)])
+    out = tack.zeros(1, tack.f32)
+    one = tack.array(np.array([1], np.int32))
+    with pytest.raises(IndexError, match=r"index 27 of dimension 1 is outside \[0, 27\)"):
+        _gather(table, one, tack.array(np.array([27], np.int32)), out)
+    three = tack.array(np.array([3], np.int32))
+    zero = tack.array(np.array([0], np.int32))
+    with pytest.raises(IndexError, match=r"index 3 of dimension 2 is outside \[0, 3\)"):
+        _gather_ijk(table, one, zero, three, zero, out)
+
+
+def test_components_must_be_evenly_spaced():
+    joined = tack.zeros(24, tack.f32)
+    tack.ArrayTable([tack.arrays.Components(joined[0:8], joined[8:16], joined[16:24])])
+    with pytest.raises(ValueError, match="evenly spaced|ascending"):
+        tack.ArrayTable([tack.arrays.Components(joined[0:8], joined[16:24], joined[8:16])])
+
+
+def test_a_written_array_overlapping_a_windows_grid_is_not_disjoint():
+    """A window's whole grown array counts as read, ghosts included."""
+    with tack.device("cpu"):
+        base = tack.zeros(125, tack.f32)
+        table = tack.ArrayTable([tack.arrays.Window(base, (5, 5, 5), (1, 1, 1), (3, 3, 3))])
+        ir = _shift.get_ir({"table": ("table", tack.f32, None, True, False)},
+                           template_args=None, texture_arrays={}).functions[0]
+        for args, disjoint in (([table, tack.zeros(4, tack.f32)], True),
+                               ([table, base[0:4]], False)):
+            assert arrays_disjoint(ir, args) is disjoint
+
+
+def test_windows_of_different_sizes_in_one_table(backend):
+    """Boxes of different shapes, each a window of its own grown grid, in one table."""
+    rng = np.random.default_rng(9)
+    items, owns = [], []
+    for nx, ny, nz in ((2, 3, 4), (5, 1, 2), (3, 3, 3)):
+        grid = np.full((nz + 2, ny + 2, nx + 2), -1.0, np.float32)
+        grid[1:-1, 1:-1, 1:-1] = rng.random((nz, ny, nx), np.float32)
+        items.append(tack.arrays.Window(tack.array(grid.reshape(-1)), (nx + 2, ny + 2, nz + 2),
+                                        (1, 1, 1), (nx, ny, nz)))
+        owns.append(grid[1:-1, 1:-1, 1:-1].reshape(-1))
+    table = tack.ArrayTable(items)
+    pairs = [(b, k) for b, own in enumerate(owns) for k in range(len(own))]
+    out = tack.zeros(len(pairs), tack.f32)
+    _gather(table, tack.array(np.array([b for b, _ in pairs], np.int32)),
+            tack.array(np.array([k for _, k in pairs], np.int32)), out)
+    np.testing.assert_array_equal(out.numpy(), np.concatenate(owns))

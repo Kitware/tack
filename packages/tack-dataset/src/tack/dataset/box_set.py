@@ -103,6 +103,11 @@ class _BoxSetQuads:
         return c[0] + self.cx * (c[1] % self.cy)
 
     @tack.func
+    def cell_box_ijk(self, c):
+        """Cell ``c``'s (i, j, k) in its box (`_BoxGridTable.get_box_at`)."""
+        return [c[0], c[1] % self.cy, 0]
+
+    @tack.func
     def point_box_index(self, c, j):
         """Corner ``j``'s index in its cell's box, where a box's own array of point
         values holds its value."""
@@ -162,6 +167,11 @@ class _BoxSetHexahedra:
         """Cell ``c``'s index in its box, where a box's own array of cell values
         holds its value (`_BoxTable.get_box`)."""
         return c[0] + self.cx * (c[1] + self.cy * (c[2] % self.cz))
+
+    @tack.func
+    def cell_box_ijk(self, c):
+        """Cell ``c``'s (i, j, k) in its box (`_BoxGridTable.get_box_at`)."""
+        return [c[0], c[1], c[2] % self.cz]
 
     @tack.func
     def point_box_index(self, c, j):
@@ -301,28 +311,49 @@ class _BoxTable(_Implicit):
         """Value ``k`` of box ``b``'s own array."""
         return self.table[b, k]
 
+    @tack.func
+    def get_cell(self, b, i, j, k, nx, ny):
+        """Value ``(i, j, k)`` of box ``b``, a grid of ``nx * ny`` a layer (`by_box`)."""
+        return self.table[b, i + nx * (j + ny * k)]
+
+
+@tack.device_class
+class _BoxGridTable(_BoxTable):
+    """A `_BoxTable` of windows of the boxes' grown arrays (``tack.arrays.Window``, an
+    AMReX FAB's own cells inside its ghost layers): also read by the entity's (i, j,
+    k) in its box (``get_box_at``), as the box set's views know it, with no division
+    (``docs/design/plans/box-set-tables.md``, D4)."""
+
+    @tack.func
+    def get_box_at(self, b, at):
+        return self.table[b, at[0], at[1], at[2]]
+
+    @tack.func
+    def get_cell(self, b, i, j, k, nx, ny):
+        return self.table[b, i, j, k]          # the window's own (i, j, k): no division
+
 
 def _box_table(values, starts):
-    """``values`` (each box's stored 1-D array, in the box set's order) read in place
-    through a table (`_BoxTable`), with ``starts`` each box's first entity then the
-    total; or None where a table cannot read them (an implicit array, a device whose
-    kernels read no tables), and the box set joins them."""
-    from tack.lang.array import Array, SoaArray
-
-    if not values or not all(type(v) is Array and v.layout == "aos" and v.ndim == 1
-                             for v in values) or any(isinstance(v, SoaArray)
-                                                     for v in values):
-        return None
-    if not values[0]._backend.reads_array_tables:
-        return None
+    """``values`` (each box's, in the box set's order) read in place through a table
+    (`_BoxTable`, or `_BoxGridTable` for windows of grown arrays), with ``starts``
+    each box's first entity then the total; or None where a table cannot read them
+    (other implicit arrays, components not evenly spaced, a device whose kernels read
+    no tables), and the box set joins them. Each box's values may be a stored array,
+    a ``tack.arrays.Window`` of one (a FAB: the box's own cells inside its grown
+    array) or ``tack.arrays.Components`` of such (a FAB's components, slowest)."""
     starts = np.asarray(starts, np.int64)
-    if not all(v.shape[0] == n for v, n in zip(values, np.diff(starts))):
+    if not values or not all(arrays.size_of(v) == n
+                             for v, n in zip(values, np.diff(starts))):
+        return None
+    try:
+        table = tack.ArrayTable(values)
+    except (TypeError, ValueError, NotImplementedError):
         return None
     shift = _bucket_shift(starts)
-    with values[0].device:
-        return _BoxTable(tack.ArrayTable(values), tack.array(starts, tack.i64),
-                         tack.array(_buckets(starts, shift), tack.i64), shift,
-                         int(starts[-1]))
+    kind = _BoxGridTable if table._table_element[2] else _BoxTable
+    with table.device:
+        return kind(table, tack.array(starts, tack.i64),
+                    tack.array(_buckets(starts, shift), tack.i64), shift, int(starts[-1]))
 
 
 @tack.device_class
@@ -339,10 +370,16 @@ class _ByStart:
     def get_box(self, b, k):
         return self.values[self.starts[b] + k]
 
+    @tack.func
+    def get_cell(self, b, i, j, k, nx, ny):
+        return self.values[self.starts[b] + i + nx * (j + ny * k)]
+
 
 def by_box(values, starts):
-    """``values`` read by box and index (``get_box``): a table of the boxes' own arrays
-    as it is, else the array (materialized) with ``starts``, each box's first id."""
+    """``values`` read by box and index (``get_box``) or by box and (i, j, k)
+    (``get_cell``, given the box's layer of ``nx * ny``): a table of the boxes' own
+    arrays as it is (a table of windows reading ``(i, j, k)`` with no division), else
+    the array (materialized) with ``starts``, each box's first id."""
     if isinstance(values, _BoxTable):
         return values
     return _ByStart(arrays.materialize(values), starts)
@@ -608,6 +645,7 @@ def _joined_and_stamp(values, given=None, starts=None):
         table = _box_table(values, starts)
         if table is not None:
             return table, None
+    values = [arrays.materialize(v) for v in values]
     joined = tack.concat(values)
     return joined, arrays._revision((joined, given or values))
 
@@ -760,7 +798,7 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                 raise NotImplementedError(
                     f"a box set carries fields with values on cells or points; {name!r} "
                     f"is in {type(parts[0].space).__name__}")
-            values = [arrays.materialize(f.values) for f in parts]
+            values = [f.values for f in parts]       # a table may read them as they are
             space = parts[0].space
             if any(_kind(f) != kind or isinstance(f.space, Values) != isinstance(space, Values)
                    or f.unit != parts[0].unit

@@ -20,8 +20,10 @@ pytestmark = pytest.mark.quick
 
 #: How ``hierarchy`` holds its boxes' values: ``"views"`` of one buffer, which the
 #: box set joins as a view; ``"tables"``, an array a box, which it reads through a
-#: table of their addresses (box-set tables, D6). Every test building a hierarchy
-#: runs with both (`pytest_generate_tests`).
+#: table of their addresses (box-set tables, D6); ``"fabs"``, each box's values a
+#: window of an array grown by a ghost layer, junk in the ghosts, a vector's
+#: components stored apart (an AMReX FAB's, slowest; D4). Every test building a
+#: hierarchy runs with each (`pytest_generate_tests`).
 _LAYOUT = "views"
 
 
@@ -45,7 +47,7 @@ def pytest_generate_tests(metafunc):
     import inspect
 
     if "hierarchy(" in inspect.getsource(metafunc.function):
-        metafunc.parametrize("layout", ["views", "tables"], indirect=True)
+        metafunc.parametrize("layout", ["views", "tables", "fabs"], indirect=True)
 
 #: Three levels, ratio 2, in 2D and in 3D: two root boxes, level-1 boxes of two shapes
 #: (one across the root boxes' seam), a level-2 box; refined cells under each.
@@ -74,7 +76,38 @@ def hierarchy(d):
         amr = AMRDataSet(levels, [2, 2])           # each box its own arrays
         assert tack.arrays._joined_view([b.fields["c"].values for _, b in amr]) is None
         return amr
+    if _LAYOUT == "fabs":
+        return AMRDataSet([[_as_fab(box) for box in level] for level in levels], [2, 2])
     return amr_of(levels, [2, 2])
+
+
+def _as_fab(box, g=1, junk=1e30):
+    """``box`` with each field's values in an array of the box grown by ``g`` layers,
+    junk in the ghosts, read through a ``tack.arrays.Window`` (a vector's components
+    one after another, each a window: ``tack.arrays.Components``), as a simulation's
+    FAB holds them."""
+    from tack.arrays import Components, Window
+
+    d = box.topology.dimension
+    for name, field in list(box.fields.items()):
+        values = field.values.numpy()
+        width = values.shape[1] if values.ndim == 2 else None
+        dims = np.asarray(box.topology.point_dims, np.int64)[:d]
+        if isinstance(field.space, td.Constant):
+            dims = dims - 1
+        grown = dims + 2 * g
+        comps = values.reshape(*dims[::-1], width or 1)
+        fab = np.full((width or 1, *grown[::-1]), junk, values.dtype)
+        inner = tuple(slice(g, g + n) for n in dims[::-1])
+        for c in range(width or 1):
+            fab[(c, *inner)] = comps[..., c]
+        base = tack.array(fab.reshape(-1))
+        size = int(np.prod(grown))
+        windows = [Window(base[c * size:(c + 1) * size], tuple(grown), (g,) * d, tuple(dims))
+                   for c in range(width or 1)]
+        box.fields[name] = td.Field(field.space, Components(*windows) if width else windows[0],
+                                    field.unit)
+    return box
 
 
 def _boxes(amr):
@@ -866,7 +899,9 @@ def test_a_kept_join_sees_writes_into_the_boxes_values(views):
         assert tack.arrays._joined_view([b.fields["c"].values for b in _boxes(amr)]) is None
     td.threshold(amr, "c", -1e30, 1e30)
     box = _boxes(amr)[1]
-    box.fields["c"].values.fill(7.0)
+    values = box.fields["c"].values
+    # A FAB (the "fabs" layout) is written whole, ghosts too, as its solver does.
+    (values.base.values if isinstance(values, tack.arrays.Window) else values).fill(7.0)
     whole = td.threshold(amr, "c", 6.5, 7.5)
     alone = sum(td.threshold(b, "c", 6.5, 7.5).num_cells for b in _boxes(amr))
     assert whole.num_cells == alone > 0
@@ -1304,3 +1339,23 @@ def hierarchy_of_views():
     levels = [[_with_vectors(image(lo, cells, h)) for lo, cells in level]
               for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))]
     return amr_of(levels, [2, 2])
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_fabs_are_read_in_place_through_grid_tables(d):
+    """Boxes whose values are windows of arrays grown by ghost layers (an AMReX FAB's,
+    a vector's components slowest): the box set reads each box's own cells in place
+    through a table of the windows (D4), no copy, never a ghost; the same values as
+    the boxes'."""
+    from tack.dataset.box_set import _BoxGridTable
+
+    levels = [[_as_fab(_with_vectors(image(lo, cells, h))) for lo, cells in level]
+              for level, h in zip(SPECS[d], (1.0, 0.5, 0.25))]
+    amr = AMRDataSet(levels, [2, 2])
+    data = amr.box_set()
+    for name, field in data.fields.items():
+        assert isinstance(field.values, _BoxGridTable), name
+        np.testing.assert_array_equal(
+            field.values.numpy(),
+            np.concatenate([b.fields[name].values.numpy() for b in _boxes(amr)]))
+    assert np.abs(data.fields["v"].values.numpy()).max() < 1e29          # no ghost read

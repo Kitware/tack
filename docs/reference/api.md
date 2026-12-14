@@ -154,6 +154,8 @@ indexes any of them as it does a stored array (`a[k]`, `len(a)`).
 
 ::: tack.arrays.View
 
+::: tack.arrays.Window
+
 ::: tack.arrays.Strided
 
 ::: tack.arrays.ExtractComponent

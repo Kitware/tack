@@ -1650,6 +1650,20 @@ class _ArrayBoxTableStorage(_ArrayStorage):
         return self.array.get_box(self.point_box(i), self.cell_box_index(i))
 
 
+class _ArrayBoxGridStorage(_ArrayBoxTableStorage):
+    """A box set's table of windows of its boxes' grown arrays
+    (``tack.dataset.box_set._BoxGridTable``): a cell's value read by its (i, j, k)
+    in its box, with no division."""
+
+    @tack.func
+    def get_box_at(self, b, at):
+        return self.array.get_box_at(b, at)
+
+    @tack.func
+    def entity_value(self, i):
+        return self.array.get_box_at(self.point_box(i), self.cell_box_ijk(i))
+
+
 class _ArrayBoxStorage(_ArrayStorage):
     """An implicit array of the points of many grids (a box set's,
     ``tack.dataset.box_set``), which also reads the point at ``(i, j, k)`` of grid
@@ -1698,9 +1712,20 @@ class _BoxTablePointAddress:
         return self.get_box(self.point_box(c), self.point_box_index(c, j))
 
 
+class _BoxGridPointAddress:
+    """For a box set's cells over its table of windows of the boxes' grown arrays: a
+    corner's value read by its (i, j, k) in its cell's box, with no division."""
+
+    @tack.func
+    def point_value(self, c, j):
+        return self.get_box_at(self.point_box(c), self.point_index(c, j))
+
+
 def point_address(kind, storage, ijk=True):
     """The addressing mixin for entities of ``kind`` over ``storage``; ``ijk`` False
     when the storage's (i, j, k) are not the cells' (see ``_space_parts``)."""
+    if hasattr(kind, "point_box_index") and hasattr(storage, "get_box_at"):
+        return _BoxGridPointAddress
     if hasattr(kind, "point_box_index") and hasattr(storage, "get_box"):
         return _BoxTablePointAddress
     if hasattr(kind, "point_box") and hasattr(storage, "get_box_ijk"):
@@ -4846,6 +4871,7 @@ def storage(values):
 
     if isinstance(values, _Implicit):
         mixin = (_ArrayBoxStorage if hasattr(values, "get_box_ijk")
+                 else _ArrayBoxGridStorage if hasattr(values, "get_box_at")
                  else _ArrayBoxTableStorage if hasattr(values, "get_box")
                  else _ArrayIJKStorage if hasattr(values, "get_ijk") else _ArrayStorage)
         return mixin, {"array": values}

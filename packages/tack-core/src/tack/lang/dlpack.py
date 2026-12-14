@@ -322,7 +322,8 @@ def _wrap_natively(thunks):
 
 
 def _get_device_info(array):
-    """Determine DLPack device type and data pointer for an array."""
+    """Determine DLPack device type and data pointer for an array. Asking shares
+    nothing: `array_to_dlpack` hands the storage out (`DeviceBuffer.share`)."""
     buf = array._buffer
     # A view's buffer (``array[i:j]``) is of a subclass of its root's class,
     # with the root's attributes over its own, shifted pointer.
@@ -335,38 +336,23 @@ def _get_device_info(array):
 
     if cls_name == "MetalBuffer":
         # Metal: shared memory — expose as CPU since it's unified memory
-        # and the numpy view points into the same physical memory. The consumer
-        # reads it at once, and may keep reading it after later launches.
-        buf.share()
+        # and the numpy view points into the same physical memory.
         data_ptr = buf._view.ctypes.data
         return kDLCPU, 0, data_ptr
 
     if cls_name == "CUDABuffer":
-        # The consumer reads it at once, on its own stream, and may keep
-        # reading it after later launches: complete the queued ones now and
-        # every later one that uses it.
-        buf.share()
         data_ptr = int(buf._device_ptr)
         return kDLCUDA, array._backend.ordinal, data_ptr
 
     if cls_name == "HIPBuffer":
-        # As for CUDA: complete the queued launches now, and every later
-        # one that uses it.
-        buf.share()
         data_ptr = int(buf._device_ptr)
         return kDLROCM, array._backend.ordinal, data_ptr
 
     if cls_name == "L0Buffer":
-        # As for CUDABuffer: the consumer reads it at once, on its own
-        # queue, and may keep reading it after later launches.
-        buf.share()
         data_ptr = buf._device_ptr.value if hasattr(buf._device_ptr, 'value') else int(buf._device_ptr)
         return kDLOneAPI, array._backend.ordinal, data_ptr
 
     if cls_name == "WarpBuffer":
-        # As for CUDABuffer: complete the queued launches now, and every
-        # later one that uses it.
-        buf.share()
         device = array._backend.wp_device
         if device.is_cuda:
             return kDLCUDA, device.ordinal, buf.address
@@ -376,15 +362,34 @@ def _get_device_info(array):
 
 
 def array_to_dlpack(array, versioned=False):
-    """Create a DLPack capsule from a Tack array.
+    """Creates a DLPack capsule from a Tack array.
 
-    With `versioned`, produces a v1.0 DLManagedTensorVersioned in a
-    'dltensor_versioned' capsule; otherwise the legacy DLManagedTensor in
-    a 'dltensor' one. Only the versioned form can carry the read-only
-    flag, so a non-writable array exported the legacy way arrives as
-    writable -- the legacy protocol simply has no way to say otherwise.
+    Parameters
+    ----------
+    array : tack.Array
+        Array to export; the capsule shares its memory.
+    versioned : bool, optional
+        Whether to produce a v1.0 ``DLManagedTensorVersioned`` in a
+        ``'dltensor_versioned'`` capsule (default ``False``: the legacy
+        ``DLManagedTensor`` in a ``'dltensor'`` one).
+
+    Returns
+    -------
+    PyCapsule
+        The DLPack capsule.
+
+    Notes
+    -----
+    Only the versioned form carries the read-only flag, so a non-writable
+    array exported the legacy way arrives as writable.
     """
     device_type, device_id, data_ptr = _get_device_info(array)
+    # The consumer reads the storage at once, on its own stream or queue, may keep
+    # reading it after later launches, and may write it: complete the queued
+    # launches now and every later one that uses it (the GPU backends), and mark
+    # it written outside Tack. Only a capsule that leaves does this; a device
+    # query (`dlpack_device`) shares nothing.
+    array._buffer.share()
 
     dl_dtype = _DTYPE_TO_DLPACK.get(array.scalar_dtype)
     if dl_dtype is None:
@@ -437,7 +442,18 @@ def array_to_dlpack(array, versioned=False):
 
 
 def dlpack_device(array):
-    """Return (device_type, device_id) tuple for DLPack protocol."""
+    """Gives an array's DLPack device.
+
+    Parameters
+    ----------
+    array : tack.Array
+        Array to describe.
+
+    Returns
+    -------
+    tuple of (int, int)
+        The DLPack ``(device_type, device_id)``.
+    """
     device_type, device_id, _ = _get_device_info(array)
     return (device_type, device_id)
 
@@ -541,25 +557,47 @@ class _CapsuleHold:
 
 
 def dlpack_to_array(source, writable=True, device=None):
-    """Wrap a DLPack tensor as a Tack array, without copying.
+    """Wraps a DLPack tensor as a Tack array, without copying.
 
-    `source` may be a capsule or anything implementing ``__dlpack__`` -- a
-    CuPy array, a PyTorch tensor, a VTK array via
-    ``vtkmodules.util.dlpack_support``.
+    The array holds the tensor for as long as it lives, so the source may be
+    dropped immediately. The two share memory, so a write through either is
+    visible to the other.
 
-    The tensor is held for as long as the array lives, so the source may be
-    dropped immediately. The array does not copy, so the two share memory
-    and a write through either is visible to the other.
+    Parameters
+    ----------
+    source : PyCapsule or object with ``__dlpack__``
+        A DLPack capsule, or a tensor that exports one: a CuPy array, a
+        PyTorch tensor, a VTK array via ``vtkmodules.util.dlpack_support``.
+    writable : bool, optional
+        Whether kernels may store to the array (default ``True``); a tensor
+        its producer marks read-only is never writable.
+    device : str or tack.Device, optional
+        Device of the array; by default the default device when it can wrap
+        the tensor, else the tensor's own, as the array API's ``from_dlpack``
+        keeps an array on its device.
 
-    ``device`` is where the array goes. By default it is the default
-    device when that can wrap the tensor, else the tensor's own device, as
-    the array API's ``from_dlpack`` keeps an array on its device: CUDA
-    memory imported with the CPU as default is a CUDA array, not a copy.
+    Returns
+    -------
+    tack.Array
+        The array over the tensor's memory.
 
-    Raises RuntimeError if ``device`` is given and cannot wrap the tensor --
-    CUDA memory imported onto the CPU device. Metal refuses host tensors for
-    a different reason, and says which: it can read that memory, it just
-    cannot make an MTLBuffer out of it.
+    Raises
+    ------
+    RuntimeError
+        If ``device`` cannot wrap the tensor, such as CUDA memory imported onto
+        the CPU device.
+    ValueError
+        If the capsule was already consumed, the tensor has a null pointer, is
+        not C-contiguous, or is on a DLPack device type Tack cannot import
+        (``kDLMetal`` among them).
+    TypeError
+        If the tensor's element type has no Tack counterpart, or is a
+        vectorized type.
+
+    Notes
+    -----
+    Metal refuses host tensors for a reason of its own, and says which: it
+    can read that memory, but cannot make an MTLBuffer out of it.
     """
     from tack.lang.array import _target, array_from_ptr
     from tack.runtime.dispatch import get_backend

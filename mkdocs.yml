@@ -106,12 +106,12 @@ plugins:
             # tack-dataset's tack.dataset, tack.interop and tack.expr, under tack-core's tack.
             extensions:
               - docs/_ext/tack_namespace.py:TackNamespace
-            docstring_style: google
-            docstring_options:
-              # Args sections without types (Tack has no annotations), and a
-              # Returns paragraph is one value, not one per line.
-              warn_missing_types: false
-              returns_multiple_items: false
+              # The constructors Griffe cannot find (spaces, NamedTuples, VTK
+              # wrappers); after TackNamespace, which loads tack.dataset.
+              - docs/_ext/constructors.py:Constructors
+            # Numpy style, with types in the docstring (Tack has no
+            # annotations); a missing type is a warning, which --strict fails.
+            docstring_style: numpy
             show_source: true
             show_root_heading: true
             heading_level: 3

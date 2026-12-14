@@ -13,6 +13,7 @@ import numpy as np
 import tack
 from tack.dataset import shapes
 from tack.dataset.algorithms._common import _table
+from tack.dataset.algorithms.cell_geometry import axis_box
 from tack.dataset.dataset import Field
 from tack.dataset.spaces import H1, Values
 from tack.runtime.dispatch import get_backend, on_inputs_device
@@ -164,6 +165,84 @@ def _corner_ratio(least, most, big):
     return out
 
 
+@tack.func
+def _reference_cell(cells, c, dim, pcs, directions, norms, inverses, corner, neighbours,
+                    straight, big, conditioning):
+    """Reference cell ``c``'s scaled Jacobian (the worst sample's), condition number
+    and its corners' least and greatest determinants (``_reference_quality``)."""
+    worst = big
+    least = big
+    most = -big
+    conditioned = 1.0
+    normal = tack.vec3(0.0, 0.0, 0.0)
+    if dim == 2:
+        # A surface cell is measured about its normal at its center, Verdict's.
+        middle = cells.geometry_jacobian(c, cells.parametric_center())
+        normal = middle @ tack.vec3(1.0, 0.0, 0.0)
+        normal = _unit(normal.cross(middle @ tack.vec3(0.0, 1.0, 0.0)))
+    for k in range(norms.shape[0]):
+        if straight == 1 and corner[k] == 1:
+            here = cells.corner_position(c, k)
+            a0 = cells.corner_position(c, neighbours[3 * k]) - here
+            a1 = cells.corner_position(c, neighbours[3 * k + 1]) - here
+            a2 = a0
+            if dim == 3:
+                a2 = cells.corner_position(c, neighbours[3 * k + 2]) - here
+        else:
+            j = cells.geometry_jacobian(c, tack.vec3(pcs[3 * k], pcs[3 * k + 1],
+                                                     pcs[3 * k + 2]))
+            a0 = _column(directions, k, 0, j)
+            a1 = _column(directions, k, 1, j)
+            a2 = a0
+            if dim == 3:
+                a2 = _column(directions, k, 2, j)
+        det = 0.0
+        lengths = a0.norm() * a1.norm()
+        if dim == 3:
+            det = a0.dot(a1.cross(a2))
+            lengths = lengths * a2.norm()
+        else:
+            det = a0.cross(a1).dot(normal)
+        scaled = det / lengths * norms[k] if lengths > 0.0 else 0.0
+        worst = min(worst, scaled)
+        if corner[k] == 1:
+            least = min(least, det)
+            most = max(most, det)
+        # The condition number of T = A W^-1, A the corner's edges and W the
+        # ideal cell's: |T| |T^-1| / dim (Frobenius norms), infinite where T
+        # is singular or inverted.
+        w = _matrix(inverses, k)
+        if conditioning == 0:
+            pass
+        elif dim == 3:
+            t = tack.mat3([a0[0], a1[0], a2[0]], [a0[1], a1[1], a2[1]],
+                          [a0[2], a1[2], a2[2]]) @ w
+            d = t.determinant()
+            if d > 0.0:
+                inverse = t.inverse()
+                frob = 0.0
+                frob_inv = 0.0
+                for r in range(3):
+                    for s in range(3):
+                        frob += t[r, s] * t[r, s]
+                        frob_inv += inverse[r, s] * inverse[r, s]
+                conditioned = max(conditioned, tack.sqrt(frob * frob_inv) / 3.0)
+            else:
+                conditioned = big
+        else:
+            # T's columns as vectors (a warped quad's corner is not in the
+            # cell's plane): |T|^2 over twice its area about the normal,
+            # Verdict's.
+            t0 = a0 * w[0, 0] + a1 * w[1, 0]
+            t1 = a0 * w[0, 1] + a1 * w[1, 1]
+            d = t0.cross(t1).dot(normal)
+            if d > 0.0:
+                conditioned = max(conditioned, (t0.dot(t0) + t1.dot(t1)) / (2.0 * d))
+            else:
+                conditioned = big
+    return worst, conditioned, least, most
+
+
 @tack.kernel
 def _reference_quality(cells, dim, pcs, directions, norms, inverses, corner, neighbours,
                        straight, big, conditioning, sj, ratio, cond):
@@ -173,79 +252,72 @@ def _reference_quality(cells, dim, pcs, directions, norms, inverses, corner, nei
     # differences (``neighbours``), what the Jacobian there gives, without it.
     for c in cells:
         e = cells.entity_id(c)
-        worst = big
-        least = big
-        most = -big
-        conditioned = 1.0
-        normal = tack.vec3(0.0, 0.0, 0.0)
-        if dim == 2:
-            # A surface cell is measured about its normal at its center, Verdict's.
-            middle = cells.geometry_jacobian(c, cells.parametric_center())
-            normal = middle @ tack.vec3(1.0, 0.0, 0.0)
-            normal = _unit(normal.cross(middle @ tack.vec3(0.0, 1.0, 0.0)))
-        for k in range(norms.shape[0]):
-            if straight == 1 and corner[k] == 1:
-                here = cells.corner_position(c, k)
-                a0 = cells.corner_position(c, neighbours[3 * k]) - here
-                a1 = cells.corner_position(c, neighbours[3 * k + 1]) - here
-                a2 = a0
-                if dim == 3:
-                    a2 = cells.corner_position(c, neighbours[3 * k + 2]) - here
-            else:
-                j = cells.geometry_jacobian(c, tack.vec3(pcs[3 * k], pcs[3 * k + 1],
-                                                         pcs[3 * k + 2]))
-                a0 = _column(directions, k, 0, j)
-                a1 = _column(directions, k, 1, j)
-                a2 = a0
-                if dim == 3:
-                    a2 = _column(directions, k, 2, j)
-            det = 0.0
-            lengths = a0.norm() * a1.norm()
-            if dim == 3:
-                det = a0.dot(a1.cross(a2))
-                lengths = lengths * a2.norm()
-            else:
-                det = a0.cross(a1).dot(normal)
-            scaled = det / lengths * norms[k] if lengths > 0.0 else 0.0
-            worst = min(worst, scaled)
-            if corner[k] == 1:
-                least = min(least, det)
-                most = max(most, det)
-            # The condition number of T = A W^-1, A the corner's edges and W the
-            # ideal cell's: |T| |T^-1| / dim (Frobenius norms), infinite where T
-            # is singular or inverted.
-            w = _matrix(inverses, k)
-            if conditioning == 0:
-                pass
-            elif dim == 3:
-                t = tack.mat3([a0[0], a1[0], a2[0]], [a0[1], a1[1], a2[1]],
-                              [a0[2], a1[2], a2[2]]) @ w
-                d = t.determinant()
-                if d > 0.0:
-                    inverse = t.inverse()
-                    frob = 0.0
-                    frob_inv = 0.0
-                    for r in range(3):
-                        for s in range(3):
-                            frob += t[r, s] * t[r, s]
-                            frob_inv += inverse[r, s] * inverse[r, s]
-                    conditioned = max(conditioned, tack.sqrt(frob * frob_inv) / 3.0)
-                else:
-                    conditioned = big
-            else:
-                # T's columns as vectors (a warped quad's corner is not in the
-                # cell's plane): |T|^2 over twice its area about the normal,
-                # Verdict's.
-                t0 = a0 * w[0, 0] + a1 * w[1, 0]
-                t1 = a0 * w[0, 1] + a1 * w[1, 1]
-                d = t0.cross(t1).dot(normal)
-                if d > 0.0:
-                    conditioned = max(conditioned, (t0.dot(t0) + t1.dot(t1)) / (2.0 * d))
-                else:
-                    conditioned = big
+        worst, conditioned, least, most = _reference_cell(
+            cells, c, dim, pcs, directions, norms, inverses, corner, neighbours, straight,
+            big, conditioning)
         sj[e] = worst
         cond[e] = conditioned
         ratio[e] = _corner_ratio(least, most, big)
+
+
+@tack.func
+def _edge_range(cells, c, edges):
+    shortest = 0.0
+    longest = 0.0
+    for k in range(edges.shape[0] // 2):
+        length = (cells.corner_position(c, edges[2 * k + 1])
+                  - cells.corner_position(c, edges[2 * k])).norm()
+        if k == 0:
+            shortest = length
+            longest = length
+        shortest = min(shortest, length)
+        longest = max(longest, length)
+    return shortest, longest
+
+
+@tack.kernel
+def _hexahedron_quality(cells, pcs, directions, norms, inverses, corner, neighbours,
+                        edge_table, big, jacobian, conditioning, edges, sj, ratio, cond, lo, hi):
+    # _reference_quality of hexahedra, a box along the axes with positive edges a, b
+    # and d (``axis_box``) measured as one wherever it is held: scaled Jacobian and
+    # Jacobian ratio 1, and the condition number of diag(a, b, d), |T| |T^-1| / 3.
+    for c in cells:
+        e = cells.entity_id(c)
+        low = cells.corner_position(c, 0)
+        a = cells.corner_position(c, 1)[0] - low[0]
+        b = cells.corner_position(c, 3)[1] - low[1]
+        d = cells.corner_position(c, 4)[2] - low[2]
+        box = axis_box(cells, c)
+        if edges == 1:
+            if box:
+                lo[e] = min(abs(a), min(abs(b), abs(d)))
+                hi[e] = max(abs(a), max(abs(b), abs(d)))
+            else:
+                shortest, longest = _edge_range(cells, c, edge_table)
+                lo[e] = shortest
+                hi[e] = longest
+        if jacobian == 0:
+            continue
+        if box and a > 0.0 and b > 0.0 and d > 0.0:
+            one = a / a
+            sj[e] = one
+            ratio[e] = one
+            if conditioning == 1:
+                # Scale the diagonal and its inverse independently before taking
+                # their Frobenius norms. Both normalized norms are between 1 and √3.
+                largest = max(a, max(b, d))
+                smallest = min(a, min(b, d))
+                diagonal = tack.vec3(a / largest, b / largest, d / largest)
+                inverse = tack.vec3(smallest / a, smallest / b, smallest / d)
+                factor = tack.sqrt(diagonal.dot(diagonal) * inverse.dot(inverse)) / 3.0
+                cond[e] = max(one, (largest * factor) / smallest)
+        else:
+            worst, conditioned, least, most = _reference_cell(
+                cells, c, 3, pcs, directions, norms, inverses, corner, neighbours,
+                1, big, conditioning)
+            sj[e] = worst
+            cond[e] = conditioned
+            ratio[e] = _corner_ratio(least, most, big)
 
 
 @tack.func
@@ -451,16 +523,7 @@ def _polygon_quality(cells, big, sj, ratio, cond):
 def _edges_by_table(cells, edges, lo, hi):
     for c in cells:
         e = cells.entity_id(c)
-        shortest = 0.0
-        longest = 0.0
-        for k in range(edges.shape[0] // 2):
-            length = (cells.corner_position(c, edges[2 * k + 1])
-                      - cells.corner_position(c, edges[2 * k])).norm()
-            if k == 0:
-                shortest = length
-                longest = length
-            shortest = min(shortest, length)
-            longest = max(longest, length)
+        shortest, longest = _edge_range(cells, c, edges)
         lo[e] = shortest
         hi[e] = longest
 
@@ -544,55 +607,82 @@ def _pyramid_tables(dtype):
 
 @on_inputs_device
 def cell_quality(data, measures=None, level=None):
-    """How well shaped each cell is: a dict of cell fields, one per measure named in
-    ``measures`` (all of ``MEASURES`` by default). Each is 1 on the ideal cell of its
-    shape (equilateral; a cube, a regular tetrahedron, an equilateral wedge and
-    pyramid), as Verdict (VTK's ``vtkMeshQuality``) defines it where it does:
+    """Measures how well shaped each cell is, as Verdict (VTK's ``vtkMeshQuality``) does.
 
-    - ``scaled_jacobian``: the least, over the cell's corners (and a hexahedron's
-      center), of the determinant of its edges there, each scaled to unit length,
-      relative to the ideal cell's: 1 ideal, 0 degenerate (an edge of no length
-      at a corner, or a flat cell; Verdict gives its largest value for such a
-      hexahedron), negative inverted.
-    - ``jacobian_ratio``: the least corner determinant over the greatest; 1 for a
-      cell whose Jacobian is constant (every simplex), 0 where every corner is
-      degenerate, negative where one corner is inverted.
+    Each measure is 1 on the ideal cell of its shape (equilateral; a cube, a
+    regular tetrahedron, an equilateral wedge and pyramid), as Verdict defines
+    it where it does:
+
+    - ``scaled_jacobian``: the least, over the cell's corners (and a
+      hexahedron's center), of the determinant of its edges there, each scaled
+      to unit length, relative to the ideal cell's: 1 ideal, 0 degenerate (an
+      edge of no length at a corner, or a flat cell), negative inverted.
+    - ``jacobian_ratio``: the least corner determinant over the greatest; 1
+      for a cell whose Jacobian is constant (every simplex), 0 where every
+      corner is degenerate, negative where one corner is inverted.
     - ``condition``: the greatest, over the corners, condition number of the
-      corner's edges against the ideal cell's (``|T| |T^-1| / d``, ``T = A W^-1``,
-      Frobenius norms): 1 ideal, growing as the cell distorts, infinite (the
-      largest float) where a corner is degenerate or inverted.
+      corner's edges against the ideal cell's (``|T| |T^-1| / d``,
+      ``T = A W^-1``, Frobenius norms): 1 ideal, growing as the cell
+      distorts, infinite (the largest float) where a corner is degenerate or
+      inverted.
     - ``edge_ratio``: the longest edge over the shortest.
-    - ``min_edge``, ``max_edge``: the shortest and longest edge, in the spatial
-      unit.
+    - ``min_edge``, ``max_edge``: the shortest and longest edge, in the
+      spatial unit.
 
-    The corners' edges are the geometry's Jacobian there applied to the reference
-    cell's edge directions, so an order-2 (curved) cell is measured along its
-    curved edges at its corners. A pyramid, which has no Jacobian at its apex, is
-    measured as Verdict does, by its four tetrahedra over both base diagonals.
-    Polyhedra and polygons, which have no reference cell, are measured by the fan
-    tetrahedra and triangles Tack evaluates them in, each against the regular
-    tetrahedron or equilateral triangle, except that a polygon of three or four
-    points is measured as the triangle or quad it is. Their Jacobian measures
-    (scaled Jacobian, Jacobian ratio, condition) are therefore on the fan's
-    scale, not the shapes': a cube as a polyhedron has a scaled Jacobian of 0.58
-    and a condition of 1.29 where the hexahedron has 1 and 1, and no polyhedron
-    has an ideal to score 1 against. Read them as a validity check -- a positive
-    scaled Jacobian when every fan tetrahedron is upright (the cell star-shaped
-    from its points' mean), zero or negative when one is flat or inverted -- and
-    compare polyhedra with each other, not with shaped cells. The edge measures
-    mean the same on every cell. Lines and vertices have no Jacobian measures
-    (NaN); a line's edges are its segments. Hidden cells are measured like the
-    rest.
+    The corners' edges are the geometry's Jacobian there applied to the
+    reference cell's edge directions, so an order-2 (curved) cell is measured
+    along its curved edges at its corners. A pyramid, which has no Jacobian
+    at its apex, is measured as Verdict does, by its four tetrahedra over
+    both base diagonals.
 
-    Matched to VTK 9.7.1's ``vtkMeshQuality`` to rounding for the scaled Jacobian
-    of every linear shape, the condition number of triangles, quads, tetrahedra
-    and hexahedra, and the edge ratio of triangles, quads, tetrahedra and wedges.
-    VTK's wedge condition number and hexahedron edge ratio differ (see the
-    tests).
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    measures : str or sequence of str, optional
+        The measures, names from ``MEASURES``; all of them by default.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
 
-    Of an ``AMRDataSet``, over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    Returns
+    -------
+    dict
+        A cell field per measure, by name.
+
+    Raises
+    ------
+    ValueError
+        If a measure is not in ``MEASURES``, or ``level`` is given for
+        a dataset that is not an ``AMRDataSet``.
+
+    Notes
+    -----
+    Polyhedra and polygons, which have no reference cell, are measured by the
+    fan tetrahedra and triangles Tack evaluates them in, each against the
+    regular tetrahedron or equilateral triangle, except that a polygon of
+    three or four points is measured as the triangle or quad it is. Their
+    Jacobian measures are therefore on the fan's scale, not the shapes': a
+    cube as a polyhedron has a scaled Jacobian of 0.58 and a condition of
+    1.29 where the hexahedron has 1 and 1, and no polyhedron has an ideal to
+    score 1 against. Read them as a validity check -- a positive scaled
+    Jacobian when every fan tetrahedron is upright (the cell star-shaped from
+    its points' mean), zero or negative when one is flat or inverted -- and
+    compare polyhedra with each other, not with shaped cells. The edge
+    measures mean the same on every cell. Lines and vertices have no Jacobian
+    measures (NaN); a line's edges are its segments. Hidden cells are
+    measured like the rest. Verdict gives its largest value for a flat
+    hexahedron's scaled Jacobian where Tack gives 0.
+
+    It matches VTK 9.7.1's ``vtkMeshQuality`` to rounding for the scaled
+    Jacobian of every linear shape, the condition number of triangles, quads,
+    tetrahedra and hexahedra, and the edge ratio of triangles, quads,
+    tetrahedra and wedges. VTK's wedge condition number and hexahedron edge
+    ratio differ (see the tests).
+
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 
@@ -621,7 +711,14 @@ def cell_quality(data, measures=None, level=None):
         shape = group.shape
         sj, ratio, cond = out["scaled_jacobian"], out["jacobian_ratio"], out["condition"]
         lo, hi = out["min_edge"], out["max_edge"]
-        if shape in _REFERENCE:
+        if shape is shapes.Hexahedron and straight:
+            # Boxes along the axes measured as boxes, wherever they are held
+            # (AMR-Wind's box set: 2.6 s to 0.05).
+            pcs, directions, norms, inverses, corner, edge_table, neighbours = _tables(shape, dtype)
+            _hexahedron_quality(view, pcs, directions, norms, inverses, corner, neighbours,
+                                edge_table, big, int(bool(jacobian)), conditioning, int(edges),
+                                sj, ratio, cond, lo, hi)
+        elif shape in _REFERENCE:
             if jacobian:
                 pcs, directions, norms, inverses, corner, _, neighbours = _tables(shape, dtype)
                 _reference_quality(view, shape.DIMENSION, pcs, directions, norms, inverses,

@@ -169,7 +169,9 @@ implicit functions are VTK's:
 | `td.Cylinder(center, axis, radius)` | `vtkCylinder` | inside |
 | `td.Box(lower, upper)` | `vtkBox` | inside |
 | `td.Planes(origins, normals)` | `vtkPlanes` | inside all the planes |
+| `td.SelectionLoop(points, normal)` | `vtkImplicitSelectionLoop` | inside the prism over the loop |
 | `td.Union`, `td.Intersection`, `td.Difference` | `vtkImplicitBoolean` | inside the combination |
+| `td.Transformed(function, matrix)` | a function's `SetTransform` | where the function is, at the moved position |
 
 Each function is negative inside its region, zero on its boundary and
 positive outside, as in VTK. `td.Difference(box, sphere)` is the box with a

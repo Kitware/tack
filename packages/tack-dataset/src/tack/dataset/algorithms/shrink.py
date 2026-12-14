@@ -27,12 +27,36 @@ def _shrink_corners(positions, offsets, factor, n_cells):
 
 @on_inputs_device
 def shrink(data, factor=0.5, fields=None):
-    """Every cell shrunk toward its centroid (the mean of its corners) by ``factor``,
-    as Viskores' Shrink and VTK's vtkShrinkFilter. Viskores gives each cell its
-    own copies of its points; here that is an ``L2`` geometry on the same
-    topology, and point data becomes ``L2`` the same way (each cell's own copy
-    of its corners' values). Everything else is kept, the topology's faces and
-    edges with it."""
+    """Shrinks every cell toward its centroid.
+
+    It is Viskores' Shrink and VTK's vtkShrinkFilter.
+
+    The centroid is the mean of the cell's corners. Viskores gives each cell
+    its own copies of its points; here that is an ``L2`` geometry on the same
+    topology, and point data becomes ``L2`` the same way (each cell's own
+    copy of its corners' values). Everything else is kept, the topology's
+    faces and edges with it.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    factor : float, optional
+        The factor, in ``[0, 1]`` (default 0.5).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The shrunk dataset.
+
+    Raises
+    ------
+    ValueError
+        If ``factor`` is outside ``[0, 1]``.
+    """
     if not 0 <= factor <= 1:
         raise ValueError(f"factor must lie in [0, 1], not {factor!r}")
     corners = project(data, data.geometry, L2(data))

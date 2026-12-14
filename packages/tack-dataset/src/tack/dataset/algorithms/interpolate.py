@@ -199,29 +199,58 @@ def _writers(data, space, target):
 
 @on_inputs_device
 def interpolate(data, function, space, dtype=None, unit=None):
-    """A ``Field`` in ``space`` whose values are ``function`` at each of the space's
-    nodes: ``function`` is a ``@tack.func`` of a world position (a 3-vector of
-    the geometry's type) returning a scalar or a vector, and ``dtype`` its
-    result's type -- ``data.dtype`` by default, ``tack.vec3()`` for 3-vectors.
+    """Makes a field whose values are a function of position at a space's nodes.
 
     The nodes are where the geometry puts them, evaluated as needed and never
-    stored: ``H1``'s points (and at order 2 its edge middles, quad face centers
-    and cell centers), ``L2``'s cell corners (order 1) or parametric centers
-    (order 0), ``Constant``'s and ``Values(data, "cells")``' parametric
-    centers, ``Values(data, "points")``' points. A node shared by several
-    cells is evaluated once, by the first cell that has it, so a discontinuous
-    (``L2``) geometry gives a shared node the first cell's position. A point no
-    cell uses takes ``function`` at its own position when the geometry is
-    ``H1``, otherwise zero.
+    stored: ``H1``'s points (and at order 2 its edge middles, quad face
+    centers and cell centers), ``L2``'s cell corners (order 1) or parametric
+    centers (order 0), ``Constant``'s and ``Values(data, "cells")``'
+    parametric centers, ``Values(data, "points")``' points. A node shared by
+    several cells is evaluated once, by the first cell that has it, so a
+    discontinuous (``L2``) geometry gives a shared node the first cell's
+    position. A point no cell uses takes ``function`` at its own position when
+    the geometry is ``H1``, otherwise zero.
 
     A function of position is what the space can represent exactly when it is
-    a polynomial of the space's order on straight cells; otherwise this is the
-    space's nodal interpolant. On polyhedra, polygons and polylines -- no
+    a polynomial of the space's order on straight cells; otherwise this is
+    the space's nodal interpolant. On polyhedra, polygons and polylines -- no
     reference element -- only point values (``H1`` of order 1 and
     ``Values(data, "points")``) of an ``H1`` geometry interpolate.
 
-    ``unit`` is the values' unit (``Field.unit``): a function's code does not say
-    it, so by default it is unknown."""
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    function : tack.func
+        A ``@tack.func`` of a world position (a 3-vector of the geometry's
+        type) returning a scalar or a vector.
+    space : Space
+        ``H1``, ``L2``, ``Constant`` or ``Values`` on points or cells, of the
+        dataset's own topology.
+    dtype : dtype, optional
+        The function's result's type: ``data.dtype`` by default,
+        ``tack.vec3()`` for 3-vectors.
+    unit : str, optional
+        The values' unit (``Field.unit``): a function's code does not say it,
+        so by default it is unknown.
+
+    Returns
+    -------
+    Field
+        The field.
+
+    Raises
+    ------
+    TypeError
+        If ``function`` is not a ``@tack.func``, or the space is not one of
+        those, or not on points or cells.
+    ValueError
+        If the space is of another topology, or is ``Values`` on points with an
+        ``L2`` geometry, which has positions per cell corner.
+    NotImplementedError
+        If the space has an element-to-DOF table and the geometry is not
+        ``H1``.
+    """
     if not isinstance(function, Func):
         raise TypeError(f"interpolate takes a @tack.func of position, not {function!r}")
     if space.topology is not data.topology:

@@ -27,21 +27,43 @@ def _unmarked(marks, bits, keep):
 
 @on_inputs_device
 def remove_ghosts(data, fields=None):
-    """``data`` without its ghost cells -- the cells another piece owns
-    (``DUPLICATECELL``) and the hidden ones (``HIDDENCELL``) -- and the points no
-    remaining cell uses, as VTK's vtkRemoveGhosts: the last step before
-    rendering, writing one file, or handing a piece to code that does not know
-    ghost marks. Filters keep the ghost layers' output, which the next filter
-    near a piece's edge needs, until this.
+    """Removes a dataset's ghost cells and the points no remaining cell uses.
 
-    The points kept keep their marks: a point a piece shares with another is
-    still that one's, so reductions still count it once. A point this piece
-    owns stays even when only ghost cells used it (a point a filter made on an
-    edge goes to the piece owning the edge's smallest point, whose cells there
-    may all be ghosts), so every point keeps its one owner. A structured grid
-    whose remaining cells are a block stays a structured grid; otherwise the
-    cells are kept as ``extract_cells`` keeps them. ``data`` itself comes back
-    when it has no ghost cells."""
+    It is VTK's vtkRemoveGhosts.
+
+    The ghost cells are the cells another piece owns (``DUPLICATECELL``) and
+    the hidden ones (``HIDDENCELL``). It is the last step before rendering,
+    writing one file, or handing a piece to code that does not know ghost
+    marks; filters keep the ghost layers' output, which the next filter near
+    a piece's edge needs, until this. The points kept keep their marks: a
+    point a piece shares with another is still that one's, so reductions
+    still count it once. A point this piece owns stays even when only ghost
+    cells used it (a point a filter made on an edge goes to the piece owning
+    the edge's smallest point, whose cells there may all be ghosts), so every
+    point keeps its one owner.
+
+    Parameters
+    ----------
+    data : DataSet
+        The piece.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The piece without its ghost cells: a structured grid whose remaining
+        cells are a block stays a structured grid; otherwise the cells are
+        kept as ``extract_cells`` keeps them. ``data`` itself comes back when
+        it has no ghost cells.
+
+    Raises
+    ------
+    ValueError
+        If ``data`` is a filter's output that lost its input's ghost marks, so
+        which of its cells are ghosts is not known.
+    """
     if data._ghosts_lost:
         raise ValueError("this dataset is a filter's output that lost its input's ghost "
                          "marks, so which of its cells are ghosts is not known")

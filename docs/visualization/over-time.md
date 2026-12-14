@@ -59,6 +59,7 @@ assert np.all(summary.fields["T_min"].values.numpy() <= summary.fields["T_mean"]
 | [`Advection`](../vis-guide/reference/data-model.md#tack.dataset.Advection) | the particles at the step's time | `vtkParticleTracer` |
 | [`Pathlines`](../vis-guide/reference/data-model.md#tack.dataset.Pathlines) | a polyline per particle through its positions so far | `vtkParticlePathFilter`; Viskores' `Pathline` |
 | [`Streaklines`](../vis-guide/reference/data-model.md#tack.dataset.Streaklines) | a polyline per seed through the particles it released | `vtkStreaklineFilter` |
+| [`Trajectories`](../vis-guide/reference/data-model.md#tack.dataset.Trajectories) | nothing; `result()` gives a polyline per particle, joined by id over the steps so far | `vtkTemporalPathLineFilter` |
 
 [`extend_paths`](../vis-guide/reference/data-model.md#tack.dataset.extend_paths)
 is a function, not an object. It joins one step's particles onto the paths so
@@ -262,6 +263,78 @@ newest first, with `source`, `release` and `time` on the points.
 result, and an `Advection`'s output, it appends each particle's new point and
 joins the points of each particle into a polyline by `seed`. Particles
 written to files step by step can be joined into paths afterwards this way.
+
+## Join a simulation's particles into trajectories
+
+A particle code moves its own particles: each step gives their positions,
+an id for each, and their fields, in whatever order and on whatever rank holds
+them. `Trajectories` joins them by id into a polyline per particle, through
+its positions in the order of the steps. It is VTK's
+`vtkTemporalPathLineFilter` (ParaView's Temporal Particles To Pathlines), on
+the device and across ranks.
+
+<!-- tack-check: time-trajectories -->
+```python
+import numpy as np
+
+import tack
+import tack.dataset as td
+from tack.algorithms import segment_reduce
+
+tack.set_default_device("cpu")
+
+rng = np.random.default_rng(4)
+ids = rng.permutation(1000).astype(np.uint64) + (np.uint64(7) << np.uint64(40))
+x0, v = rng.uniform(0.0, 1.0, (1000, 3)), rng.normal(0.0, 0.01, (1000, 3))
+
+trajectories = td.Trajectories("idcpu", max_jump=0.5)
+for step in range(20):
+    order = rng.permutation(1000)[:990]          # shuffled, a few missing each step
+    x = np.mod(x0[order] + step * v[order], 1.0)  # a periodic unit box
+    energy = np.linalg.norm(v[order], axis=1) * (1.0 + 0.1 * step)
+    particles = td.point_cloud(x, fields={"idcpu": ids[order], "energy": energy},
+                               units={"energy": "MeV"})
+    particles.time, particles.time_unit = 0.1 * step, "ns"
+    trajectories.update(particles)              # keeps the step's particles
+
+paths = trajectories.result()                    # a polyline per particle
+most = segment_reduce(paths.fields["energy"].values, paths.topology.line_offsets, "max")
+fastest = paths.fields["particle"].values.numpy()[np.argmax(most.numpy())]
+print(paths.num_cells, "lines;", paths.num_points, "points; fastest", int(fastest))
+assert paths.num_cells >= 1000 and int(fastest) in set(ids.tolist())
+```
+
+`update(data)` keeps the step's particles and returns nothing. Joining is a
+sort of everything kept, so it waits for `result()`, which can be called at
+any step. The result has point fields of the ids (named as the input's),
+`step`, `time` and the carried fields (`fields=`, all point fields by
+default), and a cell field `particle`, each line's id. Ids may be any
+integer type, AMReX's packed `idcpu` among them. Mixed integer types use a
+lossless common integer type. Carried point fields must agree in type, space
+and unit across pieces and steps. Empty results retain those fields. The output
+reserves `step` and, when every step has a timestamp, `time`. Use `fields=` to
+omit input fields with those names or rename them first. Timestamps use f64
+when every participating device supports it and f32 otherwise.
+
+Point ghost marks exclude duplicate, hidden and refined points. For repeated
+unmarked observations of an ID in one step, the first in rank and input order
+supplies its position and fields. A step longer than
+`max_jump` along an axis, a particle crossing a periodic boundary or a
+moving window's edge, ends its line and starts another. A particle with a
+single point has no line.
+
+Each line's points are consecutive, so `segment_reduce` over a point field
+with the topology's `line_offsets` produces one answer per line on the device.
+For example, it gives the particle's highest energy on each side of a periodic
+jump. `select=`
+keeps only the particles with the ids given, for when every particle over
+every step is too much to keep.
+
+Over ranks, give `update` a `PartitionedDataSet` with the rank's pieces, as
+many or as few as the step has. `result()` sends every point of a particle to
+one rank (`tack.communication.sort_by_key`), wherever the particle was at
+each step, so a particle moving between ranks keeps one trajectory. Every
+rank calls both, a rank without particles too.
 
 ## Steps in pieces
 

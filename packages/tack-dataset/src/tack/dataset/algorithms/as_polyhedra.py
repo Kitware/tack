@@ -86,16 +86,36 @@ def _same_way(cells, count):
 
 @on_inputs_device
 def as_polyhedra(data, fields=None):
-    """A shape-based dataset as a polyhedral one, every cell a polyhedron.
+    """Gives a shape-based dataset as a polyhedral one, every cell a polyhedron.
 
-    Its derived faces already hold every face once, in side 0's outward order
-    (a voxel's pixel faces as quads), with the side of each cell's reference, so
-    they become the polyhedral faces as they stand: face ids, and so fields on
-    faces, are unchanged. Edges come out numbered as before. Cells must be 3D,
-    and neighbours wound alike: an inside-out cell beside an upright one is
-    refused, since their shared face would have them on one side.
-    ``Constant`` and ``H1`` order-1 fields, values on points, cells, faces and
-    edges, and sets carry over; fields needing a reference element are dropped.
+    Its derived faces already hold every face once, in side 0's outward
+    order (a voxel's pixel faces as quads), with the side of each cell's
+    reference, so they become the polyhedral faces as they stand: face ids,
+    and so fields on faces, are unchanged. Edges come out numbered as
+    before. ``Constant`` and ``H1`` order-1 fields, values on points, cells,
+    faces and edges, and sets carry over; fields needing a reference element
+    are dropped.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, of 3D cells, with an order-1 ``H1`` geometry.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The polyhedral dataset.
+
+    Raises
+    ------
+    TypeError
+        If the geometry is not order-1 ``H1``.
+    ValueError
+        If a cell is not 3D, or an inside-out cell stands beside an upright
+        one, since their shared face would have them on one side.
     """
     from tack.dataset.spaces import H1
 

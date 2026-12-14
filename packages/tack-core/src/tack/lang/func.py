@@ -59,7 +59,11 @@ def read_source(func, kind: str) -> str:
 
 
 class Func:
-    """A captured device-side function, ready for AST inlining."""
+    """Holds a captured device function, which kernels inline.
+
+    ``@tack.func`` makes one; calling it from Python raises unless it has a
+    host implementation (``Func.host``).
+    """
 
     #: What calling it from Python runs, where it has one (``host``); without one,
     #: calling it from Python raises.
@@ -83,9 +87,17 @@ class Func:
         )
 
     def source_names(self) -> frozenset:
-        """Every name and parameter its source spells, once: the template rewrite
-        reserves them on every lowering of a kernel that takes its class. The
-        source tree is never changed (callers copy it first)."""
+        """Lists every name and parameter its source spells, once.
+
+        The template rewrite reserves them on every lowering of a kernel that
+        takes its class. The source tree is never changed (callers copy it
+        first).
+
+        Returns
+        -------
+        frozenset of str
+            The names.
+        """
         names = self.__dict__.get('_source_names')
         if names is None:
             names = frozenset(n.id if isinstance(n, ast.Name) else n.arg
@@ -95,10 +107,23 @@ class Func:
         return names
 
     def host(self, implementation):
-        """Give this function a host implementation, which calling it from Python runs,
-        as a method bound to its instance; kernels still inline the device body. As a
-        decorator under the same name, ``@name.host``, so Python's protocols (``obj[i]``,
-        ``len(obj)``) work on the host and in kernels alike."""
+        """Gives this function a host implementation, which calling it from Python runs.
+
+        The implementation runs as a method bound to its instance; kernels still
+        inline the device body. As a decorator under the same name,
+        ``@name.host``, it makes Python's protocols (``obj[i]``, ``len(obj)``)
+        work on the host and in kernels alike.
+
+        Parameters
+        ----------
+        implementation : callable
+            The Python function to run on the host.
+
+        Returns
+        -------
+        Func
+            This function, now with a host implementation.
+        """
         self._host = implementation
         return self
 
@@ -122,5 +147,21 @@ class Func:
 
 
 def func(f):
-    """Decorator that marks a Python function as a device-side inlineable function."""
+    """Marks a Python function as a device function, which kernels inline.
+
+    Parameters
+    ----------
+    f : callable
+        The function to capture.
+
+    Returns
+    -------
+    Func
+        The device function.
+
+    Raises
+    ------
+    TypeError
+        If ``f`` is not a plain function.
+    """
     return Func(f)

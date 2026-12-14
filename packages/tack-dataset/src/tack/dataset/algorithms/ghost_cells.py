@@ -63,45 +63,29 @@ __all__ = ["ghost_cells", "update_ghosts"]
 
 
 def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
-    """``data``'s pieces, each with a layer of its neighbours' cells added as ghosts:
-    a new ``PartitionedDataSet``, as VTK's ``vtkGhostCellsGenerator`` makes.
+    """Grows each piece by layers of its neighbours' cells, marked as ghosts.
 
-    ``data`` holds this rank's pieces, all unstructured
-    (``UnstructuredTopology``, polyhedra or polygons beside shapes too), all
-    polyhedral (``PolyhedralTopology``) or all structured (below), without
-    ghost cells, on any devices. A polyhedron is sent with its faces, wound out
-    of it, and the piece's faces are matched again, so a face a ghost shares
-    with the piece's own cell is one face. Pieces of two kinds -- the split
-    reading's shapes and polyhedra -- are refused: ``as_polyhedra`` makes the
-    shaped ones polyhedral. ``world`` is the
-    ``tack.communication.World`` they live in (``data.world``, this process
-    alone, by default). Pieces neighbour where they share points at exactly
-    the same position, or with ``tolerance`` at most that far apart (in the
-    spatial unit, or a quantity; chains of them too), for pieces whose copies
-    of a shared point differ in their last bits. Each piece gains the cells of other pieces that use a
-    point it shares with them (``DUPLICATECELL``), and their points it lacks
-    (``DUPLICATEPOINT``); a point several pieces share belongs to the lowest
-    of them, and is ``DUPLICATEPOINT`` in the others. Input marks come along:
-    ``HIDDENCELL`` and the other bits are copied with each cell.
+    It is VTK's ``vtkGhostCellsGenerator``.
+
+    Each piece gains the cells of other pieces that use a point it shares with
+    them (``DUPLICATECELL``), and their points it lacks (``DUPLICATEPOINT``); a
+    point several pieces share belongs to the lowest of them, and is
+    ``DUPLICATEPOINT`` in the others. Input marks come along: ``HIDDENCELL``
+    and the other bits are copied with each cell. Pieces neighbour where they
+    share points at the same position. A polyhedron is sent with its faces,
+    wound out of it, and the piece's faces are matched again, so a face a
+    ghost shares with the piece's own cell is one face.
 
     Point and cell fields (``H1`` of order 1, ``Constant``, values on points
-    or cells) are carried, and fields of higher order and a curved geometry too
-    (``H1`` above order 1, ``L2`` of any order or an order per cell): each ghost
-    cell with its nodes, placed through the grown piece's own numbering, so a
-    node it shares with the piece's cells is one value (on structured pieces
-    the owner's, as their points take);
-    ``fields`` chooses them as filters do (``None``: all); point and cell sets keep their members, and global ids come along
-    where every piece has them, points then matched by their ids rather than
-    their positions. ``update_ghosts`` refreshes
-    a field's ghost values from their owners afterwards, after a filter that
-    is right only where it sees every neighbour.
-
-    ``layers`` layers: the first, every filter's need, is the cells that use
-    a point a piece shares; each further layer the cells, of any piece, that use
-    a point of the layer before (a corner's diagonal neighbours included), as
-    ``split``'s ghost layers and ``vtkGhostCellsGenerator``'s grow. Pieces
-    thinner than ``layers`` cells are fine: a layer reaches past them to the
-    pieces beyond.
+    or cells) are carried, and fields of higher order and a curved geometry
+    too (``H1`` above order 1, ``L2`` of any order or an order per cell): each
+    ghost cell with its nodes, placed through the grown piece's own numbering,
+    so a node it shares with the piece's cells is one value (on structured
+    pieces the owner's, as their points take). Point and cell sets keep their
+    members, and global ids come along where every piece has them, points then
+    matched by their ids rather than their positions. ``update_ghosts``
+    refreshes a field's ghost values from their owners afterwards, after a
+    filter that is right only where it sees every neighbour.
 
     Structured pieces (``StructuredTopology``, each placed by its ``offset``,
     together tiling a box of cells, as ``split``'s and VTK's image pieces do)
@@ -110,15 +94,64 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
     implicit coordinates grown with it; fields of higher order and a curved
     geometry are remade on the grown block.
 
-    An ``AMRDataSet``'s boxes each grow by ``layers`` cells within their level's
-    domain, the ghosts marked ``DUPLICATECELL`` and ``DUPLICATEPOINT``: a ghost a
-    sibling box holds is its value, copied (AMReX's ``FillBoundary``); one no
-    sibling holds takes the coarser level's -- the coarse cell's value for a
-    cell, the coarse cell's corners' by linear weights for a point
-    (``FillPatchTwoLevels``) -- and one neither holds is hidden. A grid's ghost
-    positions are filled the same way, so rectilinear and curvilinear boxes
-    grow too. Ghosts a finer box covers are marked refined. ``update_ghosts``
-    refreshes them, ``average_down`` puts fine data into coarse cells.
+    An ``AMRDataSet``'s boxes each grow by ``layers`` cells within their
+    level's domain, the ghosts marked ``DUPLICATECELL`` and
+    ``DUPLICATEPOINT``: a ghost a sibling box holds is its value, copied
+    (AMReX's ``FillBoundary``); one no sibling holds takes the coarser level's
+    -- the coarse cell's value for a cell, the coarse cell's corners' by
+    linear weights for a point (``FillPatchTwoLevels``) -- and one neither
+    holds is hidden. A grid's ghost positions are filled the same way, so
+    rectilinear and curvilinear boxes grow too. Ghosts a finer box covers are
+    marked refined. ``update_ghosts`` refreshes them, ``average_down`` puts
+    fine data into coarse cells.
+
+    Parameters
+    ----------
+    data : PartitionedDataSet or AMRDataSet
+        This rank's pieces, without ghost cells, on any devices: all
+        unstructured (``UnstructuredTopology``, polyhedra or polygons beside
+        shapes too), all polyhedral (``PolyhedralTopology``) or all
+        structured. Or a hierarchy.
+    layers : int, optional
+        The layers, at least 1 (default 1): the first, every filter's need,
+        is the cells that use a point a piece shares; each further layer the
+        cells, of any piece, that use a point of the layer before (a corner's
+        diagonal neighbours included), as ``split``'s ghost layers and
+        ``vtkGhostCellsGenerator``'s grow. Pieces thinner than ``layers``
+        cells are fine: a layer reaches past them to the pieces beyond.
+    world : tack.communication.World, optional
+        The world the pieces live in; ``data.world`` (this process alone) by
+        default.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    tolerance : float or quantity, optional
+        The farthest apart, in the spatial unit, two copies of a shared point
+        may be (chains of them too), for pieces whose copies differ in their
+        last bits; by default they must be exactly equal.
+
+    Returns
+    -------
+    PartitionedDataSet or AMRDataSet
+        The grown pieces, or the hierarchy of grown boxes.
+
+    Raises
+    ------
+    ValueError
+        If ``layers`` is below 1, ``tolerance`` is negative, there are more
+        pieces than identities can number, or a piece already has ghost cells.
+    TypeError
+        If ``data`` is not a ``PartitionedDataSet`` or an ``AMRDataSet``, a
+        piece's topology is not unstructured, polyhedral or structured, its
+        pieces are of more than one kind (structured, unstructured,
+        polyhedral; or the default reading's polyhedra beside shapes and
+        ``polyhedral="all"``'s: ``as_polyhedra`` makes the shaped ones
+        polyhedral), or a field is not one ``ghost_cells`` carries.
+    KeyError
+        If a piece has no field of a name in ``fields``.
+    NotImplementedError
+        If a piece is a mesh of lines, or a geometry is not one
+        ``ghost_cells`` carries.
     """
     if isinstance(layers, bool) or not isinstance(layers, (int, np.integer)) or layers < 1:
         raise ValueError(f"ghost_cells makes one or more layers, not {layers!r}")
@@ -216,21 +249,38 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
 
 
 def update_ghosts(data, *fields):
-    """Copy the named fields' values on ghost points and cells from the pieces that
-    own them, in place, for a ``PartitionedDataSet`` that ``ghost_cells`` or
-    ``ghost_points`` made.
+    """Copies fields' values on ghost points and cells from their owners, in place.
 
-    A filter that needs each entity's neighbours -- ``project`` to points, point
-    gradients -- is right on what a piece owns and wrong on the ghost layer's
-    rim; refreshing the ghosts makes a second such filter right too. Each named
-    field is a field of explicit values on every piece: on points or cells, and
-    on pieces ``ghost_cells`` made fields of higher order too (``H1`` above order
-    1, ``L2``), each value a piece holds but does not own from its owner -- the
-    lowest piece with a cell of its own that has it, so a node on an edge or face
-    pieces share is owned with that edge's or face's points. One exchange moves
-    all the point fields, one all the cell fields, and one the fields of each
-    space of higher order (its plan made on first use and kept, but for an order
-    per cell or a DOF table's numbering, made each time)."""
+    A filter that needs each entity's neighbours -- ``project`` to points,
+    point gradients -- is right on what a piece owns and wrong on the ghost
+    layer's rim; refreshing the ghosts makes a second such filter right too.
+    Each value a piece holds but does not own comes from its owner -- the
+    lowest piece with a cell of its own that has it, so a node on an edge or
+    face pieces share is owned with that edge's or face's points. One
+    exchange moves all the point fields, one all the cell fields, and one the
+    fields of each space of higher order (its plan made on first use and
+    kept, but for an order per cell or a DOF table's numbering, made each
+    time).
+
+    Parameters
+    ----------
+    data : PartitionedDataSet
+        Pieces ``ghost_cells`` or ``ghost_points`` made.
+    *fields : str or tuple
+        The fields, by key: explicit values on every piece, on points or
+        cells, and on pieces ``ghost_cells`` made fields of higher order too
+        (``H1`` above order 1, ``L2``).
+
+    Raises
+    ------
+    ValueError
+        If ``data`` was not made by ``ghost_cells`` or ``ghost_points``.
+    KeyError
+        If a piece lacks a field.
+    TypeError
+        If a field is not one ``update_ghosts`` refreshes, or does not hold a
+        Tack array to write in place.
+    """
     from tack.dataset.amr import AMRDataSet
 
     if isinstance(data, AMRDataSet):

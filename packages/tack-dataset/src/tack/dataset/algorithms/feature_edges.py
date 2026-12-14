@@ -24,7 +24,13 @@ __all__ = ['EdgeKind', 'feature_edges']
 
 
 class EdgeKind(enum.IntEnum):
-    """The values of ``feature_edges``' ``kind`` cell field."""
+    """Names the values of ``feature_edges``' ``kind`` cell field.
+
+    ``BOUNDARY`` (1) is an edge of one cell; ``FEATURE`` (2) one between two
+    cells meeting at the feature angle or more; ``NON_MANIFOLD`` (3) one of
+    three or more cells; ``MANIFOLD`` (4) one between two cells, not a feature
+    edge.
+    """
 
     BOUNDARY = 1        # on one cell
     FEATURE = 2         # between two cells meeting at the feature angle or more
@@ -167,23 +173,51 @@ def _cell_loops(data, what="feature_edges"):
 @on_inputs_device
 def feature_edges(data, angle=30.0, boundary=True, feature=True, non_manifold=True,
                   manifold=False, fields=None):
-    """A surface's edges of the kinds asked for, as line cells on the same points,
-    each from its lower point id to its higher, in order of those ids, with
-    ``kind`` (``EdgeKind``) on the cells -- as VTK's ``vtkFeatureEdges``:
+    """Extracts a surface's edges of the kinds asked for.
 
-    - ``boundary``: edges of one cell;
-    - ``feature``: edges of two cells whose normals are at least ``angle``
-      degrees apart (two cells wound opposite ways meet at almost 180);
-    - ``non_manifold``: edges of three or more cells;
-    - ``manifold``: the other edges of two cells -- all of them when feature
-      edges are not asked for, as in VTK (off by default).
+    It is VTK's ``vtkFeatureEdges``.
 
-    The surface is the 2D cells -- triangles, quads, pixels, polygons; a
-    polygon's normal is Newell's. Other cells are left out; a volume mesh's
-    surface comes from ``extract_surface`` first. Point fields stay on the same
-    points (``fields`` chooses which, as ``extract_edges``); cell fields are
-    left behind, an edge belonging to every cell around it. Hidden cells are
-    left out. The geometry must be ``H1``."""
+    The edges are line cells on the same points, each from its lower point id
+    to its higher, in order of those ids, with ``kind`` (``EdgeKind``) on the
+    cells. The surface is the 2D cells -- triangles, quads, pixels, polygons;
+    a polygon's normal is Newell's. Other cells are left out, and so are
+    hidden cells. Point fields stay on the same points; cell fields are left
+    behind, an edge belonging to every cell around it.
+
+    Parameters
+    ----------
+    data : DataSet
+        A surface, with an ``H1`` geometry; a volume mesh's surface comes from
+        ``extract_surface`` first.
+    angle : float, optional
+        The feature angle in degrees, 0 to 180 (default 30).
+    boundary : bool, optional
+        Whether to give the edges of one cell (default true).
+    feature : bool, optional
+        Whether to give the edges of two cells whose normals are at least
+        ``angle`` apart (default true); two cells wound opposite ways meet at
+        almost 180.
+    non_manifold : bool, optional
+        Whether to give the edges of three or more cells (default true).
+    manifold : bool, optional
+        Whether to give the other edges of two cells -- all of them when
+        feature edges are not asked for, as in VTK (default false).
+    fields : sequence, optional
+        The point fields to carry, by key, as ``extract_edges`` takes them:
+        ``None`` (default) for all, an empty list for none.
+
+    Returns
+    -------
+    DataSet
+        The edges, line cells with a cell field ``kind``.
+
+    Raises
+    ------
+    ValueError
+        If ``data`` is a volume mesh, or ``angle`` is out of range.
+    TypeError
+        If the geometry is not ``H1``.
+    """
     if data.topology.dimension == 3:
         raise ValueError("feature_edges takes a surface; take a volume mesh's with "
                          "extract_surface first")

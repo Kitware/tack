@@ -624,3 +624,32 @@ def test_the_band_at_the_value_follows_the_values_precision(dtype):
         surface = td.contour(data, "x", value).positions()[:, 0].min()
         assert cut == pytest.approx(value, rel=0, abs=1e-15)
         assert cut == pytest.approx(surface, rel=0, abs=1e-15)
+
+
+@pytest.mark.parametrize("dtype, hair", [(np.float32, 1.2e-7), (np.float64, 1e-13)])
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_corner_a_hair_under_the_value_is_at_it(backend, dtype, hair, inside):
+    """A cell with every corner strictly below the value, one of them within
+    ``_AT_VALUE`` of the span: that corner is at the value, as it is when exactly
+    there, not every corner below it (the case of a cell with all its corners on one
+    side, taken before the full test, is taken only when none is that near)."""
+    from tack.runtime.dispatch import get_backend
+
+    if dtype == np.float64 and not get_backend().supports_f64:
+        pytest.skip("no f64")
+    grid = td.uniform_grid((2, 2, 2))
+    cells = td.extract_cells(grid, np.arange(grid.num_cells))
+    data = td.DataSet(cells.topology, cells.geometry)
+    exact = np.zeros(8, dtype)
+    exact[7] = 1
+    under = exact.copy()
+    under[7] = dtype(1 - hair)
+    assert under[7] < 1
+
+    def cut(values):
+        data.fields["p"] = td.Field(td.H1(data), tack.array(values))
+        out = td.clip(data, "p", 1.0, inside)
+        return [ids.numpy().tolist() for ids in (out.topology.types, out.topology.offsets,
+                                                 out.topology.connectivity)]
+
+    assert cut(under) == cut(exact)

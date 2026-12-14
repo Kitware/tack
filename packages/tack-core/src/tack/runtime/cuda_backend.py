@@ -795,6 +795,7 @@ class ExportableCUDABuffer(DeviceBuffer):
                 self._mem_handle, self._handle_type, 0)
             _check(err)
             self._exported_handle = int(handle)
+            self._external_writes = True    # the live allocation: written outside Tack
         err, uuid = driver.cuDeviceGetUuid(self._cuda_device)
         _check(err)
         return ExportedMemory(

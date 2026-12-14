@@ -486,8 +486,11 @@ def test_a_constant_fields_default_range_is_the_tables_middle():
     table[1] = (1.0, 0.5, 0.25, 0.05)           # only the middle shows
     picture = renderer.render(VIEW, SIZE, table)
     assert np.isfinite(picture).all() and picture[..., 3].max() > 0.5
+    # The widened span puts 0.5 at the middle entry only to f32 rounding (0.4995 and
+    # 0.5005 are not exact), and GPUs contract the march's arithmetic differently:
+    # CUDA and HIP differ from the [0, 1] picture by up to 2.3e-5.
     np.testing.assert_allclose(picture, renderer.render(VIEW, SIZE, table, 0.0, 1.0),
-                               atol=1e-5)
+                               atol=1e-4)
     with pytest.raises(ValueError, match="from lo to hi"):
         renderer.render(VIEW, SIZE, table, 1.0, 0.0)
 
@@ -1057,3 +1060,137 @@ def test_levels_are_compared_where_the_data_starts():
     padded = render(16000)
     np.testing.assert_array_equal(padded, render(1))
     np.testing.assert_allclose(padded, plain, atol=1e-6)
+
+
+def test_ranks_composite_to_one_processs_picture(mpiexec, backend):
+    """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by direct
+    send, the picture is one process's within 0.01, from four sides, one inside the
+    volume (``_amr_volume_mpi.py``): balanced, with cells hidden (their marks sent
+    with the boxes, their values out of the range), 2^23 cells into the domain, and
+    with the finer levels in a corner some regions do not reach; a region no box
+    comes near is refused on every rank."""
+    import os
+
+    script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script, backend)
+        assert run.returncode == 0 and run.stdout.count("ok:") == 26, run.stdout + run.stderr
+
+
+def test_kd_regions_cut_the_domain_by_weight():
+    """``kd_regions`` cuts the domain into disjoint boxes that fill it, each with about
+    its share of the boxes' cells, and ``front_to_back`` lists each once."""
+    from tack.rendering._ranks import front_to_back, kd_regions
+
+    boxes = np.array([[(0, 0, 0), (16, 16, 16)], [(8, 8, 8), (12, 12, 12)]], np.float64)
+    weights = np.array([16.0 ** 3, 8 * 4.0 ** 3 * 8])      # the fine box's cells weigh more
+    for parts in (2, 3, 5):
+        regions, tree = kd_regions((0, 0, 0), (16, 16, 16), boxes, weights, parts)
+        assert len(regions) == parts
+        volume = sum(np.prod(hi - lo) for lo, hi in regions)
+        assert volume == 16 ** 3
+        for a in range(parts):
+            for b in range(a + 1, parts):
+                (alo, ahi), (blo, bhi) = regions[a], regions[b]
+                assert not np.all((alo < bhi) & (blo < ahi))
+        order = front_to_back(tree, VIEW, np.zeros(3), np.full(3, 1 / 16))
+        assert sorted(order) == list(range(parts))
+
+
+@pytest.mark.parametrize(("shape", "ranks"), [((4, 1, 1), 4), ((3, 3, 1), 8),
+                                           ((3, 3, 3), 26)])
+def test_kd_cuts_leave_room_for_each_rank(shape, ranks):
+    """A domain of nearly as many cells as ranks is cut into nonempty regions that
+    fill it once, with or without weight to cut by."""
+    from tack.rendering._ranks import kd_regions
+
+    boxes = np.array([[(0, 0, 0), shape], [np.subtract(shape, 1), shape]])
+    for weights in ([1, 1000], [0, 0]):
+        regions, _ = kd_regions((0, 0, 0), shape, boxes, weights, ranks)
+        coverage = np.zeros(shape, int)
+        assert len(regions) == ranks
+        for lo, hi in regions:
+            assert (hi > lo).all()
+            coverage[tuple(slice(a, b) for a, b in zip(lo, hi))] += 1
+        assert (coverage == 1).all()
+
+
+def test_kd_cuts_are_the_nearest_to_each_share():
+    """``_nearest_cut`` walks the boxes' faces, not the region's cells, and finds the
+    cut a walk over every cell finds: the lowest whose weight below is nearest the
+    share. A region 2^23 cells long is cut at once."""
+    import time
+
+    from tack.rendering._ranks import _nearest_cut, kd_regions
+
+    rng = np.random.default_rng(7)
+    for _ in range(500):
+        n, length = int(rng.integers(1, 30)), int(rng.integers(4, 60))
+        a = rng.uniform(0, length - 1, n)
+        b = np.minimum(a + rng.uniform(0.25, 15, n), length)
+        w = rng.random(n) * (rng.random(n) < 0.7)
+        if w.sum() == 0:
+            continue
+        share = w.sum() * rng.random()
+        cells = np.arange(1, length)
+        below = (np.clip((cells[:, None] - a) / (b - a), 0, 1) * w).sum(axis=1)
+        distance = np.abs(below - share)
+        c = _nearest_cut(a, b, w, 1, length - 1, share)
+        assert distance[c - 1] <= distance.min() + 1e-9 * w.sum()
+    far = 2 ** 23
+    boxes = np.array([[(far + i % 16, 0, 0), (far + i % 16 + 1, 16, 16)] for i in range(128)],
+                     np.float64)
+    start = time.perf_counter()
+    regions, _ = kd_regions((0, 0, 0), (far + 16, 16, 16), boxes, np.ones(128), 3)
+    assert time.perf_counter() - start < 1.0
+    assert sum(np.prod(hi - lo) for lo, hi in regions) == (far + 16) * 16 * 16
+
+
+def test_measured_weights_follow_what_each_region_took():
+    """``measured_weights`` scales each box's weight in each region it meets by that
+    region's time over its weight: a box split evenly between a region that took twice
+    its weight and one that took its weight comes to one and a half of its weight."""
+    from tack.rendering._ranks import measured_weights
+
+    extents = np.array([[(0, 0, 0), (4, 4, 4)], [(4, 0, 0), (8, 4, 4)],
+                        [(2, 0, 0), (6, 4, 4)]], np.float64)
+    weights = np.array([1.0, 1.0, 2.0])
+    regions = [(np.array([0, 0, 0]), np.array([4, 4, 4])),
+               (np.array([4, 0, 0]), np.array([8, 4, 4]))]
+    # Each region holds weight 2 (a whole box and half of the third): times 4 and 2.
+    out = measured_weights(extents, weights, regions, [4.0, 2.0])
+    np.testing.assert_allclose(out, [2.0, 1.0, 2.0 * (0.5 * 2.0 + 0.5 * 1.0)])
+
+
+def test_balance_weights_need_no_f64():
+    """``visible_weights`` runs on a device without f64, as Metal is (a CPU posing as
+    one): the counts are integers and the weights are made on the host."""
+    from tack.rendering._ranks import visible_weights
+    from tack.runtime import dispatch
+    from tack.runtime.cpu import CPUBackend
+
+    class NoF64(CPUBackend):
+        display_name = "device without f64"
+
+        def __init__(self):
+            super().__init__()
+            self.supported_dtypes = frozenset(d for d in self.supported_dtypes
+                                              if d is not tack.f64)
+
+        @property
+        def memory_domain(self):
+            return ("cpu", 3)
+
+    device = dispatch.as_device(NoF64())
+    try:
+        tack.set_default_device(device)
+        amr = hierarchy()
+        table = _ramp_table()
+        weights = visible_weights(amr, "f", table, 0.0, 1.0)
+        # The table shows the blobs alone: some boxes weigh more than their floor.
+        cells = np.array([box.num_cells for _, box in amr], np.float64)
+        assert weights.shape == cells.shape and (weights > 0).all()
+        hidden = visible_weights(amr, "f", _flat_table(0.0), 0.0, 1.0)
+        assert (weights > hidden).any()
+    finally:
+        tack.set_default_device("cpu")

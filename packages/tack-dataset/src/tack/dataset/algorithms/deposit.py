@@ -122,35 +122,66 @@ def _reduce_runs(order, offsets, sorted_targets, weights, values, per, how, scal
 
 @on_inputs_device
 def deposit(data, grid, field=None, reduce=None, method="nearest", per_volume=False):
-    """``data``'s points deposited on ``grid``, an image (``uniform_grid``, axis-
-    aligned): a field on the image.
+    """Deposits a dataset's points on an image: counts, sums, means or extrema.
 
     ``method="nearest"`` puts each point in the cell holding it (nearest grid
     point, Viskores' ParticleDensityNearestGridPoint): the field is on the
     cells. ``method="cic"`` spreads it over that cell's corners by trilinear
     weights (cloud in cell, Viskores' ParticleDensityCloudInCell, yt): the
-    field is on the points. Points outside the image are left out.
-
-    Without ``field``, each cell's (or corner's) count of points, or sum of
-    weights. With one -- a point field of ``data`` or its name -- ``reduce``
-    takes ``"sum"`` (the default), ``"mean"``, ``"count"``, or, for
-    ``"nearest"``, ``"min"`` and ``"max"``: a LiDAR surface model is the
-    ``"max"`` of the heights on a 2D image, a terrain model the ``"min"`` of the
-    ground's. A cell nothing reaches holds 0 for counts and sums, NaN for the
-    rest. ``per_volume`` divides by a cell's volume (area, length on images of
-    fewer axes): a number or mass density. Each target sums its entries in
-    point order, so the result has the same bits from run to run. Counts,
-    minima and maxima are the same on every backend; sums and means agree to
-    rounding (a GPU may fuse a weight's multiply-add).
-
-    ``data`` and ``grid`` may have different origins: the points are moved to
-    the image's by the difference, taken in double precision.
+    field is on the points. Points outside the image are left out. Without
+    ``field``, each cell's (or corner's) count of points, or sum of weights.
+    A LiDAR surface model is the ``"max"`` of the heights on a 2D image, a
+    terrain model the ``"min"`` of the ground's.
 
     Over a ``PartitionedDataSet``, each piece deposits its owned points (not
     the copies ``ghost_points`` adds) and the pieces' grids combine over every
-    rank, in order of piece: sums and counts add, means divide the sums by the
-    counts, minima and maxima take the least and the greatest. Every rank gets
-    the whole grid's field, on ``grid``'s device; ``field`` is a name."""
+    rank, in order of piece: sums and counts add, means divide the sums by
+    the counts, minima and maxima take the least and the greatest. Every rank
+    gets the whole grid's field, on ``grid``'s device.
+
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet
+        The points, with an ``H1`` geometry.
+    grid : DataSet
+        An axis-aligned image (``uniform_grid``).
+    field : Field or str or tuple, optional
+        A scalar point field of ``data`` to reduce, or its key (a name over
+        pieces).
+    reduce : str, optional
+        With ``field``: ``"sum"`` (the default), ``"mean"``, ``"count"``, or,
+        for ``"nearest"``, ``"min"`` and ``"max"``.
+    method : str, optional
+        ``"nearest"`` (default) or ``"cic"``.
+    per_volume : bool, optional
+        Whether to divide by a cell's volume (area, length on images of fewer
+        axes): a number or mass density (default false).
+
+    Returns
+    -------
+    Field
+        A field on the image's cells (``"nearest"``) or points (``"cic"``). A
+        cell nothing reaches holds 0 for counts and sums, NaN for the rest.
+
+    Raises
+    ------
+    ValueError
+        If ``method`` or ``reduce`` is none of its values, ``reduce`` is given
+        without ``field`` or is an extremum with ``"cic"``, or no rank has a
+        piece.
+    TypeError
+        If ``grid`` is not an axis-aligned image, ``data``'s geometry is not
+        ``H1``, the field is not a scalar point field of ``data``, or a
+        ``Field`` is given over pieces.
+
+    Notes
+    -----
+    ``data`` and ``grid`` may have different origins: the points are moved to
+    the image's by the difference, taken in double precision. Each target
+    sums its entries in point order, so the result has the same bits from run
+    to run. Counts, minima and maxima are the same on every backend; sums and
+    means agree to rounding (a GPU may fuse a weight's multiply-add).
+    """
     if method not in _METHOD:
         raise ValueError(f"method is one of {', '.join(map(repr, _METHOD))}, not {method!r}")
     reduce = reduce or ("sum" if field is not None else "count")

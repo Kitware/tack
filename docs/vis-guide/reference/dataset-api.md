@@ -452,8 +452,9 @@ What takes or gives absolute positions converts on the host in double
 precision:
 
 - **Implicit functions** are given in world coordinates. `Plane`, `Sphere`,
-  `Cylinder`, `Box` and `Planes` move their parameters by the origin exactly
-  (`implicit.relative_to`); another object with a `value` is evaluated at the
+  `Cylinder`, `Box`, `Planes` and `SelectionLoop` move their parameters by the
+  origin exactly (`implicit.relative_to`), and `Transformed` moves the
+  function it holds by the origin's image; another object with a `value` is evaluated at the
   value plus the origin, added in the geometry's type.
 - **`probe` points and `advect`/`streamlines` seeds** given as host arrays are
   world positions; a dataset's points (a target, `advect`'s particles) are its
@@ -585,7 +586,7 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 | `ghost_cells(amr, layers=1, fields=None)` | each box grown by `layers` cells within its level's domain (`amr.level_domain(level)`), the ghosts marked `DUPLICATECELL` and `DUPLICATEPOINT`: a ghost a sibling box holds is its value, copied (AMReX's `FillBoundary`); one no sibling holds takes the coarser level's -- the coarse cell's value for a cell (injection), the coarse cell's corners by linear weights for a point (`FillPatchTwoLevels`) -- read from each value's owner; one neither holds is `HIDDENCELL`/`HIDDENPOINT`. A grid's ghost positions are filled the same way (an image's are its lattice), so rectilinear and curvilinear boxes grow too, a hidden point's position extrapolated along the grid. Ghosts a finer box covers are refined. `amr.layers` says how many |
 | `update_ghosts(amr, *names)` | refreshes both kinds of ghost, and the points a box shares with a lower sibling, from their owners, after a filter: one `tack.communication.Plan` per kind, kept, and a kernel summing by weight |
 | `probe(amr, where)` | each point evaluated in the finest level's cell holding it (refined cells hold nothing; on a level boundary the finer box wins), over every rank's boxes: a probe onto an image is the hierarchy resampled, as VTK's `vtkAMRResampleFilter` gives it (equal at every point VTK sets; VTK leaves points on the domain's upper faces unset) |
-| `average_down(amr, name)` | in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's `average_down`) |
+| `average_down(amr, name)` | in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's `average_down`); an extensive field (`kind.extent`) summed onto the cells, and refused on points |
 | storage | the marks the hierarchy makes are one array per device, levels in order, each box's a view of it (`array[i:j]`); `vtk_to_dataset` (copying), `amr_gaussian_pulse` and `ghost_cells` lay fields out the same way (`tack.dataset.amr.in_device_buffers`), so statistics take a level, and ghost fills and `average_down` a device's boxes, without copying them |
 | interop | `vtk_to_dataset(vtkOverlappingAMR)` gives an `AMRDataSet` (blocks placed by their `vtkAMRBox`); `dataset_to_vtk(amr)` a `vtkOverlappingAMR` when every box is an image or a rectilinear grid and each ratio is the same along every axis, else a `vtkPartitionedDataSetCollection` of a partitioned dataset per level. VTK's `BlankCells` marks the export as Tack does |
 
@@ -1188,6 +1189,16 @@ largest, and the first's or the rest's union's negated, whichever is larger.
 They hold their operands as nested device classes, so a kernel inlines the
 whole tree, and move them by an origin and match a `Planes` to the data as
 each operand would be.
+
+`SelectionLoop(points, normal=None)` is VTK's `vtkImplicitSelectionLoop`: the
+infinite prism over a closed loop, its value the distance from the position
+projected onto the loop's plane to the nearest side, negative inside (by
+winding number). `Transformed(function, matrix)` evaluates `function` at
+`A p + b`, the affine map of a 3x4 (or 4x4) matrix, as VTK's `SetTransform`
+does; it holds the function as the booleans hold theirs. The map takes world
+positions into the function's frame, the inverse of where it puts the
+function: a function that follows `transform(data, m)` is
+`Transformed(function, inv(m))`.
 
 Each is a `@tack.device_class` object whose parameters are instance values,
 so moving or resizing one compiles nothing anew; a kernel takes it as a

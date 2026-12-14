@@ -36,25 +36,33 @@ def _edges(surface):
             int((walks > 1).sum()), area)
 
 
-def _levels3(ratio=2, hide=0.0):
-    """Three levels with a jump of two (ratio 2), or two with ratio 4; with ``hide``,
-    that fraction of cells hidden."""
+def _levels3(ratio=2, hide=0.0, as_levels=False):
+    """Three levels with a jump of two (ratio 2), two with ratio 4, or two levels of
+    four boxes each (``"many"``, more boxes than ranks); with ``hide``, that fraction
+    of cells hidden, drawn box by box (so any share of the boxes hides the same
+    cells). ``as_levels`` gives the boxes level by level instead of the hierarchy."""
     if ratio == 2:
         spec = [[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4))],
                 [((2, 2, 2), (4, 4, 2)), ((6, 2, 2), (4, 4, 2))],
                 [((6, 6, 6), (4, 2, 2))]]
         spacing, ratios = [1.0, 0.5, 0.25], [2, 2]
-    else:
+    elif ratio == 4:
         spec = [[((0, 0, 0), (6, 6, 6))], [((4, 4, 4), (12, 8, 8))]]
         spacing, ratios = [1.0, 0.25], [4]
+    else:
+        spec = [[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4)), ((0, 4, 0), (4, 4, 4)),
+                 ((4, 4, 0), (4, 4, 4))],
+                [((2, 2, 2), (4, 4, 4)), ((6, 2, 2), (4, 4, 4)), ((2, 6, 2), (4, 4, 4)),
+                 ((6, 6, 2), (4, 4, 4))]]
+        spacing, ratios = [1.0, 0.5], [2]
     boxes = [[image(lo, cells, h) for lo, cells in level] for level, h in zip(spec, spacing)]
     if hide:
-        rng = np.random.default_rng(1)
-        for level in boxes:
-            for box in level:
+        for lv, level in enumerate(boxes):
+            for k, box in enumerate(level):
+                rng = np.random.default_rng(1000 * lv + k)
                 hidden = np.where(rng.random(box.num_cells) < hide, Ghosts.HIDDENCELL, 0)
                 box.ghosts = Ghosts(cells=tack.array(hidden.astype(np.uint8)))
-    return amr_of(boxes, ratios)
+    return boxes if as_levels else amr_of(boxes, ratios)
 
 
 def _radial(amr, centre, name="r"):
@@ -90,11 +98,12 @@ def test_a_cell_fields_contour_does_not_crack_between_levels(case):
 
 
 def test_holes_open_the_surface_around_them_alone():
-    """Hidden cells are no leaves: the surface opens around them (24 open edges here,
-    as the prototype's) and nowhere else, still a manifold without repeats."""
+    """Hidden cells are no leaves: the surface opens around them (48 open edges here,
+    where the same hierarchy without holes has none) and nowhere else, still a
+    manifold without repeats."""
     amr = _radial(_levels3(hide=0.05), (3.2, 2.0, 1.9))
     count, open_edges, non_manifold, repeated, same_way, _ = _edges(td.contour(amr, "r", 1.4))
-    assert (count, open_edges, non_manifold, repeated, same_way) == (142, 24, 0, 0, 0)
+    assert (count, open_edges, non_manifold, repeated, same_way) == (98, 48, 0, 0, 0)
 
 
 def test_the_contour_is_the_dual_grids():

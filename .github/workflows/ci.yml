@@ -754,6 +754,7 @@ jobs:
           packages/tack-dataset/tests/test_connected_components.py
           packages/tack-dataset/tests/test_merge_pieces.py
           packages/tack-dataset/tests/test_amr_probe.py
+          packages/tack-dataset/tests/test_amr_dual_ranks.py
 
       # VTK's wheel has no MPI, so the world is given (an mpi4py communicator);
       # taking it from VTK's controller is tested where VTK is built with MPI.

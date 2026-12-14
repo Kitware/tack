@@ -13688,16 +13688,17 @@ polygons; its boundary edges are
 point fields (<code>H1</code>, values on points) come with the points, which are
 the ones the faces use, renumbered in order, as VTK's geometry filter
 keeps them (so a surface's point statistics are the surface's). A 3D
-mesh's order-2 <code>H1</code> fields and geometry stay order 2 on the surface, the
-trace of the solid's: each face's corners, edge middles and (a quad's)
-center are the surface cell's, so their values are gathered, not
-evaluated. A 2D mesh's boundary lines take an order-2 field's values at
-the points. <code>L2</code> (DG) fields of one order stay in the same space on the
-surface, each face holding its side 0 cell's trace (the cell's field at
-the face's nodes, through the cell's parametric coordinates, exact for
-every basis); an order-0 one takes its cell's value, as cell fields do.
-Polyhedra have no <code>L2</code> fields: a value a cell on them is a <code>Constant</code>
-field, which comes to the surface as cell fields do.</p>
+mesh's <code>H1</code> fields and geometry of order 2 or more keep their order and
+basis on the surface, the trace of the solid's: a face's nodes are its
+cell's nodes on it, so their values are copied, not evaluated, as
+<code>vtkUnstructuredGridGeometryFilter</code> keeps a higher-order cell's faces. A
+2D mesh's boundary lines take such a field's values at the points. <code>L2</code>
+(DG) fields of one order stay in the same space on the surface, each face
+holding its side 0 cell's trace (the cell's field at the face's nodes,
+through the cell's parametric coordinates, exact for every basis); an
+order-0 one takes its cell's value, as cell fields do. Polyhedra have no
+<code>L2</code> fields: a value a cell on them is a <code>Constant</code> field, which comes
+to the surface as cell fields do.</p>
 <p>Given a <code>PartitionedDataSet</code>, it gives the whole's surface, a piece
 each: each piece's boundary, less the faces two pieces share. Pieces
 without ghost cells take the faces between them for boundary; the faces
@@ -14126,7 +14127,8 @@ marks the surface's points' owners where the pieces had no ghost cells.</p>
 <span class="normal">832</span>
 <span class="normal">833</span>
 <span class="normal">834</span>
-<span class="normal">835</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">835</span>
+<span class="normal">836</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">extract_surface</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">faces</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
                     <span class="n">each_box</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Extracts faces -- by default the boundary -- as a dataset on the points they use.</span>
@@ -14143,16 +14145,17 @@ marks the surface's points' owners where the pieces had no ghost cells.</p>
 <span class="sd">    point fields (``H1``, values on points) come with the points, which are</span>
 <span class="sd">    the ones the faces use, renumbered in order, as VTK&#39;s geometry filter</span>
 <span class="sd">    keeps them (so a surface&#39;s point statistics are the surface&#39;s). A 3D</span>
-<span class="sd">    mesh&#39;s order-2 ``H1`` fields and geometry stay order 2 on the surface, the</span>
-<span class="sd">    trace of the solid&#39;s: each face&#39;s corners, edge middles and (a quad&#39;s)</span>
-<span class="sd">    center are the surface cell&#39;s, so their values are gathered, not</span>
-<span class="sd">    evaluated. A 2D mesh&#39;s boundary lines take an order-2 field&#39;s values at</span>
-<span class="sd">    the points. ``L2`` (DG) fields of one order stay in the same space on the</span>
-<span class="sd">    surface, each face holding its side 0 cell&#39;s trace (the cell&#39;s field at</span>
-<span class="sd">    the face&#39;s nodes, through the cell&#39;s parametric coordinates, exact for</span>
-<span class="sd">    every basis); an order-0 one takes its cell&#39;s value, as cell fields do.</span>
-<span class="sd">    Polyhedra have no ``L2`` fields: a value a cell on them is a ``Constant``</span>
-<span class="sd">    field, which comes to the surface as cell fields do.</span>
+<span class="sd">    mesh&#39;s ``H1`` fields and geometry of order 2 or more keep their order and</span>
+<span class="sd">    basis on the surface, the trace of the solid&#39;s: a face&#39;s nodes are its</span>
+<span class="sd">    cell&#39;s nodes on it, so their values are copied, not evaluated, as</span>
+<span class="sd">    ``vtkUnstructuredGridGeometryFilter`` keeps a higher-order cell&#39;s faces. A</span>
+<span class="sd">    2D mesh&#39;s boundary lines take such a field&#39;s values at the points. ``L2``</span>
+<span class="sd">    (DG) fields of one order stay in the same space on the surface, each face</span>
+<span class="sd">    holding its side 0 cell&#39;s trace (the cell&#39;s field at the face&#39;s nodes,</span>
+<span class="sd">    through the cell&#39;s parametric coordinates, exact for every basis); an</span>
+<span class="sd">    order-0 one takes its cell&#39;s value, as cell fields do. Polyhedra have no</span>
+<span class="sd">    ``L2`` fields: a value a cell on them is a ``Constant`` field, which comes</span>
+<span class="sd">    to the surface as cell fields do.</span>
 
 <span class="sd">    Given a ``PartitionedDataSet``, it gives the whole&#39;s surface, a piece</span>
 <span class="sd">    each: each piece&#39;s boundary, less the faces two pieces share. Pieces</span>
@@ -14260,7 +14263,7 @@ marks the surface's points' owners where the pieces had no ghost cells.</p>
     <span class="n">marks</span><span class="p">,</span> <span class="n">hidden</span> <span class="o">=</span> <span class="n">_masks</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
     <span class="k">if</span> <span class="p">(</span><span class="n">faces</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">hidden</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">space</span><span class="p">,</span> <span class="n">H1</span><span class="p">)</span>
             <span class="ow">and</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="s2">&quot;reference_cells&quot;</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="ow">not</span> <span class="n">_has_order_two</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">)):</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">_has_high_order</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">)):</span>
         <span class="c1"># Hidden and refined cells left out in place, the topology&#39;s faces kept; a</span>
         <span class="c1"># structured grid&#39;s open faces found by index.</span>
         <span class="k">if</span> <span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="n">StructuredTopology</span><span class="p">)</span>
@@ -14284,7 +14287,7 @@ marks the surface's points' owners where the pieces had no ghost cells.</p>
             <span class="k">return</span> <span class="n">fresh</span>
         <span class="n">kept</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">_boundary</span>
         <span class="k">if</span> <span class="n">kept</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">kept</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s2">&quot;faces&quot;</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
-                <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="ow">and</span> <span class="n">_has_order_two</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">)):</span>
+                <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="ow">and</span> <span class="n">_has_high_order</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">)):</span>
             <span class="k">return</span> <span class="n">_on_boundary</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.boundary_faces</span><span class="w"> </span><span class="kn">import</span> <span class="n">boundary_faces</span>
         <span class="n">faces</span> <span class="o">=</span> <span class="n">boundary_faces</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
@@ -14319,13 +14322,13 @@ marks the surface's points' owners where the pieces had no ghost cells.</p>
     <span class="n">cells</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">n</span><span class="p">,),</span> <span class="n">idt</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">n</span><span class="p">:</span>
         <span class="n">_face_cells</span><span class="p">(</span><span class="n">ids</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">sides</span><span class="p">,</span> <span class="n">cells</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="ow">and</span> <span class="n">_has_order_two</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">):</span>
-        <span class="c1"># The order-2 values are gathered from the solid&#39;s nodes by its point</span>
+    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">==</span> <span class="mi">3</span> <span class="ow">and</span> <span class="n">_has_high_order</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="p">):</span>
+        <span class="c1"># The values above order 1 are gathered from the solid&#39;s nodes by its point</span>
         <span class="c1"># numbering, so the surface is put on its points after.</span>
         <span class="n">surface</span> <span class="o">=</span> <span class="n">UnstructuredTopology</span><span class="p">(</span><span class="n">types</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">connectivity</span><span class="p">,</span> <span class="n">num_points</span><span class="o">=</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">)</span>
         <span class="n">out</span> <span class="o">=</span> <span class="n">carry</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">surface</span><span class="p">,</span> <span class="n">points</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span> <span class="n">cells</span><span class="o">=</span><span class="n">Pieces</span><span class="p">(</span><span class="n">cells</span><span class="p">),</span> <span class="n">faces_to_cells</span><span class="o">=</span><span class="n">Take</span><span class="p">(</span><span class="n">ids</span><span class="p">),</span>
                     <span class="n">fields</span><span class="o">=</span><span class="n">fields</span><span class="p">)</span>
-        <span class="n">_keep_order_two</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
+        <span class="n">_keep_orders</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">cells</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_on_used_points</span><span class="p">(</span><span class="n">_keep_traces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">cells</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">fields</span><span class="p">))</span>
     <span class="n">count</span><span class="p">,</span> <span class="n">points</span> <span class="o">=</span> <span class="n">_used_points</span><span class="p">(</span><span class="n">connectivity</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">,</span> <span class="n">idt</span><span class="p">)</span>
     <span class="n">surface</span> <span class="o">=</span> <span class="n">UnstructuredTopology</span><span class="p">(</span><span class="n">types</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">connectivity</span><span class="p">,</span> <span class="n">num_points</span><span class="o">=</span><span class="n">count</span><span class="p">)</span>

@@ -112,6 +112,35 @@ def _histogram_rows(data, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
             rows[k] += 1
 
 
+# A weighted histogram sums each block's weights into a row of its own and then
+# the rows in block order, on every backend: float atomics would add a bin's
+# weights in whatever order threads arrive, so its sum would differ between runs
+# and backends. The block is the same everywhere, so the sums are the same bits.
+_WEIGHTED_BLOCK = 1024
+
+
+@tack.kernel
+def _weighted_rows(data, weights, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
+    """Sum block ``b``'s weights by bin into row ``b`` of ``rows``, in element order."""
+    for b in range(n_blocks):
+        row = b * n_bins
+        for t in range(n_bins):
+            rows[row + t] = 0
+        for i in range(b * block, min(b * block + block, n)):
+            k = row + _bin_of(data[i], lo, inv_bin_width, n_bins)
+            rows[k] += weights[i]
+
+
+@tack.kernel
+def _sum_weighted_rows(rows, sums, n_bins, n_blocks):
+    """Each bin's weight: its entries in every row, summed in block order."""
+    for t in range(n_bins):
+        s = rows[t]
+        for b in range(1, n_blocks):
+            s += rows[b * n_bins + t]
+        sums[t] = s
+
+
 @tack.kernel
 def _sum_rows(rows, counts, n_bins, n_blocks):
     """Each bin's count: its entries in every row, summed."""
@@ -390,7 +419,7 @@ def dot(a, b, n=None):
 
 
 @on_inputs_device
-def histogram(data, bins=10, range=None, n=None):
+def histogram(data, bins=10, range=None, n=None, weights=None):
     """Computes a histogram of an array's values.
 
     Parameters
@@ -404,11 +433,15 @@ def histogram(data, bins=10, range=None, n=None):
         of the elements read.
     n : int, optional
         Number of elements to read; by default the whole array.
+    weights : tack.Array or tack.arrays implicit array, optional
+        A floating-point weight per element, on ``data``'s device: each bin is
+        then the sum of its elements' weights rather than their count.
 
     Returns
     -------
     counts : tack.Array
-        An i32 array of ``bins`` counts.
+        An i32 array of ``bins`` counts, or with ``weights`` an array of
+        ``bins`` sums in the weights' type.
     bin_edges : numpy.ndarray
         The ``bins + 1`` f64 bin edges.
 
@@ -416,15 +449,28 @@ def histogram(data, bins=10, range=None, n=None):
     ------
     ValueError
         If ``bins`` is below 1, the range is not finite or its minimum is
-        above its maximum, or no elements are read without a ``range``.
+        above its maximum, no elements are read without a ``range``, or
+        ``weights`` has fewer elements than are read.
+    TypeError
+        If ``weights`` is not of a floating-point type.
 
     Notes
     -----
     Values below the range are counted in the first bin and values above it
-    in the last, unlike ``numpy.histogram``, which drops them.
+    in the last, unlike ``numpy.histogram``, which drops them. Weighted sums
+    are the same bits on every backend: each block of 1024 elements (or 16 a
+    bin) sums its weights in element order, then the blocks are summed in
+    order, without atomics.
     """
     import numpy as np
-    n, data = _count(n, data)
+    if weights is not None:
+        n, data, weights = _count(n, data, weights)
+        if getattr(weights, "dtype", None) not in (tack.f32, tack.f64):
+            raise TypeError(f"histogram's weights are f32 or f64, not "
+                            f"{getattr(weights, 'dtype', type(weights).__name__)}: "
+                            "convert them with astype")
+    else:
+        n, data = _count(n, data)
     if int(bins) < 1:
         raise ValueError(f"histogram needs at least 1 bin, not {bins}")
     if range is None:
@@ -454,6 +500,18 @@ def histogram(data, bins=10, range=None, n=None):
     from tack.runtime.dispatch import get_backend
 
     bins = int(bins)
+    edges = np.linspace(lo, hi, bins + 1)
+    if weights is not None:
+        sums = tack.empty((bins,), weights.dtype)
+        block = max(_WEIGHTED_BLOCK, 16 * bins)
+        n_blocks = -(-n // block)
+        if n_blocks == 0:
+            sums.fill(0)
+            return sums, edges
+        rows = tack.empty((n_blocks * bins,), weights.dtype)
+        _weighted_rows(data, weights, rows, lo, inv_bw, bins, block, n_blocks, n)
+        _sum_weighted_rows(rows, sums, bins, n_blocks)
+        return sums, edges
     counts = tack.empty((bins,), tack.i32)
     block = max(_BLOCK, 16 * bins)
     n_blocks = -(-n // block)
@@ -464,6 +522,4 @@ def histogram(data, bins=10, range=None, n=None):
     else:
         counts.fill(0)
         _histogram_kernel(data, counts, lo, inv_bw, bins, n)
-
-    edges = np.linspace(lo, hi, bins + 1)
     return counts, edges

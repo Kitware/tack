@@ -380,3 +380,58 @@ def test_n_counts_vectors_of_a_vector_array(backend):
     with pytest.raises(ValueError, match="outside"):
         norm(v, n=5)
 
+
+
+# --- weighted histogram ---
+
+def _weighted_inputs(n=50_003, seed=4):
+    rng = np.random.default_rng(seed)
+    return (rng.normal(size=n).astype(np.float32), rng.random(n).astype(np.float32))
+
+
+def test_weighted_histogram_sums_each_bins_weights(backend):
+    """Each bin is its elements' weights summed, in the weights' type, with values
+    outside the range in the end bins, as the counts have them (#582)."""
+    x, w = _weighted_inputs()
+    sums, edges = histogram(tack.array(x), bins=24, range=(-2.5, 2.5), weights=tack.array(w))
+    assert sums.dtype == tack.f32 and sums.shape == (24,) and edges.shape == (25,)
+    index = np.clip(((x.astype(np.float64) + 2.5) * (24 / 5.0)).astype(int), 0, 23)
+    want = np.bincount(index, weights=w.astype(np.float64), minlength=24)
+    np.testing.assert_allclose(sums.numpy(), want, rtol=2e-6)
+    counts, _ = histogram(tack.array(x), bins=24, range=(-2.5, 2.5))
+    ones, _ = histogram(tack.array(x), bins=24, range=(-2.5, 2.5),
+                        weights=tack.full((len(x),), 1.0, tack.f32))
+    np.testing.assert_array_equal(ones.numpy(), counts.numpy())
+
+
+def test_weighted_histogram_is_the_same_bits_everywhere(backend):
+    """Blocks of a fixed size sum their weights in element order, then the blocks
+    in order, without atomics: the same bits on every backend and thread count."""
+    x, w = _weighted_inputs(200_017)
+    args = {"bins": 40, "range": (-3.0, 3.0)}
+    here, _ = histogram(tack.array(x), weights=tack.array(w), **args)
+    serial = tack.device("cpu", num_threads=1)
+    there, _ = histogram(tack.array(x, device=serial), weights=tack.array(w, device=serial),
+                         **args)
+    np.testing.assert_array_equal(here.numpy(), there.numpy())
+
+
+def test_weighted_histogram_in_f64(f64_backend):
+    x, w = _weighted_inputs()
+    sums, _ = histogram(tack.array(x), bins=8, range=(-2.0, 2.0),
+                        weights=tack.array(w.astype(np.float64)))
+    index = np.clip(((x.astype(np.float64) + 2.0) * 2.0).astype(int), 0, 7)
+    assert sums.dtype == tack.f64
+    np.testing.assert_allclose(sums.numpy(), np.bincount(index, weights=w, minlength=8),
+                               rtol=1e-12)
+
+
+def test_weighted_histogram_refuses_integer_weights_and_takes_no_elements(backend):
+    x = tack.array(np.zeros(3, np.float32))
+    with pytest.raises(TypeError, match="f32 or f64"):
+        histogram(x, bins=2, range=(0, 1), weights=tack.array(np.ones(3, np.int32)))
+    with pytest.raises(ValueError, match="outside"):
+        histogram(x, bins=2, range=(0, 1), weights=tack.array(np.ones(2, np.float32)))
+    sums, _ = histogram(tack.empty((0,), tack.f32), bins=3, range=(0, 1),
+                        weights=tack.empty((0,), tack.f32))
+    np.testing.assert_array_equal(sums.numpy(), np.zeros(3))

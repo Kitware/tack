@@ -3003,6 +3003,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#join-a-simulations-particles-into-trajectories" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Join a simulation's particles into trajectories
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#steps-in-pieces" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5545,6 +5556,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#join-a-simulations-particles-into-trajectories" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Join a simulation's particles into trajectories
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#steps-in-pieces" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5768,6 +5790,11 @@ explains a dataset's time and units.</p>
 <td>a polyline per seed through the particles it released</td>
 <td><code>vtkStreaklineFilter</code></td>
 </tr>
+<tr>
+<td><a href="../../vis-guide/reference/data-model/#tack.dataset.Trajectories"><code>Trajectories</code></a></td>
+<td>nothing; <code>result()</code> gives a polyline per particle, joined by id over the steps so far</td>
+<td><code>vtkTemporalPathLineFilter</code></td>
+</tr>
 </tbody>
 </table>
 <p><a href="../../vis-guide/reference/data-model/#tack.dataset.extend_paths"><code>extend_paths</code></a>
@@ -5988,6 +6015,70 @@ newest first, with <code>source</code>, <code>release</code> and <code>time</cod
 result, and an <code>Advection</code>'s output, it appends each particle's new point and
 joins the points of each particle into a polyline by <code>seed</code>. Particles
 written to files step by step can be joined into paths afterwards this way.</p>
+<h2 id="join-a-simulations-particles-into-trajectories">Join a simulation's particles into trajectories<a class="headerlink" href="#join-a-simulations-particles-into-trajectories" title="Permanent link">&para;</a></h2>
+<p>A particle code moves its own particles: each step gives their positions,
+an id for each, and their fields, in whatever order and on whatever rank holds
+them. <code>Trajectories</code> joins them by id into a polyline per particle, through
+its positions in the order of the steps. It is VTK's
+<code>vtkTemporalPathLineFilter</code> (ParaView's Temporal Particles To Pathlines), on
+the device and across ranks.</p>
+<!-- tack-check: time-trajectories -->
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tack.algorithms</span><span class="w"> </span><span class="kn">import</span> <span class="n">segment_reduce</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>
+<span class="n">ids</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">permutation</span><span class="p">(</span><span class="mi">1000</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">(</span><span class="mi">7</span><span class="p">)</span> <span class="o">&lt;&lt;</span> <span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">(</span><span class="mi">40</span><span class="p">))</span>
+<span class="n">x0</span><span class="p">,</span> <span class="n">v</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="p">(</span><span class="mi">1000</span><span class="p">,</span> <span class="mi">3</span><span class="p">)),</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.01</span><span class="p">,</span> <span class="p">(</span><span class="mi">1000</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
+
+<span class="n">trajectories</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">Trajectories</span><span class="p">(</span><span class="s2">&quot;idcpu&quot;</span><span class="p">,</span> <span class="n">max_jump</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">20</span><span class="p">):</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">permutation</span><span class="p">(</span><span class="mi">1000</span><span class="p">)[:</span><span class="mi">990</span><span class="p">]</span>          <span class="c1"># shuffled, a few missing each step</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">mod</span><span class="p">(</span><span class="n">x0</span><span class="p">[</span><span class="n">order</span><span class="p">]</span> <span class="o">+</span> <span class="n">step</span> <span class="o">*</span> <span class="n">v</span><span class="p">[</span><span class="n">order</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">)</span>  <span class="c1"># a periodic unit box</span>
+    <span class="n">energy</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">v</span><span class="p">[</span><span class="n">order</span><span class="p">],</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="n">step</span><span class="p">)</span>
+    <span class="n">particles</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">point_cloud</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;idcpu&quot;</span><span class="p">:</span> <span class="n">ids</span><span class="p">[</span><span class="n">order</span><span class="p">],</span> <span class="s2">&quot;energy&quot;</span><span class="p">:</span> <span class="n">energy</span><span class="p">},</span>
+                               <span class="n">units</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;energy&quot;</span><span class="p">:</span> <span class="s2">&quot;MeV&quot;</span><span class="p">})</span>
+    <span class="n">particles</span><span class="o">.</span><span class="n">time</span><span class="p">,</span> <span class="n">particles</span><span class="o">.</span><span class="n">time_unit</span> <span class="o">=</span> <span class="mf">0.1</span> <span class="o">*</span> <span class="n">step</span><span class="p">,</span> <span class="s2">&quot;ns&quot;</span>
+    <span class="n">trajectories</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">particles</span><span class="p">)</span>              <span class="c1"># keeps the step&#39;s particles</span>
+
+<span class="n">paths</span> <span class="o">=</span> <span class="n">trajectories</span><span class="o">.</span><span class="n">result</span><span class="p">()</span>                    <span class="c1"># a polyline per particle</span>
+<span class="n">most</span> <span class="o">=</span> <span class="n">segment_reduce</span><span class="p">(</span><span class="n">paths</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;energy&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">paths</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">line_offsets</span><span class="p">,</span> <span class="s2">&quot;max&quot;</span><span class="p">)</span>
+<span class="n">fastest</span> <span class="o">=</span> <span class="n">paths</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;particle&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">np</span><span class="o">.</span><span class="n">argmax</span><span class="p">(</span><span class="n">most</span><span class="o">.</span><span class="n">numpy</span><span class="p">())]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">paths</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,</span> <span class="s2">&quot;lines;&quot;</span><span class="p">,</span> <span class="n">paths</span><span class="o">.</span><span class="n">num_points</span><span class="p">,</span> <span class="s2">&quot;points; fastest&quot;</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">fastest</span><span class="p">))</span>
+<span class="k">assert</span> <span class="n">paths</span><span class="o">.</span><span class="n">num_cells</span> <span class="o">&gt;=</span> <span class="mi">1000</span> <span class="ow">and</span> <span class="nb">int</span><span class="p">(</span><span class="n">fastest</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">set</span><span class="p">(</span><span class="n">ids</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+</code></pre></div>
+<p><code>update(data)</code> keeps the step's particles and returns nothing. Joining is a
+sort of everything kept, so it waits for <code>result()</code>, which can be called at
+any step. The result has point fields of the ids (named as the input's),
+<code>step</code>, <code>time</code> and the carried fields (<code>fields=</code>, all point fields by
+default), and a cell field <code>particle</code>, each line's id. Ids may be any
+integer type, AMReX's packed <code>idcpu</code> among them. Mixed integer types use a
+lossless common integer type. Carried point fields must agree in type, space
+and unit across pieces and steps. Empty results retain those fields. The output
+reserves <code>step</code> and, when every step has a timestamp, <code>time</code>. Use <code>fields=</code> to
+omit input fields with those names or rename them first. Timestamps use f64
+when every participating device supports it and f32 otherwise.</p>
+<p>Point ghost marks exclude duplicate, hidden and refined points. For repeated
+unmarked observations of an ID in one step, the first in rank and input order
+supplies its position and fields. A step longer than
+<code>max_jump</code> along an axis, a particle crossing a periodic boundary or a
+moving window's edge, ends its line and starts another. A particle with a
+single point has no line.</p>
+<p>Each line's points are consecutive, so <code>segment_reduce</code> over a point field
+with the topology's <code>line_offsets</code> produces one answer per line on the device.
+For example, it gives the particle's highest energy on each side of a periodic
+jump. <code>select=</code>
+keeps only the particles with the ids given, for when every particle over
+every step is too much to keep.</p>
+<p>Over ranks, give <code>update</code> a <code>PartitionedDataSet</code> with the rank's pieces, as
+many or as few as the step has. <code>result()</code> sends every point of a particle to
+one rank (<code>tack.communication.sort_by_key</code>), wherever the particle was at
+each step, so a particle moving between ranks keeps one trajectory. Every
+rank calls both, a rank without particles too.</p>
 <h2 id="steps-in-pieces">Steps in pieces<a class="headerlink" href="#steps-in-pieces" title="Permanent link">&para;</a></h2>
 <p>A <code>PartitionedDataSet</code> streams piece by piece. Each piece keeps its own
 state, so every step must bring the same pieces, and the output is pieces

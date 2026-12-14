@@ -5811,7 +5811,10 @@ cloud each step, or new positions for the same cloud. Each dataset carries
 its own time (see <a href="../units-coordinates-time/">Coordinates, units and time</a>),
 and a cached locator notices that the positions changed. Tracers advected
 through a velocity field, and the pathlines and streaklines they trace,
-are the Visualization layer's (see <a href="../../visualization/over-time/">Over time</a>).</p>
+are the Visualization layer's (see <a href="../../visualization/over-time/">Over time</a>).
+A particle code's own particles, each step with its ids, are joined by id
+into a trajectory per particle by <code>Trajectories</code>
+(<a href="../../visualization/over-time/#join-a-simulations-particles-into-trajectories">Join a simulation's particles into trajectories</a>).</p>
 <h2 id="clouds-in-pieces">Clouds in pieces<a class="headerlink" href="#clouds-in-pieces" title="Permanent link">&para;</a></h2>
 <p>A large cloud is often split, as survey tiles or one share per MPI rank.
 The pieces are datasets in a <code>PartitionedDataSet</code> (see

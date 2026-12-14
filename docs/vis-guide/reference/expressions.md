@@ -113,7 +113,26 @@ at_points = warm.eval(data, at="points")       # a td.Field, as fx.evaluate give
 | Comparisons | `< <= > >=` (Python's `==`, `and`, `or`, `not` and chained comparisons make no expression) |
 | Conditions | `&`, `\|`, `~`, and `fx.where(condition, a, b)` |
 | Components | `U[0]` of a field, `.x`, `.y`, `.z` of an expression |
-| Functions | NumPy's ufuncs (`np.sqrt`, `np.sin`, `np.arctan2`, `np.minimum`, ...) and those below |
+| Element-wise math | NumPy's ufuncs, listed below: `tack.expr` has no `sin` of its own |
+| Operations on fields | `tack.expr`'s functions below: `fx.grad`, `fx.mag`, `fx.dot`, `fx.where`, ... |
+
+**Element-wise math comes from NumPy.** A NumPy ufunc applied to a field or an
+expression gives the calculator's function of the same meaning, so
+`np.sin(p) + fx.mag(fx.grad(p))` is the text `sin(p) + mag(grad(p))`:
+
+| NumPy | Calculator |
+|---|---|
+| `np.sin`, `np.cos`, `np.tan` | `sin`, `cos`, `tan` |
+| `np.arcsin`, `np.arccos`, `np.arctan`, `np.arctan2` | `asin`, `acos`, `atan`, `atan2` |
+| `np.sinh`, `np.cosh`, `np.tanh` | `sinh`, `cosh`, `tanh` |
+| `np.sqrt`, `np.exp`, `np.log`, `np.log10` | `sqrt`, `exp`, `ln`, `log10` |
+| `np.absolute` (or `abs()`), `np.sign`, `np.floor`, `np.ceil` | `abs`, `sign`, `floor`, `ceil` |
+| `np.minimum`, `np.maximum` | `min`, `max` |
+| `np.add`, `np.subtract`, `np.multiply`, `np.divide`, `np.power`, `np.remainder`, `np.negative` | `+ - * / ^ %`, unary `-` |
+| `np.less`, `np.less_equal`, `np.greater`, `np.greater_equal` | `< <= > >=` |
+
+A ufunc the calculator has no counterpart for (`np.log2`, `np.arcsinh`, ...)
+raises `TypeError`.
 
 An expression is computed only when one of its methods is called:
 

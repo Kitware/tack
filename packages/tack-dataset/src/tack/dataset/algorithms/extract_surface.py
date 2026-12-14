@@ -1163,7 +1163,8 @@ def _keep_orders(data, out, cells, fields):
         if name is None:
             out.geometry = Field(space, _take(field.values, sources), data.unit)
             continue
-        out.fields[name] = Field(space, _take(field.values, sources), field.unit)
+        out.fields[name] = Field(space, _take(field.values, sources), field.unit,
+                                 kind=field.kind)
 
 
 @tack.kernel

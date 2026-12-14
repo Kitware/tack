@@ -619,13 +619,6 @@ def _compile_code_object(hip_source: str, func_name: str, isa=None, options=None
     return _compile_with_hiprtc(hip_source, func_name, options)
 
 
-def _compile_with_hiprtc(hip_source: str, func_name: str, options=None) -> bytes:
-    """Compile HIP C source to a code object via hipRTC, with ``options``
-    (`_HIPRTC_OPTIONS` if None)."""
-    if options is None:
-        options = _HIPRTC_OPTIONS
-
-
 # ROCm 7.0 and 7.1's device compiler (AMD clang 20) miscompiles kernels for
 # gfx942 (MI300X) in SeparateConstOffsetFromGEP, a backend pass that splits
 # constant offsets out of address arithmetic: tack-dataset's order-3 wedge
@@ -650,6 +643,12 @@ def _compile_options(arch: str, runtime_version: int) -> list:
         options += _GEP_SPLIT_OFF
     return options
 
+
+def _compile_with_hiprtc(hip_source: str, func_name: str, options=None) -> bytes:
+    """Compile HIP C source to a code object via hipRTC, with ``options``
+    (`_HIPRTC_OPTIONS` if None)."""
+    if options is None:
+        options = _HIPRTC_OPTIONS
 
     src = hip_source.encode("utf-8")
     err, prog = hiprtc.hiprtcCreateProgram(

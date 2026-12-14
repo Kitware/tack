@@ -5,8 +5,9 @@
 code generation, so the kernels compute over real fields with the conversions in place.
 Units are Tack's: Field.unit, DataSet.unit and tack.dataset.units."""
 
+import numpy as np
 import pytest
-from _expr_checks import assert_close, values
+from _expr_checks import assert_close, values, vector_array
 
 import tack
 import tack.dataset as td
@@ -101,6 +102,58 @@ def test_space_time_coordinate_expressions():
     assert fx.evaluate("coords", grid, at="points").unit == grid.axis_units
     with pytest.raises(fx.ExprError, match="common unit"):
         fx.evaluate("mag(coords)", grid, at="points")
+
+
+@pytest.fixture
+def mixed_vectors(backend):
+    grid = td.uniform_grid((2, 2, 2), unit=("m", "m", "s"))
+    space = td.H1(grid)
+    for name, row, units in (("offset", [1, 2, 3], grid.axis_units),
+                             ("other", [100, .002, 3000], ("cm", "km", "ms"))):
+        grid.fields[name] = td.Field(space, vector_array(np.tile(row, (space.size, 1))), units)
+    return grid
+
+
+@pytest.mark.parametrize(("expr", "expected", "units"), [
+    ("2 * offset", [2, 4, 6], ("m", "m", "s")),
+    ("offset * 2", [2, 4, 6], ("m", "m", "s")),
+    ("offset + other", [2, 4, 6], ("m", "m", "s")),
+    ("offset - other", [0, 0, 0], ("m", "m", "s")),
+    ("other + offset", [200, .004, 6000], ("cm", "km", "ms")),
+    ("2 * (offset + other) / 4", [1, 2, 3], ("m", "m", "s")),
+    ("offset / 2[s]", [.5, 1, 1.5], ("m/s", "m/s", "dimensionless")),
+])
+def test_mixed_vector_arithmetic(mixed_vectors, expr, expected, units):
+    got = fx.evaluate(expr, mixed_vectors, at="points")
+    assert got.unit == units
+    assert_close(got.values.numpy(), np.tile(expected, (mixed_vectors.num_points, 1)))
+
+
+def test_mixed_vector_incompatible_units(mixed_vectors):
+    with_unit(mixed_vectors, "other", ("cm", "km", "m"))
+    for op in ("+", "-"):
+        with pytest.raises(fx.ExprError, match=r"component 2.*\bm\b.*\bs\b"):
+            fx.evaluate(f"offset {op} other", mixed_vectors, at="points")
+    with pytest.raises(fx.ExprError, match="common unit"):
+        fx.evaluate("mag(2 * offset)", mixed_vectors, at="points")
+
+
+def test_mixed_vector_temperature_difference_and_unknown(mixed_vectors):
+    with_unit(mixed_vectors, "offset", ("degC", None, "s"))
+    with_unit(mixed_vectors, "other", ("K", "km", "ms"))
+    diff = (mixed_vectors.fields["offset"] - mixed_vectors.fields["other"]).eval(mixed_vectors, at="points")
+    assert diff.unit == ("K", None, "s")
+    assert_close(diff.values.numpy(), np.tile([174.15, 1.998, 0], (mixed_vectors.num_points, 1)))
+
+
+def test_shared_unit_on_one_vector(mixed_vectors):
+    with_unit(mixed_vectors, "offset", "m")
+    with_unit(mixed_vectors, "other", ("cm", "km", "mm"))
+    for expr, unit, row in (("offset + other", "m", [2, 4, 6]),
+                           ("other - offset", ("cm", "km", "mm"), [0, 0, 0])):
+        got = fx.evaluate(expr, mixed_vectors, at="points")
+        assert got.unit == unit
+        assert_close(got.values.numpy(), np.tile(row, (mixed_vectors.num_points, 1)))
 
 
 def test_complex_parts_come_before_a_component(data):

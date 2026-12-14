@@ -695,7 +695,7 @@ def _scaled(node, factor, offset=0.0):
 
 
 class _Units(_Pass):
-    """Each node's unit: a canonical string, None for unknown or _BARE for a plain number."""
+    """Each node's unit, shared or per component, None for unknown or _BARE for a plain number."""
 
     def __init__(self, text, length):
         super().__init__(text)
@@ -710,24 +710,51 @@ class _Units(_Pass):
         except ValueError as error:
             self.fail(node, error)
 
-    def common(self, node, items):
-        """Items (node, unit) brought to one unit, the first known one's: (nodes, unit)."""
-        target = next((u for _, u in items if u not in (None, _BARE)), None)
-        if target is None:
-            unit = None if any(u is None for _, u in items) else _BARE
-            return [n for n, _ in items], unit
-        out = []
-        for n, u in items:
+    def conversions(self, node, units, *, component=None):
+        """Affine conversions to the first known unit and the resulting unit."""
+        target = next((u for u in units if u not in (None, _BARE)), _BARE)
+        conversions = []
+        for u in units:
             if u in (None, _BARE) or U.same(u, target):
-                out.append(n)
+                conversions.append((1.0, 0.0))
                 continue
             try:
-                factor, offset = U.conversion(u, target)
+                conversions.append(U.conversion(u, target))
             except ValueError as error:
-                self.error(f"{U.named(u)} and {U.named(target)} do not match: {error.args[0]}", node)
-            out.append(_scaled(n, factor, offset))
-        unit = None if any(u is None for _, u in items) else target
-        return out, unit
+                where = "" if component is None else f"component {component}: "
+                self.error(f"{where}{U.named(u)} and {U.named(target)} do not match: {error.args[0]}", node)
+        unit = None if None in units else target
+        if isinstance(node, O._Binary) and node.op == "-" and unit is not None and _BARE not in units:
+            unit = U.delta(unit)
+        return conversions, unit
+
+    def common(self, node, items):
+        conversions, unit = self.conversions(node, [u for _, u in items])
+        return [_scaled(n, *conversion) for (n, _), conversion in zip(items, conversions, strict=True)], unit
+
+    def vector_arithmetic(self, node, a, b):
+        """Apply the scalar unit rules to corresponding components of a three-vector."""
+        left, right = (u if isinstance(u, tuple) else (u,) * 3 for _, u in (a, b))
+        pairs = zip(left, right, strict=True)
+        if node.op in ("*", "/"):
+            power = 1 if node.op == "*" else -1
+            units = [self.derived(node, (u, 1), (v, power)) for u, v in pairs]
+            return _like(node, a[0], b[0]), U.for_components(units, 3)
+
+        units, factors, offsets = [], [], []
+        for k, pair in enumerate(pairs):
+            # In a binary sum, only the right value can need conversion.
+            conversions, unit = self.conversions(node, pair, component=k)
+            factor, offset = conversions[1]
+            units.append(unit)
+            factors.append(factor)
+            offsets.append(offset)
+        rhs = b[0]
+        if any(f != 1.0 for f in factors):
+            rhs = O._Binary("*", rhs, O._Vector(*factors))
+        if any(c != 0.0 for c in offsets):
+            rhs = O._Binary("+", rhs, O._Vector(*offsets))
+        return _like(node, a[0], rhs), U.for_components(units, 3)
 
     def dimensionless(self, node, what, child, unit):
         """child as a pure number, converted when its unit is one with a scale (mm/m)."""
@@ -777,12 +804,13 @@ class _Units(_Pass):
     def binary(self, node):
         op = node.op
         a, b = self.check(node.a), self.check(node.b)
+        component_units = [u for _, u in (a, b) if isinstance(u, tuple)]
+        if component_units and all(len(u) == 3 for u in component_units) and op in ("+", "-", "*", "/"):
+            return self.vector_arithmetic(node, a, b)
         if op in ("+", "-", "%", "<", "<=", ">", ">=", "==", "!="):
             (na, nb), unit = self.common(node, [a, b])
             new = _like(node, na, nb)
             if op in ("+", "-", "%"):
-                if op == "-" and unit not in (None, _BARE) and a[1] not in (None, _BARE) and b[1] not in (None, _BARE):
-                    unit = U.delta(unit)
                 return new, unit
             return new, _NONE_UNIT
         new = _like(node, a[0], b[0])

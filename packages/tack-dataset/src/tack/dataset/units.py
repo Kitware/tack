@@ -313,18 +313,29 @@ def derived(*terms):
     terms = [(t, 1) if not isinstance(t, tuple) else t for t in terms]
     if any(unit is None for unit, _ in terms):
         return None
-    parsed_terms = [(_parsed(unit), exponent) for unit, exponent in terms]
-    factors = [(p, e) for p, e in parsed_terms
-               if not (p.is_dimensionless and p.base_value == 1.0)]
-    if any(_logarithmic(p) for p, _ in factors) and (len(factors) > 1 or factors[0][1] != 1):
-        return None
-    result = None
-    for (unit, _), (parsed, exponent) in zip(terms, parsed_terms):
+    factors = []
+    has_logarithmic = False
+    for unit, exponent in terms:
+        parsed = _parsed(unit)
         if parsed.base_offset:
             raise ValueError(f"{unit!r} has an offset zero, so its values do not multiply: "
                              "convert to an absolute unit (K) first")
-        if parsed.is_dimensionless and parsed.base_value == 1.0:
+        if _contains_logarithmic(unit):
+            has_logarithmic = True
+        elif exponent == 0 or (parsed.is_dimensionless and parsed.base_value == 1.0):
             continue
+        factors.append((parsed, exponent))
+
+    if has_logarithmic:
+        if len(factors) == 1:
+            parsed, exponent = factors[0]
+            _, unscaled = parsed.expr.as_independent(*parsed.expr.free_symbols, as_Add=False)
+            if exponent == 1 and unscaled.is_Symbol:
+                return str(parsed)
+        return None
+
+    result = None
+    for parsed, exponent in factors:
         power = parsed if exponent == 1 else parsed ** exponent
         result = power if result is None else result * power
     if result is None or (result.is_dimensionless and result.base_value == 1.0):
@@ -332,12 +343,14 @@ def derived(*terms):
     return canonical(str(result))
 
 
-def _logarithmic(parsed):
-    """Whether a parsed unit is logarithmic (decibels, bels, nepers), which unyt
-    refuses to multiply or raise to a power."""
+@lru_cache(maxsize=1024)
+def _contains_logarithmic(unit):
+    """Check the symbols because unyt accepts compound spellings such as dB/m
+    and dB/Np. The latter's dimensions even cancel."""
     from unyt.dimensions import logarithmic
 
-    return parsed.dimensions == logarithmic
+    return any(_parsed(str(symbol)).dimensions == logarithmic
+               for symbol in _parsed(unit).expr.free_symbols)
 
 
 #: SI derived units a filter may name its result by (``named``), leaving out

@@ -581,7 +581,8 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 | marks | made with the hierarchy: `REFINEDCELL` on cells a finer box covers; `REFINEDPOINT` on points at whose location a finer level has a point, so a coarse point on the edge of a refined region is one; `DUPLICATEPOINT` on points a lower-numbered sibling also holds. Every location and region is then owned once, at the finest level holding it. Marks given are recomputed; other bits are kept |
 | refused | overlapping boxes in a level; a fine box that, coarsened, is not within its coarser level's boxes (proper nesting); a level's images off one lattice (one spacing and origin, axis-aligned: VTK's model); boxes with ghost cells; boxes of mixed dimension |
 | `statistics(amr, name)`, `entropy(amr, name, bins)` | over every box of every level, each region and location once |
-| per box | every filter: contours, slices, clips and thresholds leave refined cells out (cracks at level boundaries remain); algorithms whose output is on the same cells (gradients, projections) compute there, refined data being valid |
+| `td.contour(amr, name, value)` | A floating-point scalar cell field contours across levels on the dual mesh of a 3D axis-aligned image hierarchy, with one device per rank. A point field uses the original boxes' cells and can crack at level boundaries. |
+| per box | Slices, clips and thresholds leave refined cells out. Gradients and projections compute on the original cells, where refined data remain valid. |
 | `amr_gaussian_pulse(dimension=3, ...)` | VTK's `vtkAMRGaussianPulseSource`: two levels, `Gaussian-Pulse` and `Centroid` on the cells |
 | `ghost_cells(amr, layers=1, fields=None)` | each box grown by `layers` cells within its level's domain (`amr.level_domain(level)`), the ghosts marked `DUPLICATECELL` and `DUPLICATEPOINT`: a ghost a sibling box holds is its value, copied (AMReX's `FillBoundary`); one no sibling holds takes the coarser level's -- the coarse cell's value for a cell (injection), the coarse cell's corners by linear weights for a point (`FillPatchTwoLevels`) -- read from each value's owner; one neither holds is `HIDDENCELL`/`HIDDENPOINT`. A grid's ghost positions are filled the same way (an image's are its lattice), so rectilinear and curvilinear boxes grow too, a hidden point's position extrapolated along the grid. Ghosts a finer box covers are refined. `amr.layers` says how many |
 | `update_ghosts(amr, *names)` | refreshes both kinds of ghost, and the points a box shares with a lower sibling, from their owners, after a filter: one `tack.communication.Plan` per kind, kept, and a kernel summing by weight |
@@ -590,8 +591,8 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 | storage | the marks the hierarchy makes are one array per device, levels in order, each box's a view of it (`array[i:j]`); `vtk_to_dataset` (copying), `amr_gaussian_pulse` and `ghost_cells` lay fields out the same way (`tack.dataset.amr.in_device_buffers`), so statistics take a level, and ghost fills and `average_down` a device's boxes, without copying them |
 | interop | `vtk_to_dataset(vtkOverlappingAMR)` gives an `AMRDataSet` (blocks placed by their `vtkAMRBox`); `dataset_to_vtk(amr)` a `vtkOverlappingAMR` when every box is an image or a rectilinear grid and each ratio is the same along every axis, else a `vtkPartitionedDataSetCollection` of a partitioned dataset per level. VTK's `BlankCells` marks the export as Tack does |
 
-Not here: crack-free contouring across levels, periodic domains, tagging and
-regridding, conservative interpolation (the vault's AMR proposal).
+Open work includes crack-free point-field contouring, periodic domains,
+tagging, regridding and conservative interpolation.
 
 ## Octrees
 

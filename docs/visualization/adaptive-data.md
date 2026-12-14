@@ -242,9 +242,11 @@ each point to the rank whose trees hold it.
 
 ## Limits
 
-- An AMR contour is one dataset, but its surface is made level by level, so
-  it has cracks where levels meet. Crack-free contouring across levels is
-  not part of Tack yet.
+- On 3D axis-aligned image hierarchies, `td.contour(amr, name, value)` joins
+  cell centres across levels to contour a floating-point scalar cell field
+  without cracks. It returns one surface dataset per rank under MPI and
+  requires one device per rank. A point field uses the original boxes' cells,
+  so its surface can crack at coarse–fine boundaries.
 - An octree's leaves keep their hanging corners. Face-based algorithms treat a
   coarse-fine interface as boundary, since such faces are not yet paired.
 - An AMR dataset refuses boxes that overlap within a level, boxes not properly

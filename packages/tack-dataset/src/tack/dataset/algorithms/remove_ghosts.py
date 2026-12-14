@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``remove_ghosts``: a piece without the cells another piece owns or that are hidden, as VTK's vtkRemoveGhosts, for the last step before rendering, writing one file, or code that does not know ghost marks."""
+"""``remove_ghosts`` removes duplicate, hidden and refined cells from a piece."""
 
 import numpy as np
 
@@ -27,7 +27,7 @@ def _unmarked(marks, bits, keep):
 
 @on_inputs_device
 def remove_ghosts(data, fields=None):
-    """Removes a dataset's ghost cells and the points no remaining cell uses.
+    """Removes a dataset's ghost cells while preserving point ownership.
 
     It is VTK's vtkRemoveGhosts.
 

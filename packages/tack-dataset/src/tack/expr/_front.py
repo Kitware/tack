@@ -771,7 +771,12 @@ class _Units(_Pass):
     def check(self, node):
         """(the node with its conversions, its unit)."""
         if isinstance(node, (O._Ref, O._Field)):
-            return node, getattr(node, "unit", None)
+            unit = getattr(node, "unit", None)
+            if isinstance(unit, tuple) and len(unit) == 6:
+                # Expressions expand a packed symmetric tensor to a 3x3 matrix.
+                xx, yy, zz, xy, yz, xz = unit
+                unit = (xx, xy, xz, xy, yy, yz, xz, yz, zz)
+            return node, unit
         if isinstance(node, _Declared):
             return node.a, node.unit
         if isinstance(node, _Quantity):
@@ -789,7 +794,11 @@ class _Units(_Pass):
             if isinstance(node, O._Index) and isinstance(u, tuple):
                 if not 0 <= node.k < len(u):
                     self.error(f"component {node.k} is outside a field of width {len(u)}", node)
-                u = u[node.k]
+                if len(u) == 9:
+                    start = 3 * node.k
+                    u = U.for_components(u[start:start + 3], 3)
+                else:
+                    u = u[node.k]
             return _like(node, a), u
         if isinstance(node, O._Vector):
             parts = [self.check(p) for p in node.parts]
@@ -839,7 +848,11 @@ class _Units(_Pass):
         new = _like(node, *nodes)
         if fn in _DERIVATIVE and isinstance(self.length, tuple):
             self.error(f"{fn} requires one common coordinate unit, got {self.length!r}", node)
-        if fn in {"mag", "mag2", "norm", "dot", "cross", "ddot", "trace", "eigvals", "vonmises"}:
+        if fn == "transpose" and isinstance(units[0], tuple) and len(units[0]) == 9:
+            u = units[0]
+            return new, tuple(u[3 * col + row] for row in range(3) for col in range(3))
+        if fn in {"mag", "mag2", "norm", "dot", "cross", "ddot", "trace", "eigvals", "vonmises",
+                  "sym", "skew", "dev"}:
             if any(isinstance(u, tuple) for u in units):
                 self.error(f"{fn} requires one common unit per operand", node)
         if fn in _DERIVATIVE:

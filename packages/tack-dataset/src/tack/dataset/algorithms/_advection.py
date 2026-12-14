@@ -570,6 +570,77 @@ _FIRST_STEPS = 16
 _LAUNCH_SECONDS = 0.2
 _GROWTH = 4
 _CHUNKED_ON_CPU = False
+# At most this many moving particles finish on the CPU (#451): a GPU lane walks
+# one particle's path a step at a time, so a few particles take a GPU far longer
+# than the CPU's cores, the tail of a large run too. Only where the CPU reads the
+# device's memory as it is (Metal, an integrated GPU: the mesh, its field and its
+# locator are read without copies, `tack.run_on`); 0 turns it off.
+_CPU_TAIL = 4096
+
+
+@tack.kernel
+def _take_blocks(src, rows, width, out):
+    # out's k-th block of width elements is src's rows[k]-th.
+    for i in range(out.shape[0]):
+        k = i // width
+        out[i] = src[rows[k] * width + (i - k * width)]
+
+
+@tack.kernel
+def _put_blocks(src, rows, width, out):
+    # src's k-th block of width elements into out's rows[k]-th.
+    for i in range(src.shape[0]):
+        k = i // width
+        out[rows[k] * width + (i - k * width)] = src[i]
+
+
+def _reads_in_place(device):
+    """Whether the CPU reads ``device``'s arrays as they are (`tack.Array.on`
+    without a copy): Metal's unified memory."""
+    return device.type == "metal"
+
+
+def _finish_on_cpu(mesh, velocity, step_size, steps, args, adaptive, moved, hints, rows,
+                   first):
+    """The particles ``rows`` (host indices) taken to the CPU with their state and
+    traces, advected there to the end in one launch (``first`` as the GPU's would
+    be) under `tack.run_on`, which reads the mesh, its field and its locator where
+    they are, and put back."""
+    (method, by_length, eps, xs, times, taken, status, trace, trace_times, lengths, capacity,
+     record, ghosts, handoff) = args
+    (tol, low, high, max_length, terminal, hs, travelled, beyond, beyond_time, beyond_length,
+     in_time, until) = adaptive
+    device = xs.device
+    per = [xs, times, taken, status, lengths, moved, hints, hs, travelled, beyond, beyond_time,
+           beyond_length]
+    blocks = [(trace, capacity), (trace_times, capacity)]
+    n = len(rows)
+    with device:
+        at = tack.array(np.asarray(rows, np.int64), tack.i64)
+        taken_rows = []
+        for a, width in [(a, 1) for a in per] + blocks:
+            out = tack.empty((n * width,), a.dtype)
+            _take_blocks(a, at, width, out)
+            taken_rows.append(out)
+    local = [a.to_device("cpu") for a in taken_rows]
+    (xs_c, times_c, taken_c, status_c, lengths_c, moved_c, hints_c, hs_c, travelled_c,
+     beyond_c, beyond_time_c, beyond_length_c, trace_c, trace_times_c) = local
+    with tack.run_on("cpu"):
+        _advect(mesh, velocity, step_size, steps, method, by_length, eps, xs_c, times_c,
+                taken_c, status_c, trace_c, trace_times_c, lengths_c, capacity, record, ghosts,
+                handoff, steps, first, moved_c, hints_c, tol, low, high, max_length, terminal,
+                hs_c, travelled_c, beyond_c, beyond_time_c, beyond_length_c, in_time, until)
+    with device:
+        for back, (a, width) in zip(local, [(a, 1) for a in per] + blocks):
+            if n * width:
+                _put_blocks(back.to_device(device), at, width, a)
+
+
+def _moving(taken, status, steps):
+    """Host indices of the particles a later launch would move (``_running``'s)."""
+    s = status.numpy()
+    stopped = (s & int(SPATIAL_BOUNDS | ZERO_VELOCITY | HANDOFF | TERMINATE | _AT_END)) != 0
+    return np.flatnonzero(~stopped & (taken.numpy() < steps))
 
 
 def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
@@ -586,6 +657,11 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
     if device.type == "cpu" and not _CHUNKED_ON_CPU:
         _advect(mesh, velocity, step_size, steps, *args, steps, 1, moved, hints, *adaptive)
         return
+    tail = _CPU_TAIL if _reads_in_place(device) else 0
+    if 0 < m <= tail:
+        _finish_on_cpu(mesh, velocity, step_size, steps, args, adaptive, moved, hints,
+                       np.arange(m), 1)
+        return
     count = tack.empty((1,), tack.i32)
     budget, first = min(_FIRST_STEPS, steps), 1
     while True:
@@ -593,7 +669,12 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
         _advect(mesh, velocity, step_size, steps, *args, budget, first, moved, hints, *adaptive)
         count.fill(0)
         _running(taken, status, steps, count)
-        if int(count[0]) == 0:
+        left = int(count[0])
+        if left == 0:
+            return
+        if left <= tail:
+            _finish_on_cpu(mesh, velocity, step_size, steps, args, adaptive, moved, hints,
+                           _moving(taken, status, steps), 0)
             return
         elapsed = time.perf_counter() - start
         budget = max(1, min(_GROWTH * budget, int(budget * _LAUNCH_SECONDS / max(elapsed, 1e-6))))

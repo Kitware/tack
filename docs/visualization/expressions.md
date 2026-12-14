@@ -413,6 +413,8 @@ assert np.allclose(np.asarray(ours.point_data["result"]),
 
 ## More
 
+The [reference page](../vis-guide/reference/expressions.md) lists everything
+`tack.expr` exports, with the syntax in one table.
 `tack.expr`'s own [usage guide](https://github.com/Kitware/tack/blob/main/packages/tack-dataset/expr/GUIDE.md)
 lists every function and operator, and covers tensors, complex values and the
 field dictionary in full. Its

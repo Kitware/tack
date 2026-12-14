@@ -156,11 +156,11 @@ def fields_of(data, field, what):
     a name, or an object whose ``on(piece)`` gives the piece's ``Field``; a
     ``Field`` belongs to one piece's topology and is refused, as is a piece
     without the name."""
-    from tack.dataset.algorithms._common import _field
+    from tack.dataset.algorithms._common import _expression, _field
     from tack.dataset.dataset import is_field_key
 
     named = is_field_key(field)
-    if not named and not callable(getattr(field, "on", None)):
+    if not named and not _expression(field):
         raise TypeError(f"{what} of a PartitionedDataSet takes a field's name (or name "
                         "and space) or an object whose on(piece) gives the piece's: a "
                         "Field belongs to one partition's topology")

@@ -32,7 +32,7 @@ import weakref
 import numpy as np
 
 from tack.lang import ir
-from tack.lang.array import READ_ONLY_REMEDY, Array, SoaArray, Texture3D
+from tack.lang.array import Array, SoaArray, Texture3D, read_only_remedy
 from tack.lang.atomic_support import check_atomic_alignment, check_atomic_support
 from tack.lang.ir_traversal import clone_ir
 from tack.lang.ir_traversal import walk_ir as _walk_ir
@@ -576,7 +576,7 @@ def check_writable_arrays(kernel_name, written_arrays, args):
         if not array._writable:
             raise ValueError(
                 f"Kernel '{kernel_name}': {name} may be written, "
-                f"but its array is read-only. {READ_ONLY_REMEDY}")
+                f"but its array is read-only. {read_only_remedy(array)}")
         array._buffer.version += 1
 
 
@@ -652,8 +652,8 @@ def _fast_resolve(backend, kernel, args, specialize_disjoint):
     # so no type test per call.
     plan, variants, array_slots = hit
     if plan:
-        effective_args = _expand_with_plan(args, plan)
-        dispatch.check_devices(kernel.name, backend, effective_args)
+        effective_args = dispatch.bind_devices(kernel.name, backend,
+                                               _expand_with_plan(args, plan))
     else:
         effective_args = args
     disjoint = specialize_disjoint and _disjoint_by_slots(effective_args, array_slots)
@@ -687,8 +687,8 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     effective_args = _flatten_soa(expanded)
     if template_args:
         # Plain arrays chose the backend (dispatch.launch_backend); a device
-        # class's arrays must agree.
-        dispatch.check_devices(kernel.name, backend, effective_args)
+        # class's arrays must agree, or inside `run_on` are read through copies.
+        effective_args = dispatch.bind_devices(kernel.name, backend, effective_args)
     vector_arrays = _detect_vector_arrays_from_args(kernel, args, template_args)
     texture_arrays = _detect_texture_arrays(kernel, args, template_args)
 
@@ -728,10 +728,15 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     variant = slot.get(key)
     if variant is None:
         from tack.runtime import disk_cache
-        disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
-                                          shape_sig, disjoint)
         loading = time.perf_counter() if log else 0.0
-        variant = _stored_variant(backend, disk_key, template, effective_args)
+        # Each target the variant may be stored under, the backend's own first (a
+        # CUDA process whose driver refused a CUBIN stored PTX, #524).
+        for target in (backend.cache_targets() if disk_cache._cache() is not None else ()):
+            disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
+                                              shape_sig, disjoint, target)
+            variant = _stored_variant(backend, disk_key, template, effective_args)
+            if variant is not None or disk_key is None:
+                break
         if variant is not None:
             slot[key] = variant
             if log:
@@ -752,7 +757,15 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
             raise
         slot[key] = variant
         mark = time.perf_counter() if log else 0.0
-        _store_variant(backend, disk_key, variant)
+        # Stored under the target of what was compiled, which compiling (or another
+        # thread meanwhile) may have changed from the backend's: a CUBIN the CUDA
+        # driver refused falls back to PTX (#524).
+        from tack.runtime import disk_cache
+        if disk_cache._cache() is not None:
+            disk_key = disk_cache.variant_key(backend, template, probe, vector_arrays,
+                                              shape_sig, disjoint,
+                                              backend.artifact_target(variant.payload))
+            _store_variant(backend, disk_key, variant)
         variant.ir = _launch_skeleton(variant.ir)
         if log:
             times["disk"] = time.perf_counter() - mark

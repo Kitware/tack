@@ -42,7 +42,11 @@ def _times(values, factor, offset):
     values = arrays.materialize(values)
     out = tack.empty_like(values)
     if arrays.size_of(values):
-        if np.ndim(factor):
+        if np.ndim(factor) and values.layout == "soa":
+            for src, dst, scale, shift in zip(values.components, out.components, factor, offset,
+                                              strict=True):
+                _scaled(src, dst, float(scale), float(shift))
+        elif np.ndim(factor):
             dtype = arrays.dtype_of(values)
             _scaled_columns(values._scalar_view(), out._scalar_view(),
                             tack.array(factor, dtype), tack.array(offset, dtype))
@@ -56,6 +60,10 @@ def _converted(given, target, what):
     device, or as they are where the conversion is a relabelling."""
     target = units.for_components(target, arrays.width_of(given.values) or 1)
     factor, offset = _conversion(given, target)
+    return _converted_field(given, target, factor, offset, what)
+
+
+def _converted_field(given, target, factor, offset, what):
     if np.all(factor == 1.0) and np.all(offset == 0.0):
         values = given.values
     elif arrays.dtype_of(given.values).numpy_dtype.kind != "f":
@@ -63,7 +71,26 @@ def _converted(given, target, what):
                         f"{target!r}: give it floating-point values first")
     else:
         values = _times(given.values, factor, offset)
-    return Field(given.space, values, target, kind=given.kind)
+    gradient = given.gradient
+    if gradient is not None and not np.all(factor == 1.0):
+        sources = given.component_units
+        targets = target if isinstance(target, tuple) else (target,) * len(sources)
+        scales = np.broadcast_to(factor, (len(sources),))
+        labels = []
+        for i, label in enumerate(gradient.component_units):
+            row = i // 3
+            if label is not None and scales[row] != 1.0:
+                old, new = units.delta(sources[row]), units.delta(targets[row])
+                # Relabel an already supplied derivative by the conversion ratio.
+                # Multiplying by the numerator alone is undefined for decibels.
+                label = None if old is None or new is None else f"({label})*({new})/({old})"
+            labels.append(label)
+        # A constant offset disappears on differentiation. Each row has one
+        # derivative per world axis and uses its field component's scale.
+        scale = scales.repeat(3)
+        gradient = _converted_field(gradient, units.for_components(labels, len(labels)),
+                                    scale, np.zeros_like(scale), "the field's gradient")
+    return Field(given.space, values, target, gradient=gradient, kind=given.kind)
 
 
 @on_inputs_device
@@ -71,7 +98,8 @@ def convert(data, unit, field=None):
     """Converts a field, or a dataset's field or geometry, to another unit.
 
     A field gives a new field in the same space, its values scaled (and
-    offset, as from degrees Celsius to kelvin) on the device. A dataset gives
+    offset, as from degrees Celsius to kelvin) on the device. A supplied
+    gradient scales with its field's components. A dataset gives
     a new dataset with ``field`` in ``unit``, or its geometry when ``field``
     is ``None``, the topology, sets, marks and other fields kept. Converting
     the geometry scales the origin too, in double precision on the host, so

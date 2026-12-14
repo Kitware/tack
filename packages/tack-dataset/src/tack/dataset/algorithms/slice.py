@@ -195,8 +195,9 @@ def slice_plane(data, origin, normal, merge_points=True, fields=None, value=0.0,
         raise ValueError("level and level_field are for an AMRDataSet")
     origin = _length(data, origin, "slice_plane's origin")
     plane = Plane(origin, normal)
-    value = units.magnitude(value, _value_unit(plane, data.unit), "slice_plane's distance")
+    distance_unit = _value_unit(plane, data.unit)
+    value = units.magnitude(value, distance_unit, "slice_plane's distance")
     if tolerance is not None:
-        tolerance = _length(data, tolerance, "slice_plane's tolerance")
+        tolerance = units.magnitude(tolerance, distance_unit, "slice_plane's tolerance")
     return slice(data, plane, merge_points=merge_points, fields=fields,
                  value=value, subdivision=subdivision, tolerance=tolerance, exact=exact)

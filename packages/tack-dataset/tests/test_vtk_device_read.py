@@ -39,8 +39,8 @@ class _DeviceCPU(CPUBackend):
 
 def _told(caught):
     """What the conversion told the user: its warnings, less VTK's deprecations, which
-    the device path, reading a VTK array more often, can raise more of (VTK master
-    deprecates ``GetPolyhedronFaceLocations``, which ``dataset_adapter`` calls)."""
+    the device path, reading a VTK array more often, can raise more of. (It reads no
+    deprecated polyhedron getter: ``test_vtk_polyhedra`` holds both paths to that.)"""
     return [str(w.message) for w in caught if not issubclass(w.category, DeprecationWarning)]
 
 
@@ -262,8 +262,10 @@ def _inside_out_polyhedra():
     import vtkmodules.vtkCommonDataModel as dm
     from vtkmodules.vtkFiltersSources import vtkCellTypeSource
 
+    from tack.interop.vtk import _polyhedron_arrays
+
     grid = vtkCellTypeSource(cell_type=dm.VTK_POLYHEDRON, blocks_dimensions=(3, 2, 2))()
-    faces = grid.polyhedron_faces
+    faces = _polyhedron_arrays(grid)[1]
     offsets = np.asarray(faces.offsets_array)
     points = np.asarray(faces.connectivity_array)
     for f in range(len(offsets) - 1):

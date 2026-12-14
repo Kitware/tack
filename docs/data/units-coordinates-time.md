@@ -284,7 +284,9 @@ would leave the origin in the old unit.
 zero. Tack does not multiply them, so a product of a Celsius field with
 another is refused until you convert to kelvin.
 
-**VTK.** The VTK interop reads and writes each array's `UNITS_LABEL` and the
+**VTK.** A VTK array has a single `UNITS_LABEL`. Tack omits that label
+when exporting a field with different component units. The interop reads
+and writes a shared unit through `UNITS_LABEL` and the time through the
 dataset's `DATA_TIME_STEP`. VTK has no time unit and nowhere to keep an
 image's spatial unit, so those are lost on the way to VTK. A label that is
 not a unit is dropped with a warning. See

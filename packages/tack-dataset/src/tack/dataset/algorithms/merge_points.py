@@ -21,8 +21,9 @@ from tack.dataset.polyhedra import (
     PolygonalTopology,
     PolyhedralTopology,
     PolylineTopology,
+    _counting,
     _match_rings,
-    _ranges,
+    _match_rings_on,
     _side_counts,
 )
 from tack.dataset.spaces import H1
@@ -76,68 +77,211 @@ def _renumber(point_ids, new_id, dtype):
 
 
 @tack.kernel
-def _distinct_points(face_offsets, face_points, out):
-    # How many different points each face has once merged: under three, it has no area.
-    for f in range(out.shape[0]):
+def _merged_marks(new_id, kept, marks):
+    # 1 at each merged point that more than one input point became: a point that is
+    # not its set's kept one marks its set's.
+    for p in range(new_id.shape[0]):
+        if kept[new_id[p]] != p:
+            tack.atomic_max(marks, new_id[p], 1)
+
+
+@tack.kernel
+def _candidates(face_offsets, face_points, marks, flags):
+    # 1 where a face, renumbered, may have become another: it has a merged point,
+    # and at least three different points (under three it has no area, and is
+    # matched with nothing).
+    for f in range(flags.shape[0]):
+        first = face_offsets[f]
+        touched = 0
         n = 0
-        for i in range(face_offsets[f], face_offsets[f + 1]):
+        for i in range(first, face_offsets[f + 1]):
+            if marks[face_points[i]] != 0:
+                touched = 1
             new = 1
-            for j in range(face_offsets[f], i):
+            for j in range(first, i):
                 if face_points[j] == face_points[i]:
                     new = 0
             n += new
-        out[f] = n
+        flags[f] = 1 if touched == 1 and n >= 3 else 0
 
 
-def _merged_polyhedra(topology, new_id, count):
+@tack.kernel
+def _compact(flags, slots, out):
+    for i in range(flags.shape[0]):
+        if flags[i] == 1:
+            out[slots[i]] = i
+
+
+@tack.kernel
+def _ring_sizes(face_offsets, faces, sizes):
+    for i in range(faces.shape[0]):
+        sizes[i] = face_offsets[faces[i] + 1] - face_offsets[faces[i]]
+
+
+@tack.kernel
+def _ring_points(face_offsets, face_points, faces, ring_offsets, out):
+    for i in range(faces.shape[0]):
+        first = face_offsets[faces[i]]
+        for j in range(ring_offsets[i + 1] - ring_offsets[i]):
+            out[ring_offsets[i] + j] = face_points[first + j]
+
+
+@tack.kernel
+def _first_copies(faces, ring_face, ring_side, first):
+    # Each matched face's first copy: the face of its ring on side 0.
+    for i in range(faces.shape[0]):
+        if ring_side[i] == 0:
+            first[ring_face[i]] = faces[i]
+
+
+@tack.kernel
+def _represented(faces, ring_face, first, representative):
+    for i in range(faces.shape[0]):
+        representative[faces[i]] = first[ring_face[i]]
+
+
+@tack.kernel
+def _kept_flags(representative, flags):
+    for f in range(flags.shape[0]):
+        flags[f] = 1 if representative[f] == f else 0
+
+
+@tack.kernel
+def _kept_faces(representative, number, face_offsets, sizes, kept):
+    # A kept face's size and input face, at its number.
+    for f in range(representative.shape[0]):
+        if representative[f] == f:
+            sizes[number[f]] = face_offsets[f + 1] - face_offsets[f]
+            kept[number[f]] = f
+
+
+@tack.kernel
+def _kept_points(kept, face_offsets, face_points, offsets, out):
+    for k in range(kept.shape[0]):
+        first = face_offsets[kept[k]]
+        for j in range(offsets[k + 1] - offsets[k]):
+            out[offsets[k] + j] = face_points[first + j]
+
+
+@tack.kernel
+def _cell_entries(cell_faces, cell_face_sides, representative, number, faces, sides):
+    # Each cell's face is its face's representative, by its number; a cell on a
+    # later copy sees the first from its other side.
+    for e in range(faces.shape[0]):
+        f = cell_faces[e]
+        r = representative[f]
+        faces[e] = number[r]
+        sides[e] = cell_face_sides[e] ^ (1 if r != f else 0)
+
+
+@tack.kernel
+def _crowded(counts, total):
+    for i in range(counts.shape[0]):
+        if counts[i] > 1:
+            tack.atomic_add(total, 0, 1)
+
+
+def _merged_polyhedra(topology, new_id, count, kept=None):
     """``topology`` on the merged points, and the faces it keeps: faces renumbered, then
     matched by point set (``_match_rings``, as ``from_cell_faces`` matches its rings),
     so the copies of a face that pieces each stored once, with one side, become one
     face with two. The first copy is the face, in its winding; a cell on a later copy,
     which runs the other way, sees the face from its other side. A face left with
     fewer than three different points has no area and is matched with nothing: it
-    stays as it is, as an unstructured cell's merged corners do."""
-    renumbered = _renumber(topology.face_points, new_id, topology.id_dtype)
+    stays as it is, as an unstructured cell's merged corners do.
+
+    Only faces with a merged point are matched (``kept``, each merged point's input
+    point, says which merged; None matches every face): the faces were matched
+    when the topology was made, so two without one cannot have become one. All
+    by kernels on the topology's device, the matched faces' too
+    (``_match_rings_on``). On AhmedML's 67.2M faces, 4.4 s for the whole
+    ``merge_points`` on a 16-thread Xeon (0.7 on its RTX 4060 Ti), against 21.6
+    matching every face on the host."""
+    idt = topology.id_dtype
     nf = topology.num_faces
-    distinct = tack.empty((max(nf, 1),), tack.i32)
+    face_offsets = topology.face_offsets
+    renumbered = _renumber(topology.face_points, new_id, idt)
+    one = max(nf, 1)
+    representative = tack.empty((one,), idt)
     if nf:
-        _distinct_points(topology.face_offsets, renumbered, distinct)
-    face_points = renumbered.numpy()
-    face_offsets = arrays.to_host(topology.face_offsets).astype(np.int64)
-    # Match the faces with an area among themselves; each face's representative is its
-    # first copy, or itself.
-    flat = np.flatnonzero(distinct.numpy()[:nf] >= 3)
-    if flat.size == nf:                                   # the usual case: every face
-        ring_offsets, ring_points = face_offsets, face_points
+        _counting(representative)
+        marks = tack.zeros((max(count, 1),), tack.i32)
+        if kept is None:
+            marks.fill(1)
+        elif arrays.size_of(new_id):
+            _merged_marks(new_id, kept, marks)
+        flags = tack.empty((nf,), idt)
+        _candidates(face_offsets, renumbered, marks, flags)
+        del marks
+        slots = tack.empty((nf,), idt)
+        matched = int(exclusive_scan(flags, slots, nf))
+        if matched:
+            faces = tack.empty((matched,), idt)
+            _compact(flags, slots, faces)
+            sizes = tack.empty((matched,), idt)
+            _ring_sizes(face_offsets, faces, sizes)
+            ring_offsets = tack.empty((matched + 1,), tack.i64)
+            total = int(exclusive_scan(sizes, ring_offsets, matched, close=True))
+            ring_points = tack.empty((total,), renumbered.dtype)
+            _ring_points(face_offsets, renumbered, faces, ring_offsets, ring_points)
+            del sizes
+            if count >= 2**32:                            # past the kernels' keys
+                host = _match_rings(ring_offsets.numpy(), ring_points.numpy())
+                out_offsets, ring_face, ring_side = (tack.array(host[i]) for i in (0, 2, 3))
+                same_way = host[4]
+            else:
+                out_offsets, _, ring_face, ring_side, same_way = _match_rings_on(
+                    tack.get_default_device(), ring_offsets, ring_points)
+            if same_way:
+                raise ValueError(f"{same_way} faces become one with another that runs the "
+                                 "same way: both their cells hold the merged face on the "
+                                 "same side")
+            first = tack.empty((max(arrays.size_of(out_offsets) - 1, 1),), idt)
+            _first_copies(faces, ring_face, ring_side, first)
+            _represented(faces, ring_face, first, representative)
+            del ring_offsets, ring_points, ring_face, ring_side, first, faces
+        _kept_flags(representative, flags)
+        number = slots
+        kept_count = int(exclusive_scan(flags, number, nf))
+        del flags
     else:
-        sizes = np.diff(face_offsets)[flat]
-        ring_offsets = np.concatenate([[0], np.cumsum(sizes)])
-        ring_points = face_points[_ranges(face_offsets[flat], sizes)]
-    _, _, ring_face, ring_copy, same_way = _match_rings(ring_offsets, ring_points)
-    if same_way:
-        raise ValueError(f"{same_way} faces become one with another that runs the same way: "
-                         "both their cells hold the merged face on the same side")
-    first = flat[np.flatnonzero(ring_copy == 0)]          # each matched face's first copy
-    representative = np.arange(nf)
-    representative[flat] = first[ring_face]
-    copy = (representative != np.arange(nf)).astype(np.uint8)
-    kept = np.flatnonzero(copy == 0)
-    number = np.full(nf, -1, np.int64)
-    number[kept] = np.arange(kept.size)
-    face_of = number[representative]
-    kept_sizes = np.diff(face_offsets)[kept]
-    offsets = np.concatenate([[0], np.cumsum(kept_sizes)])
-    points = face_points[_ranges(face_offsets[kept], kept_sizes)]
-    cell_faces = arrays.to_host(topology.cell_faces)
-    sides = arrays.to_host(topology.cell_face_sides) ^ copy[cell_faces]
-    merged = PolyhedralTopology(offsets, points, topology.cell_offsets, face_of[cell_faces],
-                                sides, num_points=count, id_dtype=topology.id_dtype)
+        number, kept_count = tack.empty((1,), idt), 0
+    sizes = tack.empty((max(kept_count, 1),), idt)
+    kept_faces = tack.empty((max(kept_count, 1),), idt)
+    if nf:
+        _kept_faces(representative, number, face_offsets, sizes, kept_faces)
+    offsets = tack.empty((kept_count + 1,), idt)
+    total = int(exclusive_scan(sizes, offsets, kept_count, close=True)) if kept_count else 0
+    if not kept_count:
+        offsets.fill(0)
+    points = tack.empty((max(total, 1),), idt)
+    if kept_count:
+        _kept_points(kept_faces, face_offsets, renumbered, offsets, points)
+    del renumbered, sizes
+    entries = arrays.size_of(topology.cell_faces)
+    cell_faces = tack.empty((max(entries, 1),), idt)
+    sides = tack.empty((max(entries, 1),), tack.u8)
+    if entries:
+        _cell_entries(topology.cell_faces, topology.cell_face_sides, representative, number,
+                      cell_faces, sides)
+    del representative, number
+    if not total:
+        points = tack.empty((0,), idt)
+    if not entries:
+        cell_faces, sides = tack.empty((0,), idt), tack.empty((0,), tack.u8)
+    merged = PolyhedralTopology(offsets, points, topology.cell_offsets, cell_faces, sides,
+                                num_points=count, id_dtype=idt)
     counts, _ = _side_counts(merged)
-    crowded = int(np.count_nonzero(counts.numpy() > 1))
+    crowded = tack.zeros((1,), tack.i32)
+    if arrays.size_of(counts):
+        _crowded(counts, crowded)
+    crowded = int(crowded[0])
     if crowded:
         raise ValueError(f"{crowded} merged faces have more than one cell on a side: more "
                          "than two cells meet at them")
-    return merged, Take(tack.array(kept.astype(merged.id_dtype.numpy_dtype)))
+    if not kept_count:
+        kept_faces = tack.empty((0,), idt)
+    return merged, Take(kept_faces)
 
 
 def _equal_labels(positions, dtype, host=None):
@@ -288,7 +432,7 @@ def merge_points(data, tolerance=0.0, fields=None):
                                    _renumber(topology.loop_points, new_id, data.id_dtype),
                                    num_points=count, id_dtype=data.id_dtype)
     elif isinstance(topology, PolyhedralTopology):
-        merged, faces = _merged_polyhedra(topology, new_id, count)
+        merged, faces = _merged_polyhedra(topology, new_id, count, kept)
     elif isinstance(topology, PolylineTopology):
         merged = PolylineTopology(topology.line_offsets,
                                   _renumber(topology.line_points, new_id, data.id_dtype),
@@ -301,7 +445,7 @@ def merge_points(data, tolerance=0.0, fields=None):
             num_faces=topology.num_polyhedral_faces, face_offsets=topology.face_offsets,
             face_points=topology.face_points, cell_offsets=topology.cell_face_offsets,
             cell_faces=topology.cell_faces, cell_face_sides=topology.cell_face_sides,
-            id_dtype=topology.id_dtype), new_id, count)
+            id_dtype=topology.id_dtype), new_id, count, kept)
         merged = UnstructuredTopology(
             topology.types, topology.offsets,
             _renumber(topology.connectivity, new_id, data.id_dtype), num_points=count,

@@ -150,7 +150,10 @@ def read_series(path, fields=None, *, iteration=None, mode="mesh", species=None,
         By default spatial components map by name. Cylindrical positions use
         their azimuth when present and lie in the xz plane otherwise.
     world : tack.communication.World, optional
-        All ranks call together. Each reads its local particles or mesh boxes.
+        All ranks call together. Each reads its local particles or mesh boxes:
+        a refined mesh's chunks of every level dealt by space (a kd-tree of the
+        domain balanced by cells, the volume renderer's regions), a single level
+        cut into one block a rank by the same tree.
     dtype : Tack floating type, optional
         Floating precision. Defaults to Tack's configured floating type.
     device : Tack device or str, optional

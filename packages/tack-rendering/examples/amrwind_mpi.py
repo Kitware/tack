@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """AMR-Wind's mag_vorticity volume rendered over MPI ranks: each rank reads its share of
-the boxes (the reader's deal, or DEAL=space), renders its kd region and the ranks
+the boxes (by space, the reader's default, or DEAL=file), renders its kd region and the ranks
 composite by direct send. CHECK=1 also renders the whole on rank 0 in one process and
 compares. BALANCE=1 cuts the regions for the transfer function (``balance=``);
 MEASURED=N then cuts them again N times by each rank's last march.
@@ -42,7 +42,7 @@ def phase(label, f):
 
 amr = phase("read_plotfile", lambda: read_plotfile(
     PLOT, fields=[F], world=tc.World(comm),
-    partition="space" if os.environ.get("DEAL") == "space" else "file"))
+    partition="file" if os.environ.get("DEAL") == "file" else "space"))
 lo, hi = 0.4, 2.0
 color, opacity = vtkColorTransferFunction(), vtkPiecewiseFunction()
 color.SetColorSpaceToDiverging()
@@ -73,7 +73,7 @@ size = (1280, 800)
 view = tr.vtk_view(camera, size[0] / size[1])
 if rank == 0:
     print(f"{size_} ranks, {os.environ.get('TACK_CPU_THREADS', 'all')} threads a rank, "
-          f"{os.environ.get('DEVICE', 'cpu')}; deal {os.environ.get('DEAL', 'reader')}; "
+          f"{os.environ.get('DEVICE', 'cpu')}; deal {os.environ.get('DEAL', 'space')}; "
           f"{'balanced for the table' if balance else 'balanced by cells'}; "
           f"{size[0]}x{size[1]}", flush=True)
 for options in ({}, {"min_step": 4 * renderer.cell}):

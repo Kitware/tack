@@ -78,7 +78,7 @@ def _levels(header, boxes, fields, vectors, dtype, device, threads):
 
 
 def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None, device=None,
-                  world=None, threads=DEFAULT_THREADS, partition="file", mode="mesh", species=None):
+                  world=None, threads=DEFAULT_THREADS, partition="space", mode="mesh", species=None):
     """Read one 2D or 3D cell-centred AMReX plotfile as an `AMRDataSet`.
 
     Parameters
@@ -104,8 +104,15 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
     threads : int, optional
         Maximum number of mesh or particle data files to read concurrently per rank
         (default 16). A value of 1 reads serially.
-    partition : {"file", "space"}, optional
-        Balance cells in file-offset order or along the longest spatial axis.
+    partition : {"space", "file"}, optional
+        How ranks share the boxes, each balanced by cells. ``"space"`` (the
+        default) deals them by a kd-tree of the domain, each rank the boxes whose
+        centres lie in its region, at every level: what filters over ranks read of
+        their neighbours stays a few boxes deep, and the volume renderer's regions
+        are these, so its ranks hold their data already. ``"file"`` gives each rank
+        one stretch of the files in offset order, the fewest file regions a rank,
+        but a rank's boxes then lie anywhere: on AMR-Wind (15,598 boxes) at 16 ranks
+        a rank's neighbours' boxes it needs were most of the hierarchy.
 
     mode : {"mesh", "particles"}, optional
         Read mesh fields or particle point clouds.

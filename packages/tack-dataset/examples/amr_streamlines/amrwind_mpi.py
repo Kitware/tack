@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """Streamlines through AMR-Wind's hierarchy over MPI ranks: each rank reads its share of
-the boxes (the reader's deal, or DEAL=space for slabs of space balanced by cells), and
+the boxes (by space, the reader's default, or DEAL=file for stretches of the files), and
 the particles go through each rank's boxes and halo, routed to the rank of the finest
 leaf holding them. Rank 0 gives every seed. CHECK=1 also runs one process on rank 0
 and compares each path. `mpiexec -n N python amrwind_mpi.py [seeds] [steps]`."""
@@ -41,7 +41,7 @@ def phase(label, f):
 
 amr = phase("read_plotfile", lambda: read_plotfile(
     PLOT, fields=[F], world=tc.World(comm),
-    partition="space" if os.environ.get("DEAL") == "space" else "file"))
+    partition="file" if os.environ.get("DEAL") == "file" else "space"))
 boxes = [b for _, b in amr]
 corners = []
 for box in boxes:
@@ -59,7 +59,7 @@ seeds = every if rank == 0 else np.zeros((0, 3))
 cells = comm.gather(sum(b.num_cells for b in boxes), root=0)
 if rank == 0:
     print(f"{size} ranks, {os.environ.get('TACK_CPU_THREADS', 'all')} threads a rank; {amr}; "
-          f"deal {os.environ.get('DEAL', 'reader')}; cells a rank {min(cells)}-{max(cells)}; "
+          f"deal {os.environ.get('DEAL', 'space')}; cells a rank {min(cells)}-{max(cells)}; "
           f"{len(every)} seeds, {steps} RK4 steps of 0.5 s", flush=True)
 
 

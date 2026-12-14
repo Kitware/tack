@@ -332,6 +332,33 @@ def test_openpmd_refinement(tmp_path, consistent_units):
                for b in data.levels[0]) == 4
 
 
+def test_openpmd_refined_chunks_dealt_by_space(tmp_path, mpiexec):
+    """A refined series of many chunks read over 3 ranks: each rank's chunks, of both
+    levels, lie in its region of the kd-tree the volume renderer cuts
+    (``_openpmd_mesh_mpi.py``)."""
+    io = pytest.importorskip("openpmd_api")
+    if not io.variants["adios2"]:
+        pytest.skip("uses ADIOS2 written chunk metadata")
+    path = tmp_path / "amr.bp"
+    series = io.Series(str(path), io.Access.create)
+    it = series.snapshots()[0]
+    for lv, (n, step, stop) in enumerate(((16, 4, 16), (32, 4, 16))):
+        mesh = it.meshes["rho" if lv == 0 else "rho_lvl1"]
+        mesh.axis_labels = ["x", "y"]
+        mesh.grid_spacing = [1. / (1 + lv)] * 2
+        mesh.grid_global_offset = [0., 0.]
+        c = mesh[io.Mesh_Record_Component.SCALAR]
+        c.reset_dataset(io.Dataset(np.dtype("f8"), [n, n]))
+        c.position = [.5, .5]
+        for x in range(0, stop, step):
+            for y in range(0, stop, step):
+                c.store_chunk(np.full((step, step), float(lv)), [x, y], [step, step])
+    it.close()
+    series.close()
+    result = mpiexec(3, Path(__file__).with_name("_openpmd_mesh_mpi.py"), path)
+    assert result.returncode == 0 and "ok" in result.stdout, result.stdout + result.stderr
+
+
 def test_theta_mode_reconstruction(tmp_path):
     io = pytest.importorskip("openpmd_api")
     if not io.variants["hdf5"]:

@@ -184,12 +184,58 @@ def _box(g, off, size, shift, cell, pos, planes, dtype, time):
 
 
 def _piece(shape, world):
+    """This rank's block of one level's points, ``[(offset, size)]`` (storage order),
+    by a kd-tree of its cells (``tack.dataset._kd``), blocks sharing their faces'
+    points; a slab of the longest axis where the grid has fewer cells than ranks."""
+    from tack.dataset._kd import kd_regions
+
+    cells = np.maximum(np.asarray(shape, np.int64) - 1, 1)
+    if world.size > 1 and np.prod(cells) >= world.size:
+        regions, _ = kd_regions(np.zeros(len(shape), np.int64), cells,
+                                np.stack([np.zeros(len(shape)), cells.astype(float)])[None],
+                                [1.0], world.size)
+        lo, hi = regions[world.rank]
+        off = [int(a) for a in lo]
+        size = [min(int(b) - int(a) + 1, n) for a, b, n in zip(lo, hi, shape)]
+        return [(off, size)]
     axis = int(np.argmax(shape))
-    cells = shape[axis] - 1
-    a, b = (cells * r // world.size for r in (world.rank, world.rank + 1))
+    count = shape[axis] - 1
+    a, b = (count * r // world.size for r in (world.rank, world.rank + 1))
     off, size = [0] * len(shape), list(shape)
     off[axis], size[axis] = a, b - a + 1
     return [(off, size)] if b > a else []
+
+
+def _space_deal(levels, ratios, world):
+    """Each level's chunk indices this rank reads, ``[[k, ...] a level]``: the chunks of
+    every level dealt together by space (``tack.dataset._kd.deal``), each weighing its
+    cells, so a rank's coarse and fine chunks cover one region, the region the volume
+    renderer cuts from the same boxes. ``levels`` is ``(grid, chunks, shift)`` a level,
+    a chunk ``(offset, size)`` in its grid's storage order, ``ratios`` the levels'."""
+    from tack.dataset._kd import deal, level0_extents
+
+    by_level = []
+    for g, blocks, shift in levels:
+        order = list(g.order)
+        rows = []
+        for off, size in blocks:
+            lo = (np.asarray(off) + shift)[order]
+            hi = lo + np.asarray(size)[order]
+            rows.append((tuple(lo) + (0,) * (3 - len(lo)), tuple(hi) + (1,) * (3 - len(hi))))
+        by_level.append(np.array(rows, np.int64).reshape(-1, 2, 3))
+    if world.size == 1:
+        return [list(range(len(b))) for b in by_level]
+    spatial = [r[-len(levels[0][0].order):] if levels[0][0].modes else r for r in ratios]
+    padded = [tuple(r) + (1,) * (3 - len(r)) for r in spatial]
+    extents = level0_extents(by_level, padded)
+    every = np.concatenate(by_level)
+    cells = np.prod(every[:, 1] - every[:, 0], axis=1)
+    g0 = levels[0][0]
+    dims = np.array(g0.shape)[list(g0.order)]
+    owner = deal((0, 0, 0), tuple(dims) + (1,) * (3 - len(dims)), extents, cells, world.size)
+    starts = np.cumsum([0] + [len(b) for b in by_level])
+    return [list(np.flatnonzero(owner[starts[l]:starts[l + 1]] == world.rank))
+            for l in range(len(by_level))]
 
 
 def _cartesian_values(series, layouts, name, offsets, dtype):
@@ -288,7 +334,7 @@ def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
     planes = np.linspace(0, 2*np.pi, operator.index(ntheta))
     if len(planes) < 2:
         raise ValueError("number_of_thetas must be at least two")
-    levels, ratios, layouts = [], [], []
+    levels, ratios, layouts, found = [], [], [], []
     for level in range(top + 1):
         meshes = {n: it.meshes[f"{n}_lvl{level}" if level else n] for n in geometry}
         first = meshes[geometry[0]]
@@ -329,11 +375,13 @@ def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
         if not np.allclose(shift, np.rint(shift), rtol=0, atol=1e-6):
             raise ValueError("openPMD refinement origin is off the coarse lattice")
         shift = np.rint(shift).astype(int)
-        if refined:
-            blocks = _chunks(next(iter(first.items()))[1], g)
-            blocks = blocks[len(blocks)*world.rank//world.size:len(blocks)*(world.rank+1)//world.size]
-        else:
-            blocks = _piece(g.shape, world)
+        blocks = _chunks(next(iter(first.items()))[1], g) if refined else None
+        found.append((g, meshes, blocks, shift, pos, staggered))
+    if refined:
+        mine = _space_deal([(g, blocks, shift) for g, _, blocks, shift, _, _ in found],
+                           ratios, world)
+    for level, (g, meshes, blocks, shift, pos, staggered) in enumerate(found):
+        blocks = [blocks[k] for k in mine[level]] if refined else _piece(g.shape, world)
         pieces = [_box(g, off, size, shift, refined, pos, planes, dtype, it.time * it.time_unit_SI)
                   for off, size in blocks]
         layouts.append((g, meshes, blocks, staggered))

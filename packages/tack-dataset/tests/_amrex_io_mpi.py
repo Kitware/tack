@@ -14,7 +14,7 @@ from tack.io.amrex import read_plotfile
 comm = MPI.COMM_WORLD
 world = World(comm)
 path = Path(sys.argv[1])
-for partition in ("file", "space"):
+for partition in ("space", "file"):
     amr = read_plotfile(path, "density", world=world, partition=partition)
     local = [(level, box.num_cells) for level, box in amr]
     every = comm.allgather(local)
@@ -33,14 +33,14 @@ for partition in ("file", "space"):
             for i in range(2)] == [bool(boxes) for boxes in amr.levels]
 
 try:
+    from vtkmodules.vtkCommonDataModel import vtkDataObject, vtkDataObjectSummary
+
     from tack.interop.vtk import amrex as vtk_reader
 except ImportError:
-    pass  # Stock VTK may lack vtkPythonDataObject.
+    pass  # Stock VTK (9.7) may lack vtkPythonDataObject and vtkDataObjectSummary.
 else:
     # Use the MPI world even on an external-data-object build without VTK MPI.
     from unittest.mock import patch
-
-    from vtkmodules.vtkCommonDataModel import vtkDataObject, vtkDataObjectSummary
 
     with patch.object(vtk_reader, "world", return_value=world):
         source = vtk_reader.TackAMReXReader()

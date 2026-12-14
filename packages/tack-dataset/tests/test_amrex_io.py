@@ -225,6 +225,36 @@ def test_anisotropic_offset_domain(tmp_path):
         assert box.fields["wind"].values.numpy().shape == (box.num_cells, 2)
 
 
+def _many_boxes():
+    # Level 0: 4 x 3 x 2 boxes of 4^3 cells; level 1 (ratio 2): three boxes inside.
+    level0 = [((4 * i, 4 * j, 4 * k), (4 * i + 3, 4 * j + 3, 4 * k + 3))
+              for k in range(2) for j in range(3) for i in range(4)]
+    level1 = [((8, 8, 0), (15, 15, 7)), ((16, 4, 4), (23, 11, 11)), ((2, 2, 2), (5, 9, 5))]
+    return [level0, level1]
+
+
+@pytest.mark.parametrize("parts", [2, 3, 5, 8])
+def test_space_deal_is_the_renderers_regions(tmp_path, parts):
+    """Dealt by space (the default), each rank's boxes are those whose centres lie in its
+    region of the kd-tree the volume renderer cuts from the hierarchy's boxes
+    (``kd_regions(..., whole=True)`` over ``level0_extents``): a hierarchy read over
+    ranks gives the renderer each region's boxes where it wants them."""
+    from tack.dataset._kd import kd_regions, level0_extents, owners
+    from tack.io._amrex import directory, read_header, space_owners
+
+    path = write_plotfile(tmp_path / "plt", _many_boxes())
+    amr = read_plotfile(path, [])
+    header = read_header(path)
+    dealt = space_owners(directory(path, header), header, parts)
+    extents = level0_extents([amr.boxes(level) for level in range(amr.num_levels)],
+                             amr.ratios)
+    cells = np.concatenate([np.prod(amr.boxes(level)[:, 1] - amr.boxes(level)[:, 0], axis=1)
+                            for level in range(amr.num_levels)])
+    regions, _ = kd_regions(*amr.domain, extents, cells, parts, whole=True)
+    np.testing.assert_array_equal(dealt, owners(extents, regions))
+    assert set(dealt.tolist()) == set(range(parts))
+
+
 def test_distributed_read(tmp_path, mpiexec):
     path = write_plotfile(tmp_path / "plt", [[((0, 0), (7, 7))], [((2, 2), (5, 5))]],
                           dimension=2)

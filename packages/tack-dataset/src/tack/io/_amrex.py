@@ -220,19 +220,46 @@ def _fab_dtype(stream, box, components):
     return np.dtype(f"{endian}f{n}")
 
 
+def _padded(values, fill):
+    return tuple(values) + (fill,) * (3 - len(values))
+
+
+def space_owners(boxes, header, parts):
+    """Each box's rank, dealt by space (``tack.dataset._kd.deal``): the kd-tree of
+    whole boxes by cells over level 0's domain, each box to the region its centre is
+    in. The renderer cuts its regions the same way from the same boxes
+    (``tack.rendering._ranks``), so a rank already holds its region's boxes."""
+    from tack.dataset._kd import deal, level0_extents
+
+    nlevels = len(header.domains)
+    by_level = [np.array([(_padded(b.lo, 0), _padded(tuple(h + 1 for h in b.hi), 1))
+                          for b in boxes if b.level == level], np.int64).reshape(-1, 2, 3)
+                for level in range(nlevels)]
+    ratios = [_padded(header.ratios[level], 1) for level in range(nlevels - 1)]
+    extents = level0_extents(by_level, ratios)
+    cells = np.prod(np.concatenate(by_level)[:, 1] - np.concatenate(by_level)[:, 0], axis=1)
+    lo, hi = header.domains[0]
+    dealt = deal(_padded(lo, 0), _padded(tuple(x + 1 for x in hi), 1), extents, cells, parts)
+    # deal() follows level order; boxes come level by level from directory().
+    order = sorted(range(len(boxes)), key=lambda k: boxes[k].level)
+    owner = np.empty(len(boxes), np.int64)
+    owner[order] = dealt
+    return owner
+
+
 def local_boxes(boxes, world, partition, header):
-    """Balance cell counts in file order or along the longest spatial axis."""
+    """This rank's boxes: dealt by space (the default; ``space_owners``), or balancing
+    cells in file-offset order, each rank reading one stretch of the files."""
     if partition not in ("file", "space"):
         raise ValueError("partition must be 'file' or 'space'")
     if world.size == 1:
         return boxes
-    if partition == "space" and boxes:
-        centres = np.array([[(l + (h - l + 1) / 2 - a) * dx
-                             for l, h, a, dx in zip(b.lo, b.hi, header.domains[b.level][0],
-                                                    header.spacings[b.level])] for b in boxes])
-        order = np.argsort(centres[:, np.ptp(centres, axis=0).argmax()], kind="stable")
-    else:
-        order = sorted(range(len(boxes)), key=lambda k: (boxes[k].file, boxes[k].offset))
+    if partition == "space":
+        if not boxes:
+            return []
+        owner = space_owners(boxes, header, world.size)
+        return [box for box, r in zip(boxes, owner) if r == world.rank]
+    order = sorted(range(len(boxes)), key=lambda k: (boxes[k].file, boxes[k].offset))
     sizes = [math.prod(boxes[k].shape) for k in order]
     total = sum(sizes)
     start = 0

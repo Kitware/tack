@@ -103,7 +103,14 @@ amr = read_plotfile("plt255900", fields=["velocity"], max_level=2, dtype=tack.f6
 Level zero is the coarsest and `max_level` is inclusive. Matching x/y/z fields
 such as `velocityx`, `velocityy`, and `velocityz` form a vector. You can also
 select any component by name. Pass `fields=[]` for geometry alone. Under MPI,
-pass the same Tack `world` on every rank. Each rank reads its own boxes. The
+pass the same Tack `world` on every rank. Each rank reads its own boxes, dealt by
+space by default (`partition="space"`): a kd-tree of the domain balanced by cells,
+each rank the boxes of every level whose centres lie in its region. What a filter
+needs of a rank's neighbours then stays a few boxes deep, and the volume renderer
+over ranks cuts the same regions from the same boxes, so its ranks already hold
+their data. On AMR-Wind (15,598 boxes) at 16 ranks, `partition="file"` (each rank
+one stretch of the files) left a rank needing most of the hierarchy from the
+others. The openPMD reader deals a refined series' chunks the same way. The
 reader supports 2D and 3D cell-centred HyperCLaw plotfiles with VisMF version 1
 FABs, IEEE single- or double-precision values, and zero stored ghost layers.
 

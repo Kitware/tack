@@ -1384,7 +1384,7 @@ def test_a_level_s_moments_in_one_pass_are_numpy_s(f64_backend, weighted):
         w = rng.random(n) if weighted else None
         got = _one_pass_moments(tack.array(x), tack.array(marks), 4,
                                 None if w is None else tack.array(w))
-        np.testing.assert_allclose(got, _numpy_moments(x, marks, w), rtol=1e-11)
+        np.testing.assert_allclose(got[:10], _numpy_moments(x, marks, w), rtol=1e-11)
     assert _one_pass_moments(tack.array(x), tack.array(np.full(n, 4, np.uint8)), 4, None) is None
     x[5000] = np.nan
     got = _one_pass_moments(tack.array(x), None, 0, None)
@@ -1421,7 +1421,15 @@ def test_a_zero_weight_outlier_and_cancelling_values(f64_backend):
     x = np.array([1e20, 1., 2., 3.])
     w = np.array([0., 1., 1., 1.])
     got = _one_pass_moments(tack.array(x), None, 0, tack.array(w))
-    np.testing.assert_allclose(got, _numpy_moments(x, np.zeros(4), w), atol=1e-14)
+    np.testing.assert_allclose(got[:10], _numpy_moments(x, np.zeros(4), w), atol=1e-14)
+    # The weighted mean of the two nearby values is halfway between floats;
+    # the zero-weight first value forces the chunk to choose a new center.
+    spacing = np.spacing(1e14)
+    x = np.array([1e20, 1e14, 1e14 + spacing])
+    got = _one_pass_moments(tack.array(x), None, 0, tack.array(np.array([0., 1., 1.])))
+    np.testing.assert_allclose((got.m2, got.m3, got.m4),
+                               (2 * (spacing / 2) ** 2, 0., 2 * (spacing / 2) ** 4), atol=0)
+
     x = np.array([1e16, -1e16, 1.])
     got = _one_pass_moments(tack.array(x), None, 0, None)
     assert got[5] == 1.0 and got[6] == 1.0 / 3.0
@@ -1445,7 +1453,7 @@ def test_moment_merges_are_independent_of_weight_scale(f64_backend, monkeypatch)
     for scale in (1e-120, 1e120):
         w = np.full_like(x, scale)
         got = stats._one_pass_moments(tack.array(x), None, 0, tack.array(w))
-        np.testing.assert_allclose(got, _numpy_moments(x, np.zeros(x.size), w), rtol=1e-12, atol=0)
+        np.testing.assert_allclose(got[:10], _numpy_moments(x, np.zeros(x.size), w), rtol=1e-12, atol=0)
 
 
 def test_statistics_of_amr_rejects_a_vector_field():
@@ -1462,4 +1470,60 @@ def test_amr_statistics_uses_each_fields_own_ghost_marks():
     amr = td.AMRDataSet([[left, right]])
     got = td.statistics(amr, "mixed")
     expected = td.statistics(amr._as_pieces(), "mixed")
+    np.testing.assert_allclose(got[:-2], expected[:-2])
+
+
+@pytest.mark.parametrize("merge_group", [64, 2], ids=["host", "device"])
+def test_chunk_merges_keep_low_bits_of_means_and_sums(f64_backend, monkeypatch, merge_group):
+    from importlib import import_module
+
+    stats = import_module("tack.dataset.algorithms.statistics")
+    monkeypatch.setattr(stats, "_MOMENT_CHUNK", 4)
+    monkeypatch.setattr(stats, "_MERGE_GROUP", merge_group)
+    grid = td.uniform_grid((17, 2))
+    space = td.Constant(grid)
+    # Half the chunks have a mean halfway between adjacent representable values.
+    offsets = np.array([0., 0., 0., 0., 0., 2., 0., 2.] * 2)
+    grid.fields["x"] = td.Field(space, tack.array(1e16 + offsets))
+    result = td.statistics(td.AMRDataSet([[grid]]), "x")
+    centered = offsets - offsets.mean()
+    np.testing.assert_allclose((result.m2, result.m3, result.m4),
+                               [np.sum(centered ** k) for k in (2, 3, 4)], rtol=1e-14)
+
+    for positions in ((0, 1, 2), (0, 1, 4), (0, 4, 8)):
+        x = np.zeros(16)
+        x[list(positions)] = [1e16, 1., -1e16]
+        grid.fields["x"] = td.Field(space, tack.array(x))
+        result = td.statistics(td.AMRDataSet([[grid]]), "x")
+        assert result.sum == 1. and result.mean == 1. / len(x)
+
+    grid.fields["x"] = td.Field(space, tack.array(np.full(16, 2e307)))
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = td.statistics(td.AMRDataSet([[grid]]), "x")
+    assert result.sum == np.inf and result.mean == np.inf
+
+
+@pytest.mark.parametrize("weight", [1e-120, 1e120])
+def test_standardized_moments_are_independent_of_units_and_weight_scale(f64_backend, weight):
+    grid = td.uniform_grid((3, 2))
+    space = td.Constant(grid)
+    scale = 1e-25 if weight < 1 else 1e25
+    grid.fields["x"] = td.Field(space, tack.array(np.array([2., 4.]) * scale))
+    grid.fields["w"] = td.Field(space, tack.array(np.full(2, weight)))
+    result = td.statistics(td.AMRDataSet([[grid]]), "x", weights="w")
+    assert result.population_stddev == pytest.approx(scale, abs=0)
+    assert result.skewness == pytest.approx(0., abs=1e-14)
+    assert result.kurtosis == pytest.approx(1.)
+
+
+@pytest.mark.parametrize("mixed", ["values", "weights"])
+def test_statistics_of_boxes_with_different_storage_types(f64_backend, mixed):
+    left, right = [image((x, 0), (2, 2), 1.) for x in (0, 2)]
+    for key in ("values", "weights"):
+        for box in (left, right):
+            dtype = np.float64 if box is right and mixed == key else np.float32
+            box.fields[key] = td.Field(td.Constant(box), tack.array(np.arange(1, 5, dtype=dtype)))
+    amr = td.AMRDataSet([[left, right]])
+    got = td.statistics(amr, "values", weights="weights")
+    expected = td.statistics(amr._as_pieces(), "values", weights="weights")
     np.testing.assert_allclose(got[:-2], expected[:-2])

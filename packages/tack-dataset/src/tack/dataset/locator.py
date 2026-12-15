@@ -1021,19 +1021,22 @@ class CellLocator:
         Notes
         -----
         It costs ``_MAX_FACES`` ids a cell (1.1 GB at 46.9M cells), and the
-        faces' derivation the first time.
+        faces' derivation the first time. They depend on the cells alone, so
+        the topology keeps them, not the locator: a locator made again for moved
+        points finds them made.
         """
-        if "_cell_neighbors" not in self.__dict__:
-            data = self.data
-            topology = data.topology
-            neighbors = None
-            if topology.dimension == 3 and not self.polyhedral and data.num_cells:
-                neighbors = tack.full((_MAX_FACES * data.num_cells,), -1, data.id_dtype)
-                sides = topology.faces().sides
-                if sides.shape[0]:
-                    _face_neighbors(sides, _MAX_FACES, neighbors)
-            self._cell_neighbors = neighbors
-        return self._cell_neighbors
+        data = self.data
+        topology = data.topology._current()
+        if topology.dimension != 3 or self.polyhedral or not data.num_cells:
+            return None
+        neighbors = topology.__dict__.get("_cell_neighbors")
+        if neighbors is None:
+            neighbors = tack.full((_MAX_FACES * data.num_cells,), -1, data.id_dtype)
+            sides = topology.faces().sides
+            if sides.shape[0]:
+                _face_neighbors(sides, _MAX_FACES, neighbors)
+            topology._cell_neighbors = topology._derived(neighbors)
+        return neighbors
 
     @property
     def _device(self):

@@ -130,6 +130,7 @@ class Set:
         out.on = on
         out.ids = ids
         out._flags = None
+        out._flags_of = None
         return out
 
     @classmethod
@@ -150,6 +151,7 @@ class Set:
         if count:
             _members(flags, slots, self.ids)
         self._flags = flags
+        self._flags_of = self._membership()
 
     @classmethod
     @on_inputs_device
@@ -298,13 +300,23 @@ class Set:
         tack.Array
             An ``i32`` array, 1 for each entity in the set, else 0.
         """
-        if self._flags is None:
+        if self._flags is None or self._flags_of != self._membership():
             n = _count(self.topology, self.on)
             flags = tack.zeros((n,), tack.i32)
             if self.ids.shape[0]:
                 _mark(self.ids, flags, tack.zeros((1,), tack.i32), n)
             self._flags = flags
+            self._flags_of = self._membership()
         return self._flags
+
+    def _membership(self):
+        """A token that changes when the set's ids may have: their array, reassigned,
+        or written (`tack.arrays._revision`, which ``Array.modified`` moves for writes
+        outside Tack). Its flags, and the subgroups of cells by it, follow it (the
+        mutation-rules plan's D4)."""
+        from tack.arrays import _revision
+
+        return _revision(self.ids)
 
     def cell_keys(self):
         """Gives each cell's key for splitting the cells' groups: its membership.

@@ -11,6 +11,11 @@ whoever holds them, unless the caller gave a read-only view (``a.read_only()``)
 and kept ``a``, as a solver does in situ; the topology then notices the
 owner's writes and derives its structure again. Its structural attributes
 cannot be reassigned.
+
+What is derived from values (D4) follows their revision: a set's flags and the
+cells' subgroups by it follow its ids, and ``Array.modified()`` reports a
+write made outside Tack. A locator's cell neighbours, which depend on the cells
+alone, are the topology's.
 """
 
 import numpy as np
@@ -218,3 +223,80 @@ def test_polyhedra_hand_over_and_seal(backend):
             array.fill(0)
     with pytest.raises(RuntimeError, match="sealed"):
         polyhedra.faces().sides.fill(0)
+
+
+def test_a_sets_flags_follow_its_ids(backend):
+    """The prototype's finding: writing a set's ids left its flags, and every filter
+    reading them, on the old members."""
+    data = td.uniform_grid((4, 2, 2))                       # three cells in a row
+    chosen = td.Set(data, "cells", [0])
+    np.testing.assert_array_equal(chosen.flags().numpy(), [1, 0, 0])
+    tack.copyto(chosen.ids, np.array([2], chosen.ids.dtype.numpy_dtype))
+    np.testing.assert_array_equal(chosen.flags().numpy(), [0, 0, 1])
+    chosen.ids = tack.array(np.array([1], np.int32))        # reassigned
+    np.testing.assert_array_equal(chosen.flags().numpy(), [0, 1, 0])
+    flags = chosen.flags()
+    assert chosen.flags() is flags                          # unchanged: kept
+
+
+def test_subgroups_by_a_set_follow_its_ids(backend):
+    from tack.dataset.dataset import _subgroups
+
+    data = td.uniform_grid((5, 2, 2))
+    chosen = td.Set(data, "cells", [0])
+    group = data.topology.groups()[0]
+    counts = [g.count for g in _subgroups(group, (chosen,))]
+    assert sorted(counts) == [1, 3]
+    assert _subgroups(group, (chosen,))[0] is _subgroups(group, (chosen,))[0]
+    tack.copyto(chosen.ids, np.array([3], chosen.ids.dtype.numpy_dtype))
+    by_key = {g.keys[chosen]: g.count for g in _subgroups(group, (chosen,))}
+    assert by_key == {0: 3, 1: 1}
+    chosen.ids = tack.array(np.array([0, 1], np.int32))
+    by_key = {g.keys[chosen]: g.count for g in _subgroups(group, (chosen,))}
+    assert by_key == {0: 2, 1: 2}
+
+
+def test_modified_reports_writes_tack_cannot_see():
+    """A solver writing the connectivity it shares through DLPack: the topology
+    derives its structure again once told (``modified()``), not before."""
+    with tack.device("cpu"):                                # NumPy shares its memory
+        connectivity = tack.array(FIRST)
+        topology = _tets(connectivity.read_only())
+        first = _structure(topology)
+        np.from_dlpack(connectivity)[:] = SECOND           # outside Tack
+        _same(_structure(topology), first)                  # not seen
+        topology.connectivity.modified()                    # reported on the view it holds
+        _same(_structure(topology), _structure(_tets(SECOND)))
+
+
+def test_cell_neighbours_are_the_topologys(backend):
+    """They depend on the cells alone: a locator made again for moved points finds
+    them made, and the topology makes them again when its cells change."""
+    from tack.dataset.locator import CellLocator
+
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    data = td.DataSet(topology, POINTS)
+    neighbours = CellLocator(data).cell_neighbors()
+    assert neighbours is not None
+    moved = td.DataSet(topology, POINTS * 2)
+    assert CellLocator(moved).cell_neighbors() is neighbours
+    with pytest.raises(RuntimeError, match="sealed"):
+        neighbours.fill(0)
+    tack.copyto(connectivity, SECOND)
+    again = CellLocator(data).cell_neighbors()
+    assert again is not neighbours
+    np.testing.assert_array_equal(
+        again.numpy(), CellLocator(td.DataSet(_tets(SECOND), POINTS)).cell_neighbors().numpy())
+
+
+def test_ghosts_of_a_read_only_field_are_not_updated():
+    """A solver's values wrapped read-only: their ghosts are the solver's to refresh."""
+    whole = td.wavelet(4)
+    pieces = td.ghost_cells(td.PartitionedDataSet(
+        [td.extract_cells(p, np.arange(p.num_cells)) for p in td.split(whole, 2)]))
+    for piece in pieces:
+        u = tack.zeros((piece.num_points,), tack.f32)
+        piece.fields["u"] = td.Field(td.H1(piece), u.read_only())
+    with pytest.raises(ValueError, match=r"read-only array.*halo exchange"):
+        td.update_ghosts(pieces, "u")

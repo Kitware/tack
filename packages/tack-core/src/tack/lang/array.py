@@ -677,6 +677,31 @@ class Array:
             raise RuntimeError(f"Array is sealed. {SEALED_REMEDY}")
         buffer.version += 1
 
+    def modified(self):
+        """Reports that the array's memory was written outside Tack.
+
+        Tack counts its own writes to an array's memory (host writes, kernel
+        stores), and what it derives from the values -- a cell locator from
+        positions, a topology's faces from its connectivity -- is made again
+        once they have moved. Writes through memory Tack shares (a solver
+        writing through DLPack, ``array_from_ptr``, a Catalyst adaptor) are not
+        seen: call this after each, as VTK's ``Modified()``. It counts a
+        write to the memory, so every array over it, views and the original
+        alike, sees it; a read-only view may call it, since it reports a
+        write rather than making one.
+
+        Raises
+        ------
+        RuntimeError
+            If the memory is sealed: a dataset's structure Tack built, which
+            nothing may write.
+        """
+        buffer = self._buffer
+        if buffer.sealed:
+            raise RuntimeError("Array is sealed: nothing may write it, outside Tack or "
+                               f"in it. {SEALED_REMEDY}")
+        buffer.version += 1
+
     def read_only(self) -> 'Array':
         """Gives a view of the same memory that cannot write it.
 
@@ -1297,6 +1322,10 @@ class SoaArray(Array):
 
     def read_only(self) -> 'Array':
         return SoaArray(tuple(c.read_only() for c in self._components), self.dtype.shape)
+
+    def modified(self):
+        for c in self._components:
+            c.modified()
 
     def astype(self, dtype) -> 'Array':
         dtype = as_dtype(dtype)

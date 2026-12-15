@@ -4,7 +4,7 @@
 """Sealed storage, read-only views and arrays handed over (#323, the
 mutation-rules plan's D1 and D2, ``docs/design/plans/mutation-rules.md``).
 
-A seal is on the storage (`DeviceBuffer.sealed`): every array over it, views and
+``Array.modified()`` reports a write made outside Tack (D4). A seal is on the storage (`DeviceBuffer.sealed`): every array over it, views and
 reshapes made before or after, refuses host writes and kernel stores, and a copy
 is writable. ``Array.read_only()`` and handing over are on one array object
 (`Array._writable`): other arrays over the memory write as before.
@@ -127,3 +127,31 @@ def test_handing_over_marks_the_object_and_says_why():
         _add_one(a)
     other.fill(7)                       # its memory is not sealed
     np.testing.assert_array_equal(a.numpy(), np.full(4, 7))
+
+
+def test_modified_reports_a_write_outside_tack():
+    """A write through shared memory moves no revision until ``modified()`` reports
+    it, on any array over the memory, a read-only view included."""
+    a = tack.array(np.zeros(4, np.float32), device="cpu")
+    view = a.read_only()
+    before = arrays._revision(a)
+    np.from_dlpack(a)[:] = 1                       # written outside Tack
+    assert arrays._revision(a) == before
+    view.modified()
+    assert arrays._revision(a) != before
+    assert arrays._revision(view) == arrays._revision(a)
+
+
+def test_modified_on_sealed_storage_is_refused():
+    a = tack.array(np.zeros(4, np.float32))
+    arrays._seal(a)
+    with pytest.raises(RuntimeError, match="sealed"):
+        a.modified()
+
+
+def test_modified_on_soa_reaches_every_component():
+    x, y = (tack.array(np.zeros(3, np.float32)) for _ in range(2))
+    v = tack.soa(x, y)
+    before = arrays._revision(v)
+    v.read_only().modified()
+    assert arrays._revision(x) != before[0] and arrays._revision(y) != before[1]

@@ -1868,8 +1868,12 @@ def _subgroups(group, spaces):
     shared by all the subgroups; each is a slice of them."""
     cache = spaces[0].topology._current().__dict__.setdefault("_subgroups", {})
     cache_key = (group, spaces)
-    if cache_key in cache:
-        return cache[cache_key]
+    # A set's membership is a value, which may be written: the subgroups by it are
+    # made again when it has been (`Set._membership`).
+    tokens = tuple(s._membership() if hasattr(s, "_membership") else None for s in spaces)
+    kept = cache.get(cache_key)
+    if kept is not None and kept[0] == tokens:
+        return kept[1]
     if len(spaces) > 7:
         raise NotImplementedError("at most 7 spaces that vary per cell in one launch")
     n = group.count
@@ -1896,7 +1900,7 @@ def _subgroups(group, spaces):
                 group.kind._selected, group.shape, (*group.args[:-1], count, perm, first),
                 count, group.start, parent=group,
                 keys=_decode(int(sorted_keys[first]), spaces)))
-        cache[cache_key] = subgroups
+        cache[cache_key] = (tokens, subgroups)
         return subgroups
     rank = tack.empty((n,), idt)
     _invert(perm, rank)
@@ -1911,7 +1915,7 @@ def _subgroups(group, spaces):
                                            (rows, cell_ids, count, positions, first), count,
                                            group.start, parent=group,
                                            keys=_decode(int(sorted_keys[first]), spaces)))
-    cache[cache_key] = subgroups
+    cache[cache_key] = (tokens, subgroups)
     return subgroups
 
 

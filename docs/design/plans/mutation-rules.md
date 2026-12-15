@@ -381,4 +381,12 @@ Each step is its own pull request, linking this plan:
   structure again and count a new `_structure`, which spaces compare. This
   holds even when nothing had been derived yet.
 
-Steps 2 and 3 are not started.
+Step 2 is done too (2026-12-14), as planned: a set's flags and the
+subgroups by a set key on its ids' revision (`Set._membership`), the cell
+neighbours moved to the topology, `Array.modified()` counts on the shared
+storage (refused on sealed storage, which nothing may write), and
+`update_ghosts` refuses a read-only field. Subdivision's crossings need
+nothing: they carry fields by identity only within one filter call, so no
+write can come between.
+
+Step 3 is not started.

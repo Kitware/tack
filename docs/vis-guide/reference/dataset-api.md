@@ -234,7 +234,16 @@ assert topology.faces().num_faces == 8          # apart, after the solver's writ
 Arrays over the same memory made before the topology (a `reshape` kept from
 earlier) are not handed over and still write; the topology notices those
 writes too. Writes made outside Tack (through memory shared by DLPack) are
-not seen.
+not seen until reported: `a.modified()`, on the array or any view of it.
+
+Values (positions, field values, a set's ids) stay writable, and what is
+derived from them follows their writes: a cell locator serves only the
+positions it was made from, a set's flags and the cells' subgroups by it
+follow its ids, written or reassigned. A locator's cell neighbours depend on
+the cells alone, so the topology keeps them, and a locator made again for
+moved points finds them made. A field over a read-only view keeps a script
+from writing a simulation's values; `update_ghosts` refuses it, its ghosts
+being the simulation's own exchange's to refresh.
 
 ## Spaces
 

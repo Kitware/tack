@@ -19,15 +19,26 @@ on a 16-thread Xeon and its RTX 4060 Ti:
 
 | | clip | isovolume, two clips | one pass |
 |---|---:|---:|---:|
-| CPU, range [-0.3, 0.6] | 1131 ms | 3116 ms | 1021 ms |
-| CPU, range [0.1, 0.15] | 897 ms | 2355 ms | 705 ms |
+| CPU, range [-0.3, 0.6] | 1126 ms | 3035 ms | 828 ms |
+| CPU, range [0.1, 0.15] | 911 ms | 2368 ms | 533 ms |
 | CUDA, range [-0.3, 0.6] | 102 ms | 264 ms | 86 ms |
 | CUDA, range [0.1, 0.15] | 89 ms | 197 ms | 56 ms |
 
 Where most cells cross the whole range (a 256³ field of lognormal noise over a
 smooth one, the range from its 90th to its 99th percentile; 5.7M of the first
-pass's 19.5M cells clipped again) the one pass is the two clips' time: 1260
-against 1304 ms on the CPU, 126 against 136 ms on CUDA.
+pass's 19.5M cells clipped again) the one pass is about the two clips' time: 1161
+against 1325 ms on the CPU, 126 against 136 ms on CUDA.
+
+AMR-Wind's box set (183M cells, `mag_vorticity` projected to the points, read by
+`tack.io.amrex`), M1 Max, warm: between the field's 90th and 99th percentiles,
+1.40 s against the two clips' 1.98 (clip alone 0.93), 1.2M of the first pass's
+64M cells clipped again. What remains is the second stage's passes over all the
+first pass's cells and points (copying the cells that stay, a second carry), and
+its peak memory, which holds the first pass's output and the joined one at once,
+as the two clips hold theirs: between the 50th and 90th percentiles (167M cells,
+64-bit connectivity) both ran into swap, 10.0 s against 21.8. Writing the cut
+cells' pieces last, so the joined output reuses the first pass's arrays, would
+remove both.
 
 The implementation that gathers cell masks was checked on all five levels of
 AMR-Wind’s `plt255900`. Clipping projected `mag_vorticity` at 0.5 produced

@@ -341,6 +341,21 @@ class BoxSetTopology(_Topology):
     def groups(self):
         return self._groups
 
+    def faces(self):
+        """Gives its faces, numbered by index: each box's own (``_box_faces``).
+
+        Returns
+        -------
+        BoxSetFaces
+            The faces' count and each box's first face; a cell's faces come from its
+            index, and their normals, areas and centres from its box's image.
+        """
+        if self._faces is None:
+            from tack.dataset._box_faces import BoxSetFaces
+
+            self._faces = BoxSetFaces(self)
+        return self._faces
+
 
 def _image_rows(boxes, dimension):
     """Each box's image ``(origin, spacing, point dims)`` and cells, or ``None`` where

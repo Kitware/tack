@@ -46,6 +46,10 @@ def divergence(data, flux):
     -----
     A cell of no measure gives no finite value, as ``perot`` and
     ``gradients`` give.
+
+    Of an AMR hierarchy's box set, each box's faces are its own, as
+    ``net_flux`` says, and a coarse cell beside a finer level takes its own
+    faces' fluxes (no reflux).
     """
     net = net_flux(data, flux)
     measure = cell_geometry(data).measure

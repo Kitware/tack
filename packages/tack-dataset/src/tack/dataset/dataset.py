@@ -1451,7 +1451,11 @@ class DataSet:
             # A subgroup's index(c) is its position in the topology's group, so
             # it shares that group's incidence.
             # The cells the faces were derived from: those of the top dimension.
-            if faces is not None and group.root in getattr(faces, "group_starts", {}):
+            if faces is not None and hasattr(type(faces), "locator"):
+                # A box set's faces, numbered by index: no derived tables.
+                mixins.extend((faces.incidence_mixin, views._FaceWalk))
+                attributes.update(face_start=faces.face_start)
+            elif faces is not None and group.root in getattr(faces, "group_starts", {}):
                 mixins.extend((views._FaceIncidence, views._FaceWalk))
                 attributes.update(side_face=faces.side_face, side_slot=faces.side_slot,
                                   side_orientation=faces.side_orientation,

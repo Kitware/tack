@@ -107,6 +107,10 @@ def face_geometry(data):
     -----
     The fields are kept with the mesh (``mesh_kept``): computed once a mesh,
     and again when its geometry changes.
+
+    Of an AMR hierarchy's box set the faces are each box's own, numbered by
+    index (``net_flux`` says how), the normal +x, +y or +z: implicit arrays
+    computed from each box's spacing when read, so nothing a face is stored.
     """
     from tack.dataset.algorithms._common import mesh_kept
 
@@ -114,6 +118,15 @@ def face_geometry(data):
 
 
 def _face_geometry_of(data):
+    from tack.dataset import _box_faces
+    from tack.dataset.box_set import BoxSetTopology
+
+    if isinstance(data.topology, BoxSetTopology):
+        # Each box's faces by index, computed from its image when read.
+        normals, areas = _box_faces.face_geometry(data)
+        area = units.derived((data.unit, data.topology.dimension - 1))
+        return FaceGeometry(Field(Values(data, "faces"), normals, "dimensionless"),
+                            Field(Values(data, "faces"), areas, area))
     faces = data.topology.faces()
     dtype = data.dtype
     normals = _vectors(faces.num_faces, dtype)

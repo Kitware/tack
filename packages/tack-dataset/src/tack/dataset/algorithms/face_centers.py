@@ -54,7 +54,19 @@ def face_centers(data):
     -------
     Field
         The centroids, a field on faces, in the spatial unit.
+
+    Notes
+    -----
+    Of an AMR hierarchy's box set the faces are each box's own, numbered by
+    index (``net_flux`` says how), and the centres an implicit array computed
+    from each box's origin and spacing when read.
     """
+    from tack.dataset import _box_faces
+    from tack.dataset.box_set import BoxSetTopology
+
+    if isinstance(data.topology, BoxSetTopology):
+        # Each box's faces by index, computed from its image when read.
+        return Field(Values(data, "faces"), _box_faces.face_centers(data), data.unit)
     out = _vectors(data.topology.faces().num_faces, data.dtype)
     for_each(_face_centers, data, "faces", out)
     return Field(Values(data, "faces"), out, data.unit)

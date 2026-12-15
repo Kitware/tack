@@ -107,6 +107,15 @@ in both, each box's own, as AMReX keeps fluxes per box.**
 - **Shared faces:** the two copies hold the same flux when each box computes it with
   its neighbour's values in a ghost layer, as `upwind_flux` will (D6).
 
+**As built (step 3).** `BoxSetTopology.faces()` numbers each box's faces this way
+(`_box_faces.py`). A cell's faces come from its index (a mixin of the box set's
+cell views), and `face_geometry` and `face_centers` of a box set are implicit
+arrays, so a face stores nothing. Every normal is along +x, +y or +z, which makes a
+face's side 0 the cell below it, even on a box's lower boundary, where the box has
+no such cell. `perot` of a box set takes each axis's mean of a cell's two faces,
+which is Perot's sum on a cuboid. On AMR-Wind (183M cells, 570M faces), on an RTX
+4060 Ti, `net_flux`, `divergence` and `perot` take 15, 23 and 19 ms.
+
 ### D6. Fluxes across box faces
 
 **Recommendation: `upwind_flux` over the box set grown by one ghost layer, so a face
@@ -160,5 +169,5 @@ Each step a pull request:
 1. **`connected_components` of a hierarchy on one rank** (D1 to D3).
 2. **Over MPI ranks** (D4).
 3. **The box set's faces and `net_flux`, `divergence`, `perot`** (D5, D8) without
-   the reflux, checked against box by box.
+   the reflux, checked against box by box. Done.
 4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7).

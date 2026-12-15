@@ -734,7 +734,7 @@ class OctreeDataSet:
         return _summary(moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
 
     def _entropy(self, name, bins, weights, level):
-        from tack.dataset.algorithms.entropy import _bits, _weighted_counts
+        from tack.dataset.algorithms.entropy import _bits, _host_weighted_counts
 
         chosen = self._selected(level)
         values = np.asarray(self._field(name).numpy())[chosen].astype(np.float64)
@@ -746,7 +746,7 @@ class OctreeDataSet:
         if not extrema:
             raise ValueError("entropy of no values")
         value_range = (min(e[0] for e in extrema), max(e[1] for e in extrema))
-        counts = _weighted_counts(values, w, bins, value_range) if len(values) else \
+        counts = _host_weighted_counts(values, w, bins, value_range) if len(values) else \
             np.zeros(bins)
         return _bits(sum(self.world._allgather(counts)))
 

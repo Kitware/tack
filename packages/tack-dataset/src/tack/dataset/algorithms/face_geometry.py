@@ -95,8 +95,8 @@ def face_geometry(data):
 
     Parameters
     ----------
-    data : DataSet
-        The dataset.
+    data : DataSet or AMRDataSet
+        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).
 
     Returns
     -------
@@ -113,7 +113,9 @@ def face_geometry(data):
     computed from each box's spacing when read, so nothing a face is stored.
     """
     from tack.dataset.algorithms._common import mesh_kept
+    from tack.dataset.box_set import over_box_set
 
+    data = over_box_set(data, [])
     return mesh_kept(data, "face_geometry", lambda: _face_geometry_of(data))
 
 

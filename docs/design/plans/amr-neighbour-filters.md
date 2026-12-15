@@ -141,6 +141,26 @@ coarse-fine boundary.
 coarse cell takes the fine faces' area-weighted mean normal component over each
 coarse face shared with the finer level, as D7 sums fluxes.**
 
+**As built (step 4).** `upwind_flux`, `net_flux`, `divergence` and `perot` take the
+hierarchy itself (`algorithms/_amr_fluxes.py`):
+
+- **D6:** `upwind_flux(amr, name, velocity)` reads each face's two cells in the box
+  set grown by one ghost layer, so the two copies of a face siblings share agree. A
+  face on the domain's boundary, beyond which the box is not grown, takes its one
+  cell's value.
+- **D7 and D8:** `reflux=True` is the default. A coarse face with a visible cell on
+  one side and a refined cell on the other takes the sum (`net_flux`, `divergence`)
+  or the mean (`perot`) of the fine faces over it, found through the box table.
+- **What the reflux requires:** properly nested levels, as AMReX makes them, and
+  fine boxes on their coarse cells' lattice. Both are checked once a hierarchy and
+  refused otherwise, naming `reflux=False`.
+- **Over MPI ranks:** the reflux is not built yet, since a coarse face's fine faces
+  may be another rank's. `upwind_flux` works over ranks.
+
+On AMR-Wind (183M cells, 570M faces), on an RTX 4060 Ti, a constant field's upwind
+fluxes give zero divergence in every visible cell. The reflux costs 84 ms,
+`divergence` 165 ms, and `upwind_flux` 1.1-1.4 s, most of it making the grown box set.
+
 ## Not in this plan
 
 - Faces of a box set for other face filters (`face_centers`, `face_geometry`,
@@ -170,4 +190,4 @@ Each step a pull request:
 2. **Over MPI ranks** (D4).
 3. **The box set's faces and `net_flux`, `divergence`, `perot`** (D5, D8) without
    the reflux, checked against box by box. Done.
-4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7).
+4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7). Done, on one rank.

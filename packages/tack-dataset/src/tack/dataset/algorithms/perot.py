@@ -5,7 +5,7 @@
 
 import tack
 from tack.arrays import materialize
-from tack.dataset.algorithms._common import _field, _vectors
+from tack.dataset.algorithms._common import _vectors
 from tack.dataset.algorithms._faces import _on_faces
 from tack.dataset.algorithms.cell_geometry import cell_geometry
 from tack.dataset.algorithms.face_centers import face_centers
@@ -44,7 +44,7 @@ def _box_perot(cells, flux, out):
 
 
 @on_inputs_device
-def perot(data, flux):
+def perot(data, flux, reflux=None):
     """Reconstructs a vector per cell from each face's normal component (Perot's method).
 
     It is ``u_c = (1/V) sum_f A_f u_f (r_f - r_c)``, as C-grid models (MPAS,
@@ -59,11 +59,17 @@ def perot(data, flux):
 
     Parameters
     ----------
-    data : DataSet
-        The dataset.
+    data : DataSet or AMRDataSet
+        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).
     flux : Field or str or tuple
         A scalar field on faces, the component along each face's normal out
-        of its side 0, or its key; the side each cell is on gives the sign.
+        of its side 0, or its key; the side each cell is on gives the sign. Of
+        an ``AMRDataSet``, a field on its box set's faces.
+    reflux : bool, optional
+        Of an ``AMRDataSet``: whether a coarse face against the next level takes
+        the mean of the fine faces' components over it (their area-weighted
+        mean), as the reflux sums fluxes. True by default; False gives each
+        box's own faces, as box by box.
 
     Returns
     -------
@@ -75,8 +81,15 @@ def perot(data, flux):
     ------
     TypeError
         If ``flux`` is not a field on faces.
+    ValueError
+        If ``reflux`` is given for a dataset that is not an ``AMRDataSet``.
+    NotImplementedError
+        If the reflux is asked of a hierarchy over MPI ranks, or of one whose fine
+        boxes are not on their coarse cells' lattice.
     """
-    flux = _field(data, flux)
+    from tack.dataset.algorithms.net_flux import _hierarchy_faces
+
+    data, flux = _hierarchy_faces(data, flux, reflux, mean=True)
     if not _on_faces(data, flux):
         raise TypeError("perot reconstructs from a field on faces")
     from tack.dataset.box_set import BoxSetTopology

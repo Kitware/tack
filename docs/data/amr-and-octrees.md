@@ -289,10 +289,27 @@ face two sibling boxes share is in both, as AMReX keeps fluxes per box. Every
 normal is along +x, +y or +z, so a face's side 0 is the cell below it. Nothing
 is derived: `face_geometry` and `face_centers` give implicit arrays computed from
 each box's image, and `net_flux`, `divergence` and `perot` of a field on the faces
-(`td.Values(data, "faces")`) give each box's answer. A coarse cell beside a finer
-level uses its own faces; the fine faces' fluxes are not yet summed over it.
-AMR-Wind's 183M cells have 570M faces; `divergence` of a flux on them takes 23 ms
-on an RTX 4060 Ti.
+(`td.Values(data, "faces")`) give each box's answer.
+
+Given the hierarchy itself, they work across boxes and levels:
+
+- **`upwind_flux(amr, name, velocity)`** reads each face's two cells across box
+  faces, from a sibling or the coarser level, so the two copies of a face siblings
+  share agree.
+- **The reflux.** `net_flux`, `divergence` and `perot` of the hierarchy replace a
+  coarse face against a finer level with the fine faces over it: their sum, so what
+  leaves the fine region enters the coarse cell, or for `perot` their mean.
+  `reflux=False` gives each box's own faces.
+- **Requirements.** The reflux needs properly nested levels, as AMReX makes them, on
+  one MPI rank.
+
+```python
+flux = td.upwind_flux(amr, "temperature", (8.0, 2.0, 0.5))
+div = td.divergence(amr, flux)                   # refluxed
+```
+
+AMR-Wind's 183M cells have 570M faces. On an RTX 4060 Ti, `divergence` of a flux on
+them takes 23 ms box by box and 165 ms refluxed.
 
 `statistics`, `entropy`, `probe`, `voxelize`, `streamlines`, `advect`,
 `ghost_cells`, `update_ghosts` and `average_down` their own way. Any other

@@ -1,8 +1,33 @@
 # Clip and isovolume of structured grids by their edges
 
-**Status: in progress.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
+**Status: done.** Issue [#573](https://github.com/Kitware/tack/issues/573), 2026-12-09.
 
-Steps 2 and 3 are one pull request, by another route than D3 and D4 propose: each point owns four slots (itself, then its crossings along +x, +y and +z), each cell records the slots it uses in a private mask as it writes its pieces, and each point gathers the adjacent masks before a scan numbers its slots. That gives the general path's output in its order, which D2 did not ask for, and takes a box set's boxes as they are, so D6 (`appended` of any shapes) is not needed. Isovolume's first clip takes it (D5); the ternary path is not done.
+Steps 2 and 3 are one pull request, by another route than D3 and D4 propose: each point owns four slots (itself, then its crossings along +x, +y and +z), each cell records the slots it uses in a private mask as it writes its pieces, and each point gathers the adjacent masks before a scan numbers its slots. That gives the general path's output in its order, which D2 did not ask for, and takes a box set's boxes as they are, so D6 (`appended` of any shapes) is not needed. Isovolume's first clip took it (D5), and then the ternary path was done too, as below.
+
+**The ternary isovolume (D5), by another route than a table of three-state
+cases.** A cell's part of the range is one clip's when its corners allow: every
+corner clear below the upper end, and the upper clip keeps the lower one's pieces
+whole; every corner at or above the lower end, and the lower clip keeps the cell
+whole. One structured pass clips each cell at the end its corners say, through
+both ends' tables, and a slot's crossing is at the upper end where both its edge's
+ends are at or above the lower one. Only cells that cross the whole range (or come
+within a millionth's margin of the upper end, or hold a NaN) are clipped twice:
+their lower-end pieces go through the general path at the upper end, and its
+crossings on grid edges become the slots the first pass made there. The output is
+the two clips' cell for cell and bit for bit, in another order. 384³ image, warm,
+on a 16-thread Xeon and its RTX 4060 Ti:
+
+| | clip | isovolume, two clips | one pass |
+|---|---:|---:|---:|
+| CPU, range [-0.3, 0.6] | 1131 ms | 3116 ms | 1021 ms |
+| CPU, range [0.1, 0.15] | 897 ms | 2355 ms | 705 ms |
+| CUDA, range [-0.3, 0.6] | 102 ms | 264 ms | 86 ms |
+| CUDA, range [0.1, 0.15] | 89 ms | 197 ms | 56 ms |
+
+Where most cells cross the whole range (a 256³ field of lognormal noise over a
+smooth one, the range from its 90th to its 99th percentile; 5.7M of the first
+pass's 19.5M cells clipped again) the one pass is the two clips' time: 1260
+against 1304 ms on the CPU, 126 against 136 ms on CUDA.
 
 The implementation that gathers cell masks was checked on all five levels of
 AMR-Wind’s `plt255900`. Clipping projected `mag_vorticity` at 0.5 produced

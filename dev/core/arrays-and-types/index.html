@@ -988,6 +988,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#tables-of-arrays" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tables of arrays
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#implicit-arrays" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6166,6 +6177,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#tables-of-arrays" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tables of arrays
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#implicit-arrays" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6668,6 +6690,41 @@ component arrays back, and <code>tack.array(a, layout="aos")</code> copies it in
 interleaved array. Two things need one buffer and so work only on the
 interleaved layout: an atomic at a flat component index, and exporting the
 whole array to another library. Its components export individually.</p>
+<h2 id="tables-of-arrays">Tables of arrays<a class="headerlink" href="#tables-of-arrays" title="Permanent link">&para;</a></h2>
+<p>Some data comes as many arrays allocated apart: a simulation's patches, one
+array each, or arrays shared one by one from another library. Joining them
+into one array means a copy, and on a GPU twice the memory.
+<code>tack.ArrayTable(arrays)</code> passes them to a kernel as one argument instead.
+<code>table[b, k]</code> reads element <code>k</code> of array <code>b</code> where it is, and <code>len(table)</code> is
+the number of arrays.</p>
+<!-- tack-check: array-tables -->
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+
+<span class="nd">@tack</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">totals</span><span class="p">(</span><span class="n">table</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">out</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">table</span><span class="p">)):</span>
+        <span class="n">s</span> <span class="o">=</span> <span class="mf">0.0</span>
+        <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n</span><span class="p">):</span>
+            <span class="n">s</span> <span class="o">+=</span> <span class="n">table</span><span class="p">[</span><span class="n">b</span><span class="p">,</span> <span class="n">k</span><span class="p">]</span>
+        <span class="n">out</span><span class="p">[</span><span class="n">b</span><span class="p">]</span> <span class="o">=</span> <span class="n">s</span>
+
+<span class="n">patches</span> <span class="o">=</span> <span class="p">[</span><span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="n">b</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">)]</span>
+<span class="n">table</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">ArrayTable</span><span class="p">(</span><span class="n">patches</span><span class="p">)</span>
+<span class="n">out</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">f32</span><span class="p">)</span>
+<span class="n">totals</span><span class="p">(</span><span class="n">table</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+<span class="k">assert</span> <span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">out</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">8.0</span><span class="p">])</span>
+</code></pre></div>
+<p>The arrays are 1-D, of one element type (scalars or vectors), on one device;
+views and read-only imports may be among them. A kernel reads a table and never
+writes through it. One compiled kernel serves any number of arrays. Debug mode
+checks both indices, and the CPU's alias check counts a table's arrays as read.
+The table records its arrays' addresses when it is made. So memory Tack did not
+allocate must stay where it is while the table is in use: a table over a
+simulation's arrays belongs to one step. Kernels read tables on the CPU, CUDA,
+HIP, Level Zero and Metal; Warp kernels do not.</p>
 <h2 id="implicit-arrays">Implicit arrays<a class="headerlink" href="#implicit-arrays" title="Permanent link">&para;</a></h2>
 <p>An <em>implicit array</em> computes each value from its index instead of storing it.
 <code>tack.arrays</code> has them: a counting sequence, a constant, a permutation of

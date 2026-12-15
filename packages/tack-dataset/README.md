@@ -41,8 +41,10 @@ python -m pip install 'tack-core[cpu]'
 python -m pip install tack-dataset
 ```
 
-`tack-dataset` requires `tack-core` with a backend extra (`cpu`, `metal`,
-`cuda`, `hip`, `level_zero`; see
+`tack-dataset` requires `tack-core` with its CPU backend (`tack-core[cpu]`):
+the CPU is the default device, and the converters, sources and readers make
+their datasets on it. Add a GPU extra for a GPU (`metal`, `cuda`, `hip`,
+`level_zero`; see
 [Install](https://github.com/Kitware/tack/blob/main/docs/install.md)). The VTK
 and MFEM interop modules additionally need `vtk>=9.7.1` and `mfem` at runtime;
 nothing else does. In a clone of the repository, `uv sync --extra cpu` installs

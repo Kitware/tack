@@ -1162,6 +1162,92 @@ wheels = [
 ]
 
 [[package]]
+name = "openpmd-api"
+version = "0.17.1.post5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/55/6b/14e0b09094d09455805d90c791627bc3290a1bdd61ef7223d55397efbd6d/openpmd_api-0.17.1.post5.tar.gz", hash = "sha256:ad0a6ac44de1cd09c27c682cc851511efbf00f1c9a518877e65b1fea5d5dd5c5", size = 579959, upload-time = "2026-11-27T23:11:38.751Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/29/3b/a6d047f274b22b0ad3fec86749c13c088b83eb572cd3f87ed9dc2528aa8c/openpmd_api-0.17.1.post5-cp311-cp311-macosx_14_0_arm64.whl", hash = "sha256:7a375d6d06e3aaf99a8a6774267a320180885c4b00c38a772b793103651e0383", size = 4907247, upload-time = "2026-11-27T21:51:17.045Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/b9/914f14d84fdc6d3d98ab70e3fd9c14cebdd016f06ed44fa124bc90970ad2/openpmd_api-0.17.1.post5-cp311-cp311-macosx_15_0_x86_64.whl", hash = "sha256:c9e871263cbf6e594cbc95281f6ad97594578162727d5ce0c4931a7829e98e6f", size = 5549508, upload-time = "2026-11-27T22:11:02.653Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/94/3a865fa30752e523be9310a439d77ec85559e832c72d0534c8a8aca4c166/openpmd_api-0.17.1.post5-cp311-cp311-manylinux_2_28_aarch64.whl", hash = "sha256:3ea1a3d3d426e8fdfdeaa66968ab20ae80b747017cb3b566965c9cf9cec33b5e", size = 7173895, upload-time = "2026-11-27T22:43:13.581Z" },
+    { url = "https://files.pythonhosted.org/packages/76/ab/fb8ae21558bff7a5d63bed968239833797f98d808e76137ed5c2d6007230/openpmd_api-0.17.1.post5-cp311-cp311-manylinux_2_28_i686.whl", hash = "sha256:71db4bd22a9406314454d6c764f02bb4f2e238ea23b756267e211adc17afd84c", size = 3775308, upload-time = "2026-11-27T23:07:00.764Z" },
+    { url = "https://files.pythonhosted.org/packages/db/05/7226573e9c0e17c5b4a101acdb7b55073ecbbf79ad405c775191fa56557b/openpmd_api-0.17.1.post5-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:ca5278f0d688849628c704efffd3f1eac7ad709b0634aee20bbf7704cfea1518", size = 7933381, upload-time = "2026-11-27T22:49:14.707Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/06/1edded3e720365322c22f88a0bb07f0ce42e8d9880e60e74615309539f8c/openpmd_api-0.17.1.post5-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:f28cbfe7cfb984e6838bce20033abbcdadb6dba161636ca6ce29cb908fc35092", size = 8526361, upload-time = "2026-11-27T22:43:15.45Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/7c/e41e3933e3d560fac04e03cd1df7f7a3195bdd18221447a870020fe86b27/openpmd_api-0.17.1.post5-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:cd67f41350946f167229f8c1cd71cbe3c36b855c142a5654b1c21840409732f2", size = 5034425, upload-time = "2026-11-27T23:07:02.475Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/fe/fb23337baef3906ffc2c009b3a2cb18c939591aa76480a79dce18c25781f/openpmd_api-0.17.1.post5-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:1554e468a881df07efb764cee45952892c762734aa46e3c88303660bca31543c", size = 9190631, upload-time = "2026-11-27T22:49:16.086Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/3d/82962a377ca02e47083ce668f0424e2bb86ac1dd07a4cf8ce1efa23cb5fc/openpmd_api-0.17.1.post5-cp311-cp311-win32.whl", hash = "sha256:581ae79b2264b53833ffec0c8f454095e0cee2f1557ffbddf32bc05e5c7ce8f1", size = 2114761, upload-time = "2026-11-27T21:57:23.609Z" },
+    { url = "https://files.pythonhosted.org/packages/db/1c/d09852d38ab8117c3c8e62ace941ee7d8f4b945d78972073655d412c11ff/openpmd_api-0.17.1.post5-cp311-cp311-win_amd64.whl", hash = "sha256:5642575cb0d133309f80f8d9211a2c1f152763e23ccb808010ebec82b9d48835", size = 4964078, upload-time = "2026-11-27T22:16:26.071Z" },
+    { url = "https://files.pythonhosted.org/packages/84/07/724a5e69ec05448596fcefaec512d06a0f9b141273f7d20d2b7a56ede851/openpmd_api-0.17.1.post5-cp311-cp311-win_arm64.whl", hash = "sha256:5d02603cd344a109f56afc9580791e37daf912058908b44a4c3f9dd92cdf7981", size = 2360245, upload-time = "2026-11-27T22:09:06.436Z" },
+    { url = "https://files.pythonhosted.org/packages/94/68/47fbbf67425dc6ca66cc7c293c047a2fd7a6363da3c8d509d27a17df9de2/openpmd_api-0.17.1.post5-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:ec19d6c67a676f3cdd6792e34aa8b35340f8e6e31fbd71d031a7570ffda83bf9", size = 4917697, upload-time = "2026-11-27T21:51:18.655Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/07/ec9575a619d12c64ec0be91634f9101ad4b2c9992c97b15f28f69a33b430/openpmd_api-0.17.1.post5-cp312-cp312-macosx_15_0_x86_64.whl", hash = "sha256:e5aa245e96e364572c3e904918797da6f860138225f52e1e3dd40f509bf03254", size = 5570156, upload-time = "2026-11-27T22:11:04.069Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/b1/133c04ce7faad1ff7c636d10bfb7ca96b9b52d93b60eec734dfe3ce96e1f/openpmd_api-0.17.1.post5-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:0b15bdce0498841893c40728528c80b86585c499cab2f0d75554c28b8a110fe2", size = 7178133, upload-time = "2026-11-27T22:43:17.365Z" },
+    { url = "https://files.pythonhosted.org/packages/de/04/74b8c08a5665aab56ddae53d0a50fee1e00272d6c5297b14809d1fbdcdfd/openpmd_api-0.17.1.post5-cp312-cp312-manylinux_2_28_i686.whl", hash = "sha256:b251e1f45376b86eda9d1849b4cd44ae7964f2725f222da566f09c23abbc1289", size = 3781803, upload-time = "2026-11-27T23:07:03.853Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/a0/7326629de364ae6612ef4bf284a274840b3cef9256919ce9ac4eaa1cf99b/openpmd_api-0.17.1.post5-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:dc8cba321dd9956f3f4178e67018f23f8317ef5c45510118bbb4eccb18a85da8", size = 7938364, upload-time = "2026-11-27T22:49:17.656Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/19/dd973d1e9d7b3644c2a23fd0433f64ee5c8d6f2b801cb5e724de8df884f3/openpmd_api-0.17.1.post5-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:47d45c7a632305d9872c159228fc9e01c1ece9452bde2b4468bc9c79338bfa21", size = 8530062, upload-time = "2026-11-27T22:43:18.831Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/0b/75af7776c5da2fbe75729d68c31231b2fbf761e63eb28a615778ae8c570c/openpmd_api-0.17.1.post5-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:9de2239b85e6eef797bc2eeccc2c713a6c25bbd19d22a244f907a186ab882551", size = 5042484, upload-time = "2026-11-27T23:07:05.101Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/92/2f496310888bd22785741dd587c705e3375ddc1c6215be9023957fdc83e5/openpmd_api-0.17.1.post5-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:f98c1ef0b494481a394b83ba8fd801d9950bc69d2f63b5b101ad9557bac3fa24", size = 9198537, upload-time = "2026-11-27T22:49:19.059Z" },
+    { url = "https://files.pythonhosted.org/packages/56/44/908d71858e4c2692ea8df36539f1667e547db461a04ddf637b8836a08210/openpmd_api-0.17.1.post5-cp312-cp312-win32.whl", hash = "sha256:4ca033e8e9808700bcb9694cbe98739fed29bd4986c8983a468470f10df8f1b3", size = 2122533, upload-time = "2026-11-27T21:57:25.356Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/8d/eb9486214bea88533272c57292ef6975d40240c94b719f3a897c2c3c2e3f/openpmd_api-0.17.1.post5-cp312-cp312-win_amd64.whl", hash = "sha256:f4ba214ff2c187d70e6533f200e98e65810646d02e35323779de355177bf0d3b", size = 4971155, upload-time = "2026-11-27T22:16:28.063Z" },
+    { url = "https://files.pythonhosted.org/packages/62/57/3db7baf0f8b40ded9ce1dacde2db9b28b2651ca3d57e4afafbe28b75fd7f/openpmd_api-0.17.1.post5-cp312-cp312-win_arm64.whl", hash = "sha256:026904bab1bea006e6c4376914ad838f99cff33471c789eefd3317a2cdc7efd6", size = 2365712, upload-time = "2026-11-27T22:09:07.854Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/3e/200c656d3b22429c13c435c6228daf565b5e3cd6260f83c4268a40d4e2c4/openpmd_api-0.17.1.post5-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:a76a30532c4fed304045539c016963ff1da6986c4fc4988da6a3e183bcff9d1f", size = 4917876, upload-time = "2026-11-27T21:51:19.828Z" },
+    { url = "https://files.pythonhosted.org/packages/54/37/7429f0fcd9bace5a849a6c5d9b08e4319a81fae6f821422f04a4889ed62f/openpmd_api-0.17.1.post5-cp313-cp313-macosx_15_0_x86_64.whl", hash = "sha256:adc0efb8d4df1f06e662717f74caf79ce7df10534658ddba43cf33ccb9634d24", size = 5570224, upload-time = "2026-11-27T22:11:05.276Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/c6/a581177d5ec0af6d641680afa62c729f6e3da325ec08619dfcb448f81155/openpmd_api-0.17.1.post5-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:bd85c47413b31f54e15d4cf8a6b6793a52c9619918bc6dfa17f92ba0b0f4b15b", size = 7178083, upload-time = "2026-11-27T22:43:20.412Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/80/0c535cfe9ebfa6736e8ad423dd0b0fff80781b8167cf41653ad425c0579b/openpmd_api-0.17.1.post5-cp313-cp313-manylinux_2_28_i686.whl", hash = "sha256:4151dcdb811190dd8534de9671f49abb5a4ff3b519a812275363e5a42ea2b6d7", size = 3782027, upload-time = "2026-11-27T23:07:06.69Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/3c/3fa6c7e2ba370213a4eeb31a0ed95330fcc85cb79a3243e057b037d6fda8/openpmd_api-0.17.1.post5-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:37b6b62e715d77dfae00c125c138e394615114cc93b00416fdeaebc2ce9f6c71", size = 7938041, upload-time = "2026-11-27T22:49:21.083Z" },
+    { url = "https://files.pythonhosted.org/packages/33/82/5b5fa697753edea7ed9b90a65815b136650a03d88f006bc9215420407cf0/openpmd_api-0.17.1.post5-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:83fff616a81a4a42b9d5c05627b6492ef20aa69e5c5cf834a7aa374c198fe878", size = 8529388, upload-time = "2026-11-27T22:43:21.804Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/02/4982c69f82e083cb3c844c52042f203514595c5bf435260e26982491b40d/openpmd_api-0.17.1.post5-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:d7e72d4a64b27b21cd797c3cc89cc5623ad0915ffa6762168965d3c1a834b78e", size = 5041654, upload-time = "2026-11-27T23:07:08.049Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/f3/649ad7ca5c2299d1a63b71bb274432d56655822b55b8d52eb439f9bdfa94/openpmd_api-0.17.1.post5-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:0221a7b2afc89e4116b2762dae3772847bd69b19d8abb358c6d35958adb16e43", size = 9198017, upload-time = "2026-11-27T22:49:22.394Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/1a/bd800428c7569008098b80a2a86a438d69028839dc56a832463502b92a63/openpmd_api-0.17.1.post5-cp313-cp313-pyemscripten_2025_0_wasm32.whl", hash = "sha256:3306e53adbb89d4d3f54564ae1548415e94c8b67ad509627d910d4e3a300e4b8", size = 2101910, upload-time = "2026-11-27T21:28:32.703Z" },
+    { url = "https://files.pythonhosted.org/packages/de/ec/e120a682be8195dda52f7dbd734629aced842bf73cec611a294ad6986300/openpmd_api-0.17.1.post5-cp313-cp313-win32.whl", hash = "sha256:8f87eed64d5a87439df8ecabe9c80557204b2fd853690e5f35c2875efc7814dc", size = 2122346, upload-time = "2026-11-27T21:57:26.629Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/09/91fbd3244e957a33e31ab43565162486f8781617aaf2d55b3266bacecf3e/openpmd_api-0.17.1.post5-cp313-cp313-win_amd64.whl", hash = "sha256:31e6b709839f51b240b9571fb2f3fc35f7907acdb293922e8951a24dc2a55e50", size = 4971010, upload-time = "2026-11-27T22:16:29.337Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/66/89c8d2f9a59328ad6e51f535c4baa953cb9b41ecfc9a946d24f7330b8bd7/openpmd_api-0.17.1.post5-cp313-cp313-win_arm64.whl", hash = "sha256:36c3ce15d1eec79d1e412b932dbe3c0115ac9695299a4744c6c27da447ffbcf5", size = 2365740, upload-time = "2026-11-27T22:09:09.374Z" },
+    { url = "https://files.pythonhosted.org/packages/46/eb/7447471c07d38a74a7b2548475933576f7524da70349319a7a5985e76d6e/openpmd_api-0.17.1.post5-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:adfa63d8fa55a193eb378812ad587ad486282e361ff0179c79d159135385ca74", size = 4921226, upload-time = "2026-11-27T21:51:21.059Z" },
+    { url = "https://files.pythonhosted.org/packages/74/a4/3fd6404657a9f77b5c69b33389df223181bdc800afe03722a86dc35dafe4/openpmd_api-0.17.1.post5-cp314-cp314-macosx_15_0_x86_64.whl", hash = "sha256:bcf17a416ea06ba13406cdb3de5258a8c94792c18a09d5fe98edcfbf95c7bace", size = 5572214, upload-time = "2026-11-27T22:11:06.557Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/d5/f83a34b1aae344a68a1cc8fdb09731b9f907fe75a3fc6f65532efa25e5ab/openpmd_api-0.17.1.post5-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:ae1ff6449b95ce86400f88c4647f00edf4b1aaa0990b64da9c05592e8a39f94d", size = 7182272, upload-time = "2026-11-27T22:43:23.62Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/62/2d3bb0f66f801ecde57fd1744b278abdb4d2e8eda0e4a533b0f06850c5c3/openpmd_api-0.17.1.post5-cp314-cp314-manylinux_2_28_i686.whl", hash = "sha256:a0cb27b1bdc04437981eab841550f4fed47a724949bc2baa4d06a74810c24bb9", size = 3780109, upload-time = "2026-11-27T23:07:09.49Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/aa/07606cc4fe2d5dbb37d0df7e6e6369a13e6b5e41ab1e4677e0fc8172c08c/openpmd_api-0.17.1.post5-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:0826d3223c760661b25f8e5124515742bc41120cdb7a0d79d83a0df679a550be", size = 7940958, upload-time = "2026-11-27T22:49:24.499Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/b5/b4c4a20232612caf32d4c38e9b785c00d4f8ec6cc4c9fa1d067ef05878ad/openpmd_api-0.17.1.post5-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:f71c6d09d25ec02b3e02974e0106283ec68f94fa94a10fb678b37102dd26b55b", size = 8533307, upload-time = "2026-11-27T22:43:24.969Z" },
+    { url = "https://files.pythonhosted.org/packages/17/97/316b73afa67682c376539e236313bc0dc9dee45a5af098bcb10c68998bf8/openpmd_api-0.17.1.post5-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:5c482889a12a074422ac5b5334fc9f8d762637cce30012d54ec837fc9a90bd54", size = 5038240, upload-time = "2026-11-27T23:07:11.073Z" },
+    { url = "https://files.pythonhosted.org/packages/63/b5/fa78754fe61c942417f50c4d2c947b2f0ee2ee083ba24fa13914a241267c/openpmd_api-0.17.1.post5-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:25893451bca6364825cea997fde69ffc047311168b01967e36aae46ac0ee20f9", size = 9199467, upload-time = "2026-11-27T22:49:26.018Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/f3/1a7991717fa2c603cd41e82de03955739c1cf5bf63c385726e4261c431da/openpmd_api-0.17.1.post5-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:617589e8c2ed618b1d989779b319d61f6dd820ea5a0f52f1e529adf0f4c0ebaf", size = 2102221, upload-time = "2026-11-27T21:28:37.716Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/e9/02fb32974f2895f6e5da2744337415fc188500029251530b2c4ce947e897/openpmd_api-0.17.1.post5-cp314-cp314-win32.whl", hash = "sha256:f98a4db4fc25ab42853e29ef20c9abf3ead924b7bbb33ce4692eac0ddc97a430", size = 2160302, upload-time = "2026-11-27T21:57:27.81Z" },
+    { url = "https://files.pythonhosted.org/packages/56/c8/98daf08a53bbf754b3ea1a50c72804ed503b84b5348884e972e36d74ca18/openpmd_api-0.17.1.post5-cp314-cp314-win_amd64.whl", hash = "sha256:e25dafd0052afd9eb65faa8f24907c830859bd7b168d2e8121f366fc6634c2c2", size = 5119334, upload-time = "2026-11-27T22:16:31.131Z" },
+    { url = "https://files.pythonhosted.org/packages/65/40/00f9a55614ae07aaeba47dd5089f2eba16a2c7d904d901a66ad1c6926989/openpmd_api-0.17.1.post5-cp314-cp314-win_arm64.whl", hash = "sha256:ef319b89a434175f0901671e8de4472d091c9d60f87b808dcec12fe365e5e144", size = 2432348, upload-time = "2026-11-27T22:09:10.426Z" },
+    { url = "https://files.pythonhosted.org/packages/14/ae/127325401cb6c37f870fb51ab44bbb22c2b02724c259002cfa3eaf216c21/openpmd_api-0.17.1.post5-cp314-cp314t-macosx_14_0_arm64.whl", hash = "sha256:8845834bee74cdef2b0cbaa122af61d09653423ed250f3dc63f3dd973b7f85c5", size = 4990069, upload-time = "2026-11-27T21:51:22.424Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/6c/936cda880b4d537eb6f3299613d2d87f171a88e401b217b120794b43250e/openpmd_api-0.17.1.post5-cp314-cp314t-macosx_15_0_x86_64.whl", hash = "sha256:ab9dc781a43d2930a8b50d686bab7b569a31646e6d1ba7ee4a056af903278035", size = 5630679, upload-time = "2026-11-27T22:11:08.115Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/71/3c60dfa64740c625542e2933395cb72847f9f7473ffbacf753ec0031e414/openpmd_api-0.17.1.post5-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:6a520ba1b25a3bbff9169d572de9b5913b400929e3bc299e09d6eee72a61586a", size = 7183488, upload-time = "2026-11-27T22:43:26.817Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/12/36425dd79f0583bb8ca23e9f1b75f98ad89524ce11ee9af89c2b55fec36e/openpmd_api-0.17.1.post5-cp314-cp314t-manylinux_2_28_i686.whl", hash = "sha256:4c39386c057cbe023cb8c8a31f5e4a0962b319b2e2f3ba74fb4c24f47323946e", size = 3788492, upload-time = "2026-11-27T23:07:12.603Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/a8/7906ebf16437ff6f0784ae721a4bccb6baadf3af54beecc3d617acddd56a/openpmd_api-0.17.1.post5-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:c52ec6b87874ecd4b1310091069642f43200ef015ef99caf609bc87fc3f5d340", size = 7951319, upload-time = "2026-11-27T22:49:27.876Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/e5/2ef546a7f3ac753a89f54d19dd45ff4dbc2c3b0c3a943160371bd42d0b5f/openpmd_api-0.17.1.post5-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:8538246f8994788caa6f7dae680d743368a8778a89e3daf424891a6ff14de1c7", size = 8538313, upload-time = "2026-11-27T22:43:28.26Z" },
+    { url = "https://files.pythonhosted.org/packages/50/f5/bee579f0088300dcd41dc59dfb76899a24636aa4f5142f011f3fcd3b1f69/openpmd_api-0.17.1.post5-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:942f688d22c3c617411b6d20a3d88a792a9a7b5d199d28b10e3b34f58a73d858", size = 5046305, upload-time = "2026-11-27T23:07:13.817Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/9a/b6730b7b6cd188f73a42482cc8beb49ac79fd092b62d7bcfcd491ab1f6e6/openpmd_api-0.17.1.post5-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:3d3d7305485e0be6b1d08f2f79ff0f62a4d594349408356acd71072d58405e80", size = 9206996, upload-time = "2026-11-27T22:49:29.444Z" },
+    { url = "https://files.pythonhosted.org/packages/94/5b/5578eb01b9a27f0771106e4cc06d578662a6f8e4d2c5599919778c78437a/openpmd_api-0.17.1.post5-cp314-cp314t-win32.whl", hash = "sha256:e0c9907f2ddab23a55f526bc2ce39a25b554c973f903af36f0659aa686124be1", size = 2183596, upload-time = "2026-11-27T21:57:29.047Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/00/735ccd12cf2ae03e04a226636e1acf1b5f88f6a92a5943eb9d8837c1fd33/openpmd_api-0.17.1.post5-cp314-cp314t-win_amd64.whl", hash = "sha256:4ed0fa3aee1cb3727ce5bd6f7100cb5fc252ed60107ae2b2711cb801d1c1ad53", size = 5146515, upload-time = "2026-11-27T22:16:32.823Z" },
+    { url = "https://files.pythonhosted.org/packages/65/ad/0aba402d11f625a1a4b2ca540c8dfb686b0d1858c6d30ba4d9dd58e1d2d2/openpmd_api-0.17.1.post5-cp315-cp315-macosx_14_0_arm64.whl", hash = "sha256:c039851267fd844514d05e1ce4d0667c3e8d94f8d520114ecf4f1c3202c72791", size = 4921239, upload-time = "2026-11-27T21:51:23.854Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/1a/70551e4f9dc1a52e222718fb32ace2aaa18e95d57bd95479a5f537c62e02/openpmd_api-0.17.1.post5-cp315-cp315-macosx_15_0_x86_64.whl", hash = "sha256:a7be1da20dfcac6e2da8b9b25e2966ed9e4c4ff362896210ec8e25526b0d0a9d", size = 5572203, upload-time = "2026-11-27T22:11:09.565Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/bd/2c341db0fe0bc5a7843f8c8574dc360fdff5cd82bc9820e648e273e12d6b/openpmd_api-0.17.1.post5-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:2969291a156d15c597ea0dd54f31649068b421284f00927834a043e367811c71", size = 7182277, upload-time = "2026-11-27T22:43:30.092Z" },
+    { url = "https://files.pythonhosted.org/packages/25/5e/1af0b0291ea041defd22c3fc8ff1fec4a0d74a46c44f2609d8ec8b22ca7a/openpmd_api-0.17.1.post5-cp315-cp315-manylinux_2_28_i686.whl", hash = "sha256:dccb94a201ae5fa28f22f5da1273577d735d49862a47ade5180cedacb46af437", size = 3780112, upload-time = "2026-11-27T23:07:15.284Z" },
+    { url = "https://files.pythonhosted.org/packages/04/a8/3af0150356183a5745be4ba7afb94920d6b1007003b497021c7894fbbed3/openpmd_api-0.17.1.post5-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:55cf840cfd3b05bc7b82d138701000fc1d66a8c494a8e7d9647d814b16a465e5", size = 7940966, upload-time = "2026-11-27T22:49:31.099Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/34/b3927bbf7dc8eee9c35560deec2a6ebd70cdf3819ee3ec13342225a65d5c/openpmd_api-0.17.1.post5-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:cb785ac0417f4b58fd06f483893a3a97cedfe9e1cb0337afd9a05a5520039d0d", size = 8533306, upload-time = "2026-11-27T22:43:31.663Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/de/343b797f3b2afb8af16efe931c38f020ad44bec192106b8dc5996f45a6a1/openpmd_api-0.17.1.post5-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:1649b25d3e3c154207c3474865ece30de4dd91adf9d168cb1931c262cc06e90c", size = 5038247, upload-time = "2026-11-27T23:07:16.688Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/0e/f6aef9890437d50521a811785e79f6b0ad5262c3b132324f009353c40084/openpmd_api-0.17.1.post5-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:110e12d97ccf7323d89258fad671ac9e6722a84b1c1e2988c16a68d119d949b9", size = 9199473, upload-time = "2026-11-27T22:49:32.429Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/49/e053e1317cf92e70e8a774b2b49134d5e240d91ee65776866c8319ff61c1/openpmd_api-0.17.1.post5-cp315-cp315-pyemscripten_2026_5_wasm32.whl", hash = "sha256:b85a21d9eeae36204909d9cce0465d894078b08ee757387dfa8baebc6cabcd0a", size = 2101404, upload-time = "2026-11-27T21:30:30.566Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/91/e069feba3b78e5417494dab0f9e5a3dd2ac2f12109e66d1d6691a26dde4e/openpmd_api-0.17.1.post5-cp315-cp315-win32.whl", hash = "sha256:f93ad67c86bf9a1f8ed105a5ba5aa2dd241f9625d1d3fade03f75f16534bb8c4", size = 2160308, upload-time = "2026-11-27T21:57:30.501Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/6b/187d9e1507f78c8e9be17524bc1a29696f78610ed2111d36a785bb8cda2a/openpmd_api-0.17.1.post5-cp315-cp315-win_amd64.whl", hash = "sha256:17860e62d18b2f89000aceb03685cfd990b207d0854f67c134d48ef0bb4f0bfa", size = 5119307, upload-time = "2026-11-27T22:16:34.153Z" },
+    { url = "https://files.pythonhosted.org/packages/74/b6/f558a8c225e2671c20f35b121c7f82524fe9bf30000a9b1aaadc56419540/openpmd_api-0.17.1.post5-cp315-cp315-win_arm64.whl", hash = "sha256:c58023973e5502479b56895bf418c8dd59731d643df3ba322c39185f44fb3050", size = 2432419, upload-time = "2026-11-27T22:09:11.576Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/01/41512f1309289bcfa935f74f9e4239f3c4d414491db7f17a7081c605645f/openpmd_api-0.17.1.post5-cp315-cp315t-macosx_14_0_arm64.whl", hash = "sha256:da6c5e022ced0fa57cc73315098fd78691c6185794b4ac2e1d7c3cf5fb72e83e", size = 4989775, upload-time = "2026-11-27T21:51:25.35Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/15/304bf28eb28bba3648f73a3af38ca6b684e2ef55fa4a97c964bbeb3baacc/openpmd_api-0.17.1.post5-cp315-cp315t-macosx_15_0_x86_64.whl", hash = "sha256:96eec16a2e60a923f50b5ba0f41d9fb405c8b94e123e1068a0e854f033121b04", size = 5630671, upload-time = "2026-11-27T22:11:10.761Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/39/9540a173e6a46318bc61555a49550086969f5d788cb75a5a27a6d64428d9/openpmd_api-0.17.1.post5-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:5f91c9dd149d2e960798b9f25e0592e53efda41879e731e9d3d4fe541629b0c9", size = 7184002, upload-time = "2026-11-27T22:43:33.41Z" },
+    { url = "https://files.pythonhosted.org/packages/32/80/6c0ea3358169023ff9a7b2b4160bb62d0df15841a529e56ce0baf05f59ae/openpmd_api-0.17.1.post5-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:524fed63d7467088627796aaa6fff8ec7690c60f83ece9d98ba8823c7d22c756", size = 7949730, upload-time = "2026-11-27T22:49:34.233Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/fc/b44473e14208ba109dd5729d1ea375f497eb1cdcc3e81e4952ace3368b9d/openpmd_api-0.17.1.post5-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:a7b509553b939b0096d5f811c85249fc36eefda1615210ce600c44b7f121956c", size = 8539287, upload-time = "2026-11-27T22:43:35.077Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/4d/5710d408e78696e5c91b40c427201c88c17426e6ef1dd825bbf6d0d4b31c/openpmd_api-0.17.1.post5-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:11aadf6ebdad45762af0d9710c30533bb442645b5f83f281b1b16a4f4bf2df1d", size = 9210287, upload-time = "2026-11-27T22:49:35.693Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/35/ed5399a2e9a4a5a3476cd2684e6d692ade47f35b47f48034adb471fe7088/openpmd_api-0.17.1.post5-cp315-cp315t-win_amd64.whl", hash = "sha256:31cf7c6367c0e125e156fc73044ca3c0cd9a4a160c1dcd22a5c9e6f048bd0d16", size = 5146408, upload-time = "2026-11-27T22:16:35.857Z" },
+]
+
+[[package]]
 name = "packaging"
 version = "26.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1766,11 +1852,14 @@ name = "tack-dataset"
 version = "0.8.0"
 source = { editable = "packages/tack-dataset" }
 dependencies = [
-    { name = "tack-core" },
+    { name = "tack-core", extra = ["cpu"] },
     { name = "unyt" },
 ]
 
 [package.optional-dependencies]
+openpmd = [
+    { name = "openpmd-api" },
+]
 warp = [
     { name = "tack-core", extra = ["warp"] },
     { name = "warp-simdata", marker = "platform_machine == 'arm64' or sys_platform != 'darwin'" },
@@ -1778,12 +1867,13 @@ warp = [
 
 [package.metadata]
 requires-dist = [
-    { name = "tack-core", editable = "packages/tack-core" },
+    { name = "openpmd-api", marker = "extra == 'openpmd'", specifier = ">=0.17" },
+    { name = "tack-core", extras = ["cpu"], editable = "packages/tack-core" },
     { name = "tack-core", extras = ["warp"], marker = "extra == 'warp'", editable = "packages/tack-core" },
     { name = "unyt", specifier = ">=3.0" },
     { name = "warp-simdata", marker = "(platform_machine == 'arm64' and extra == 'warp') or (sys_platform != 'darwin' and extra == 'warp')", specifier = ">=0.2" },
 ]
-provides-extras = ["warp"]
+provides-extras = ["openpmd", "warp"]
 
 [[package]]
 name = "tack-rendering"
@@ -1832,6 +1922,7 @@ hip = [
 ]
 interop = [
     { name = "mfem", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+    { name = "tack-dataset", extra = ["openpmd"] },
     { name = "vtk" },
 ]
 level-zero = [
@@ -1867,6 +1958,7 @@ requires-dist = [
     { name = "tack-core", extras = ["metal"], marker = "extra == 'metal'", editable = "packages/tack-core" },
     { name = "tack-core", extras = ["mpi"], marker = "extra == 'mpi'", editable = "packages/tack-core" },
     { name = "tack-dataset", editable = "packages/tack-dataset" },
+    { name = "tack-dataset", extras = ["openpmd"], marker = "extra == 'interop'", editable = "packages/tack-dataset" },
     { name = "tack-dataset", extras = ["warp"], marker = "extra == 'warp'", editable = "packages/tack-dataset" },
     { name = "tack-rendering", editable = "packages/tack-rendering" },
     { name = "vtk", marker = "extra == 'interop'", specifier = ">=9.7.1" },

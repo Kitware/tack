@@ -59,13 +59,25 @@ __all__ = ["CellLocator", "Locations", "cached_locator"]
 
 
 class Locations(NamedTuple):
-    """Where ``CellLocator.find`` put each point: ``cells``, the cell holding it (-1
-    for none), in the dataset's ``id_dtype``; ``pcs``, its coordinates there; and
-    ``tets``, in polyhedra, its sub-tetrahedron in the cell (i32, -1 for none, and
-    for a shape beside polyhedra), ``None`` on cells with a reference element. On those ``pcs`` are parametric
-    coordinates; in a polyhedron they are the weights of the sub-tetrahedron's
-    face point and edge points (``views._PolyhedralLocation``), which a field's
-    view evaluates with ``tet_value(c, t, pc)``."""
+    """Holds where ``CellLocator.find`` put each point.
+
+    On cells with a reference element ``pcs`` are parametric coordinates; in
+    a polyhedron they are the weights of the sub-tetrahedron's face point and
+    edge points (``views._PolyhedralLocation``), which a field's view
+    evaluates with ``tet_value(c, t, pc)``.
+
+    Parameters
+    ----------
+    cells : tack.Array
+        The cell holding each point (-1 for none), in the dataset's
+        ``id_dtype``.
+    pcs : tack.Array
+        Each point's coordinates in its cell (3-vectors).
+    tets : tack.Array or None
+        In polyhedra, each point's sub-tetrahedron in its cell (``i32``, -1
+        for none, and for a shape beside polyhedra); ``None`` on cells with a
+        reference element.
+    """
 
     cells: object
     pcs: object
@@ -666,36 +678,60 @@ def _face_neighbors(sides, per_cell, neighbors):
 
 
 class CellLocator:
-    """Locates points in ``data``'s cells; build once, ``find`` many times. Of an
-    image (``UniformCoordinates``) or a rectilinear grid (``CartesianProduct``,
-    its axes increasing) of solid or sheet cells it builds nothing and finds
-    cells by arithmetic (``structured``; VTK's ``vtkImageData::FindCell``,
-    Viskores' ``CellLocatorUniformGrid`` and ``CellLocatorRectilinearGrid``), the
-    same cells and coordinates, bit for bit, as the bins; ``levels`` asks for the
-    bins anyway. Elsewhere it bins the cells. ``density``
-    is the bins per cell of the uniform grid a search from the cells buckets
-    the points in; the search from the points reads the cell bins
-    (``cell_bins``): with ``levels=2`` (the default) a two-level grid, as
-    Viskores' ``CellLocatorTwoLevel``, which holds meshes graded toward a body
-    in a large far field; with ``levels=1`` that uniform grid, as Viskores'
-    ``CellLocatorUniformBins`` and VTK's ``vtkStaticCellLocator``, fewer
-    candidates a search on a small, even mesh, and a few bins holding most of
-    the cells on a graded one.
+    """Locates points in a dataset's cells; build once, ``find`` many times.
 
-    The bins follow the cells' bounding boxes when it is made. It records the
-    geometry it was made from and that geometry's state (`serves`): `probe`
-    and advection take it for any dataset of the same topology and geometry,
-    and refuse it once Tack has written the positions since (a kernel, `fill`
-    or `copyto` into them). Without one they use the locator the topology
-    keeps (`cached_locator`), made again when the geometry changes, or kept
-    for a geometry of the same positions (a copy: `rebound`). Writes
-    Tack does not see -- through memory shared by DLPack, `export_memory` or
-    `wrap_ptr` -- need a new locator."""
+    Of an image (``UniformCoordinates``) or a rectilinear grid
+    (``CartesianProduct``, its axes increasing) of solid or sheet cells it
+    builds nothing and finds cells by arithmetic (``structured``; VTK's
+    ``vtkImageData::FindCell``, Viskores' ``CellLocatorUniformGrid`` and
+    ``CellLocatorRectilinearGrid``), the same cells and coordinates, bit for
+    bit, as the bins. Elsewhere it bins the cells, following their bounding
+    boxes when it is made.
+
+    It records the geometry it was made from and that geometry's state
+    (``serves``): ``probe`` and advection take it for any dataset of the same
+    topology and geometry, and refuse it once Tack has written the positions
+    since (a kernel, ``fill`` or ``copyto`` into them). Without one they use
+    the locator the topology keeps (``cached_locator``), made again when the
+    geometry changes, or kept for a geometry of the same positions (a copy:
+    ``rebound``).
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    density : float, optional
+        The bins per cell of the uniform grid a search from the cells buckets
+        the points in (default 1).
+    levels : int, optional
+        The levels of the cell bins (``cell_bins``) a search from the points
+        reads: 2 (the default) for a two-level grid, as Viskores'
+        ``CellLocatorTwoLevel``, which holds meshes graded toward a body in a
+        large far field; 1 for a uniform grid, as Viskores'
+        ``CellLocatorUniformBins`` and VTK's ``vtkStaticCellLocator``, fewer
+        candidates a search on a small, even mesh. Given on a structured
+        grid, it asks for the bins anyway.
+
+    Raises
+    ------
+    ValueError
+        If ``levels`` is not 1 or 2.
+    NotImplementedError
+        If cells without a reference element are not star-shaped from their
+        cell point and cannot be located.
+
+    Notes
+    -----
+    Writes Tack does not see -- through memory shared by DLPack,
+    ``export_memory`` or ``wrap_ptr`` -- need a new locator.
+    """
 
     @on_inputs_device
     def __init__(self, data, density=1.0, levels=None):
+        from tack.dataset import units
         from tack.dataset.dataset import DataSet
 
+        units.uniform("CellLocator geometry", data.unit)
         if levels not in (None, 1, 2):
             raise ValueError(f"a cell locator has 1 or 2 levels of bins, not {levels!r}")
         #: Cells with no reference element -- polyhedra, polygons, polylines --
@@ -827,18 +863,39 @@ class CellLocator:
                 tack.zeros((1,), self.data.dtype, device=device), 0)
 
     def serves(self, data):
-        """Whether it locates in ``data``'s cells as they are: the topology and the
-        geometry's values it was made from, with nothing written to them by Tack
-        since."""
+        """Tells whether it locates in a dataset's cells as they are.
+
+        Parameters
+        ----------
+        data : DataSet
+            The dataset.
+
+        Returns
+        -------
+        bool
+            Whether ``data`` has the topology and the geometry's values it was
+            made from, with nothing written to them by Tack since.
+        """
         return (data.topology is self.data.topology
                 and data.geometry.values is self._geometry
                 and arrays._revision(self._geometry) == self._revision)
 
     def holds_positions_of(self, data):
-        """Whether ``data`` is its topology at its origin with the same positions it
-        was made from, in another geometry (a copy of the positions, or new arrays
-        of the same values): its bins are ``data``'s too. The values are compared
-        on the device."""
+        """Tells whether a dataset has the positions it was made from, in another geometry.
+
+        Its bins are then the dataset's too.
+
+        Parameters
+        ----------
+        data : DataSet
+            The dataset: its topology at its origin, with a copy of the positions
+            or new arrays of the same values.
+
+        Returns
+        -------
+        bool
+            Whether the positions are the same, compared on the device.
+        """
         mine, theirs = self._geometry, data.geometry.values
         return (data.topology is self.data.topology
                 and np.array_equal(np.asarray(data.origin), np.asarray(self.data.origin))
@@ -846,9 +903,19 @@ class CellLocator:
                 and _same_values(mine, theirs, data))
 
     def rebound(self, data):
-        """This locator for ``data``, a geometry of the same positions
-        (``holds_positions_of``): its bins and boxes shared, and the search,
-        which reads the positions themselves, made again from ``data``'s."""
+        """Gives this locator for a geometry of the same positions (``holds_positions_of``).
+
+        Parameters
+        ----------
+        data : DataSet
+            The dataset.
+
+        Returns
+        -------
+        CellLocator
+            A locator sharing this one's bins and boxes, its search, which reads
+            the positions themselves, made again from ``data``'s.
+        """
         from tack.dataset.dataset import DataSet
 
         out = copy.copy(self)
@@ -867,13 +934,20 @@ class CellLocator:
 
     @on_inputs_device
     def cell_bins(self):
-        """The cells each leaf may hold, for queries that run from the points (a
-        particle asking for its cell): ``(offsets, cells)``, CSR by leaf, the
-        cells whose boxes, widened by their tolerance, overlap the leaf. With
-        two levels the leaves are a two-level grid: a coarse uniform grid of
-        about ``_CELLS_PER_BIN`` cells a bin, each bin a uniform grid of leaves
-        sized by its count (``leaves``); with one, the uniform grid of about
-        ``density`` bins a cell, each bin one leaf. Made on first use and kept."""
+        """Gives the cells each leaf may hold, for queries that run from the points.
+
+        A particle asking for its cell is one such query. The leaves hold the
+        cells whose boxes, widened by their tolerance, overlap them. With two
+        levels the leaves are a two-level grid: a coarse uniform grid of about
+        ``_CELLS_PER_BIN`` cells a bin, each bin a uniform grid of leaves sized by
+        its count (``leaves``); with one, the uniform grid of about ``density``
+        bins a cell, each bin one leaf. Made on first use and kept.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(offsets, cells)``, CSR by leaf.
+        """
         if "_cell_bins" not in self.__dict__:
             self._boxes()
             data = self.data
@@ -918,22 +992,37 @@ class CellLocator:
 
     @on_inputs_device
     def leaves(self):
-        """The two-level grid's leaves (``cell_bins``): ``(dims, starts)``, each
-        coarse bin's leaves along x, y and z (``dims[3 * b + axis]``) and its
-        first leaf's index."""
+        """Gives the two-level grid's leaves (``cell_bins``).
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(dims, starts)``: each coarse bin's leaves along x, y and z
+            (``dims[3 * b + axis]``) and its first leaf's index.
+        """
         self.cell_bins()
         return self._leaves
 
     @on_inputs_device
     def cell_neighbors(self):
-        """Each cell's neighbours across its faces, for advection's walk from the cell
-        a particle was last found in (``advect(..., neighbors=True)``): ``_MAX_FACES``
-        ids a cell, cell ``c``'s across its local face ``k`` at ``_MAX_FACES * c +
-        k``, ``-1`` where there is none (the boundary, a face it does not have).
-        ``None`` for a topology whose cells are not solids, or that has polyhedra,
-        alone or beside shapes (no walk there). Made
-        from the topology's faces on first use and kept: ``_MAX_FACES`` ids a cell
-        (1.1 GB at 46.9M cells), and the faces' derivation the first time."""
+        """Gives each cell's neighbours across its faces, for advection's walk.
+
+        ``advect(..., neighbors=True)`` reads them. Made from the topology's
+        faces on first use and kept.
+
+        Returns
+        -------
+        tack.Array or None
+            ``_MAX_FACES`` ids a cell, cell ``c``'s across its local face ``k`` at
+            ``_MAX_FACES * c + k``, -1 where there is none (the boundary, a face it
+            does not have); ``None`` for a topology whose cells are not solids, or
+            that has polyhedra, alone or beside shapes.
+
+        Notes
+        -----
+        It costs ``_MAX_FACES`` ids a cell (1.1 GB at 46.9M cells), and the
+        faces' derivation the first time.
+        """
         if "_cell_neighbors" not in self.__dict__:
             data = self.data
             topology = data.topology
@@ -963,17 +1052,27 @@ class CellLocator:
 
     @on_inputs_device
     def find(self, points, hidden=None):
-        """``Locations(cells, pcs, tets)`` for ``points`` (an ``(n, 3)`` host array or
-        a field of 3-vectors): each point's cell (-1 for none) and its
-        coordinates there, and in polyhedra its sub-tetrahedron (``tets`` is
-        ``None`` otherwise). See ``Locations``.
+        """Finds each point's cell and its coordinates there.
 
-        ``hidden``, a dataset's cell ghost marks (``data.ghosts.cells``), leaves
-        its hidden and refined cells out: they hold no points, so a point in one
-        is found in a neighbour within its tolerance, or nowhere -- what the
-        dataset with them extracted (``ghosts.visible``) gives, without
-        extracting them or building another locator. The marks are the query's,
-        not the locator's, so one locator serves datasets of any marks."""
+        Parameters
+        ----------
+        points : numpy.ndarray or Field
+            An ``(n, 3)`` host array, or a field of 3-vectors.
+        hidden : tack.Array, optional
+            A dataset's cell ghost marks (``data.ghosts.cells``), whose hidden
+            and refined cells are left out: they hold no points, so a point in one
+            is found in a neighbour within its tolerance, or nowhere -- what the
+            dataset with them extracted (``ghosts.visible``) gives, without
+            extracting them or building another locator. The marks are the
+            query's, not the locator's, so one locator serves datasets of any
+            marks.
+
+        Returns
+        -------
+        Locations
+            ``(cells, pcs, tets)``: each point's cell (-1 for none), its
+            coordinates there, and in polyhedra its sub-tetrahedron.
+        """
         return self._find(points, hidden=hidden)[0]
 
     def _find_holding(self, points, hidden=None):

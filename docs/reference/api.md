@@ -63,6 +63,18 @@ address them, otherwise theirs. See [Backends: Devices](../core/choose-a-device.
 
 ::: tack.sync_async
 
+::: tack.run_on
+
+### Memory
+
+::: tack.memory_info
+
+::: tack.MemoryInfo
+
+::: tack.reset_peak_memory
+
+::: tack.memory_peak
+
 ## Arrays
 
 `tack.Array` holds storage on one device (`a.device`), chosen at allocation. Its shape

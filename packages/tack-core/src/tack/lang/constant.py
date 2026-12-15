@@ -44,16 +44,16 @@ class FloatConstant(float):
 
 
 class ArrayConstant:
-    """A vector or matrix that kernels may read by name.
+    """Holds a vector or matrix that kernels may read by name.
 
     ``SUN = tack.constant((0.5, 0.5, 0.0))`` is the vector
     ``tack.vec3(0.5, 0.5, 0.0)`` in a kernel, and
     ``tack.constant(((1, 0), (0, 1)))`` the matrix with those rows, each
-    component a constant with the rules of ``tack.constant``. On the host
-    it indexes and iterates like a tuple of its rows and converts to a
-    NumPy array: ``np.array(SUN, np.float32)``, ``SUN[1]``, ``len(SUN)``.
-    It is not a tuple, so ``+`` does not concatenate it by mistake; do
-    host arithmetic on ``np.asarray(SUN)``.
+    component a constant with the rules of ``tack.constant``. On the host it
+    indexes and iterates like a tuple of its rows and converts to a NumPy
+    array: ``np.array(SUN, np.float32)``, ``SUN[1]``, ``len(SUN)``. It is not
+    a tuple, so ``+`` does not concatenate it by mistake; do host arithmetic
+    on ``np.asarray(SUN)``.
     """
 
     def __init__(self, components, shape, dtype):
@@ -101,10 +101,10 @@ class ArrayConstant:
 
 
 def constant(value, dtype=None):
-    """Declare a named constant that kernels and device functions may read.
+    """Declares a named constant that kernels and device functions may read.
 
-    ``DT = tack.constant(0.01)`` at module (or enclosing function) scope
-    lets a kernel write ``DT`` as if it were the literal ``0.01``. Without
+    ``DT = tack.constant(0.01)`` at module (or enclosing function) scope lets
+    a kernel write ``DT`` as if it were the literal ``0.01``. Without
     ``dtype`` the constant behaves exactly like that literal: an integer
     takes the narrowest of i32, i64 and u64 that holds it, and a float is
     weak, taking the precision of what it meets. With ``dtype`` it has that
@@ -113,10 +113,34 @@ def constant(value, dtype=None):
     wrapping u32 arithmetic, and ``tack.constant(0.1, tack.f64)`` is the
     exact double.
 
-    The value is fixed here. A kernel reads the constant its name is bound
-    to when the kernel is first compiled; binding the name to another
-    constant afterwards does not change a compiled kernel, the same rule
-    as for device functions.
+    Parameters
+    ----------
+    value : int, float, or tuple, list or numpy.ndarray of them
+        The constant's value; a tuple or list (or one of them) makes a vector
+        (or matrix) constant.
+    dtype : tack.ScalarType, optional
+        The constant's type; by default that of the literal.
+
+    Returns
+    -------
+    int or float or ArrayConstant
+        An ``int`` or ``float`` subclass, or an ``ArrayConstant``.
+
+    Raises
+    ------
+    TypeError
+        If ``dtype`` is not a Tack scalar type, an integer type is given a
+        floating value, ``value`` is not a number or a tuple of them, or a
+        tuple mixes numbers and rows or nests more than two levels.
+    ValueError
+        If the value does not fit its type, a tuple is empty, or a matrix's
+        rows differ in length.
+
+    Notes
+    -----
+    A kernel reads the constant its name is bound to when the kernel is
+    first compiled; binding the name to another constant afterwards does not
+    change a compiled kernel, the same rule as for device functions.
     """
     if dtype is not None and not isinstance(dtype, ScalarType):
         raise TypeError(f"tack.constant dtype must be a Tack scalar type, not {dtype!r}")

@@ -70,7 +70,9 @@ class ExpressionSpace(Space):
         """Its values for a writer: at the points where the expression is continuous,
         otherwise at the cell centers."""
         with P.bound({**(P._BINDINGS.get() or {}), **self.names}):
-            out = P.evaluate(self.text, data, at="points" if self.continuous else "cells")
+            # self.text already includes unit conversions inserted when the field was built.
+            at = "points" if self.continuous else "cells"
+            out = P._compile([self.text], data, at, None, None)(data)
         return td.Field(out.space, out.values, field.unit)
 
     def attributes(self, group=None, dtype=None):

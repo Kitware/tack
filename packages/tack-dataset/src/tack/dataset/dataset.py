@@ -48,26 +48,48 @@ __all__ = ["DataSet", "Field", "for_each", "rectilinear_grid"]
 
 
 class Field:
-    """A space and its values: any array, explicit or implicit, of scalars or vectors,
-    with one value per degree of freedom of the space. Everything else a kernel needs
-    to find them belongs to the space.
+    """Holds a space and its values: one value per degree of freedom of the space.
 
-    ``unit`` is the values' physical unit, a string such as ``"m/s"`` kept in
-    unyt's canonical spelling (``tack.dataset.units``), or ``None`` for unknown:
-    meaning, which kernels never see. Filters that keep a quantity keep its
-    unit; anything else gives ``None`` rather than a guess.
+    Everything else a kernel needs to find the values belongs to the space.
 
-    ``kind`` is what the values are (``tack.dataset.Kind``, or a registered name
-    such as ``"Pressure"``; ``tack.dataset.kinds``), ``None`` for unknown. The unit
-    must have its dimensions, and the space's values its rank. No filter reads a
-    kind yet.
+    Parameters
+    ----------
+    space : tack.dataset.Space
+        The space, on a topology.
+    values : tack.Array or tack.arrays implicit array
+        The values, explicit or implicit, scalars or vectors, one per degree
+        of freedom of ``space``.
+    unit : str or sequence of str or None, optional
+        The values' physical unit, such as ``"m/s"``, kept in unyt's canonical
+        spelling (``tack.dataset.units``). A sequence gives a unit per component
+        in storage order. ``None`` (default) denotes an unknown unit.
+        Filters that keep a quantity keep its unit; anything else gives
+        ``None`` rather than a guess.
+    gradient : Field, optional
+        The values' world gradient where something other than the basis gives
+        it, such as a solver's own reconstruction: a field on the same
+        topology of 3 values each for a scalar, 3k row by row for a vector of
+        k components (``gradients``' layout). ``world_gradient``,
+        ``world_jet`` and ``gradients`` read it, evaluated as that field's
+        view evaluates it; the Hessian, which a gradient does not determine,
+        is NaN.
+    kind : tack.dataset.Kind or str, optional
+        What the values are, or a registered name such as ``"Pressure"``
+        (``tack.dataset.kinds``); ``None`` (default) for unknown. The unit
+        must have its dimensions, and the values its rank. No filter reads a
+        kind yet.
 
-    ``gradient``, a field on the same topology, is its world gradient where something
-    other than its basis gives it, such as a solver's own reconstruction: 3 values
-    each for a scalar, 3k row by row for a vector of k components (``gradients``'
-    layout). ``world_gradient``, ``world_jet`` and ``gradients`` read it, evaluated
-    at the point asked for as that field's view evaluates it; the Hessian, which a
-    gradient does not determine, is NaN."""
+    Raises
+    ------
+    TypeError
+        If ``space`` is not a ``Space``, ``values`` are not an array, or
+        ``gradient`` is not a ``Field``.
+    ValueError
+        If ``values`` are not one per degree of freedom or on another device
+        than the space's topology, ``unit`` is not a unit, the gradient is on
+        another topology or of the wrong width, or the kind does not fit the
+        unit or the values.
+    """
 
     def __init__(self, space, values, unit=None, gradient=None, kind=None):
         if not isinstance(space, Space):
@@ -78,7 +100,7 @@ class Field:
                              f"{arrays.size_of(values)}")
         self.space = space
         self.values = values
-        self._unit = units.canonical(unit)
+        self._unit = units.for_components(unit, arrays.width_of(values) or 1)
         _ = self._device                    # refuses values on another device
         if gradient is not None:
             if not isinstance(gradient, Field):
@@ -91,6 +113,46 @@ class Field:
                                  f"not {arrays.width_of(gradient.values) or 1}")
         self.gradient = gradient
         self._kind = _checked_kind(kinds.coerce(kind), space, values, self._unit)
+
+    @classmethod
+    def from_components(cls, space, values, *components, unit=None, kind=None):
+        """Make a field for one quantity in a packed array, sharing its storage.
+
+        Parameters
+        ----------
+        space : tack.dataset.Space
+            Where the packed values live.
+        values : tack.Array or tack.arrays implicit array
+            Vector values, one row per degree of freedom.
+        *components : int
+            One column for a scalar, or two to four columns in output order
+            for a vector. Column indices start at zero.
+        unit : str or sequence of str or None, optional
+            Shared unit or one label per selected column, in output order.
+        kind : tack.dataset.Kind or str, optional
+            Kind of the selected quantity, checked as for any field.
+
+        Returns
+        -------
+        Field
+            A field on the given space that reads the selected columns.
+        """
+        views.storage(values)
+        if not 1 <= len(components) <= 4:
+            raise ValueError("select one to four components of the packed array")
+        parts = [arrays.ExtractComponent(values, i) for i in components]
+        selected = parts[0] if len(parts) == 1 else arrays.Components(*parts)
+        return cls(space, selected, unit=unit, kind=kind)
+
+    def _moved_to(self, topology, target, values=None):
+        """This field on a transferred topology, optionally using values already copied."""
+        space = self.space._rebuilt_on(topology)
+        if values is None:
+            values = self.values.to_device(target)
+        if isinstance(space, L2) and space.layout != self.space.layout:
+            values = _relaid(values, self.space, space)
+        gradient = None if self.gradient is None else self.gradient._moved_to(topology, target)
+        return Field(space, values, self.unit, gradient=gradient, kind=self.kind)
 
     @classmethod
     def _assembled(cls, space, values, unit=None):
@@ -107,12 +169,42 @@ class Field:
 
     @property
     def unit(self):
-        """The values' unit, a string, or ``None`` if unknown."""
+        """The shared unit, or an ordered tuple when components have different units."""
         return self._unit
 
     @property
+    def component_units(self):
+        """One unit per component in storage order, including unknown units."""
+        if isinstance(self._unit, tuple):
+            return self._unit
+        return (self._unit,) * (arrays.width_of(self.values) or 1)
+
+    def component(self, index):
+        """Read one vector component as a scalar field with its corresponding unit.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based component index.
+
+        Returns
+        -------
+        Field
+            A view on the same space, including the corresponding row of an
+            explicitly supplied gradient.
+        """
+        values = arrays.ExtractComponent(self.values, index)
+        gradient = self.gradient
+        if gradient is not None:
+            columns = range(3 * int(index), 3 * int(index) + 3)
+            labels = gradient.component_units
+            gradient = Field.from_components(gradient.space, gradient.values, *columns,
+                                             unit=labels[columns.start:columns.stop])
+        return Field(self.space, values, self.component_units[index], gradient=gradient)
+
+    @property
     def kind(self):
-        """What the values are, a ``tack.dataset.Kind``, or ``None`` if unknown."""
+        """Gives what the values are, a ``tack.dataset.Kind``, or ``None`` if unknown."""
         return self._kind
 
     @property
@@ -124,13 +216,26 @@ class Field:
 
     @property
     def device(self):
-        """The `tack.Device` its values are on."""
+        """Gives the ``tack.Device`` its values are on."""
         return as_device(self._device or get_backend())
 
     def view(self, group):
-        """This field's view for ``group``: the group's kind and shape, the space, and
-        the storage its values are read through. A space that varies reads its key
-        for the group from ``group.keys``: launch it through ``for_each``."""
+        """Gives this field's view for a group of cells.
+
+        A space that varies reads its key for the group from ``group.keys``:
+        launch it through ``for_each``.
+
+        Parameters
+        ----------
+        group : DomainGroup
+            The group, one of ``DataSet.launch_groups``.
+
+        Returns
+        -------
+        device class
+            The view: the group's kind and shape, the space, and the storage the
+            values are read through.
+        """
         mixins, attributes = _space_parts(self, group)
         return group.view(*mixins, **attributes)
 
@@ -159,6 +264,8 @@ def _kind_problem(kind, space, values, unit):
     ``None`` if it can."""
     if kind is None:
         return None
+    if isinstance(unit, tuple):
+        return f"a field of kind {kind!r} requires one common unit, got {unit!r}"
     if not units.same_dimensions(unit, kind.reference_unit):
         return f"a {kind.name} is in units like {kind.reference_unit!r}, not {unit!r}"
     from tack.dataset.vector_spaces import HCurl, HDiv
@@ -321,7 +428,7 @@ def _as_geometry(geometry, topology, dtype, unit=None):
     in ``unit``; a ``Field`` is checked, and given ``unit`` if it has none (two
     units are refused)."""
     if isinstance(geometry, Field) and unit is not None:
-        unit = units.canonical(unit)
+        unit = units.for_components(unit, 3)
         if geometry.unit is None:
             geometry = Field(geometry.space, geometry.values, unit)
         elif not units.same(geometry.unit, unit):
@@ -822,33 +929,58 @@ def _with_stored_values(data):
 
 
 class DataSet:
-    """A topology, a geometry, named fields and named sets. The geometry is a
-    ``Field`` in ``H1`` or ``L2`` of 3-vectors -- or positions per point (a host
-    array, or any array of 3-vectors, such as a device array or a
-    ``CartesianProduct``), which become an ``H1`` field -- kept apart from
-    ``fields`` as ``data.geometry``: algorithms move it with the cells, never as
-    one of the fields they carry or select. ``ghosts``, a
-    ``tack.dataset.Ghosts`` or ``None``, marks the cells and points
-    another piece of a partitioned dataset owns; ``global_ids``, a
-    ``tack.dataset.GlobalIds`` or ``None``, numbers them across the pieces.
+    """Holds a topology, a geometry, named fields and named sets.
 
-    ``origin``, three floats kept in double precision on the host, is where the
-    geometry's coordinates start: a position is ``origin + value``, the value
-    in the geometry's type (``tack.f32``, or ``tack.f64`` on a device that has
-    it). Kernels see only the values, so coordinates far from zero -- a LiDAR
-    survey's eastings and northings -- keep their precision in single
-    precision. Filters keep it; what takes or gives absolute positions
-    (implicit functions, probe points, seeds, ``world_positions``, the VTK
-    interop) converts on the host in double precision.
+    The geometry is kept apart from ``fields`` as ``data.geometry``:
+    algorithms move it with the cells, never as one of the fields they carry
+    or select. Positions are ``origin + value``, the value in the geometry's
+    type, so coordinates far from zero -- a LiDAR survey's eastings and
+    northings -- keep their precision in single precision; kernels see only
+    the values. Filters keep the origin, the unit and the time; what takes
+    or gives absolute positions (implicit functions, probe points, seeds,
+    ``world_positions``, the VTK interop) converts on the host in double
+    precision. Tack holds no series of steps; filters that need earlier steps
+    keep what they need (``tack.dataset.temporal``).
 
-    ``unit`` is the spatial unit, the geometry field's (``DataSet.unit``), in
-    which ``origin`` is too; a geometry ``Field`` brings its own.
+    Parameters
+    ----------
+    topology : tack.dataset topology
+        The cells and their points.
+    geometry : Field or array_like
+        A ``Field`` of 3-vectors in ``H1`` or ``L2``, or positions per point
+        (a host array, or any array of 3-vectors, such as a device array or a
+        ``CartesianProduct``), which become an ``H1`` field.
+    fields : mapping, optional
+        Fields by name, or by ``(name, space)`` where two share a name.
+    sets : mapping, optional
+        Named ``Set``s of the points, cells, faces or edges.
+    dtype : tack.ScalarType, optional
+        Type of positions given per point; by default the default float type.
+    ghosts : tack.dataset.Ghosts, optional
+        Marks of the cells and points another piece of a partitioned dataset
+        owns.
+    global_ids : tack.dataset.GlobalIds, optional
+        Numbers of the cells and points across the pieces.
+    origin : sequence of float, optional
+        Where the geometry's coordinates start, three floats kept in double
+        precision on the host; by default zero.
+    unit : str or sequence of str or None, optional
+        A shared coordinate unit or one unit per axis in x, y, z order.
+        The origin uses the same units. A geometry field supplies its own.
+    time : float, optional
+        When the data are, in ``time_unit``.
+    time_unit : str, optional
+        The unit of ``time``, a unit of time.
 
-    ``time`` is when the data are, a double on the host or ``None``, in
-    ``time_unit`` (a unit of time, or ``None`` for unknown): one step of a
-    simulation as it streams through filters, which keep both, as they keep
-    the origin. Tack holds no series of steps; filters that need earlier steps
-    keep what they need (``tack.dataset.temporal``)."""
+    Raises
+    ------
+    TypeError
+        If the geometry is not 3-vectors in ``H1`` or ``L2``.
+    ValueError
+        If a part (the geometry or a field) is on another topology or another
+        device, the geometry's unit is not ``unit``, ``time`` is not finite,
+        or ``time_unit`` is not a unit of time.
+    """
 
     @on_inputs_device
     def __init__(self, topology, geometry, fields=None, sets=None, dtype=None,
@@ -867,6 +999,10 @@ class DataSet:
         self.ghosts = ghosts
         self.global_ids = global_ids
         _ = self._device                    # refuses parts on two devices
+
+    def _check_call(self, name):
+        if name != "__init__":
+            units.check_geometry(name, self.unit)
 
     def _with_ghosts(self, ghosts, check=True):
         """A copy with ``ghosts`` for marks, sharing everything else, and checked only
@@ -942,14 +1078,25 @@ class DataSet:
 
     @property
     def device(self):
-        """The `tack.Device` it is on: where its algorithms run and allocate."""
+        """Gives the ``tack.Device`` it is on: where its algorithms run and allocate."""
         return as_device(self._device or get_backend())
 
     def to_device(self, device):
-        """This dataset on ``device``: itself if it is already there, else a copy --
-        the topology made from its arrays copied there, each field in the same
-        space on it, the sets by the same ids. What the topology derives (faces,
-        groups, layouts) is derived there afresh, not copied."""
+        """Gives this dataset on another device.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device.
+
+        Returns
+        -------
+        DataSet
+            This dataset itself if it is already there, else a copy: the topology
+            made from its arrays copied there, each field in the same space on
+            it, the sets by the same ids. What the topology derives (faces,
+            groups, layouts) is derived there afresh, not copied.
+        """
         from tack.dataset.sets import Set
 
         target = as_device(backend_of(device))
@@ -958,20 +1105,12 @@ class DataSet:
             return self
         topology = self.topology.to_device(target)
 
-        def moved(field):
-            space = field.space._rebuilt_on(topology)
-            values = field.values.to_device(target)
-            if isinstance(space, L2) and space.layout != field.space.layout:
-                values = _relaid(values, field.space, space)      # "auto" chose another
-            gradient = None if field.gradient is None else moved(field.gradient)
-            return Field(space, values, field.unit, gradient=gradient, kind=field.kind)
-
         sets = {name: Set._from_sorted_ids(topology, s.on, s.ids.to_device(target))
                 for name, s in self.sets.items()}
         ghosts = None if self.ghosts is None else self.ghosts.to_device(target)
         global_ids = None if self.global_ids is None else self.global_ids.to_device(target)
-        out = DataSet(topology, moved(self.geometry),
-                      {name: moved(field) for name, field in self.fields.items()},
+        out = DataSet(topology, self.geometry._moved_to(topology, target),
+                      {name: field._moved_to(topology, target) for name, field in self.fields.items()},
                       sets, dtype=self.dtype, ghosts=ghosts, global_ids=global_ids,
                       **self._frame())
         out._ghosts_lost = self._ghosts_lost
@@ -979,9 +1118,11 @@ class DataSet:
 
     @property
     def sets(self):
-        """Named ``Set``s of this dataset's points, cells, faces or edges, checked as
-        they are put in: a set of another topology, or named for a domain, is
-        refused."""
+        """Gives the named ``Set``s of its points, cells, faces or edges.
+
+        They are checked as they are put in: a set of another topology, or
+        named for a domain, is refused.
+        """
         return self._sets
 
     @sets.setter
@@ -990,8 +1131,11 @@ class DataSet:
 
     @property
     def fields(self):
-        """Its fields by name and space (``Fields``): ``fields["p"]``, or
-        ``fields["p", td.Constant]`` where a point and a cell field share a name."""
+        """Gives its fields by name and space (``Fields``).
+
+        ``fields["p"]`` is the field named ``p``; ``fields["p", td.Constant]``
+        picks one where a point and a cell field share a name.
+        """
         return self._fields
 
     @fields.setter
@@ -1013,16 +1157,16 @@ class DataSet:
 
     @property
     def ghosts(self):
-        """The ghost marks of its cells and points (``tack.dataset.Ghosts``),
-        or ``None``: which cells and points another piece owns, in VTK's
-        ``vtkGhostType`` bits.
+        """Gives the ghost marks of its cells and points (``tack.dataset.Ghosts``), or ``None``.
 
-        Filters that keep the cells and points (``warp``, ``transform``,
-        ``shrink``, ``as_polyhedra``, ``probe``'s target, ...) keep the marks;
-        others do not carry them yet, and their output remembers that it lost
-        them, so ``statistics`` and ``entropy`` refuse it rather than count
-        shared cells and points once per piece. Setting marks again clears
-        that."""
+        The marks say which cells and points another piece owns, in VTK's
+        ``vtkGhostType`` bits. Filters that keep the cells and points
+        (``warp``, ``transform``, ``shrink``, ``as_polyhedra``, ``probe``'s
+        target, ...) keep the marks; others do not carry them yet, and their
+        output remembers that it lost them, so ``statistics`` and ``entropy``
+        refuse it rather than count shared cells and points once per piece.
+        Setting marks again clears that.
+        """
         return self._ghosts
 
     @ghosts.setter
@@ -1039,10 +1183,12 @@ class DataSet:
 
     @property
     def global_ids(self):
-        """The global ids of its points and cells (``tack.dataset.GlobalIds``), or
-        ``None``: each one's number across every piece of a partitioned dataset.
-        Filters carry them where an output entity is an input entity (kept points,
-        kept or extracted cells); what a filter makes has none."""
+        """Gives the global ids of its points and cells (``tack.dataset.GlobalIds``), or ``None``.
+
+        Each is the entity's number across every piece of a partitioned
+        dataset. Filters carry them where an output entity is an input entity
+        (kept points, kept or extracted cells); what a filter makes has none.
+        """
         return self._global_ids
 
     @global_ids.setter
@@ -1058,9 +1204,11 @@ class DataSet:
 
     @property
     def origin(self):
-        """Where the geometry's coordinates start, ``(x, y, z)`` in double precision:
-        a position is ``origin`` plus the geometry's value. ``(0.0, 0.0, 0.0)``
-        unless set."""
+        """Gives where the geometry's coordinates start, ``(x, y, z)`` in double precision.
+
+        A position is ``origin`` plus the geometry's value; ``(0.0, 0.0, 0.0)``
+        unless set.
+        """
         return self._origin
 
     @origin.setter
@@ -1069,8 +1217,7 @@ class DataSet:
 
     @property
     def time(self):
-        """When the data are, a float, or ``None``: one step's time, in
-        ``time_unit``."""
+        """Gives when the data are, a float in ``time_unit``, or ``None``."""
         return self._time
 
     @time.setter
@@ -1084,7 +1231,7 @@ class DataSet:
 
     @property
     def time_unit(self):
-        """The unit of ``time``, a unit of time, or ``None`` if unknown."""
+        """Gives the unit of ``time``, a unit of time, or ``None`` if unknown."""
         return self._time_unit
 
     @time_unit.setter
@@ -1099,8 +1246,7 @@ class DataSet:
 
     @property
     def geometry(self):
-        """The geometry, a field of positions in ``H1`` or ``L2``, relative to
-        ``origin``."""
+        """Gives the geometry, a field of positions in ``H1`` or ``L2``, relative to ``origin``."""
         return self._geometry
 
     @geometry.setter
@@ -1111,18 +1257,22 @@ class DataSet:
 
     @property
     def unit(self):
-        """The spatial unit, the geometry's (``origin`` is in it too), a string, or
-        ``None`` if unknown."""
+        """The geometry's unit or per-axis units, also used for the origin."""
         return self._geometry.unit
 
     @property
+    def axis_units(self):
+        """The coordinate units in x, y, z order."""
+        return self._geometry.component_units
+
+    @property
     def dtype(self):
-        """The geometry's floating-point type."""
+        """Gives the geometry's floating-point type."""
         return arrays.dtype_of(self.geometry.values)
 
     @property
     def id_dtype(self):
-        """The topology's integer type for ids: ``tack.i32`` or ``tack.i64``."""
+        """Gives the topology's integer type for ids, ``tack.i32`` or ``tack.i64``."""
         return self.topology.id_dtype
 
     @property
@@ -1134,22 +1284,44 @@ class DataSet:
         return self.topology.num_cells
 
     def positions(self):
-        """Every point's position as a host array, ``(num_points, 3)``: an ``H1``
-        geometry's values, relative to ``origin`` (``world_positions`` adds it).
-        An ``L2`` geometry has none per point."""
+        """Copies every point's position to the host, relative to ``origin``.
+
+        Returns
+        -------
+        numpy.ndarray
+            The ``(num_points, 3)`` values of an ``H1`` geometry
+            (``world_positions`` adds the origin).
+
+        Raises
+        ------
+        ValueError
+            If the geometry is ``L2``, which has no position per point.
+        """
         if isinstance(self.geometry.space, L2):
             raise ValueError("an L2 geometry has positions per cell corner, not per point")
         # An order-2 geometry's first values are the points'.
         return arrays.to_host(self.geometry.values)[:self.num_points]
 
     def rebased(self, origin):
-        """This dataset with its geometry relative to ``origin`` instead: the same
-        world positions, each value moved by the difference of the two origins
-        (taken in double precision, added in the geometry's type). An image
-        stays an image, its corner moved in double precision, so an image at
-        survey coordinates rebased to a nearby origin holds its points exactly;
-        a rectilinear grid moves its axes. Other implicit geometry becomes
-        positions per point."""
+        """Gives this dataset with its geometry relative to another origin.
+
+        The world positions stay the same: each value moves by the difference
+        of the two origins, taken in double precision and added in the
+        geometry's type. An image stays an image, its corner moved in double
+        precision, so an image at survey coordinates rebased to a nearby origin
+        holds its points exactly; a rectilinear grid moves its axes. Other
+        implicit geometry becomes positions per point.
+
+        Parameters
+        ----------
+        origin : sequence of float
+            The new origin, three floats.
+
+        Returns
+        -------
+        DataSet
+            The rebased dataset.
+        """
         from tack.arrays import CartesianProduct, UniformCoordinates
         from tack.dataset.algorithms._moving import _moved, _shifted
 
@@ -1174,15 +1346,32 @@ class DataSet:
         return out
 
     def world_positions(self):
-        """Every point's position as a float64 host array, ``(num_points, 3)``:
-        ``origin`` plus ``positions()``, added in double precision."""
+        """Copies every point's world position to the host.
+
+        Returns
+        -------
+        numpy.ndarray
+            The ``(num_points, 3)`` f64 positions, ``origin`` plus
+            ``positions()``, added in double precision.
+        """
         return self.positions().astype(np.float64) + np.asarray(self.origin)
 
     @on_inputs_device
     def domain_groups(self, domain):
-        """The ``DomainGroup``s of ``domain``: ``"cells"``, ``"faces"``, ``"edges"``, or
-        the name of a cell, face or edge set in ``sets`` -- a cell set's as the
-        cell groups' subgroups of its members."""
+        """Gives the groups of a domain.
+
+        Parameters
+        ----------
+        domain : str
+            ``"cells"``, ``"faces"``, ``"edges"``, or the name of a cell, face or
+            edge set in ``sets``.
+
+        Returns
+        -------
+        list of DomainGroup
+            The domain's groups; a cell set's are the cell groups' subgroups of
+            its members.
+        """
         kind = self._kind(domain)
         if domain == "cells":
             return self.topology.groups()
@@ -1198,15 +1387,38 @@ class DataSet:
 
     @on_inputs_device
     def domain_view(self, domain, group, extra=(), *, incidence=(), **extra_attributes):
-        """``group``'s view: kind, shape, geometry; for cells, the incidence
-        ``incidence`` names -- ``"faces"`` (``face_id``, ``face_side``, ...), ``"edges"``
-        (``edge_id``, ``edge_sign``) -- derived if it is not yet, and whatever
-        incidence a curved geometry reads; ``extra`` mixins and attributes last (a
-        space's node mixins, ``node_views``).
+        """Gives a group's view, for a kernel over a domain.
 
-        A view has what it is asked for, not what other filters happened to derive
-        before: its class, and so the kernels compiled for it, are the same either
-        way."""
+        The view has the kind, shape and geometry; for cells, the incidence
+        ``incidence`` names, derived if it is not yet, and whatever incidence a
+        curved geometry reads; ``extra`` mixins and attributes last. A view has
+        what it is asked for, not what other filters happened to derive before:
+        its class, and so the kernels compiled for it, are the same either way.
+
+        Parameters
+        ----------
+        domain : str
+            The domain, as ``domain_groups`` takes it.
+        group : DomainGroup
+            The group.
+        extra : sequence of type, optional
+            Mixins to add last (a space's node mixins, ``node_views``).
+        incidence : sequence of str, optional
+            ``"faces"`` (``face_id``, ``face_side``, ...) and ``"edges"``
+            (``edge_id``, ``edge_sign``).
+        **extra_attributes : object
+            Attributes to set on the view.
+
+        Returns
+        -------
+        device class
+            The view.
+
+        Raises
+        ------
+        ValueError
+            If ``incidence`` names something other than faces and edges.
+        """
         wanted = {incidence} if isinstance(incidence, str) else set(incidence)
         if wanted - {"faces", "edges"}:
             raise ValueError(f"incidence is 'faces', 'edges' or both, not {incidence!r}")
@@ -1352,27 +1564,51 @@ class DataSet:
 
     @on_inputs_device
     def node_views(self, space):
-        """Views over ``space``'s nodes, each visited once: entity views -- points,
-        edges, quad faces, cells -- whose ``node_count(i)`` nodes have
-        ``node_dof(i, j)``, where the node's value is in ``space``'s values, and
-        ``node_position(i, j)``, where the geometry puts it. ``for_each(kernel,
-        data, space, ...)`` runs a kernel over them:
+        """Gives views over a space's nodes, each node visited once.
+
+        The views are entity views -- points, edges, quad faces, cells -- whose
+        ``node_count(i)`` nodes have ``node_dof(i, j)``, where the node's value
+        is in the space's values, and ``node_position(i, j)``, where the
+        geometry puts it. ``for_each(kernel, data, space, ...)`` runs a kernel
+        over them::
 
             for i in nodes:
                 for j in range(nodes.node_count(i)):
                     values[nodes.node_dof(i, j)] = f(nodes.node_position(i, j))
 
+        Parameters
+        ----------
+        space : tack.dataset.Space
+            The space, on this dataset's topology.
+
+        Returns
+        -------
+        list of device class
+            The views.
+
+        Raises
+        ------
+        ValueError
+            If the space is not on this topology.
+        TypeError
+            If the space holds values on faces or edges.
+        NotImplementedError
+            If the space's nodes are shared by cells and the geometry is ``L2``,
+            or the space has nodes other than points on polyhedra, polygons,
+            polylines or cells with a collapsed face.
+
+        Notes
+        -----
         ``H1``'s nodes are its points and, at order 2, its edges' middles, its
-        quad faces' centers and its hexahedra's and quads' interiors; a shared
+        quad faces' centres and its hexahedra's and quads' interiors; a shared
         node's position is the mean of its entity's points on a straight
         geometry, the geometry's own value there on one of the space's layout,
-        and on a curved geometry of another order (tensor cells) its trace on
-        the edge or face at the node. ``L2``'s
-        are its cells' corners (order 1) or parametric centers (order 0),
-        ``Constant``'s and values on cells' the parametric centers, values on
-        points' the points. Shared nodes need positions per point: an ``L2``
-        geometry has none, and is refused for them. On polyhedra, polygons and
-        polylines only point nodes exist."""
+        and on a curved geometry of another order (tensor cells) its trace on the
+        edge or face at the node. ``L2``'s are its cells' corners (order 1) or
+        parametric centres (order 0), ``Constant``'s and values on cells' the
+        parametric centres, values on points' the points. On polyhedra, polygons
+        and polylines only point nodes exist.
+        """
         from tack.dataset.spaces import Values, reference_cells
 
         if space.topology is not self.topology:
@@ -1496,10 +1732,24 @@ class DataSet:
 
     @on_inputs_device
     def launch_groups(self, domain, fields=(), keys=()):
-        """The groups a kernel over ``domain`` launches once each, given the ``Field``s
-        it reads: the domain's groups, each split by the keys of the spaces among
-        ``fields`` that vary from cell to cell, and by any other ``keys`` -- objects
-        that give each cell a key, as ``polyhedra.SizeBuckets`` does."""
+        """Gives the groups a kernel over a domain launches once each.
+
+        Parameters
+        ----------
+        domain : str
+            The domain, as ``domain_groups`` takes it.
+        fields : sequence of Field, optional
+            The fields the kernel reads: each group is split by the keys of the
+            spaces among them that vary from cell to cell.
+        keys : sequence of object, optional
+            Other objects that give each cell a key, as ``polyhedra.SizeBuckets``
+            does; each group is split by them too.
+
+        Returns
+        -------
+        list of DomainGroup
+            The groups.
+        """
         kind = self._kind(domain)
         members = self.sets[domain] if kind == "cells" and domain != "cells" else None
         groups = self.topology.groups() if members is not None else self.domain_groups(domain)
@@ -1518,17 +1768,36 @@ class DataSet:
 
 @on_inputs_device
 def for_each(kernel, data, domain, *args, incidence=()):
-    """Run ``kernel(view, *args)`` once per shape in ``domain`` of ``data``.
+    """Runs a kernel once per shape in a domain of a dataset.
 
     ``view`` is the domain's view for that shape (``for i in view``); every
     ``Field`` among ``args`` becomes its view for the same shape, so
     ``u.value(i, pc)`` and ``u.at(i)`` read the entity ``i`` the loop is at.
-    Other arguments pass through. A kernel over cells that reads their faces
-    or edges (``face_id``, ``edge_id``, ...) names them in ``incidence``
-    (``DataSet.domain_view``).
+    Other arguments pass through.
 
-    ``domain`` may also be a ``Space``: the kernel then runs over the space's
-    nodes (``DataSet.node_views``), taking arrays, not fields.
+    Parameters
+    ----------
+    kernel : tack.lang.kernel.Kernel
+        The kernel, called as ``kernel(view, *args)``.
+    data : DataSet
+        The dataset.
+    domain : str or tack.dataset.Space
+        The domain, as ``DataSet.domain_groups`` takes it; or a ``Space``,
+        whose nodes the kernel then runs over (``DataSet.node_views``),
+        taking arrays, not fields.
+    *args : object
+        The kernel's other arguments.
+    incidence : sequence of str, optional
+        The faces or edges a kernel over cells reads (``face_id``,
+        ``edge_id``, ...), as ``DataSet.domain_view`` takes them.
+
+    Raises
+    ------
+    TypeError
+        If a kernel over a space's nodes is given a field, or a field's space
+        does not fit the domain.
+    ValueError
+        If a field is on another topology.
     """
     if isinstance(domain, Space):
         if any(isinstance(arg, Field) for arg in args):
@@ -1689,10 +1958,31 @@ def grid_topology(dims, id_dtype=None, device=None, offset=None):
 
 
 def rectilinear_grid(x, y=(0.0,), z=(0.0,), dtype=None, device=None, unit=None):
-    """A dataset of the grid whose lines run through ``x``, ``y`` and ``z``; see
-    ``grid_topology`` for axes of one point or none. It is on ``device``, by
-    default that of axes given as device arrays, else the default device.
-    ``unit`` is the spatial unit (``DataSet.unit``)."""
+    """Makes a dataset of the grid whose lines run through given coordinates.
+
+    See ``grid_topology`` for axes of one point or none.
+
+    Parameters
+    ----------
+    x : tack.Array or array_like
+        Coordinates along x.
+    y : tack.Array or array_like, optional
+        Coordinates along y (default ``(0.0,)``).
+    z : tack.Array or array_like, optional
+        Coordinates along z (default ``(0.0,)``).
+    dtype : tack.ScalarType, optional
+        Type of axes given on the host; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the dataset; by default that of axes given as device
+        arrays, else the default device.
+    unit : str or sequence of str or None, optional
+        A shared coordinate unit or the units of the three axes.
+
+    Returns
+    -------
+    DataSet
+        The grid.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     coordinates = CartesianProduct(x, y, z, dtype=dtype, device=device)
     return DataSet(grid_topology(coordinates.dims, device=coordinates.device), coordinates,
@@ -1701,20 +1991,42 @@ def rectilinear_grid(x, y=(0.0,), z=(0.0,), dtype=None, device=None, unit=None):
 
 def uniform_grid(dims, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), direction=None,
                  dtype=None, device=None, unit=None):
-    """A dataset of ``dims`` points (one to three sizes) at ``origin + direction @
-    (ijk * spacing)``: VTK's image data, Viskores' uniform data set. Nothing per
-    point is stored (``UniformCoordinates``). A size of 1 adds no cells, in any
-    position, and a grid with no axis of two points has none (``grid_topology``).
-    ``origin`` and ``spacing`` take a value per size given (or three), and
-    ``direction`` is 3 x 3 (2 x 2 for a 2D image). It is on ``device`` (by
-    default the default device).
+    """Makes a dataset of an image, VTK's image data and Viskores' uniform data set.
 
+    The point at ``ijk`` is ``origin + direction @ (ijk * spacing)``;
+    nothing per point is stored (``UniformCoordinates``). A size of 1 adds
+    no cells, in any position, and a grid with no axis of two points has
+    none (``grid_topology``).
+
+    Parameters
+    ----------
+    dims : sequence of int
+        One to three numbers of points.
+    origin : sequence of float, optional
+        A value per size given, or three (default zero).
+    spacing : sequence of float, optional
+        A value per size given, or three (default one).
+    direction : array_like, optional
+        A 3 x 3 matrix (2 x 2 for a 2D image); by default the identity.
+    dtype : tack.ScalarType, optional
+        Type of the positions; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the dataset; by default the default device.
+    unit : str or sequence of str or None, optional
+        Coordinate units in x, y, z order, or one shared unit.
+
+    Returns
+    -------
+    DataSet
+        The image.
+
+    Notes
+    -----
     The image's coordinates are in the geometry's type, so one far from zero
     -- a raster at survey coordinates -- loses digits in single precision:
-    ``rebased(origin)`` keeps it an image with its corner relative to a nearby
-    dataset origin, moved in double precision, as a point cloud's origin
-    keeps its points. ``unit`` is the spatial unit (``DataSet.unit``), which
-    ``origin`` and ``spacing`` are in."""
+    ``rebased(origin)`` keeps it an image with its corner relative to a
+    nearby dataset origin, moved in double precision.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     topology = grid_topology(dims, device=device)   # the sizes as given, before padding
     return DataSet(topology, UniformCoordinates(dims, origin, spacing, direction, dtype=dtype,
@@ -1723,24 +2035,50 @@ def uniform_grid(dims, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), directio
 
 def point_cloud(positions, fields=None, origin=None, dtype=None, device=None, unit=None,
                 units=None):
-    """A point cloud: a dataset of ``positions``, one vertex cell per point (types,
-    offsets and connectivity implicit, stored nowhere), with ``fields`` (a dict of
-    names to one value per point, scalars or rows of components) as point data.
+    """Makes a point cloud: a dataset of positions, one vertex cell per point.
 
-    ``positions`` is an ``(n, 3)`` host array of world positions, or a Tack array
-    of 3-vectors already relative to ``origin``. Host positions are taken
-    relative to ``origin`` in double precision before they become ``dtype``;
-    without one, float64 positions far from zero for their box's width get its
-    lower corner, rounded down to whole units (``automatic_origin``), so a
-    LiDAR survey's eastings and northings keep their precision in single
-    precision, and other positions get zero. ``dtype`` is
-    ``tack.f32``, or ``tack.f64`` on a device that has it. Floating-point fields
-    become ``dtype`` too; integer fields (a LAS classification, intensities) keep
-    their type. ``unit`` is the spatial unit (``DataSet.unit``), which ``origin``
-    is in, and ``units`` maps field names to their units.
+    The cells' types, offsets and connectivity are implicit, stored nowhere.
 
-    The cloud is on ``device``, by default that of ``positions`` or the fields'
-    values given as device arrays, else the default device."""
+    Parameters
+    ----------
+    positions : numpy.ndarray or tack.Array
+        An ``(n, 3)`` host array of world positions, or a Tack array of
+        3-vectors already relative to ``origin``.
+    fields : dict of str to array_like, optional
+        Point data: names to one value per point, scalars or rows of
+        components. Floating-point fields become ``dtype``; integer fields (a
+        LAS classification, intensities) keep their type.
+    origin : sequence of float, optional
+        The dataset's origin. Host positions are taken relative to it in
+        double precision before they become ``dtype``. By default, f64
+        positions far from zero for their box's width get its lower corner,
+        rounded down to whole units (``automatic_origin``), and other
+        positions get zero.
+    dtype : tack.ScalarType, optional
+        Type of the positions, ``tack.f32`` or ``tack.f64`` on a device that
+        has it; by default the default float type.
+    device : str or tack.Device, optional
+        Device of the cloud; by default that of ``positions`` or of fields
+        given as device arrays, else the default device.
+    unit : str or sequence of str or None, optional
+        Coordinate units in x, y, z order, or one shared unit.
+    units : dict, optional
+        Each field's shared unit or ordered component units, by name.
+
+    Returns
+    -------
+    DataSet
+        The point cloud.
+
+    Raises
+    ------
+    ValueError
+        If arrays are on two devices, or a field has not one value per point.
+    TypeError
+        If the device has no arrays of ``dtype``.
+    KeyError
+        If ``units`` names a field not given.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     from tack.dataset import ids
     from tack.dataset.algorithms._extract import _vertex_cells

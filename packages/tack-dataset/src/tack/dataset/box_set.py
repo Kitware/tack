@@ -190,10 +190,15 @@ class _BoxSetPoints(_Implicit):
                 self.origin[3 * b + 2] + at[2] * self.spacing[3 * b + 2]]
 
     @tack.func
-    def get(self, p):
+    def box_of(self, p):
         b = self.first[p >> self.shift]
         while self.starts[b + 1] <= p:
             b += 1
+        return b
+
+    @tack.func
+    def get(self, p):
+        b = self.box_of(p)
         local = p - self.starts[b]
         nx = self.dims[3 * b]
         ny = self.dims[3 * b + 1]
@@ -225,6 +230,23 @@ class _BoxValues(_Implicit):
         return self.values[b]
 
 
+@tack.kernel
+def _point_levels(indices, positions, levels, out, count):
+    for i in range(count):
+        out[i] = levels[positions.box_of(indices[i])]
+
+
+def levels_at_points(data, indices):
+    """Label selected vertices using the box set's point lookup and existing level table."""
+    count = indices.shape[0]
+    out = tack.empty((count,), tack.i32, device=data.device)
+    if count:
+        # The generated cell field stores one value per box.
+        cell_levels = data.fields["level"].values
+        _point_levels(indices, data.geometry.values, cell_levels.values, out, count)
+    return out
+
+
 def _buckets(starts, shift):
     """Each bucket of ``2**shift`` entities' first box, for entities numbered by
     ``starts`` (each box's first, then the total); ``shift`` from ``_bucket_shift``."""
@@ -235,10 +257,25 @@ def _buckets(starts, shift):
 
 
 class BoxSetTopology(_Topology):
-    """The cells of an AMR hierarchy's boxes as one topology, one launch group per
-    box shape (``tack.dataset.box_set``'s docstring). ``cells`` holds each box's cells
-    along each axis, ``(n, 3)`` in the hierarchy's order (a 2D box's third is 1);
-    ``dimension`` is 2 or 3."""
+    """Holds the cells of an AMR hierarchy's boxes as one topology, one launch group per box shape.
+
+    The module's docstring describes the layout.
+
+    Parameters
+    ----------
+    cells : numpy.ndarray
+        Each box's cells along each axis, ``(n, 3)`` in the hierarchy's order
+        (a 2D box's third is 1).
+    dimension : int
+        The boxes' dimension, 2 or 3.
+    device : tack.Device
+        Device of the topology.
+
+    Raises
+    ------
+    ValueError
+        If ``dimension`` is not 2 or 3.
+    """
 
     reference_cells = True
     _STORED = ("cell_start", "point_start")
@@ -280,14 +317,22 @@ class BoxSetTopology(_Topology):
 
     @property
     def dimension(self):
-        """The boxes' dimension, 2 or 3, which a rank without boxes keeps too."""
+        """Gives the boxes' dimension, 2 or 3, which a rank without boxes keeps too."""
         return self._dimension
 
     def point_grids(self):
-        """Its points as grids in which the cells around a point are its neighbours by
-        index, for ``project`` and ``gradients`` at points (as ``StructuredTopology``'s):
-        one a box shape, ``(cx, cy, cz, nx, ny, nz, boxes, cell_start, point_start)``,
-        a box's points all its own (a 2D box one point layer, its cells one)."""
+        """Gives its points as grids in which the cells around a point are its neighbours by index.
+
+        ``project`` and ``gradients`` at points read them, as they read a
+        ``StructuredTopology``'s.
+
+        Returns
+        -------
+        tuple
+            One grid a box shape, ``(cx, cy, cz, nx, ny, nz, boxes, cell_start,
+            point_start)``, a box's points all its own (a 2D box one point layer,
+            its cells one).
+        """
         three = self._dimension == 3
         return [(g.args[0], g.args[1], g.args[2], g.args[0] + 1, g.args[1] + 1,
                  g.args[2] + 1 if three else 1, g.args[3], self.cell_start, self.point_start)
@@ -410,6 +455,9 @@ def _parts(amr, level=None):
             tack.array(rows[:, 3:6].reshape(-1).astype(dtype.numpy_dtype), dtype),
             tack.array(rows[:, 6:9].reshape(-1).astype(np.int64), tack.i64),
             tack.array(first, tack.i64), shift, dtype)
+        # get_box_ijk takes indices in this layout. A DataSet can pair the same
+        # point array with another topology of equal size and different boxes.
+        positions._box_cells = topology.box_cells
     kept[level] = (topology, positions, frame, dtype, device, schema)
     return kept[level]
 
@@ -514,7 +562,7 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
 
 def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
     """Build this rank's dataset using only local operations."""
-    from tack.dataset.dataset import DataSet, Field
+    from tack.dataset.dataset import DataSet, Field, _fits, _split_key
     from tack.dataset.ghosts import Ghosts
     from tack.dataset.spaces import H1, Constant, Values
 
@@ -524,10 +572,17 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                          "already: rename theirs, or leave level_field off")
     with device:
         data = DataSet(topology, positions, dtype=dtype, **frame)
+        if level_field and fields is not None:
+            # A request for the generated field can name its space as well.
+            from_boxes = []
+            for key in fields:
+                name, selector = _split_key(key)
+                if name != "level" or not _fits(Constant(data), selector):
+                    from_boxes.append(key)
+            fields = from_boxes
         if not boxes:
             if fields is not None:
-                schema = [_schema_entry(data, schema, key) for key in fields
-                          if not (level_field and key == "level")]
+                schema = [_schema_entry(data, schema, key) for key in fields]
             if level_field:
                 schema = [e for e in schema if e[0] != "level"]
             _add_empty_fields(data, schema)
@@ -538,8 +593,6 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
             return data
         first = boxes[0]
         names = list(first.fields) if fields is None else list(fields)
-        if level_field:
-            names = [n for n in names if n != "level"]      # made below
         joined = amr.__dict__.setdefault("_box_set_joined", {})
         for name in names:
             if not all(name in box.fields for box in boxes):

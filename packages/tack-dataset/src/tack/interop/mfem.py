@@ -426,14 +426,41 @@ def _tensor_values(data, mesh, gf, family, order):
 
 
 def mfem_grid_function(data, field, mesh, fes=None):
-    """``field``, an ``H1`` or ``L2`` field of ``data`` on quads or hexahedra (the dataset
-    ``mfem_to_dataset`` made from ``mesh``), as an MFEM ``GridFunction``: on
-    ``fes`` if given (its collection's nodes must be the field's), else on a new
-    space of the field's family, order and nodes (``H1_FECollection`` or
-    ``L2_FECollection`` with the matching basis type, MFEM's positive one for a
-    Bernstein field), ``byVDIM`` for vectors.
-    The values are copied, permuted into MFEM's numbering. Keep the returned
-    function's ``fes`` and ``fec`` attributes alive as long as it is used."""
+    """Converts a field into an MFEM ``GridFunction``, its values permuted into MFEM's numbering.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset ``mfem_to_dataset`` made from ``mesh``, its cells of one
+        family: tensor shapes (segments, quads, hexahedra), simplices
+        (triangles, tetrahedra) or wedges.
+    field : Field
+        An ``H1`` or ``L2`` field of ``data``.
+    mesh : mfem.Mesh
+        The MFEM mesh.
+    fes : mfem.FiniteElementSpace, optional
+        The space to put it on, whose collection's nodes must be the field's;
+        by default a new space of the field's family, order and nodes
+        (``H1_FECollection`` or ``L2_FECollection`` with the matching basis
+        type, MFEM's positive one for a Bernstein field), ``byVDIM`` for
+        vectors.
+
+    Returns
+    -------
+    mfem.GridFunction
+        The grid function, its values copied. Keep its ``fes`` and ``fec``
+        attributes alive as long as it is used.
+
+    Raises
+    ------
+    NotImplementedError
+        If the field's space or the cells' shapes have no MFEM space here, the
+        cells are of more than one family, or the field is ``L2`` of corner
+        values (order 0 and 1), which has no MFEM basis of its own: project it
+        into ``L2`` on Gauss-Legendre nodes.
+    ValueError
+        If ``fes``'s nodes are not the field's.
+    """
     from tack import arrays
     from tack.dataset import H1, L2, bases
 
@@ -485,12 +512,38 @@ def _supported():
 
 
 def mfem_field(data, mesh, gf, dtype=None, dofs=None):
-    """``gf``, an MFEM grid function on ``mesh``, as a field of ``data`` (the dataset
-    ``mfem_to_dataset`` made from ``mesh``). ``dofs="table"`` keeps an ``H1`` field
-    of order 2 and up numbered as MFEM numbers it: its values as they are, in a
-    space numbered by MFEM's element-to-DOF table (``H1(..., dofs=table)``), on the
-    bases whose values are copied; by default they are permuted into Tack's
-    numbering by entity."""
+    """Converts an MFEM grid function into a field of a dataset.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset ``mfem_to_dataset`` made from ``mesh``.
+    mesh : mfem.Mesh
+        The MFEM mesh.
+    gf : mfem.GridFunction
+        A grid function on ``mesh``.
+    dtype : tack.ScalarType, optional
+        Type of the values; by default the default float type.
+    dofs : str, optional
+        ``None`` (default) permutes the values into Tack's numbering by
+        entity; ``"table"`` keeps an ``H1`` field of order 2 and up numbered as
+        MFEM numbers it: its values as they are, in a space numbered by
+        MFEM's element-to-DOF table (``H1(..., dofs=table)``), on the bases
+        whose values are copied.
+
+    Returns
+    -------
+    Field
+        The field.
+
+    Raises
+    ------
+    ValueError
+        If ``dofs`` is not ``None`` or ``"table"``, or MFEM's basis cannot be
+        numbered by its table.
+    NotImplementedError
+        If MFEM's collection, family or order has no space here.
+    """
     dtype = tack.get_default_float() if dtype is None else dtype
     from tack.dataset import H1, L2, Constant, Field
 
@@ -519,13 +572,38 @@ def mfem_field(data, mesh, gf, dtype=None, dofs=None):
 
 
 def mfem_to_dataset(mesh, fields=None, dtype=None, id_dtype=None, dofs=None):
-    """A ``tack.dataset.DataSet`` of an MFEM mesh and named grid functions on it.
+    """Converts an MFEM mesh and named grid functions on it into a dataset.
 
-    The geometry is the vertex positions (z = 0 for a 2D mesh), or for a curved
-    mesh an ``H1`` field of positions of its nodes' order. Element attributes
-    become ``fields["attribute"]``. ``id_dtype`` is the topology's
-    (``tack.dataset.ids``). ``dofs="table"`` numbers a curved geometry and the
-    ``H1`` fields of order 2 and up as MFEM does (``mfem_field``).
+    The geometry is the vertex positions (z = 0 for a 2D mesh), or for a
+    curved mesh an ``H1`` field of positions of its nodes' order. Element
+    attributes become ``fields["attribute"]``.
+
+    Parameters
+    ----------
+    mesh : mfem.Mesh
+        The mesh.
+    fields : dict of str to mfem.GridFunction, optional
+        Grid functions on ``mesh``, by name.
+    dtype : tack.ScalarType, optional
+        Type of the positions and values; by default the default float type.
+    id_dtype : tack.ScalarType, optional
+        The topology's id type (``tack.dataset.ids``).
+    dofs : str, optional
+        ``"table"`` numbers a curved geometry and the ``H1`` fields of order 2
+        and up as MFEM does (``mfem_field``); ``None`` (default) by entity.
+
+    Returns
+    -------
+    DataSet
+        The dataset.
+
+    Raises
+    ------
+    ValueError
+        If ``dofs`` is not ``None`` or ``"table"``.
+    NotImplementedError
+        If an element's geometry has no linear VTK cell, or a grid function's
+        space has none here.
     """
     dtype = tack.get_default_float() if dtype is None else dtype
     from tack.dataset import L2, Constant, DataSet, Field

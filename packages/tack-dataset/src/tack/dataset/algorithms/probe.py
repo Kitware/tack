@@ -94,39 +94,66 @@ def _valid(found, out):
 
 @on_inputs_device
 def probe(data, where, fields=None, locator=None):
-    """``data``'s fields at the points of ``where`` -- a dataset, or an ``(n, 3)``
-    array of points, which becomes vertex cells -- as Viskores' Probe and VTK's
-    vtkProbeFilter: the result is ``where`` with each field as point data, a
-    field with a basis (``H1``, ``L2``, ``Constant``, values on points)
-    evaluated through it in the cell holding the point, values on cells taken
-    from that cell, and ``valid`` (1, or 0 where no cell holds the point and the
-    values are 0). ``locator`` reuses a ``CellLocator`` of ``data``. An integer
-    field evaluated through a basis is rounded to the nearest integer, halves away
-    from zero, as VTK's probe rounds; values on cells are copied.
+    """Evaluates a dataset's fields at given points.
 
-    ``data`` may be an ``AMRDataSet``: each point goes to the finest level whose
-    cell holds it (refined cells hold nothing), so a probe onto an image
-    resamples the hierarchy, as VTK's ``vtkAMRResampleFilter`` does.
+    It is Viskores' Probe and VTK's vtkProbeFilter.
 
-    ``data`` may be an ``OctreeDataSet``: each point takes the values of the leaf
-    holding it (cell data, constant over the leaf), found by one binary search
-    of the keys, as VTK's ``vtkHyperTreeGridProbeFilter`` does; a hidden leaf
-    holds nothing. Over ranks, each point goes to the rank whose trees hold it
-    and the values come back, as for a ``PartitionedDataSet``.
-
-    ``data`` may be a ``PartitionedDataSet``: each point goes to the piece one
+    A field with a basis (``H1``, ``L2``, ``Constant``, values on points) is
+    evaluated through it in the cell holding the point; values on cells are
+    taken from that cell. ``data`` may be an ``AMRDataSet``: each point goes
+    to the finest level whose cell holds it (refined cells hold nothing), so
+    a probe onto an image resamples the hierarchy, as VTK's
+    ``vtkAMRResampleFilter`` does. It may be an ``OctreeDataSet``: each point
+    takes the values of the leaf holding it (cell data, constant over the
+    leaf), found by one binary search of the keys, as VTK's
+    ``vtkHyperTreeGridProbeFilter`` does; a hidden leaf holds nothing; over
+    ranks, each point goes to the rank whose trees hold it and the values come
+    back. It may be a ``PartitionedDataSet``: each point goes to the piece one
     of whose own cells (not a ghost) holds it, the lowest such piece, which
-    evaluates it there, and the values come back. ``where`` is then this
-    rank's points -- a dataset, an array, or a ``PartitionedDataSet``, which
-    gives one back, each piece probed -- and every rank's points are probed
-    over every rank's pieces of ``data.world``. A point on a face two pieces
-    share takes the lower piece's values, as one dataset takes its lower
-    cell's.
+    evaluates it there, and the values come back; every rank's points are
+    probed over every rank's pieces of ``data.world``. A point on a face two
+    pieces share takes the lower piece's values, as one dataset takes its
+    lower cell's.
 
-    Points given as an array are world positions; a dataset's are its own,
-    relative to its origin. Either way they are taken relative to ``data``'s
-    origin in double precision before they are located (the pieces of a
-    ``PartitionedDataSet`` share one)."""
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet, AMRDataSet or OctreeDataSet
+        The data probed.
+    where : DataSet or PartitionedDataSet or array_like
+        The points: a dataset with an ``H1`` geometry, or an ``(n, 3)`` array
+        of world positions, which becomes vertex cells; over pieces, this
+        rank's points, or a ``PartitionedDataSet``, each piece probed.
+    fields : sequence, optional
+        The fields to probe, by key: ``None`` (default) for all. Over pieces,
+        every piece must have them, of the same types.
+    locator : CellLocator, optional
+        A ``CellLocator`` of ``data`` to reuse; not of an ``AMRDataSet``, an
+        ``OctreeDataSet`` or pieces.
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        ``where`` with each field as point data, and ``valid`` (1, or 0 where
+        no cell holds the point and the values are 0); a
+        ``PartitionedDataSet`` for one.
+
+    Raises
+    ------
+    ValueError
+        If ``locator`` is given where it does not apply, or was built for
+        another topology or geometry; or over pieces the fields differ.
+    TypeError
+        If ``where``'s geometry is not ``H1``.
+
+    Notes
+    -----
+    An integer field evaluated through a basis is rounded to the nearest
+    integer, halves away from zero, as VTK's probe rounds; values on cells
+    are copied. A dataset's points are its own, relative to its origin; an
+    array's are world positions. Either way they are taken relative to
+    ``data``'s origin in double precision before they are located (the
+    pieces of a ``PartitionedDataSet`` share one).
+    """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.octree import OctreeDataSet
     from tack.dataset.partitioned import PartitionedDataSet

@@ -310,30 +310,48 @@ def _links_left(offsets, links, entry_cells, marks):
 
 @on_inputs_device
 def surface_normals(data, consistent=True, weights=None):
-    """A surface -- triangles, quads, pixels or polygons -- with its normals: the
-    unit normal of each cell (Newell's, round its corners) as the cell field
-    ``cell_normals``, and at each point the cells' around it summed and made unit
-    as the point field ``normals`` (zero at a point of no cells), as VTK's
-    ``vtkPolyDataNormals`` computes them without splitting. With ``weights="area"``
-    each cell's normal is weighted by its area in the sum, so slivers -- which
-    cut surfaces have where a crossing lands near a corner, and whose normals
-    are far off the surface's -- count for little.
+    """Computes a surface's cell and point normals.
 
-    With ``consistent``, the polygons are first wound alike: each connected
-    region's as its first (lowest-numbered) cell winds, by union-find over the
-    edges on the device, the cells that wind against it turned round (their
-    corners reversed from the first), so their normals agree -- VTK's
-    consistency, which is on by default there too. A surface no winding makes
-    consistent (a Moebius strip) is refused, as is an edge of three or more
-    polygons (the mesh's faces refuse it). A polygonal topology is consistent
-    already (it refuses to be made otherwise), so it is left as it is. Lines
-    and vertices among the polygons are kept as they are, with a zero normal
-    that adds nothing at their points. The result keeps every field; the
-    normals are dimensionless.
+    They are VTK's ``vtkPolyDataNormals``' without splitting.
 
-    Hidden and refined cells stay, marked, as the output is on the input's cells:
-    each has a zero normal, adds nothing at its points, joins no region for the
-    winding, and keeps its own."""
+    Each cell's unit normal is Newell's, round its corners; at each point the
+    cells' normals around it are summed and made unit (zero at a point of no
+    cells). Lines and vertices among the polygons are kept as they are, with
+    a zero normal that adds nothing at their points. Hidden and refined cells
+    stay, marked, as the output is on the input's cells: each has a zero
+    normal, adds nothing at its points, joins no region for the winding, and
+    keeps its own.
+
+    Parameters
+    ----------
+    data : DataSet
+        A surface: triangles, quads, pixels or polygons.
+    consistent : bool, optional
+        Whether to wind the polygons alike first (default true): each
+        connected region's as its first (lowest-numbered) cell winds, by
+        union-find over the edges on the device, the cells that wind against
+        it turned round (their corners reversed from the first), so their
+        normals agree -- VTK's consistency, which is on by default there too.
+        A polygonal topology is consistent already, so it is left as it is.
+    weights : str, optional
+        ``None`` (default) or ``"area"``: each cell's normal weighted by its
+        area in the sum, so slivers -- which cut surfaces have where a
+        crossing lands near a corner, and whose normals are far off the
+        surface's -- count for little.
+
+    Returns
+    -------
+    DataSet
+        The surface, every field kept, with ``cell_normals`` on the cells and
+        ``normals`` on the points, dimensionless.
+
+    Raises
+    ------
+    ValueError
+        If ``weights`` is neither value, the cells are not 2D, or no winding
+        makes the surface consistent (a Moebius strip) or an edge has three
+        or more polygons.
+    """
     if weights not in (None, "area"):
         raise ValueError(f"weights is None or 'area', not {weights!r}")
     if data.num_cells and data.topology.dimension != 2:

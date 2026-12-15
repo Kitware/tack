@@ -106,12 +106,12 @@ plugins:
             # tack-dataset's tack.dataset, tack.interop and tack.expr, under tack-core's tack.
             extensions:
               - docs/_ext/tack_namespace.py:TackNamespace
-            docstring_style: google
-            docstring_options:
-              # Args sections without types (Tack has no annotations), and a
-              # Returns paragraph is one value, not one per line.
-              warn_missing_types: false
-              returns_multiple_items: false
+              # The constructors Griffe cannot find (spaces, NamedTuples, VTK
+              # wrappers); after TackNamespace, which loads tack.dataset.
+              - docs/_ext/constructors.py:Constructors
+            # Numpy style, with types in the docstring (Tack has no
+            # annotations); a missing type is a warning, which --strict fails.
+            docstring_style: numpy
             show_source: true
             show_root_heading: true
             heading_level: 3
@@ -228,6 +228,7 @@ nav:
           - Units and quantities: vis-guide/reference/units.md
       - Visualization:
           - Algorithms: vis-guide/reference/algorithms.md
+          - Expressions: vis-guide/reference/expressions.md
           - Interoperability: vis-guide/reference/interop.md
           - Volume rendering: reference/rendering.md
       - Glossary: reference/glossary.md
@@ -243,6 +244,7 @@ nav:
       - Runtime: developers-guide/06-runtime.md
       - Templates: developers-guide/07-templates.md
       - Adding features: developers-guide/08-adding-features.md
+      - Writing Tack code: developers-guide/writing-tack-code.md
       - Conformance and validation: contracts/conformance.md
   - Design notes:
       - design/index.md
@@ -254,8 +256,10 @@ nav:
       - Memory and aliasing: design/memory-and-aliasing.md
       - CPU threading policy: design/cpu-threading.md
       - Backend implementations: design/backend-implementations.md
+      - Warp backend: design/warp-backend.md
       - Vendor workarounds: design/vendor-workarounds.md
       - Interoperability: design/interoperability.md
+      - Communication layer: design/communication-layer.md
       - Plans:
           - design/plans/index.md
           - Cut filters' memory: design/plans/cut-filters-memory.md
@@ -264,14 +268,27 @@ nav:
           - Field quantities: design/plans/field-quantities.md
           - Filters over an AMR hierarchy at once: design/plans/amr-box-sets.md
           - Clip and isovolume of structured grids by their edges: design/plans/structured-clip.md
+          - AMR filters that need neighbours: design/plans/amr-neighbour-filters.md
           - Device memory: design/plans/device-memory.md
           - Finite-difference data: design/plans/finite-difference-data.md
           - Public quadrature: design/plans/public-quadrature.md
           - Variable-order H1: design/plans/variable-order-h1.md
           - VTK wrappers of one's own filters: design/plans/vtk-wrappers-of-ones-own.md
+          - Mixed cells: design/plans/mixed-cells.md
+          - Crack-free AMR isosurfaces: design/plans/amr-crack-free-isosurfaces.md
+          - AMR box sets over per-box arrays: design/plans/box-set-tables.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md
+      - Polyhedral interpolation: vis-guide/design/polyhedral-interpolation.md
+      - Higher order: vis-guide/design/higher-order.md
+      - Coefficient layout of L2 fields: vis-guide/design/coefficient-layout.md
+      - Units: vis-guide/design/units.md
+      - Partitioned data and ghosts: vis-guide/design/partitioned-data.md
+      - AMR: vis-guide/design/amr.md
+      - Point clouds and SPH: vis-guide/design/point-clouds.md
+      - Temporal filters: vis-guide/design/temporal-filters.md
+      - VTK algorithms: vis-guide/design/vtk-algorithms.md
       - View storage and composition: vis-guide/design/view-composition.md
 
 extra:

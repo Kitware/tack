@@ -54,28 +54,43 @@ _PROTOCOL = {"__getitem__": "obj[i]", "__setitem__": "obj[i] = v", "__len__": "l
 
 
 def inspect_template(obj, name=None) -> str:
-    """Describe a device-class object, or one of its methods, as text.
+    """Describes a device-class object, or one of its methods, as text.
 
-    ``obj`` is an object of a ``@tack.device_class`` class that exists
-    already: one of yours, an implicit array of `tack.arrays`, or a dataset
-    view. Without ``name`` the text gives its class, what is compiled in and
-    what is passed at run time, its arrays (never their values), the objects
-    and device functions it holds, and its ``@tack.func`` methods with the
-    class that defines each and its source location. With ``name``, a method
-    of the object's class (or a device function it holds), it gives that
-    method's defining class, source location and signature, and the calls in
-    its source that reach another method or device function, with what each
-    resolves to. Those calls are read from the source text, not from what a
-    kernel inlines.
+    Without ``name`` the text gives the object's class, what is compiled in
+    and what is passed at run time, its arrays (never their values), the
+    objects and device functions it holds, and its ``@tack.func`` methods
+    with the class that defines each and its source location. With
+    ``name``, it gives that method's defining class, source location and
+    signature, and the calls in its source that reach another method or
+    device function, with what each resolves to, as read from the source
+    text rather than from what a kernel inlines.
 
+    Parameters
+    ----------
+    obj : object
+        An existing object of a ``@tack.device_class`` class: one of yours,
+        an implicit array of ``tack.arrays``, or a dataset view.
+    name : str, optional
+        A method of the object's class, or a device function it holds.
+
+    Returns
+    -------
+    str
+        The description.
+
+    Raises
+    ------
+    TypeError
+        If ``obj`` is a class or not an object of a device class, or ``name``
+        is a member that is not a device function.
+    AttributeError
+        If ``obj`` has no member ``name``.
+
+    Notes
+    -----
     Inspection runs nothing: no property or metaclass code for the values it
-    shows, no device read, launch or compilation, no disk-cache lookup, and no
-    backend is made.
-
-    Raises:
-        TypeError: ``obj`` is a class, or not an object of a device class; or
-            ``name`` is a member that is not a device function.
-        AttributeError: ``obj`` has no member ``name``.
+    shows, no device read, launch or compilation, no disk-cache lookup, and
+    no backend is made.
     """
     if isinstance(obj, type):
         raise TypeError(f"inspect_template takes an object, not the class "

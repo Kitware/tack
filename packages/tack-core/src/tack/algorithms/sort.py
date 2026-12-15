@@ -461,13 +461,36 @@ def _read(array):
 
 @on_inputs_device
 def argsort(keys, n=None, index_dtype=None):
-    """Stable permutation that sorts the first ``n`` keys ascending.
+    """Computes the stable permutation that sorts the first ``n`` keys ascending.
 
-    ``keys`` is an ``i32``, ``u32``, ``i64`` or ``u64`` array.  Returns a
-    new array ``perm`` of ``n`` elements with ``keys[perm[0]] <=
-    keys[perm[1]] <= ...``; equal keys keep their original order.  ``n``
-    defaults to the whole array and may be zero.  ``perm`` is ``i32``, or
-    ``i64`` past ``2**31 - 1`` elements or when ``index_dtype`` asks.
+    Parameters
+    ----------
+    keys : tack.Array
+        An i32, u32, i64 or u64 array.
+    n : int, optional
+        Number of keys to sort; by default the whole array.
+    index_dtype : tack.ScalarType, optional
+        Element type of the permutation, i32 or i64; by default i32, or i64
+        past ``2**31 - 1`` elements.
+
+    Returns
+    -------
+    tack.Array
+        A new array ``perm`` of ``n`` indices with
+        ``keys[perm[0]] <= keys[perm[1]] <= ...``; equal keys keep their
+        original order.
+
+    Raises
+    ------
+    TypeError
+        If the keys or ``index_dtype`` have an unsupported type.
+    ValueError
+        If ``n`` exceeds the array's size, or i32 indices cannot count ``n``
+        elements.
+
+    Notes
+    -----
+    ``n`` may be zero, which gives an empty permutation.
     """
     _key_width(keys)
     n = _count(n, keys)
@@ -531,10 +554,28 @@ def argsort(keys, n=None, index_dtype=None):
 
 @on_inputs_device
 def gather(src, indices, n=None):
-    """New array ``out`` with ``out[i] = src[indices[i]]`` for ``i < n``.
+    """Reads ``src`` at the given indices into a new array.
 
-    ``indices`` is an integer array; ``n`` defaults to its size.  The
-    output has ``src``'s dtype.  Indices must lie in ``[0, src.size)``.
+    ``out[i] = src[indices[i]]`` for ``i < n``.
+
+    Parameters
+    ----------
+    src : tack.Array or tack.arrays implicit array
+        Array to read.
+    indices : tack.Array
+        Integer indices into ``src``, each in ``[0, src.size)``.
+    n : int, optional
+        Number of indices to read; by default the size of ``indices``.
+
+    Returns
+    -------
+    tack.Array
+        A new array of ``n`` elements of ``src``'s element type.
+
+    Raises
+    ------
+    ValueError
+        If ``n`` exceeds the size of ``indices``.
     """
     n = _count(n, indices)
     out = tack.empty((n,), element_type(src))
@@ -545,12 +586,31 @@ def gather(src, indices, n=None):
 
 @on_inputs_device
 def sort_by_key(keys, values=None, n=None):
-    """Sort the first ``n`` keys ascending, carrying ``values`` along.
+    """Sorts the first ``n`` keys ascending, carrying values along.
 
-    Returns ``(sorted_keys, sorted_values)`` as new arrays of ``n``
-    elements; ``sorted_values`` is ``None`` when no values are given.  The
-    sort is stable, so equal keys keep the order of their values.  See
-    ``argsort`` for the key dtypes.
+    Parameters
+    ----------
+    keys : tack.Array
+        An i32, u32, i64 or u64 array.
+    values : tack.Array, optional
+        Values to reorder with the keys.
+    n : int, optional
+        Number of keys to sort; by default the whole array.
+
+    Returns
+    -------
+    sorted_keys : tack.Array
+        A new array of the ``n`` keys in ascending order.
+    sorted_values : tack.Array or None
+        A new array of the values in the keys' order, or ``None`` without
+        ``values``. Equal keys keep their values' order.
+
+    Raises
+    ------
+    TypeError
+        If the keys have an unsupported type.
+    ValueError
+        If ``n`` exceeds an array's size.
     """
     arrays = (keys,) if values is None else (keys, values)
     n = _count(n, *arrays)
@@ -580,13 +640,27 @@ def _run_offsets(sorted_keys, n, index_dtype=None):
 
 @on_inputs_device
 def unique(sorted_keys, n=None):
-    """The distinct keys of a sorted array and how often each occurs.
+    """Finds the distinct keys of a sorted array and how often each occurs.
 
-    ``sorted_keys`` must have equal keys adjacent (sorted, or grouped).
-    Returns ``(keys, counts)``: ``keys`` is a new array of the same dtype
-    holding each distinct key once, in order of first appearance, and
-    ``counts`` the run lengths, an index array (see ``argsort``).  Works for any
-    dtype that supports ``!=``.
+    Parameters
+    ----------
+    sorted_keys : tack.Array
+        Keys with equal keys adjacent (sorted, or grouped), of any type that
+        supports ``!=``.
+    n : int, optional
+        Number of keys to read; by default the whole array.
+
+    Returns
+    -------
+    keys : tack.Array
+        A new array of each distinct key once, in order of first appearance.
+    counts : tack.Array
+        A new index array of each key's run length (see ``argsort``).
+
+    Raises
+    ------
+    ValueError
+        If ``n`` exceeds the array's size.
     """
     n = _count(n, sorted_keys)
     offsets, nruns = _run_offsets(sorted_keys, n)
@@ -600,15 +674,36 @@ def unique(sorted_keys, n=None):
 
 @on_inputs_device
 def reduce_by_key(sorted_keys, values, n=None, op="sum"):
-    """Reduce the values of each run of equal keys to one value.
+    """Reduces the values of each run of equal keys to one value.
 
-    ``sorted_keys`` must have equal keys adjacent, as for ``unique``;
-    ``values`` is any array with at least ``n`` elements.  ``op`` is
-    ``"sum"``, ``"min"`` or ``"max"``.  Returns ``(keys, reduced)``: the
-    distinct keys and a new array of ``values``' dtype with one entry per
-    key.  Each run is reduced serially in element order, so the result is
-    exact for integers and reproducible for floats; integer sums wrap at
-    the values' width.
+    Parameters
+    ----------
+    sorted_keys : tack.Array
+        Keys with equal keys adjacent, as for ``unique``.
+    values : tack.Array or tack.arrays implicit array
+        Values to reduce, at least ``n`` of them.
+    n : int, optional
+        Number of keys to read; by default the whole array.
+    op : str, optional
+        ``"sum"`` (default), ``"min"`` or ``"max"``.
+
+    Returns
+    -------
+    keys : tack.Array
+        A new array of the distinct keys.
+    reduced : tack.Array
+        A new array of ``values``' element type, one entry per key.
+
+    Raises
+    ------
+    ValueError
+        If ``op`` is unknown or ``n`` exceeds an array's size.
+
+    Notes
+    -----
+    Each run is reduced serially in element order, so the result is exact
+    for integers and reproducible for floats; integer sums wrap at the
+    values' width.
     """
     reducer = _REDUCERS.get(op)
     if reducer is None:

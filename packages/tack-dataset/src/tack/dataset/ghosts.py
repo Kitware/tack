@@ -74,9 +74,21 @@ def _lost(record):
 
 
 def keep_marks(source, out):
-    """``out``, a dataset on ``source``'s cells and points (the same topology), with
-    ``source``'s ghost marks -- and its record of having lost them -- and its
-    origin, spatial unit and time."""
+    """Gives a dataset its source's ghost marks and frame.
+
+    Parameters
+    ----------
+    source : DataSet
+        The dataset ``out`` was made from.
+    out : DataSet
+        A dataset on ``source``'s cells and points (the same topology).
+
+    Returns
+    -------
+    DataSet
+        ``out`` with ``source``'s ghost marks and its record of having lost
+        them, and its origin, spatial unit and time.
+    """
     out.ghosts = source.ghosts
     out._ghosts_lost = source._ghosts_lost
     out.global_ids = source.global_ids
@@ -85,13 +97,32 @@ def keep_marks(source, out):
 
 
 def drop_marks(source, out, reason=True, cells_kept=False):
-    """``out``, made from ``source``'s cells and points by a filter that cannot give
-    it ghost marks: if ``source`` had marks, or had lost them, record that
-    ``out`` lost them (``reason``, a sentence saying why, or ``True``), so
-    reductions refuse it rather than count shared cells and points once per
-    piece. With ``cells_kept`` only its points' marks are lost: its cells came one
-    each from ``source``'s cells, whose marks (or, without any, ownership of every
-    cell) ``out`` keeps, unless ``source`` had lost those too."""
+    """Records that a filter could not give its output ghost marks.
+
+    If ``source`` had marks, or had lost them, ``out`` records that it lost
+    them, so reductions refuse it rather than count shared cells and points
+    once per piece.
+
+    Parameters
+    ----------
+    source : DataSet
+        The dataset ``out`` was made from.
+    out : DataSet
+        A dataset made from ``source``'s cells and points by a filter that
+        cannot give it ghost marks.
+    reason : str or bool, optional
+        A sentence saying why, or ``True`` (default).
+    cells_kept : bool, optional
+        Whether ``out``'s cells came one each from ``source``'s cells: then
+        only its points' marks are lost, and ``out`` keeps the cells' marks
+        (or, without any, ownership of every cell), unless ``source`` had lost
+        those too. Default false.
+
+    Returns
+    -------
+    DataSet
+        ``out``, with its marks or its record of losing them.
+    """
     if source.ghosts is not None or source._ghosts_lost:
         before = _lost(source._ghosts_lost)
         points = before.points or before.cells or reason
@@ -129,9 +160,7 @@ def _marks(values, what):
 
 
 class Ghosts:
-    """Ghost marks of a dataset's cells and points: one u8 per cell (``cells``) and
-    per point (``points``), either of which may be ``None``, holding VTK's
-    ``vtkGhostType`` bits.
+    """Holds the ghost marks of a dataset's cells and points, in VTK's ``vtkGhostType`` bits.
 
     A cell or point marked ``DUPLICATECELL`` or ``DUPLICATEPOINT`` is a copy of one
     another piece owns. ``HIDDENCELL`` and ``HIDDENPOINT`` mark data that is not
@@ -140,7 +169,15 @@ class Ghosts:
     Tack bit; VTK has no such point bit) a point at whose location a finer
     level has one. Filters that make cells leave hidden and refined cells out
     (``MASKED_CELLS``); reductions leave out every skipped bit. The other bits
-    are carried, not read."""
+    are carried, not read.
+
+    Parameters
+    ----------
+    cells : tack.Array, optional
+        One ``u8`` per cell, or ``None`` (default) for no cell marks.
+    points : tack.Array, optional
+        One ``u8`` per point, or ``None`` (default) for no point marks.
+    """
 
     DUPLICATECELL = 1
     HIGHCONNECTIVITYCELL = 2
@@ -181,11 +218,22 @@ class Ghosts:
 
     @property
     def device(self):
-        """The `tack.Device` the marks are on."""
+        """Gives the ``tack.Device`` the marks are on."""
         return as_device(self._device or get_backend())
 
     def to_device(self, device):
-        """These marks on ``device``."""
+        """Gives these marks on another device.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device.
+
+        Returns
+        -------
+        Ghosts
+            The marks there.
+        """
         target = as_device(backend_of(device))
         return Ghosts(None if self.cells is None else self.cells.to_device(target),
                       None if self.points is None else self.points.to_device(target))
@@ -263,12 +311,29 @@ def refuse_lost(data, space):
 
 @on_inputs_device
 def owned_values(data, field):
-    """The values of ``field`` (a ``Field`` of ``data``, or its name; an evaluated one's
-    stored values) that ``data`` owns: all of
-    them when it has no marks for where they live, else those of cells and
-    points not marked a duplicate or hidden, materialized. Fields on faces or
-    edges, and order-2 fields, have no marks of their own yet; on a dataset
-    with ghost marks they are refused rather than counted twice."""
+    """Gives the values of a field that a dataset owns.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    field : Field or str or tuple
+        A field of ``data``, or its key; an evaluated field's stored values.
+
+    Returns
+    -------
+    tack.Array or tack.arrays implicit array
+        All the values when ``data`` has no marks for where they live, else
+        those of cells and points not marked a duplicate or hidden,
+        materialized.
+
+    Raises
+    ------
+    NotImplementedError
+        If the field is on faces or edges, or of order 2, on a dataset with
+        ghost marks, which would count shared values twice; or if ``data``
+        lost the marks of where the field lives.
+    """
     from tack.dataset.carry import _take
     from tack.dataset.dataset import is_field_key
     from tack.dataset.spaces import L2
@@ -676,13 +741,27 @@ def without_hidden(data, keep):
 
 @on_inputs_device
 def visible(data, *arguments):
-    """``data`` without its hidden cells (``HIDDENCELL``: data not valid there) and
-    refined cells (``REFINEDCELL``: an AMR cell a finer level covers), which
-    filters that make cells never process: ``data`` itself when it has none,
-    else its other cells as ``extract_cells`` keeps them, marks and fields
-    carried. Given field ``arguments`` too (``Field``s of
-    ``data`` or names; anything else passes through), returns ``(data,
-    *arguments)``, each ``Field`` carried onto the cells kept."""
+    """Gives a dataset without its hidden and refined cells.
+
+    Hidden cells (``HIDDENCELL``) hold data not valid there; refined cells
+    (``REFINEDCELL``) are AMR cells a finer level covers. Filters that make
+    cells never process either.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    *arguments : object
+        Fields of ``data`` or their keys, each carried onto the cells kept;
+        anything else passes through.
+
+    Returns
+    -------
+    DataSet or tuple
+        ``data`` itself when it has no such cells, else its other cells as
+        ``extract_cells`` keeps them, marks and fields carried. Given
+        ``arguments``, ``(data, *arguments)``.
+    """
     from tack.dataset.dataset import DataSet, Field
 
     ghosts = data.ghosts

@@ -101,24 +101,47 @@ _default_float = f32
 
 
 def get_default_float() -> ScalarType:
-    """The floating-point type an array gets when nothing chooses one: f32 unless
-    `set_default_float` changed it."""
+    """Gives the floating-point type an array gets when nothing chooses one.
+
+    Returns
+    -------
+    tack.ScalarType
+        ``tack.f32``, unless ``set_default_float`` changed it.
+    """
     return _default_float
 
 
 def set_default_float(dtype) -> ScalarType:
-    """Make ``dtype`` (``tack.f32`` or ``tack.f64``, or a NumPy float type) the
-    floating-point type arrays get when nothing chooses one, and return it.
+    """Sets the floating-point type arrays get when nothing chooses one.
 
     It is what ``tack.empty``, ``zeros`` and ``ones`` allocate without a
     ``dtype``, what Python floats become in ``tack.array``, ``full`` and
-    ``arange``, the component type of ``tack.vec3()`` and the other vector and
-    matrix types without one, and the float type of implicit arrays and of
-    ``tack.dataset``'s constructors and readers. A NumPy array keeps its own
-    type, and kernels are unchanged: their precision follows the arrays they
-    are given. Process-wide, as the default device is; arrays already made keep
-    their type. Metal has no f64, so with ``f64`` there, an array made without
-    a ``dtype`` raises ``TypeError``.
+    ``arange``, the component type of ``tack.vec3()`` and the other vector
+    and matrix types without one, and the float type of implicit arrays and
+    of ``tack.dataset``'s constructors and readers. A NumPy array keeps its
+    own type, and kernels are unchanged: their precision follows the arrays
+    they are given. The setting is process-wide, as the default device is;
+    arrays already made keep their type.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType or numpy.dtype
+        ``tack.f32`` or ``tack.f64``, or a NumPy float type.
+
+    Returns
+    -------
+    tack.ScalarType
+        The new default float type.
+
+    Raises
+    ------
+    TypeError
+        If ``dtype`` is not f32 or f64.
+
+    Notes
+    -----
+    Metal has no f64, so with ``f64`` the default there, an array made
+    without a ``dtype`` raises ``TypeError``.
     """
     global _default_float
     dtype = as_dtype(dtype)
@@ -156,10 +179,25 @@ def as_dtype(dtype):
 
 @dataclass(frozen=True)
 class ElementType:
-    """A fixed-size vector or matrix element, independent of an array's shape.
+    """Describes a fixed-size vector or matrix element, independent of an array's shape.
 
     Components are stored together, without padding, in row-major order.
-    ``scalar_dtype`` is the component type; ``shape`` describes one element.
+
+    Parameters
+    ----------
+    scalar_dtype : tack.ScalarType
+        The component type.
+    shape : tuple of int
+        One element's shape: ``(n,)`` for a vector, ``(rows, columns)`` for a
+        matrix of at most 4x4.
+
+    Raises
+    ------
+    TypeError
+        If ``scalar_dtype`` is not a Tack scalar type.
+    ValueError
+        If ``shape`` is not one or two positive dimensions, or a matrix is
+        larger than 4x4.
     """
 
     scalar_dtype: ScalarType
@@ -185,16 +223,49 @@ class ElementType:
 
 
 def vec(n: int, dtype: ScalarType | None = None) -> ElementType:
-    """The type of an n-component vector; no storage is allocated. Its components
-    are ``dtype``, by default the default float type (`get_default_float`)."""
+    """Gives the type of an ``n``-component vector element; it allocates no storage.
+
+    Parameters
+    ----------
+    n : int
+        Number of components.
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The vector element type.
+    """
     return _element(_default_float if dtype is None else dtype, (n,))
 
 
 def mat(rows: int, columns: int, dtype: ScalarType | None = None) -> ElementType:
-    """The type of a row-major matrix element, up to 4x4; its components are
-    ``dtype``, by default the default float type (`get_default_float`).
+    """Gives the type of a row-major matrix element, up to 4x4.
 
-    In a kernel, ``tack.mat(row, ...)`` builds a matrix from its rows instead.
+    In a kernel, ``tack.mat(row, ...)`` builds a matrix from its rows
+    instead.
+
+    Parameters
+    ----------
+    rows : int
+        Number of rows.
+    columns : int
+        Number of columns.
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The matrix element type.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is larger than 4x4.
     """
     return _element(_default_float if dtype is None else dtype, (rows, columns))
 
@@ -206,54 +277,120 @@ def _element(dtype: ScalarType, shape: tuple[int, ...]) -> ElementType:
 
 
 def vec2(dtype: ScalarType | None = None) -> ElementType:
-    """A two-component vector element type; in a kernel, ``tack.vec2(...)`` builds one.
+    """Gives the two-component vector element type.
 
-    In kernels it takes 2 scalars, one scalar for every component, or one
-    2-vector.
+    In a kernel, ``tack.vec2(...)`` builds a vector instead, from 2
+    scalars, one scalar for every component, or one 2-vector.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The vector element type.
     """
     return vec(2, dtype)
 
 
 def vec3(dtype: ScalarType | None = None) -> ElementType:
-    """A three-component vector element type; in a kernel, ``tack.vec3(...)`` builds one.
+    """Gives the three-component vector element type.
 
-    In kernels it takes 3 scalars, one scalar for every component, or one
-    3-vector.
+    In a kernel, ``tack.vec3(...)`` builds a vector instead, from 3
+    scalars, one scalar for every component, or one 3-vector.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The vector element type.
     """
     return vec(3, dtype)
 
 
 def vec4(dtype: ScalarType | None = None) -> ElementType:
-    """A four-component vector element type; in a kernel, ``tack.vec4(...)`` builds one.
+    """Gives the four-component vector element type.
 
-    In kernels it takes 4 scalars, one scalar for every component, or one
-    4-vector.
+    In a kernel, ``tack.vec4(...)`` builds a vector instead, from 4
+    scalars, one scalar for every component, or one 4-vector.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The vector element type.
     """
     return vec(4, dtype)
 
 
 def mat2(dtype: ScalarType | None = None) -> ElementType:
-    """A 2x2 matrix element type; in a kernel, ``tack.mat2(...)`` builds one.
+    """Gives the 2x2 matrix element type.
 
-    In kernels it takes 2 rows (lists of scalars or vectors) or 4
-    scalars in row-major order.
+    In a kernel, ``tack.mat2(...)`` builds a matrix instead, from 2 rows
+    (lists of scalars or vectors) or 4 scalars in row-major order.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The matrix element type.
     """
     return mat(2, 2, dtype)
 
 
 def mat3(dtype: ScalarType | None = None) -> ElementType:
-    """A 3x3 matrix element type; in a kernel, ``tack.mat3(...)`` builds one.
+    """Gives the 3x3 matrix element type.
 
-    In kernels it takes 3 rows (lists of scalars or vectors) or 9
-    scalars in row-major order.
+    In a kernel, ``tack.mat3(...)`` builds a matrix instead, from 3 rows
+    (lists of scalars or vectors) or 9 scalars in row-major order.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The matrix element type.
     """
     return mat(3, 3, dtype)
 
 
 def mat4(dtype: ScalarType | None = None) -> ElementType:
-    """A 4x4 matrix element type; in a kernel, ``tack.mat4(...)`` builds one.
+    """Gives the 4x4 matrix element type.
 
-    In kernels it takes 4 rows (lists of scalars or vectors) or 16
-    scalars in row-major order.
+    In a kernel, ``tack.mat4(...)`` builds a matrix instead, from 4 rows
+    (lists of scalars or vectors) or 16 scalars in row-major order.
+
+    Parameters
+    ----------
+    dtype : tack.ScalarType, optional
+        Component type; by default the default float type
+        (``get_default_float``).
+
+    Returns
+    -------
+    ElementType
+        The matrix element type.
     """
     return mat(4, 4, dtype)

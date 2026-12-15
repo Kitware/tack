@@ -49,7 +49,18 @@ SCALE = tack.constant(1.0 / 16777216.0)
 
 @tack.func
 def advance(state):
-    """The state after ``state``; also the 32 random bits it stands for."""
+    """Advances a generator state by one step.
+
+    Parameters
+    ----------
+    state : u32
+        The current state.
+
+    Returns
+    -------
+    u32
+        The next state, which is also the 32 random bits ``state`` stands for.
+    """
     x = tack.u32(state) * MULTIPLIER + INCREMENT
     word = ((x >> ((x >> S28) + S4)) ^ x) * MIX
     return (word >> S22) ^ word
@@ -57,19 +68,58 @@ def advance(state):
 
 @tack.func
 def seed(index, stream):
-    """A state for element ``index`` of ``stream`` (a frame, a pass, a purpose)."""
+    """Makes a state for one element of one stream.
+
+    Parameters
+    ----------
+    index : int
+        The element, typically the parallel loop's index.
+    stream : int
+        The stream: a frame, a pass, a purpose.
+
+    Returns
+    -------
+    u32
+        The state.
+    """
     return advance(tack.u32(index) ^ advance(tack.u32(stream)))
 
 
 @tack.func
 def uniform(state):
-    """An f32 in [0, 1) and the next state."""
+    """Draws an f32 uniformly distributed in ``[0, 1)``.
+
+    Parameters
+    ----------
+    state : u32
+        The current state.
+
+    Returns
+    -------
+    value : f32
+        The draw.
+    state : u32
+        The next state.
+    """
     return tack.f32(state >> S8) * SCALE, advance(state)
 
 
 @tack.func
 def normal(state):
-    """A standard normal draw (Box-Muller) and the next state; uses two states."""
+    """Draws from the standard normal distribution, by Box-Muller.
+
+    Parameters
+    ----------
+    state : u32
+        The current state.
+
+    Returns
+    -------
+    value : f32
+        The draw.
+    state : u32
+        The next state; the draw uses two states.
+    """
     u1 = 1.0 - tack.f32(state >> S8) * SCALE              # in (0, 1], so log is finite
     state = advance(state)
     u2 = tack.f32(state >> S8) * SCALE
@@ -78,14 +128,40 @@ def normal(state):
 
 @tack.func
 def direction2(state):
-    """A unit 2-vector with uniformly distributed direction, and the next state."""
+    """Draws a unit 2-vector of uniformly distributed direction.
+
+    Parameters
+    ----------
+    state : u32
+        The current state.
+
+    Returns
+    -------
+    value : vec2
+        The direction.
+    state : u32
+        The next state.
+    """
     a = TWO_PI * tack.f32(state >> S8) * SCALE
     return tack.vec2(cos(a), sin(a)), advance(state)
 
 
 @tack.func
 def direction3(state):
-    """A unit 3-vector uniformly distributed on the sphere, and the next state; two states."""
+    """Draws a unit 3-vector uniformly distributed on the sphere.
+
+    Parameters
+    ----------
+    state : u32
+        The current state.
+
+    Returns
+    -------
+    value : vec3
+        The direction.
+    state : u32
+        The next state; the draw uses two states.
+    """
     a = TWO_PI * tack.f32(state >> S8) * SCALE
     state = advance(state)
     z = tack.f32(state >> S8) * SCALE * 2.0 - 1.0

@@ -12,18 +12,36 @@ from ._kernels import gather, scatter
 
 
 class Plan:
-    """Which elements each block sends to which, and where the receiver puts them:
-    an exchange kept for reuse, as ghost values are refreshed from their owners.
+    """Keeps an exchange for reuse: which elements each block sends to which.
 
-    ``sends`` is ``{gid: {destination: indices}}`` and ``receives``
-    ``{gid: {source: indices}}``, for blocks on this rank of ``blocks``: the
-    element indices a block reads for each destination, and those it writes from
-    each source, in matching order. Indices are integer Tack arrays on the
-    block's device, or anything ``numpy.asarray`` makes integers of. Every send
-    must have a receive of its length on the other block, and the other way
-    round; this is checked across ranks when the plan is made. A block may send
-    to itself, as a piece in a periodic box is its own neighbour: what it sends
+    It also keeps where the receiver puts them.
+
+    Ghost values refreshed from their owners use one. Every send must have a
+    receive of its length on the other block, and the other way round; the
+    plan checks this across ranks when it is made. A block may send to
+    itself, as a piece in a periodic box is its own neighbour: what it sends
     is gathered before anything is written.
+
+    Parameters
+    ----------
+    blocks : Blocks
+        The blocks.
+    sends : dict of int to dict of int to array_like
+        ``{gid: {destination: indices}}`` for blocks on this rank: the element
+        indices a block reads for each destination.
+    receives : dict of int to dict of int to array_like
+        ``{gid: {source: indices}}`` for blocks on this rank: the element
+        indices a block writes from each source, in matching order.
+        Indices are integer Tack arrays on the block's device, or anything
+        ``numpy.asarray`` makes integers of.
+
+    Raises
+    ------
+    ValueError
+        If a send and its receive differ in length, a block is not on this
+        rank, or indices are on another device.
+    TypeError
+        If indices are not integers.
     """
 
     def __init__(self, blocks, sends, receives):
@@ -54,13 +72,28 @@ class Plan:
         return f"Plan({pairs} sends from {len(self._sends)} blocks)"
 
     def run(self, values):
-        """Copy each sent element of ``values`` into its place on the receiving block.
+        """Copies each sent element into its place on the receiving block.
 
-        ``values`` is ``{gid: array}`` -- or ``{gid: {name: array}}`` to move
-        several arrays in one exchange -- with an entry for every block on this
-        rank that sends or receives; each array is on its block's device, and an
-        array and its counterparts on other blocks have one element type. Received
-        elements are written in place; the others are left as they were."""
+        Received elements are written in place; the others are left as they
+        were.
+
+        Parameters
+        ----------
+        values : dict of int to tack.Array, or dict of int to dict of str to tack.Array
+            ``{gid: array}`` -- or ``{gid: {name: array}}`` to move several arrays
+            in one exchange -- with an entry for every block on this rank that
+            sends or receives. Each array is on its block's device, and an array
+            and its counterparts on other blocks have one element type.
+
+        Raises
+        ------
+        TypeError
+            If the entries mix arrays and dicts, a value is not a Tack array, or
+            counterparts differ in element type.
+        ValueError
+            If a block that sends or receives has no entry, an array is on
+            another device, or the blocks name different arrays.
+        """
         blocks = self.blocks
         if len({isinstance(entry, dict) for entry in values.values()}) > 1:
             raise TypeError("Plan.run() takes an array for every block or a dict of "

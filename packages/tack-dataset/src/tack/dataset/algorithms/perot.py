@@ -32,16 +32,33 @@ def _perot(cells, flux, areas, centers, centroids, volumes, out):
 
 @on_inputs_device
 def perot(data, flux):
-    """A vector per cell from each face's normal component -- Perot's reconstruction,
-    ``u_c = (1/V) sum_f A_f u_f (r_f - r_c)``, as C-grid models (MPAS, ICON) need to
-    show their face-normal velocity at cells.
+    """Reconstructs a vector per cell from each face's normal component (Perot's method).
 
-    ``flux`` is a scalar field on faces, the component along each face's normal out
-    of its side 0; the side each cell is on gives the sign. Face centers, areas
-    and cell centroids and volumes are this module's, so a uniform field's normal
-    components give it back exactly on cells with planar faces. First order, as
-    Perot's method is. A cell of no volume gives NaN, and one of a lower dimension
-    than the mesh's (no faces of it) zero."""
+    It is ``u_c = (1/V) sum_f A_f u_f (r_f - r_c)``, as C-grid models (MPAS,
+    ICON) need to show their face-normal velocity at cells. Face centers,
+    areas and cell centroids and volumes are this module's, so a uniform
+    field's normal components give it back exactly on cells with planar
+    faces. It is first order, as Perot's method is.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    flux : Field or str or tuple
+        A scalar field on faces, the component along each face's normal out
+        of its side 0, or its key; the side each cell is on gives the sign.
+
+    Returns
+    -------
+    Field
+        A 3-vector per cell: NaN on a cell of no volume, zero on one of a
+        lower dimension than the mesh's (no faces of it).
+
+    Raises
+    ------
+    TypeError
+        If ``flux`` is not a field on faces.
+    """
     flux = _field(data, flux)
     if not _on_faces(data, flux):
         raise TypeError("perot reconstructs from a field on faces")

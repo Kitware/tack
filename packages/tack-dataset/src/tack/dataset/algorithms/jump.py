@@ -69,16 +69,33 @@ def _cell_jump(faces, values, out):
 
 @on_inputs_device
 def jump(data, field):
-    """A field's difference across each face at the face's center, side 1 minus side
-    0 (zero on the boundary): a field on faces. Each side is the field as its own
-    cell's basis has it at the face's center (the mean of the face's corners in
-    the cell's reference element, the same point from both sides), so a DG
-    field's jumps are its own, of any order, not its cells' averages; a
-    continuous field's are zero. Up to order 1 the face's corner values
-    (``traces``) give the center exactly; above it, the corners' linear mean was
-    wrong, and each side's basis is evaluated there. Cell data (``Constant``, values on
-    cells) is read from each side's cell directly, on any topology, polyhedral
-    included."""
+    """Computes a field's difference across each face at its center, side 1 minus side 0.
+
+    Each side is the field as its own cell's basis has it at the face's
+    center (the mean of the face's corners in the cell's reference element,
+    the same point from both sides), so a DG field's jumps are its own, of
+    any order, not its cells' averages; a continuous field's are zero. Cell
+    data (``Constant``, values on cells) is read from each side's cell
+    directly, on any topology, polyhedral included.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    field : Field or str or tuple
+        The field, or its key.
+
+    Returns
+    -------
+    Field
+        The jumps, a field on faces, zero on the boundary.
+
+    Notes
+    -----
+    Up to order 1 the face's corner values (``traces``) give the center
+    exactly; above it, the corners' linear mean would be wrong, and each
+    side's basis is evaluated there.
+    """
     field = _field(data, field)
     faces = data.topology.faces()
     out = _like(field.values, faces.num_faces)

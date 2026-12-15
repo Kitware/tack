@@ -52,6 +52,7 @@ from tack.dataset.algorithms import (
     deposit,
     divergence,
     dot,
+    dual_grid,
     edge_lengths,
     entropy,
     extract_cells,
@@ -163,6 +164,7 @@ from tack.dataset.temporal import (
     RunningStatistics,
     Streaklines,
     TimeDerivative,
+    Trajectories,
     extend_paths,
 )
 from tack.dataset.topology import StructuredTopology, UnstructuredTopology
@@ -218,6 +220,7 @@ __all__ = [
     "StructuredTopology",
     "Take",
     "TimeDerivative",
+    "Trajectories",
     "Transformed",
     "Union",
     "UnstructuredTopology",
@@ -246,6 +249,7 @@ __all__ = [
     "divergence",
     "dot",
     "drop_marks",
+    "dual_grid",
     "edge_crossing",
     "edge_lengths",
     "entropy",

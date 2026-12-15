@@ -59,6 +59,20 @@ def relative_to(function, origin):
     return _Shifted(function, origin)
 
 
+def _value_unit(function, axes):
+    """Unit of a plane's signed distance, or unknown for a user function."""
+    from tack.dataset import units
+
+    if isinstance(function, Plane):
+        if not isinstance(axes, tuple):
+            return axes
+        active = [u for u, n in zip(axes, (function.nx, function.ny, function.nz)) if n]
+        return units.uniform("plane distance along its normal", units.for_components(active, len(active)))
+    if isinstance(function, (Sphere, Cylinder, Box, Planes, SelectionLoop, _Boolean, Transformed)):
+        units.uniform(f"{type(function).__name__} geometry", axes)
+    return None
+
+
 def _copy(original, **values):
     """A copy of ``original`` with some instance values replaced."""
     out = object.__new__(type(original))
@@ -84,7 +98,21 @@ def _unit(value, name):
 
 @tack.device_class
 class Plane:
-    """The half-space below a plane: ``n . (p - origin)``, ``n`` the unit normal."""
+    """Gives the half-space below a plane: ``n . (p - origin)``, ``n`` the unit normal.
+
+    Parameters
+    ----------
+    origin : sequence of float
+        A point on the plane.
+    normal : sequence of float
+        The plane's normal, made unit.
+
+    Raises
+    ------
+    ValueError
+        If ``origin`` or ``normal`` is not three finite numbers, or
+        ``normal`` is zero.
+    """
 
     def __init__(self, origin, normal):
         self.ox, self.oy, self.oz = map(float, _vector(origin, "origin"))
@@ -105,7 +133,21 @@ class Plane:
 
 @tack.device_class
 class Sphere:
-    """A ball: ``|p - center|^2 - radius^2``."""
+    """Gives a ball: ``|p - center|^2 - radius^2``.
+
+    Parameters
+    ----------
+    center : sequence of float
+        The centre.
+    radius : float
+        The radius.
+
+    Raises
+    ------
+    ValueError
+        If ``center`` is not three finite numbers, or ``radius`` is not
+        positive.
+    """
 
     def __init__(self, center, radius):
         self.cx, self.cy, self.cz = map(float, _vector(center, "center"))
@@ -130,8 +172,23 @@ class Sphere:
 
 @tack.device_class
 class Cylinder:
-    """An infinite cylinder about the line through ``center`` along ``axis``: the
-    squared distance from that line minus ``radius^2``."""
+    """Gives an infinite cylinder: the squared distance from its axis minus ``radius^2``.
+
+    Parameters
+    ----------
+    center : sequence of float
+        A point on the axis.
+    axis : sequence of float
+        The axis' direction, made unit.
+    radius : float
+        The radius.
+
+    Raises
+    ------
+    ValueError
+        If ``center`` or ``axis`` is not three finite numbers, ``axis`` is
+        zero, or ``radius`` is not positive.
+    """
 
     def __init__(self, center, axis, radius):
         self.cx, self.cy, self.cz = map(float, _vector(center, "center"))
@@ -167,8 +224,23 @@ class Cylinder:
 
 @tack.device_class
 class Box:
-    """An axis-aligned box from ``lower`` to ``upper``: the signed distance to it
-    (negative inside, by the distance to the nearest face)."""
+    """Gives an axis-aligned box: the signed distance to it, negative inside.
+
+    Inside, the distance is to the nearest face.
+
+    Parameters
+    ----------
+    lower : sequence of float
+        The lower corner.
+    upper : sequence of float
+        The upper corner.
+
+    Raises
+    ------
+    ValueError
+        If a corner is not three finite numbers, or ``lower`` is not below
+        ``upper`` on every axis.
+    """
 
     def __init__(self, lower, upper):
         lo, hi = _vector(lower, "lower"), _vector(upper, "upper")
@@ -197,14 +269,31 @@ class Box:
 
 @tack.device_class
 class Planes:
-    """The convex region below every one of several planes (a frustum, a clipping
-    box at any angle): the largest of their signed distances.
+    """Gives the region below every one of several planes: the largest of their distances.
 
+    The region is convex: a frustum, or a clipping box at any angle.
+
+    Parameters
+    ----------
+    origins : array_like
+        A point on each plane, ``(n, 3)``.
+    normals : array_like
+        Each plane's normal, ``(n, 3)``, made unit.
+
+    Raises
+    ------
+    ValueError
+        If there is not one origin and one normal per plane, at least one, or
+        a normal is zero.
+
+    Notes
+    -----
     The planes follow the data's precision, as the other functions' Python
-    numbers do: `implicit_values`, and every filter that takes an implicit
-    function, evaluate a copy holding them in the geometry's floating type (f64
-    for f64 data) on its device (`_matching`). Made, it holds them in f32 on
-    the default device, which a kernel of one's own calling ``value`` reads."""
+    numbers do: ``implicit_values``, and every filter that takes an implicit
+    function, evaluate a copy holding them in the geometry's floating type
+    (f64 for f64 data) on its device. Made, it holds them in f32 on the
+    default device, which a kernel of one's own calling ``value`` reads.
+    """
 
     def __init__(self, origins, normals):
         origins = np.asarray(origins, float).reshape(-1, 3)
@@ -255,21 +344,36 @@ class Planes:
 
 @tack.device_class
 class SelectionLoop:
-    """The infinite prism over a closed loop of points, as VTK's
-    ``vtkImplicitSelectionLoop``: the position projected onto the loop's plane,
-    its distance there to the nearest side, negative where the projection is
-    inside the loop (by winding number, or on a side within VTK's tolerance and
-    the loop's bounds).
+    """Gives the infinite prism over a closed loop of points, as VTK's ``vtkImplicitSelectionLoop``.
 
-    The plane passes through the points' mean, its normal ``normal`` or, without
-    one, the loop's own (Newell's). The loop is projected onto it once, in double
-    precision; like ``Planes``, it follows the data's precision and device in a
-    filter (`_matching`).
+    The value is the position projected onto the loop's plane, its distance
+    there to the nearest side, negative where the projection is inside the
+    loop (by winding number, or on a side within VTK's tolerance and the
+    loop's bounds). The plane passes through the points' mean. The loop is
+    projected onto it once, in double precision; like ``Planes``, it follows
+    the data's precision and device in a filter.
 
-    VTK first tests the projection against the loop's bounds, and a loop in a
-    plane of two axes has bounds of no thickness, which the projection's rounding
-    may miss: VTK then reads the whole prism as outside. Tack tests the bounds
-    only on the axes the loop spans, so there it differs from VTK, and is right."""
+    Parameters
+    ----------
+    points : array_like
+        The loop, three or more finite points, an ``(n, 3)`` array.
+    normal : sequence of float, optional
+        The plane's normal; by default the loop's own (Newell's).
+
+    Raises
+    ------
+    ValueError
+        If there are fewer than three points or one is not finite, or the
+        normal is zero.
+
+    Notes
+    -----
+    VTK first tests the projection against the loop's bounds, and a loop in
+    a plane of two axes has bounds of no thickness, which the projection's
+    rounding may miss: VTK then reads the whole prism as outside. Tack tests
+    the bounds only on the axes the loop spans, so there it differs from VTK,
+    and is right.
+    """
 
     def __init__(self, points, normal=None):
         points = np.array(points, float).reshape(-1, 3)      # a copy: kept to move
@@ -470,7 +574,25 @@ class _Boolean:
 
 @tack.device_class
 class Union(_Boolean):
-    """Inside either function's region: the smaller of their values."""
+    """Gives the region inside either function's: the smaller of their values.
+
+    More than two functions fold into a chain of unions, as VTK's
+    ``vtkImplicitBoolean`` combines them.
+
+    Parameters
+    ----------
+    first : implicit function
+        A function with ``value(p)``.
+    second : implicit function
+        Another.
+    *more : implicit function
+        Others.
+
+    Raises
+    ------
+    TypeError
+        If an operand has no ``value(p)``.
+    """
 
     @tack.func
     def value(self, p):
@@ -479,7 +601,25 @@ class Union(_Boolean):
 
 @tack.device_class
 class Intersection(_Boolean):
-    """Inside both functions' regions: the larger of their values."""
+    """Gives the region inside both functions': the larger of their values.
+
+    More than two functions fold into a chain of intersections, as VTK's
+    ``vtkImplicitBoolean`` combines them.
+
+    Parameters
+    ----------
+    first : implicit function
+        A function with ``value(p)``.
+    second : implicit function
+        Another.
+    *more : implicit function
+        Others.
+
+    Raises
+    ------
+    TypeError
+        If an operand has no ``value(p)``.
+    """
 
     @tack.func
     def value(self, p):
@@ -488,8 +628,25 @@ class Intersection(_Boolean):
 
 @tack.device_class
 class Difference(_Boolean):
-    """Inside the first function's region and outside the others': the first's
-    value or the second's negated, whichever is larger."""
+    """Gives the region inside the first function's and outside the others'.
+
+    Its value is the first's value or the others' union's negated, whichever
+    is larger.
+
+    Parameters
+    ----------
+    first : implicit function
+        A function with ``value(p)``.
+    second : implicit function
+        A function whose region is taken away.
+    *more : implicit function
+        Others whose regions are taken away.
+
+    Raises
+    ------
+    TypeError
+        If an operand has no ``value(p)``.
+    """
 
     def __init__(self, first, second, *more):
         # first - (second | more...): the rest as one union.
@@ -516,19 +673,40 @@ def _affine(matrix):
 
 @tack.device_class
 class Transformed:
-    """``function`` at each position moved by an affine map: ``function`` of
-    ``A p + b``, ``matrix`` ``[A | b]`` (3x4, or 4x4 with a last row of ``0 0 0
-    1``). As VTK's ``SetTransform`` on an implicit function, the map takes world
-    positions into the function's frame: to place a function, give the inverse of
-    its placement, so a function that follows ``transform(data, m)`` is
-    ``Transformed(function, inv(m))``. The values are the function's in that
-    frame (not scaled back).
+    """Gives an implicit function at each position moved by an affine map.
 
-    The translation ``b`` moves the function in double precision where it can be
-    moved (Tack's functions, which have ``_relative_to``, as ``relative_to``
-    says); a function of one's own without ``_relative_to`` is given ``A p + b``
-    on the device instead, in the data's precision, where a large ``b`` loses the
-    digits a small ``A p`` adds: give it ``_relative_to`` to keep them."""
+    The value at ``p`` is ``function`` of ``A p + b``, ``matrix`` being
+    ``[A | b]``. As VTK's ``SetTransform`` on an implicit function, the map
+    takes world positions into the function's frame: to place a function,
+    give the inverse of its placement, so a function that follows
+    ``transform(data, m)`` is ``Transformed(function, inv(m))``. The values
+    are the function's in that frame (not scaled back).
+
+    Parameters
+    ----------
+    function : implicit function
+        The function: an object with a ``value(p)`` method.
+    matrix : array_like
+        A 3x4 matrix, or a 4x4 one with a last row of ``0 0 0 1``, of finite
+        numbers.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is not 3x4 or 4x4, its last row is not ``0 0 0 1``, or
+        it holds a number that is not finite.
+    TypeError
+        If ``function`` has no ``value`` method.
+
+    Notes
+    -----
+    The translation ``b`` moves the function in double precision where it
+    can be moved (Tack's functions, which have ``_relative_to``, as
+    ``relative_to`` says); a function of one's own without ``_relative_to`` is
+    given ``A p + b`` on the device instead, in the data's precision, where a
+    large ``b`` loses the digits a small ``A p`` adds: give it ``_relative_to``
+    to keep them.
+    """
 
     def __init__(self, function, matrix):
         m = _affine(matrix)

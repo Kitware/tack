@@ -34,11 +34,11 @@ from tack.interop import vtk as interop
 from tack.interop.vtk import _cellgrid, vtk_to_dataset
 
 _NAMES = [os.path.basename(f) for f in _FILES]
-#: A VTK bug these tests found (the vault's VTK bugs note), expected to fail until fixed.
+#: A VTK bug these tests found, expected to fail until fixed.
 _VTK_PYRAMID_C2 = pytest.mark.xfail(
     strict=True, reason="VTK: its C2 pyramid basis (PyrC2Basis.h) scales the triangle faces' "
     "functions by 27/9, not 27/8, so they are 8/9 at their nodes: Tack's nodal basis differs "
-    "inside a pyramid wherever a face's centre is not its quadratic's (VTK bugs note, 22)")
+    "inside a pyramid wherever a face's centre is not its quadratic's")
 
 #: What Tack refuses, and why.
 _REFUSED = {}
@@ -173,7 +173,7 @@ def _linear(output):
     return vtkCellGridToUnstructuredGrid()(output)
 
 
-#: VTK bugs these tests found (the vault's VTK bugs note), expected to fail until fixed.
+#: VTK bugs these tests found, expected to fail until fixed.
 _VTK_MIXED_CENTERS = pytest.mark.xfail(
     strict=True, reason="VTK: vtkCellGridCellCenters of several cell types gives one point at "
     "the origin ('Invalid cell ID 1 at index 2')")

@@ -642,14 +642,17 @@ def _mark(module, key, deps):
 # ── Compiled variants ───────────────────────────────────────────────────
 
 
-def variant_key(backend, template, probe, vector_arrays, shape_sig, disjoint):
-    """The key of a compiled variant, or None if it cannot be stored."""
+def variant_key(backend, template, probe, vector_arrays, shape_sig, disjoint, target=None):
+    """The key of a compiled variant, or None if it cannot be stored: for ``target``
+    (one of ``backend.cache_targets()``, or the ``artifact_target`` of what was
+    compiled), ``backend.cache_target()`` if None."""
     if _cache() is None:
         return None
     lowered_entry = getattr(template, "_tack_disk", None)
     if lowered_entry is None:
         return None
-    target = backend.cache_target()
+    if target is None:
+        target = backend.cache_target()
     if target is None:
         return None
     params = tuple(

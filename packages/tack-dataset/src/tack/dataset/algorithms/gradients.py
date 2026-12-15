@@ -7,7 +7,7 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.arrays import materialize, size_of, width_of
+from tack.arrays import materialize, width_of
 from tack.dataset import shapes, units
 from tack.dataset.algorithms._common import _field, _vectors, _with_basis
 from tack.dataset.algorithms._links import _average_links, _cell_values_at_corners
@@ -22,32 +22,87 @@ __all__ = ['gradients', 'world_gradient', 'world_hessian', 'world_jet']
 
 @tack.func
 def world_gradient(cells, u, c, pc):
-    """`u`'s gradient in the world at parametric `pc` of cell `c`, as its view gives it:
-    from its basis by default (`_BasisGradient`), the gradient it was given
-    (`Field(..., gradient=)`), or a space's own. For kernels that need a field's
-    gradient where `gradients` does not put it."""
+    """Gives a field's gradient in the world at a parametric position of a cell.
+
+    It is from the field's basis by default (``_BasisGradient``), the
+    gradient it was given (``Field(..., gradient=)``), or a space's own; for
+    kernels that need a field's gradient where ``gradients`` does not put it.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, as a kernel over a dataset's cells receives it.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        The parametric position in the cell.
+
+    Returns
+    -------
+    vec3 or vector
+        The gradient.
+    """
     return u.world_gradient(cells, c, pc)
 
 
 @tack.func
 def world_hessian(cells, u, c, pc):
-    """`u`'s second derivatives in the world at parametric `pc` of solid cell `c`, a
-    symmetric 3x3 matrix, as its view gives them (`world_jet`). From the basis: by the
-    chain rule through the geometry, the parametric Hessian less the geometry's
-    curvature along the world gradient, taken to world axes on both sides by the
-    inverse Jacobian; analytic on every shape at orders 1 and 2, and at any order on
-    tensor shapes, simplices and wedges; zero on surfaces, lines and vertices. NaN for
-    a field given only its gradient."""
+    """Gives a field's world second derivatives at a parametric position of a solid cell.
+
+    They are a symmetric 3x3 matrix, as the field's view gives them
+    (``world_jet``). From the basis: by the chain rule through the geometry,
+    the parametric Hessian less the geometry's curvature along the world
+    gradient, taken to world axes on both sides by the inverse Jacobian;
+    analytic on every shape at orders 1 and 2, and at any order on tensor
+    shapes, simplices and wedges; zero on surfaces, lines and vertices; NaN
+    for a field given only its gradient.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, as a kernel over a dataset's cells receives it.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        The parametric position in the cell.
+
+    Returns
+    -------
+    mat3
+        The Hessian.
+    """
     _, _, h = world_jet(cells, u, c, pc)
     return h
 
 
 @tack.func
 def world_jet(cells, u, c, pc):
-    """Scalar `u`'s value, world gradient and world Hessian at parametric `pc` of cell
-    `c`, as its view gives them, from one pass over the cell's values where it can:
-    what a kernel needing several of them reads once. The gradient is
-    `world_gradient`'s, and the Hessian `world_hessian`'s."""
+    """Gives a scalar field's value, world gradient and world Hessian in a cell.
+
+    They come from one pass over the cell's values where the view can: what a
+    kernel needing several of them reads once. The gradient is
+    ``world_gradient``'s, and the Hessian ``world_hessian``'s.
+
+    Parameters
+    ----------
+    cells : device class
+        The cells' view, as a kernel over a dataset's cells receives it.
+    u : device class
+        The field's view.
+    c : int
+        The cell.
+    pc : vec3
+        The parametric position in the cell.
+
+    Returns
+    -------
+    tuple
+        ``(value, gradient, hessian)``.
+    """
     return u.world_jet(cells, c, pc)
 
 
@@ -687,24 +742,6 @@ def _polyhedral_scalar_gradients(data, field, at):
 
 
 @tack.kernel
-def _row(values, k, out):
-    for i in range(out.shape[0]):
-        v = values[i]
-        out[i] = tack.vec3(v[3 * k], v[3 * k + 1], v[3 * k + 2])
-
-
-def _gradient_row(gradient, k):
-    """Row ``k`` of a vector field's given gradient: its component ``k``'s."""
-    if gradient is None:
-        return None
-    values = materialize(gradient.values)
-    out = tack.empty((size_of(values),), tack.vec(3, arrays.dtype_of(values)))
-    if out.shape[0]:
-        _row(values, k, out)
-    return Field(gradient.space, out, gradient.unit)
-
-
-@tack.kernel
 def _component(values, k, out):
     for i in range(out.shape[0]):
         out[i] = values[i][k]
@@ -909,57 +946,91 @@ def _vector_point_gradients(data, field):
 
 @on_inputs_device
 def gradients(data, field, at="cells", level=None):
-    """The gradient of ``field`` -- ``H1``, ``L2`` or ``Constant``, scalar or vector --
-    at each cell's parametric center (``at="cells"``) or at the points
-    (``at="points"``: each cell's gradient at the point, averaged over the cells
-    around it, as VTK's vtkGradientFilter and Viskores' point gradients do).
+    """Computes a field's gradient at cell centers, at the points, or at a space's nodes.
 
-    A scalar gives a 3-vector per entity; a vector of ``k`` components ``3k``
-    values, row by row -- ``d(u_i)/d(x_j)`` at ``3 * i + j``, the layout of
-    VTK's and Viskores' gradient tensors.
-
-    ``at`` may instead be an ``L2`` space of the dataset: the gradient at each of
-    its nodes in each cell -- a discontinuous field, exact at the nodes, so an
-    ``H1`` field of order ``p`` keeps its order's detail in ``L2`` of order ``p``,
-    where a gradient at the points averages it away. The field's basis gives its
-    derivative in parametric coordinates and the geometry's Jacobian turns that
-    into a world gradient, so the two need not share a space. A 2D cell's
-    gradient lies in its plane (VTK's and Viskores' in-plane gradient), lines
-    and vertices get zero, and a cell of no volume or area NaN (its Jacobian is
-    singular). At the points, a pyramid's apex gives its gradient extrapolated from
-    just below it, as vtkPyramid does; a cell whose Jacobian is singular at any
-    other corner -- where two of its faces meet flat, as in a hexahedron with a
-    straight corner -- has no gradient there (it grows without bound toward the
-    corner) and is left out of that point's average; at a point no other cell
-    gives a gradient, a mesh's corner say, the point takes the cell's gradient
-    over its faces (Green-Gauss, bounded there) instead, and only a 2D cell or a
-    solid as much inside out as not leaves the point NaN (VTK leaves its inverse
-    Jacobian unset there; Viskores adds nothing but still counts the cell). A
-    solid folded over (a corner's scaled Jacobian below -1e-3) takes its
-    Green-Gauss gradient at every corner. ``flow_quantities`` derives divergence, vorticity and
-    the Q-criterion from a vector field's gradient.
-
-    A field given its gradient (``Field(..., gradient=)``) gives that instead of its
-    basis', evaluated at the same points and averaged the same way.
+    At the points each cell's gradient at the point is averaged over the cells
+    around it, as VTK's vtkGradientFilter and Viskores' point gradients do. At
+    an ``L2`` space's nodes, the gradient at each of its nodes in each cell is
+    a discontinuous field, exact at the nodes, so an ``H1`` field of order
+    ``p`` keeps its order's detail in ``L2`` of order ``p``, where a gradient
+    at the points averages it away. The field's basis gives its derivative in
+    parametric coordinates and the geometry's Jacobian turns that into a
+    world gradient, so the two need not share a space. A field given its
+    gradient (``Field(..., gradient=)``) gives that instead of its basis',
+    evaluated at the same points and averaged the same way.
+    ``flow_quantities`` derives divergence, vorticity and the Q-criterion from
+    a vector field's gradient.
 
     On a polyhedral topology there is no reference element. A cell's gradient
     of point data is then Green-Gauss over its boundary: the faces walked
-    outward and fanned from their points' means (the triangles ``cell_geometry``
-    measures the volume by), each triangle's area vector times the mean of its
-    values, over the volume. That is exact for a linear field and needs no
-    interpolant. Cell data, constant in each cell, has a zero gradient there,
-    as on shapes. A polygon's is the same in its plane, over its edges; polylines
-    get zero. At the points, the cells' gradients are averaged over the cells
-    around each point.
+    outward and fanned from their points' means, each triangle's area vector
+    times the mean of its values, over the volume. That is exact for a linear
+    field and needs no interpolant. A polygon's is the same in its plane,
+    over its edges; polylines get zero.
 
-    Of an ``AMRDataSet`` (``field`` by name), at the cells, over its box set
-    (``amr.box_set()``, or one ``level``'s): each box's own, bit for bit, a field
-    on the set that ``amr.with_field`` puts on the boxes. A cell field's gradient is
-    zero in each cell, so a hierarchy's cell data goes to the points first, across
-    box faces: ``amr.with_field(name, project(amr, field, H1))``. At the points (of a
-    3D hierarchy's point data) a point's cells are found in its level, across box
-    faces, a sibling's cell giving its gradient as the sibling computes it
-    (``_amr_point_gradients``): inside a box, box by box's, bit for bit."""
+    Of an ``AMRDataSet``, at the cells, it runs over the box set: each box's
+    own, bit for bit, a field on the set that ``amr.with_field`` puts on the
+    boxes. At the points (of a 3D hierarchy's point data) a point's cells are
+    found in its level, across box faces, a sibling's cell giving its
+    gradient as the sibling computes it: inside a box, box by box's, bit for
+    bit.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        ``H1``, ``L2`` or ``Constant``, scalar or vector, or its key (by name on
+        an ``AMRDataSet``, whose field must not be on the cells alone).
+    at : str or L2, optional
+        ``"cells"`` (default: each cell's parametric center), ``"points"``, or
+        an ``L2`` space of the dataset.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        A 3-vector per entity of a scalar; of a vector of ``k`` components
+        ``3k`` values, row by row -- ``d(u_i)/d(x_j)`` at ``3 * i + j``, the
+        layout of VTK's and Viskores' gradient tensors.
+
+    Raises
+    ------
+    ValueError
+        If ``at`` is none of its values or a space of another topology;
+        ``level`` is given for a dataset that is not an ``AMRDataSet``; or an
+        ``AMRDataSet``'s field is on the cells, whose gradient is zero in each
+        (project it to the points first, across box faces:
+        ``amr.with_field(name, project(amr, field, H1))``).
+    TypeError
+        If an ``AMRDataSet``'s field is not given by name.
+    NotImplementedError
+        On a mesh without reference elements, if the field is neither point
+        nor cell data, is given its gradient, or ``at`` is an ``L2`` space; at
+        the points of an ``AMRDataSet``, if it is 2D or the field is not point
+        data.
+
+    Notes
+    -----
+    A 2D cell's gradient lies in its plane (VTK's and Viskores' in-plane
+    gradient), lines and vertices get zero, and a cell of no volume or area
+    NaN (its Jacobian is singular). Cell data, constant in each cell, has a
+    zero gradient.
+
+    At the points, a pyramid's apex gives its gradient extrapolated from just
+    below it, as vtkPyramid does; a cell whose Jacobian is singular at any
+    other corner -- where two of its faces meet flat, as in a hexahedron with
+    a straight corner -- has no gradient there (it grows without bound toward
+    the corner) and is left out of that point's average; at a point no other
+    cell gives a gradient, a mesh's corner say, the point takes the cell's
+    gradient over its faces (Green-Gauss, bounded there) instead, and only a
+    2D cell or a solid as much inside out as not leaves the point NaN (VTK
+    leaves its inverse Jacobian unset there; Viskores adds nothing but still
+    counts the cell). A solid folded over (a corner's scaled Jacobian below
+    -1e-3) takes its Green-Gauss gradient at every corner.
+    """
     from tack.dataset.amr import AMRDataSet
 
     if isinstance(data, AMRDataSet):
@@ -971,7 +1042,7 @@ def gradients(data, field, at="cells", level=None):
             raise ValueError("gradients of an AMRDataSet are at 'cells' or 'points'")
         amr = data
         data = over_box_set(amr, [field], level)
-        source = _field(data, field)
+        source = _field(data, field, uniform_for="gradients")
         if _on_cells_alone(source.space):
             raise ValueError(
                 f"{field!r} is on the cells, whose gradient is zero in each: project it to "
@@ -994,7 +1065,7 @@ def gradients(data, field, at="cells", level=None):
             return Field(Values(data, "points"), values, unit)
     elif level is not None:
         raise ValueError("level is for an AMRDataSet")
-    field = _with_basis(data, _field(data, field))
+    field = _with_basis(data, _field(data, field, uniform_for="gradients"))
     if not getattr(data.topology, "reference_cells", True) and field.gradient is not None:
         raise NotImplementedError("gradients of a field given its gradient on a mesh without "
                                   "reference elements")
@@ -1025,25 +1096,20 @@ def gradients(data, field, at="cells", level=None):
     n = space.size if isinstance(at, L2) else data.num_cells if at == "cells" \
         else data.num_points
     out = tack.empty((n,), tack.vec(3 * width, data.dtype))
-    values = materialize(field.values)
     if (at == "cells" and width == 3 and field.gradient is None
             and getattr(data.topology, "reference_cells", True) and not data.topology.mixed):
         # The three components' gradients in one pass, each read in place and written
         # into its row: the same values as a component at a time, without copying
         # each component out and its gradients into place (on AMR-Wind's box set,
         # 0.87 s to 0.43).
-        parts = [Field(field.space, arrays.ExtractComponent(values, k), field.unit)
-                 for k in range(3)]
+        parts = [field.component(k) for k in range(3)]
         for group in data.launch_groups("cells", parts):
             if group.count:
                 _row_gradients(data.domain_view("cells", group),
                                *(part.view(group) for part in parts), out)
         return Field(space, out, unit)
     for k in range(width):
-        part = tack.empty((size_of(field.values),), arrays.dtype_of(field.values))
-        if part.shape[0]:
-            _component(values, k, part)
-        rows = _scalar_gradients(data, Field(field.space, part, gradient=_gradient_row(field.gradient, k)), at)
+        rows = _scalar_gradients(data, field.component(k), at)
         if n:
             _place_rows(rows, k, out)
     return Field(space, out, unit)

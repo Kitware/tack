@@ -389,6 +389,9 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     coarser level counts as the finest cells it covers, so a region's size is
     its volume whatever levels it lies on. ``within`` labels only the cells
     a cell field puts in a range, so a threshold's regions come from one call.
+    Over MPI ranks every rank labels its own boxes, the regions that meet
+    across ranks are joined, and the numbers are the same as one process
+    gives the same boxes in the same order.
 
     Parameters
     ----------
@@ -547,8 +550,11 @@ def _renumber(sizes, count, least, regions):
 
 
 def _components_hierarchy(amr, radius, min_size, periodic, locator, feature_angle, within):
-    """``connected_components`` of an ``AMRDataSet`` (``_amr_components``), on one rank."""
+    """``connected_components`` of an ``AMRDataSet`` (``_amr_components``), over its
+    ranks."""
     from tack.dataset.algorithms._amr_components import hierarchy_regions
+    from tack.dataset.box_set import box_set
+    from tack.dataset.partitioned import agree
     from tack.dataset.spaces import Constant, Values
 
     if radius is not None or periodic is not None or locator is not None:
@@ -556,21 +562,22 @@ def _components_hierarchy(amr, radius, min_size, periodic, locator, feature_angl
                          "periodic and locator are for point clouds")
     if feature_angle is not None:
         raise ValueError("feature_angle splits a surface; a hierarchy's cells are volumes")
-    if amr.world.size > 1:
-        raise NotImplementedError("connected_components of a hierarchy over MPI ranks is "
-                                  "not built yet (#580, step 2)")
     names = []
     if within is not None:
         if len(within) != 3:
             raise ValueError(f"within is (field, lower, upper), not {within!r}")
         names = [within[0]]
+
+    def check():                    # this rank's boxes, agreed on by every rank
         box = next(iter(amr), (None, None))[1]
-        if box is not None:
+        if box is not None and within is not None:
             space = box.fields[within[0]].space
             if not (isinstance(space, Constant)
                     or (isinstance(space, Values) and space.on == "cells")):
                 raise TypeError(f"within takes a cell field, not {within[0]!r} on {space!r}")
-    data = amr.box_set(fields=names)
+
+    agree(amr.world, check)
+    data = box_set(amr, names, _collective=True)
     cell_region, point_region = hierarchy_regions(amr, data, min_size, within)
     return _with_regions(data, cell_region, point_region)
 

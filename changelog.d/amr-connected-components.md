@@ -1,6 +1,6 @@
 ### Added
 
-- `connected_components` of an `AMRDataSet` (#580, step 1, one rank): two visible
+- `connected_components` of an `AMRDataSet` (#580, step 1): two visible
   cells are connected where they touch, at a face, an edge or a corner, within a level
   or between levels, at any refinement ratio (a fine cell against a coarse face shares
   no point with it at a ratio of 4, which joining boxes at shared points missed). It

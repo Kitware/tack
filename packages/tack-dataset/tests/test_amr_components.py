@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``connected_components`` of an AMR hierarchy (#580, step 1): two visible cells are
-connected where they touch, at a face, an edge or a corner, within a level or across
-levels, at any refinement ratio; regions numbered by their lowest cell in the
+"""``connected_components`` of an AMR hierarchy (#580, steps 1 and 2): two visible cells
+are connected where they touch, at a face, an edge or a corner, within a level or
+across levels, at any refinement ratio; regions numbered by their lowest cell in the
 hierarchy's order; ``min_size`` in finest-level cells; ``within`` a cell field's range.
-Held to a reference made on the host from the cells as boxes on the finest lattice."""
+Held to a reference made on the host from the cells as boxes on the finest lattice,
+and over 2 and 3 MPI ranks to one process (``_amr_components_mpi.py``)."""
+
+import os
 
 import numpy as np
 import pytest
@@ -21,6 +24,11 @@ pytestmark = pytest.mark.quick
 def _hierarchy(case, seed=0, hide=0.0, d=3):
     """The case's hierarchy with a random cell field ``u`` in [0, 1), and with ``hide``
     that fraction of cells hidden, each box drawn alone."""
+    return amr_of(*_boxes(case, seed, hide, d))
+
+
+def _boxes(case, seed=0, hide=0.0, d=3):
+    """``_hierarchy``'s boxes, level by level, and its ratios."""
     if d == 2:
         spec = [[((0, 0), (8, 6)), ((8, 0), (4, 6))], [((4, 2), (12, 6)), ((16, 4), (4, 4))]]
         spacing, ratios = [1.0, 0.5], [2]
@@ -46,7 +54,7 @@ def _hierarchy(case, seed=0, hide=0.0, d=3):
                                                      .astype(np.uint8)))
             boxes.append(box)
         levels.append(boxes)
-    return amr_of(levels, ratios)
+    return levels, ratios
 
 
 def _reference(amr, within=None, min_size=None):
@@ -184,3 +192,79 @@ def test_on_every_device(backend):
     np.testing.assert_array_equal(
         td.connected_components(amr, within=within).fields["region"].values.numpy(),
         _reference(amr, within))
+
+
+# -- over MPI ranks (step 2) -------------------------------------------------------------
+
+#: ``(case, seed, hide, d, within, min_size)``: each run over ranks, the boxes of each
+#: level dealt to the ranks in turn. At 3 ranks "ratio 4" leaves a rank without boxes.
+MPI_CASES = [("jump of two", 0, 0.0, 3, ("u", 0.0, 0.06), None),
+             ("ratio 4", 1, 0.0, 3, ("u", 0.0, 0.06), None),
+             ("ratio 4", 2, 0.3, 3, ("u", 0.0, 0.6), None),
+             ("jump of two", 3, 0.0, 3, None, None),
+             (None, 3, 0.0, 2, ("u", 0.0, 0.5), None),
+             ("ratio 4", 5, 0.0, 3, ("u", 0.0, 0.08), 9),
+             ("jump of two", 4, 0.0, 3, ("u", 0.0, 0.3), 40)]
+
+
+def dealt(levels, ranks, rank):
+    """Rank ``rank``'s share of each level's boxes, as ``_amr_mpi``'s ``across``."""
+    return [level[rank::ranks] for level in levels]
+
+
+def regions_across(world, by_rows=False):
+    """Each case's regions over this rank's boxes, ``{(case, level, box): regions}``,
+    the box by its place in its level of the whole; with ``by_rows``, the contacts and
+    pairs made unique by rows, as a hierarchy too large for one key makes them."""
+    from tack.dataset.algorithms import _amr_components
+
+    if by_rows:
+        limit, _amr_components._KEY_LIMIT = _amr_components._KEY_LIMIT, 0
+        try:
+            return regions_across(world)
+        finally:
+            _amr_components._KEY_LIMIT = limit
+    out = {}
+    for n, (case, seed, hide, d, within, least) in enumerate(MPI_CASES):
+        levels, ratios = _boxes(case, seed, hide, d)
+        chosen = dealt([list(range(len(level))) for level in levels], world.size, world.rank)
+        amr = amr_of([[levels[lv][k] for k in ks] for lv, ks in enumerate(chosen)], ratios,
+                     world=world)
+        result = td.connected_components(amr, within=within, min_size=least)
+        back = amr.with_field("region", result.fields["region"])
+        for (lv, box), k in zip(back, [k for ks in chosen for k in ks]):
+            out[(n, lv, k)] = box.fields["region"].values.numpy().tolist()
+    return out
+
+
+def regions_whole(ranks):
+    """``regions_across``' answer in one process: each level's boxes in the order the
+    ranks give them (a rank's after the lower ranks'), so the hierarchy's order, which
+    numbers the regions, is the same."""
+    out = {}
+    for n, (case, seed, hide, d, within, least) in enumerate(MPI_CASES):
+        levels, ratios = _boxes(case, seed, hide, d)
+        order = [[k for r in range(ranks) for k in dealt([list(range(len(level)))],
+                                                         ranks, r)[0]] for level in levels]
+        amr = amr_of([[levels[lv][k] for k in ks] for lv, ks in enumerate(order)], ratios)
+        region = td.connected_components(amr, within=within, min_size=least)
+        np.testing.assert_array_equal(region.fields["region"].values.numpy(),
+                                      _reference(amr, within, least))
+        back = amr.with_field("region", region.fields["region"])
+        for (lv, box), k in zip(back, [k for ks in order for k in ks]):
+            out[(n, lv, k)] = box.fields["region"].values.numpy().tolist()
+    return out
+
+
+def test_regions_over_mpi_ranks_are_one_process_regions(mpiexec):
+    script = os.path.join(os.path.dirname(__file__), "_amr_components_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script)
+        assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr
+
+
+def test_regions_across_one_rank_are_the_whole():
+    """``regions_across`` on one rank, through the same path as over ranks' checks."""
+    from tack import communication as tc
+
+    assert regions_across(tc.World()) == regions_whole(1)

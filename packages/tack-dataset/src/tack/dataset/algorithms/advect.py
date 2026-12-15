@@ -46,10 +46,9 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         a ``PartitionedDataSet`` or an ``AMRDataSet`` by name, or (over
         pieces) an object whose ``on(piece)`` gives each piece's field, as a
         field expression does.
-    seeds : numpy.ndarray, tack.Array or DataSet
-        The starting positions: an ``(n, 3)`` array, or a Tack array of
-        3-vectors; or, but over a ``PartitionedDataSet`` or an ``AMRDataSet``
-        over ranks, what ``advect`` returned, whose particles go on from
+    seeds : numpy.ndarray, tack.Array, DataSet or PartitionedDataSet
+        The starting positions, as an ``(n, 3)`` array or a Tack array of
+        3-vectors; or what ``advect`` returned, whose particles go on from
         where they stopped.
     step_size : float or quantity
         The step, in ``step_unit``; RK45's first step.

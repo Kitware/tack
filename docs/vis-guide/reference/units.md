@@ -19,12 +19,12 @@ The **spatial unit** is the geometry field's (`data.unit`), and the dataset's
   brings its own unit.
 - `OctreeDataSet(..., units={name: unit})` (and `from_cells`): octree fields
   are arrays, so their units are a mapping; the spatial unit is the roots'.
-- The VTK interop reads and writes each array's `UNITS_LABEL`, the one unit
-  VTK 9.7.1 keeps: on point and cell data, the points' array, a rectilinear
-  grid's axes and a HyperTreeGrid's arrays and axes. VTK has nowhere to keep
-  an image's spatial unit. A label that is no unit (VTK's labels are free
-  text) is dropped with a warning; `^` is read as a power, as LLNL units and
-  VTK write it.
+- The VTK interop reads and writes `UNITS_LABEL` on field arrays and on
+  the array of point coordinates. For rectilinear grids and HyperTreeGrid
+  root coordinates, Tack reads the X axis label as the geometry unit. Export
+  writes that unit on every axis without converting coordinate values. An
+  image loses its spatial unit on export. An unrecognized VTK label gives a
+  warning and an unknown unit. Tack reads `^` as a power.
 
 Code units are scaled units, `"3.0857e21*cm"`, which need no registry of
 their own. Besides unyt's units, Tack knows the US survey foot, `ftUS`

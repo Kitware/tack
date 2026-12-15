@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Physical units (phase U0 of the vault's units proposal): units on fields, the
+"""Physical units (``docs/vis-guide/design/units.md``): units on fields, the
 spatial unit on the geometry, kept by every filter that keeps a quantity,
 unknown (``None``) from the rest, mismatched spatial units refused, ``convert``
 on the device, and VTK's ``UNITS_LABEL`` both ways."""
@@ -384,7 +384,7 @@ def test_hypertreegrid_units_both_ways():
     assert back.unit == "kpc" and back.units == {"T": "K"}
 
 
-# -- derived units (U1) ------------------------------------------------------------------
+# -- derived units -----------------------------------------------------------------------
 
 def test_derived_units_deltas_and_names():
     assert units.derived(("K", 1), ("m", -1)) == "K/m"
@@ -552,7 +552,7 @@ def test_interpolate_takes_the_unit_it_cannot_infer():
     assert td.interpolate(data, _height, td.H1(data)).unit is None
 
 
-# -- quantities as parameters (U2) -------------------------------------------------------
+# -- quantities as parameters ------------------------------------------------------------
 
 def test_quantities_parse_and_convert():
     assert units.quantity("10 cm") == (10.0, "cm")

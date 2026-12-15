@@ -730,7 +730,7 @@ class OctreeDataSet:
             weight_unit = _units.derived((self.unit, self.dimension))
         else:
             weight_unit = self.units.get(weights)
-        return _summary(*moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
+        return _summary(moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
 
     def _entropy(self, name, bins, weights, level):
         from tack.dataset.algorithms.entropy import _bits, _weighted_counts

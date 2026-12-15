@@ -439,8 +439,8 @@ _MVC_ANGLE = tack.constant(1e-8)
 
 class _PolyhedralLocation:
     """Where a point is in a polyhedron, which has no parametric coordinates: in which
-    of its *sub-tetrahedra*, and where in that one (``docs/vis-guide/design/polyhedra.md``,
-    section 13).
+    of its *sub-tetrahedra*, and where in that one
+    (``docs/vis-guide/design/polyhedral-interpolation.md``).
 
     Each face is fanned from its *face point*, the mean of its points, and the
     fan's triangles from the *cell point*, the mean of the cell's distinct

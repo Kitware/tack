@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 262 70" role="img" aria-label="Tack · Close-hauled">
+  <title>Tack · Close-hauled</title>
+  <g transform="translate(1 1) scale(0.76)">
+    <path fill="#258993" d="M 50,19 C 36,41 23,56 5,68 C 16,68 27,71 34,77 Z" />
+    <path fill="#F5783C" d="M 60,4 C 64,33 76,54 95,68 C 78,69 58,73 42,81 Z" />
+  </g>
+  <g transform="translate(84 2) scale(1.13)">
+    <g fill="#F8F9F3">
+      <path d="M7 6 17 3v12h12v8H17v15q0 6 6 6 3 0 6-2v8q-4 2-9 2Q7 52 7 39V23H1v-8h6z" />
+      <path fill-rule="evenodd" d="M48 14q8 0 12 5v-4h10v36H60v-4q-4 5-12 5-8 0-13-5.5T30 33q0-8 5-13.5T48 14Zm2.5 8.5Q40 22.5 40 33q0 10.5 10.5 10.5T61 33q0-10.5-10.5-10.5Z" />
+      <path d="M110 21l-6 6q-4-4-9-4-5 0-7.5 3T85 33q0 5 3 8t7 3q6 0 10-5l6 6q-6.5 7-16 7-9 0-14.5-5.5T75 33q0-8 5.5-13.5T95 14q9 0 15 7Z" />
+      <path d="M116 3h10v28l14-16h12l-15 17 16 19h-12l-12-14-3 3v11h-10Z" />
+    </g>
+  </g>
+</svg>

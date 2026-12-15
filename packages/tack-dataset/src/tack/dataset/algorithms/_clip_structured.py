@@ -507,10 +507,13 @@ def _slot_points(grid, where, flags, starts, values, value, ends, weights):
 
 
 @tack.kernel
-def _ranged_slot_points(grid, where, flags, starts, values, lo, hi, ends, weights):
+def _ranged_slot_points(grid, where, flags, starts, values, lo, hi, lo_cut, ends, weights):
     # _slot_points of a range: a crossing is at the upper end where both its edge's
     # ends are at least the lower (only an upper-end clip cuts such an edge), else
-    # at the lower.
+    # at the lower. ``lo_cut`` is ``lo`` in the values' precision, as the cell pass
+    # (`_range_mode`, in a kernel with no array of positions) compares it: here the
+    # positions may be f64, which would make ``lo`` f64 and put a point at exactly
+    # f32(lo) below it. The weights keep ``lo``, as the clips' do.
     for p in grid:
         g = grid.grids[p[2] // grid.nz]
         k = p[2] % grid.nz
@@ -537,7 +540,7 @@ def _ranged_slot_points(grid, where, flags, starts, values, lo, hi, ends, weight
                     first = b
                     last = a
                 ends[r] = [first, last]
-                upper = values[a] >= lo and values[b] >= lo
+                upper = values[a] >= lo_cut and values[b] >= lo_cut
                 weights[r] = _crossing(hi if upper else lo, values[first], values[last])
                 r += 1
 

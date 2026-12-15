@@ -389,7 +389,7 @@ def _decode_keys(entries, keys, n, ncent, first_centroid):
 
 
 @tack.kernel
-def _key_rows(keys, n, where, flags, starts, values, lo, hi, box_start, box_dims, ends,
+def _key_rows(keys, n, where, flags, starts, values, lo, hi, lo_cut, box_start, box_dims, ends,
               weights, main_of):
     # _local_slot_rows by the sorted keys: each slot's row, and its main number or -1.
     for r in range(n):
@@ -425,7 +425,7 @@ def _key_rows(keys, n, where, flags, starts, values, lo, hi, box_start, box_dims
                 first = b
                 last = a
             ends[r] = [first, last]
-            upper = values[a] >= lo and values[b] >= lo
+            upper = values[a] >= lo_cut and values[b] >= lo_cut
             weights[r] = _crossing(hi if upper else lo, values[first], values[last])
 
 
@@ -449,7 +449,7 @@ def _decode_local(entries, b_flags, b_starts, ncent, first_centroid, n_slots):
 
 
 @tack.kernel
-def _local_slot_rows(grid, where, flags, starts, b_flags, b_starts, values, lo, hi, ends,
+def _local_slot_rows(grid, where, flags, starts, b_flags, b_starts, values, lo, hi, lo_cut, ends,
                      weights, main_of):
     # Each slot mode-2 cells use: its row, as _ranged_slot_points makes it, and its
     # main point's number where the cells that stay use it too, else -1.
@@ -486,7 +486,7 @@ def _local_slot_rows(grid, where, flags, starts, b_flags, b_starts, values, lo, 
                         first = b
                         last = a
                     ends[r] = [first, last]
-                    upper = values[a] >= lo and values[b] >= lo
+                    upper = values[a] >= lo_cut and values[b] >= lo_cut
                     weights[r] = _crossing(hi if upper else lo, values[first], values[last])
                     main_of[r] = m if mask & bit else -1
                     r += 1
@@ -723,18 +723,22 @@ def _first_pass(data, groups, values, lo, hi, marks, hidden, idt, odt, precision
     cap_rows = main + _room(conn_b + cent_b, main)
     fp.ends = tack.empty((max(cap_rows, 1),), tack.vec(2, idt))
     fp.weights = tack.empty((max(cap_rows, 1),), precision)
+    # Which end a slot's crossing is at is decided against lo in the values'
+    # precision, as the cell pass decided its cells' modes (`_ranged_slot_points`).
+    lo_cut = float(np.asarray(lo, precision.numpy_dtype))
     if main:
         for grid in grids:
-            _ranged_slot_points(grid, steps, flags, starts, values, lo, hi, fp.ends, fp.weights)
+            _ranged_slot_points(grid, steps, flags, starts, values, lo, hi, lo_cut, fp.ends,
+                                fp.weights)
     fp.local_ends = tack.empty((max(n_slots, 1),), tack.vec(2, idt))
     fp.local_weights = tack.empty((max(n_slots, 1),), precision)
     fp.main_of = tack.empty((max(n_slots, 1),), odt)
     if n_slots and keyed:
-        _key_rows(slot_keys, n_slots, steps, flags, starts, values, lo, hi, fp.box_start,
+        _key_rows(slot_keys, n_slots, steps, flags, starts, values, lo, hi, lo_cut, fp.box_start,
                   fp.box_dims, fp.local_ends, fp.local_weights, fp.main_of)
     elif n_slots:
         for grid in grids:
-            _local_slot_rows(grid, steps, flags, starts, b_flags, b_starts, values, lo, hi,
+            _local_slot_rows(grid, steps, flags, starts, b_flags, b_starts, values, lo, hi, lo_cut,
                              fp.local_ends, fp.local_weights, fp.main_of)
     if not keyed:
         del b_flags, b_starts

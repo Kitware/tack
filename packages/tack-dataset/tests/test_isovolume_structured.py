@@ -231,3 +231,28 @@ def test_joined_connectivity_can_need_wider_ids(monkeypatch):
     ours, theirs, ran = _both(data, "s", 0.45, 0.55)
     assert ran["second"] and ours.id_dtype == tack.i64
     _same(ours, theirs)
+
+
+def test_f64_positions_and_an_f32_field_decide_each_end_alike():
+    """Positions in f64 and the range field in f32, with points at exactly
+    f32(lo), which is below lo itself: the cell pass, whose kernel has no f64
+    array, compares f32(lo) and counts such a point at least lo; a slot kernel
+    takes the positions, so a Python lo there would be f64 and put the point below
+    it, its crossing at the lower end where the upper end's clip cut the edge.
+
+    A narrow range, so that every point at f32(lo) is a corner of a cell the
+    range crosses. With a wide one, a point at f32(lo) whose neighbours are all
+    below lo is kept by clip, used by no cell (structured and general paths
+    alike), and the second of two clips drops it where the one pass keeps it."""
+    lo, hi = 0.9, 0.95
+    image = td.uniform_grid((8, 7, 6), spacing=(0.5, 0.5, 0.5))
+    x = image.positions().astype(np.float64)
+    x = x + 0.07 * np.sin(3.0 * x[:, [1, 2, 0]])
+    data = td.DataSet(td.StructuredTopology((8, 7, 6)), tack.array(x, tack.vec3(tack.f64)))
+    s = (np.sin(x[:, 0]) + x[:, 1] * x[:, 2]).astype(np.float32)
+    s[::5] = np.float32(lo)
+    assert float(np.float32(lo)) < lo
+    data.fields["s"] = td.Field(td.H1(data), tack.array(s))
+    ours, theirs, ran = _both(data, "s", lo, hi)
+    assert ran["one"] and ours.num_cells > 0
+    _same(ours, theirs)

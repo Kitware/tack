@@ -500,7 +500,8 @@ to do with fields.
 ### Limits
 
 Not supported today: curved pyramids above order 2; pyramids of other bases
-(VTK's 13- and 19-node, Lagrange and Bézier pyramids, which are rational);
+(VTK's Lagrange and Bézier pyramids, which are rational, and its 13- and
+19-node pyramids, which need VTK's enriched `F2` basis);
 rational Bézier cells (VTK's Bézier cells with weights other than 1, which
 are refused when read);
 Gauss-point bases on triangles, tetrahedra and wedges, which are resampled

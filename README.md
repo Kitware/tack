@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/wordmark-on-dark.svg">
+    <img src="docs/assets/logo/wordmark.svg" alt="Tack" width="320">
+  </picture>
+</p>
+
 # Tack — GPU compute framework
 
 [![CI](https://github.com/Kitware/tack/actions/workflows/ci.yml/badge.svg)](https://github.com/Kitware/tack/actions/workflows/ci.yml)

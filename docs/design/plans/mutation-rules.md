@@ -1,6 +1,6 @@
 # Mutation rules, stage 1
 
-**Status: accepted.** Issue [#323](https://github.com/Kitware/tack/issues/323),
+**Status: done.** Issue [#323](https://github.com/Kitware/tack/issues/323),
 2026-11-10. Accepted in [#417](https://github.com/Kitware/tack/pull/417),
 merged 2026-11-22. Berk Geveci has said yes to every recommendation (D1–D6). Revised
 2026-11-16 after Jeff Lee's review, for in-situ use: a caller's own structure
@@ -9,7 +9,9 @@ is handed over, not sealed (D2), writes Tack cannot see have an explicit call
 stated (D1). Jeff Lee approved it on 2026-11-21; his second review's points
 are in: which constructors hand arrays over and fixed sizes (D2), spaces made
 before a rebuild refused (D2), `modified()` on a read-only view and the
-ghosts of a protected field (D4), and an in-situ loop test (Order).
+ghosts of a protected field (D4), and an in-situ loop test (Order). Carried
+out in steps 1–3 on 2026-12-14; the progress note under Order says what
+changed on the way.
 
 ## Summary
 

@@ -85,6 +85,117 @@ points of those cells, the edge of the refined region included. The second
 coarse box shares its left column of 9 points with the first, which owns
 them.
 
+### Reading AMReX plotfiles
+
+The `tack-dataset` package reads AMReX plotfiles directly into an `AMRDataSet`.
+Give it the directory containing `Header`. Each box carries the physical time
+from the plotfile and its cell fields on the selected Tack device.
+
+```python
+import tack
+from tack.io.amrex import read_header, read_plotfile
+
+header = read_header("plt255900")
+print(header.time, header.fields)
+amr = read_plotfile("plt255900", fields=["velocity"], max_level=2, dtype=tack.f64)
+```
+
+Level zero is the coarsest and `max_level` is inclusive. Matching x/y/z fields
+such as `velocityx`, `velocityy`, and `velocityz` form a vector. You can also
+select any component by name. Pass `fields=[]` for geometry alone. Under MPI,
+pass the same Tack `world` on every rank. Each rank reads its own boxes, dealt by
+space by default (`partition="space"`): a kd-tree of the domain balanced by cells,
+each rank the boxes of every level whose centres lie in its region. What a filter
+needs of a rank's neighbours then stays a few boxes deep, and the volume renderer
+over ranks cuts the same regions from the same boxes, so its ranks already hold
+their data. On AMR-Wind (15,598 boxes) at 16 ranks, `partition="file"` (each rank
+one stretch of the files) left a rank needing most of the hierarchy from the
+others. The openPMD reader deals a refined series' chunks the same way. The
+reader supports 2D and 3D cell-centred HyperCLaw plotfiles with VisMF version 1
+FABs, IEEE single- or double-precision values, and zero stored ghost layers.
+
+To put the hierarchy in a VTK pipeline, use a VTK build that provides
+`vtkPythonDataObject` in `vtkFiltersPython`.
+
+```python
+from tack.interop.vtk.amrex import TackAMReXReader
+
+source = TackAMReXReader()
+source.SetFileName("plt255900")
+selection = source.GetCellDataArraySelection()
+selection.DisableAllArrays()
+selection.EnableArray("velocity")
+source.Update()
+output = source.GetOutputDataObject(0)  # vtkTackAMRDataSet
+amr = output.dataset
+```
+
+A directory of plotfiles exposes their header times to the pipeline.
+The output holds the native hierarchy until a consumer requests conversion.
+Isotropically refined image hierarchies can be converted to `vtkOverlappingAMR`.
+
+Both AMReX modes read up to 16 data files concurrently per node, shared among
+the node's MPI ranks (16 divided by the ranks on the node, at least 1 each), so
+many ranks a node do not crowd a parallel file system's metadata server. Set
+`threads=1` on `read_plotfile` for serial I/O, or give a number, which is then each
+rank's. The VTK source accepts the same constructor argument and
+`SetNumberOfThreads(n)` (`None` for the node's share). Each worker opens one file and reads the rank's
+chunks in offset order. Multiple species share the particle reader's pool.
+A plotfile with a single payload file uses one worker per rank.
+
+### Reading openPMD and particle species
+
+Install `tack-dataset[openpmd]` to read an openPMD data file, a series pattern
+such as `openpmd_%T.bp`, or a `.pmd` file containing that pattern.
+`read_steps` lists iteration indices and their physical times in seconds.
+
+```python
+from tack.io.openpmd import read_series, read_steps
+
+path = "diags/diag1/paraview.pmd"
+step = read_steps(path)[0]
+mesh = read_series(path, fields=["rho"], iteration=step.iteration)
+clouds = read_series(path, mode="particles", species="electrons", fields=["id"],
+                     iteration=step.iteration)
+electrons = clouds["electrons"]  # PartitionedDataSet of Tack point clouds
+```
+
+Cartesian and cylindrical thetaMode meshes both produce an `AMRDataSet`.
+A single-level mesh has point fields at the sampled locations. The reader
+interpolates staggered components to nodes and reconstructs thetaMode Fourier
+planes in 3D. WarpX refinement records such as `rho_lvl1` supply cell fields on
+refined boxes. ADIOS2 records their written extents. For HDF5 the reader warns
+and returns level zero, since the backend omits those extents.
+
+AMReX plotfiles use the same particle-mode interface:
+`read_plotfile("plt00020", mode="particles", species="electrons", fields=["id"])`.
+Species names are the AMReX particle subdirectory names. Each particle becomes
+a vertex with its selected records as point fields. Passing a Tack `world` to
+either native reader divides the particles among ranks.
+
+For a file containing both meshes and particles, create two VTK sources.
+Each has one output port and its own selections and requested timestep.
+
+```python
+from tack.interop.vtk.openpmd import TackOpenPMDReader
+
+mesh = TackOpenPMDReader()
+particles = TackOpenPMDReader(mode="particles")
+mesh.SetFileName(path)
+particles.SetFileName(path)
+particles.GetSpeciesSelection().DisableAllArrays()
+particles.GetSpeciesSelection().EnableArray("electrons")
+particles.GetPointDataArraySelection().DisableAllArrays()
+particles.GetPointDataArraySelection().EnableArray("id")
+mesh.Update()
+particles.Update()
+```
+
+`TackAMReXReader` takes the same mode argument. Mesh output is a
+`vtkTackAMRDataSet` holding the native Tack hierarchy. Particle output is
+a `vtkPartitionedDataSetCollection` with a named entry per enabled species.
+Particle mode works with standard VTK.
+
 ### The hierarchy lives in index space
 
 A box is placed in its level by cell indices alone. Its topology's `offset`

@@ -141,6 +141,7 @@ class AMRDataSet:
         out._boxes, out._first, out.domain = base._boxes, base._first, base.domain
         out._mixed_axis_units = base._mixed_axis_units
         out._extents, out.layers, out._fills = extents, layers, fills
+        out._image_lattice = base._image_lattice
         out.levels = tuple(PartitionedDataSet(pieces, base.world) for pieces in levels)
         return out
 
@@ -450,14 +451,21 @@ class AMRDataSet:
         device = next((pieces[0].device for pieces in given if pieces), None)
         with device if device is not None else contextlib.nullcontext():
             self._check_nesting()
+        # Keep level zero's world lattice on every rank, including those that
+        # own only fine boxes or no boxes. VTK can then convert a rank locally.
+        self._image_lattice = None
         for level, pieces in enumerate(given):
-            lattices = self.world._allgather([_lattice(piece, self.dimension)
+            lattices = self.world._allgather([_lattice(piece, 3)
                                               for piece in pieces])
             lattices = [entry for part in lattices for entry in part if entry is not None]
+            if level == 0 and lattices:
+                self._image_lattice = lattices[0]
+            if len(lattices) != len(self._boxes[level]):
+                self._image_lattice = None
             if len(lattices) < 2:
                 continue
-            spacings = np.array([np.asarray(entry[0], np.float64) for entry in lattices])
-            origins = np.array([np.asarray(entry[1], np.float64) for entry in lattices])
+            spacings = np.array([entry[0][:self.dimension] for entry in lattices])
+            origins = np.array([entry[1][:self.dimension] for entry in lattices])
             ref_spacing, ref_origin = spacings[0], origins[0]
             tolerance = 1e-6 * float(np.max(np.abs(ref_spacing)))
             # ``np.allclose`` of each against the first, every box at once.
@@ -841,7 +849,8 @@ def _lattice(piece, dimension):
     if coordinates.ORIENTED:
         raise ValueError("an AMR image box is axis-aligned: give it no direction matrix")
     spacing = np.asarray(coordinates._spacing, np.float64)[:dimension]
-    offset = np.asarray(piece.topology.offset, np.float64)
+    offset = np.zeros(dimension)
+    offset[:len(piece.topology.offset)] = piece.topology.offset
     corner = np.asarray(coordinates._origin, np.float64)[:dimension] + \
         np.asarray(piece.origin, np.float64)[:dimension]
     return spacing, corner - offset * spacing

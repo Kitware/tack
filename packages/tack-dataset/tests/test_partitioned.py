@@ -306,6 +306,22 @@ def test_point_data_counts_each_shared_point_once():
         td.entropy(whole, "RTData", bins=13), rel=1e-12)
 
 
+def test_weighted_entropy_bins_on_the_device():
+    """Weighted entropy sums each bin's weights with ``histogram(..., weights=)`` on
+    the values' device (#582): weights of one give the counts' entropy, and the
+    pieces' weighted entropy is the whole's."""
+    whole = td.wavelet(5)
+    whole.fields["one"] = td.Field(td.H1(whole), tack.full((whole.num_points,), 1.0, tack.f32))
+    assert td.entropy(whole, "RTData", bins=13, weights="one") == pytest.approx(
+        td.entropy(whole, "RTData", bins=13), rel=1e-12)
+    x = whole.positions()
+    whole.fields["w"] = td.Field(td.H1(whole), tack.array((x[:, 0] - x[:, 0].min() + 1.0)
+                                                          .astype(np.float32)))
+    pieces = td.split(whole, (2, 2, 1))
+    assert td.entropy(pieces, "RTData", bins=13, weights="w") == pytest.approx(
+        td.entropy(whole, "RTData", bins=13, weights="w"), rel=1e-6)
+
+
 def test_reductions_leave_out_ghosts():
     """Duplicates and hidden cells and points are left out, on one dataset too; an
     L2 field goes by its cells' marks."""

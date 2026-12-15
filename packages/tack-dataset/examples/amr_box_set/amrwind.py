@@ -9,17 +9,13 @@ import time
 
 import numpy as np
 
-sys.path.insert(0, os.path.expanduser("~/Work/amrex-reader"))
-import vtkmodules.vtkCommonDataModel  # noqa: F401
-from amrex_reader import read_plotfile
-
 import tack
 import tack.dataset as td
-from tack.interop.vtk import vtk_to_dataset
+from tack.io.amrex import read_plotfile
 
 tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
-amr = vtk_to_dataset(read_plotfile(os.path.expanduser("~/Data/amrwind/plt255900"),
-                                   fields=["mag_vorticity", "velocity"]), copy=True)
+amr = read_plotfile(os.path.expanduser("~/Data/amrwind/plt255900"),
+                    fields=["mag_vorticity", "velocity"])
 boxes = [box for _, box in amr]
 print(f"{amr}; {sum(b.num_cells for b in boxes):,} cells", flush=True)
 
@@ -112,8 +108,8 @@ tack.sync()
 print(f"  cell data to surface (project, with_field, contour): "
       f"{1e3 * (time.perf_counter() - t):.0f} ms, {chain.num_cells:,} triangles", flush=True)
 bounds = data.geometry.values
-lo = np.min([b.positions()[0] for b in boxes], axis=0)
-hi = np.max([b.positions()[-1] for b in boxes], axis=0)
+lo = np.min([b.world_positions()[0] for b in boxes], axis=0)
+hi = np.max([b.world_positions()[-1] for b in boxes], axis=0)
 middle = tuple((lo + hi) / 2)
 for name, f in (
         ("contour", lambda d: td.contour(d, "vorticity", 0.5, fields=[])),

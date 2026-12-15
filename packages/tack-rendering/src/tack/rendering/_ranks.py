@@ -3,12 +3,15 @@
 
 """Volume rendering over MPI ranks: regions, the data each needs, and compositing.
 
-**Regions.** The domain is cut into one box a rank by a kd-tree (``kd_regions``): each
-cut across the region's longest axis, on level 0's cells, where the boxes' weight on
-either side is in proportion to the ranks each side takes. A box weighs its cells, or,
-balanced for a transfer function (``visible_weights``), what a march spends on it: its
-active cells the table can show, each by its size squared (the rays that cross it). The regions do not
-overlap and the tree orders them for any view (``front_to_back``), so each rank renders
+**Regions.** The domain is cut into one box a rank by a kd-tree (``kd_regions``, in
+``tack.dataset._kd``): each cut across the region's longest axis, on level 0's cells,
+where the boxes' weight on either side is in proportion to the ranks each side takes.
+A box weighs its cells, whole, on the side of its centre: the regions the readers deal
+the boxes by (``tack.dataset._kd.deal``), so a hierarchy read over ranks moves only
+the boxes within reach of another region. Or, balanced for a transfer function
+(``visible_weights``), what a march spends on it, spread over its volume: its active
+cells the table can show, each by its size squared (the rays that cross it). The
+regions do not overlap and the tree orders them for any view (``front_to_back``), so each rank renders
 its region alone and the pictures composite in that order: no data moves between
 frames.
 
@@ -24,12 +27,12 @@ bands, each rank sends each band's owner its part of that band, each owner compo
 what it receives front to back, and rank 0 gathers the bands. Every message goes
 through ``tack.communication``."""
 
-import math
 
 import numpy as np
 
 import tack
 from tack import communication as tc
+from tack.dataset._kd import _nearest_cut, kd_regions, level0_extents, scales  # noqa: F401
 from tack.dataset.by_id import _MASKED
 from tack.dataset.partitioned import agree
 from tack.rendering._amr import _cell_scalars, _cell_values, _masked_cells
@@ -40,107 +43,6 @@ __all__ = ["box_extents", "composite", "front_to_back", "kd_regions", "measured_
 
 #: How far a region reaches for the cells whose tents meet it, in cells of each level.
 _REACH = 2
-
-
-def kd_regions(lo, hi, boxes, weights, parts):
-    """``(regions, tree)``: ``parts`` boxes ``(lo, hi)`` (integers, level 0's cells)
-    cutting ``[lo, hi)``, and the tree that cut them: per node ``(axis, cut, left,
-    right)``, a child a node's index or ``-1 - region`` for a leaf; node 0 the root, or
-    no node at all for one part. ``boxes`` (``(n, 2, 3)``, in level 0's cells, as
-    floats) weigh ``weights`` each, spread evenly over their volume."""
-    lo = np.asarray(lo, np.int64)
-    hi = np.asarray(hi, np.int64)
-    boxes = np.asarray(boxes, np.float64).reshape(-1, 2, 3)
-    weights = np.asarray(weights, np.float64)
-    parts = int(parts)
-    if parts < 1 or math.prod(map(int, hi - lo)) < parts or np.any(hi <= lo):
-        raise ValueError(f"the domain cannot be cut into {parts} nonempty regions")
-    regions, tree = [], []
-
-    def inside(rlo, rhi):
-        # Each box's weight inside the region: its share of its volume there.
-        a = np.maximum(boxes[:, 0], rlo)
-        b = np.minimum(boxes[:, 1], rhi)
-        size = np.prod(np.maximum(boxes[:, 1] - boxes[:, 0], 1e-300), axis=1)
-        share = np.prod(np.maximum(b - a, 0), axis=1) / size
-        return weights * share, a, b
-
-    def cut(rlo, rhi, n):
-        if n == 1:
-            regions.append((rlo.copy(), rhi.copy()))
-            return -len(regions)
-        shape = rhi - rlo
-        axis = int(np.argmax(shape))
-        length = int(shape[axis])
-        area = math.prod(int(shape[a]) for a in range(3) if a != axis)
-        left = n // 2
-        # Reserve a cell for each descendant rank. A nearly full region may
-        # have no plane supporting an equal rank split (e.g. 3x3 cells, 8 ranks).
-        first = (left + area - 1) // area
-        last = length - (n - left + area - 1) // area
-        if first > last:
-            slabs = length // 2
-            left = min(max(left, n - (length - slabs) * area), slabs * area)
-            first = last = slabs
-        first, last = int(rlo[axis]) + first, int(rlo[axis]) + last
-        w, a, b = inside(rlo, rhi)
-        total = w.sum()
-        if total > 0:
-            c = _nearest_cut(a[:, axis], b[:, axis], w, first, last, total * left / n)
-        else:
-            c = min(max(int(rlo[axis]) + length * left // n, first), last)
-        node = len(tree)
-        tree.append(None)
-        mid_hi, mid_lo = rhi.copy(), rlo.copy()
-        mid_hi[axis] = c
-        mid_lo[axis] = c
-        first = cut(rlo, mid_hi, left)
-        second = cut(mid_lo, rhi, n - left)
-        tree[node] = (axis, c, first, second)
-        return node
-
-    cut(lo, hi, parts)
-    return regions, tree
-
-
-def _nearest_cut(a, b, w, first, last, share):
-    """The integer ``c`` in ``[first, last]`` whose weight below it, of boxes spanning
-    ``[a, b)`` along the axis with weight ``w`` spread evenly, is nearest ``share``;
-    the lowest such. That weight is piecewise linear in ``c``, bending at the boxes'
-    faces, so only the integers either side of a face or of where it reaches
-    ``share`` can be nearest: the boxes' faces, not the region's cells, are walked,
-    so a region of millions of cells costs what its boxes do."""
-    keep = w > 0
-    a, b, w = a[keep], b[keep], w[keep]
-    slope = w / (b - a)
-    # below(x) = sum over a_i <= x of slope_i (x - a_i), less the same over b_i <= x.
-    order_a, order_b = np.argsort(a), np.argsort(b)
-    sa, sb = a[order_a], b[order_b]
-    ka = np.concatenate([[0.0], np.cumsum(slope[order_a])])
-    kb = np.concatenate([[0.0], np.cumsum(slope[order_b])])
-    ma = np.concatenate([[0.0], np.cumsum((slope * a)[order_a])])
-    mb = np.concatenate([[0.0], np.cumsum((slope * b)[order_b])])
-
-    def below(x):
-        i = np.searchsorted(sa, x, side="right")
-        j = np.searchsorted(sb, x, side="right")
-        return x * (ka[i] - kb[j]) - (ma[i] - mb[j])
-
-    faces = np.unique(np.concatenate([a, b]))
-    at = below(faces)
-    # Where the weight below reaches the share, between two faces (it never falls).
-    k = int(np.searchsorted(at, share))
-    reach = []
-    if 0 < k < len(faces) and at[k] > at[k - 1]:
-        reach.append(faces[k - 1] + (share - at[k - 1]) * (faces[k] - faces[k - 1])
-                     / (at[k] - at[k - 1]))
-    points = np.concatenate([faces, reach])
-    candidates = np.unique(np.clip(np.concatenate(
-        [np.floor(points), np.ceil(points), [first, last]]), first, last)).astype(np.int64)
-    distance = np.abs(below(candidates.astype(np.float64)) - share)
-    # Ties (a stretch no box weighs) go to the lowest, within the sums' rounding.
-    tied = distance <= distance.min() + 1e-12 * float(w.sum())
-    return int(candidates[np.argmax(tied)])
 
 
 def _eye(view):
@@ -312,12 +214,10 @@ def visible_weights(amr, field, table, lo, hi):
 
 def box_extents(amr):
     """Every box's ``(lo, hi)`` in level 0's cells, as floats (``(n, 2, 3)``, in
-    ``amr.boxes(level)``'s order level by level): what ``kd_regions`` weighs."""
-    scale = _scales(amr)
-    every = [amr.boxes(level) for level in range(amr.num_levels)]
-    lo = np.concatenate([every[level][:, 0] * scale[level] for level in range(amr.num_levels)])
-    hi = np.concatenate([every[level][:, 1] * scale[level] for level in range(amr.num_levels)])
-    return np.stack([lo, hi], axis=1)
+    ``amr.boxes(level)``'s order level by level): what ``kd_regions`` weighs
+    (``tack.dataset._kd.level0_extents``, as the readers find it)."""
+    return level0_extents([amr.boxes(level) for level in range(amr.num_levels)],
+                          amr.ratios)
 
 
 def measured_weights(extents, weights, regions, times):
@@ -362,10 +262,7 @@ def _owners(amr):
 
 def _scales(amr):
     """Per level the size of its cells in level 0's (``(levels, 3)``, floats)."""
-    scale = np.ones((amr.num_levels, 3), np.float64)
-    for level in range(1, amr.num_levels):
-        scale[level] = scale[level - 1] / np.asarray(amr.ratios[level - 1], np.float64)
-    return scale
+    return scales(amr.ratios, amr.num_levels)
 
 
 def region_boxes(amr, field, device, weights=None):
@@ -387,8 +284,12 @@ def region_boxes(amr, field, device, weights=None):
     cells = np.concatenate([np.prod(every[level][:, 1] - every[level][:, 0], axis=1)
                             for level in range(nlevels)])
     dlo, dhi = (np.asarray(c, np.int64) for c in amr.domain)
+    # By cells, whole boxes: the readers deal the boxes by these regions
+    # (``tack.dataset._kd.deal``), so each rank holds its own region's boxes already.
+    # Balanced for a transfer function, weights spread over the boxes' volumes.
     regions, tree = kd_regions(dlo, dhi, np.stack([lo0, hi0], axis=1),
-                               cells if weights is None else weights, world.size)
+                               cells if weights is None else weights, world.size,
+                               whole=weights is None)
     owner, mine = _owners(amr)
 
     def needed(rank, level):

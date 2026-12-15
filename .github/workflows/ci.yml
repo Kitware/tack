@@ -575,7 +575,7 @@ jobs:
   # CPU, so on these CPU runners every tensor L2 field is blocks and the
   # cell-fastest paths would go untested. TACK_L2_LAYOUT=cells stores every
   # tensor L2 field cell-fastest, so any code still assuming blocks fails here
-  # (the vault's coefficient-layout proposal, D7).
+  # (docs/vis-guide/design/coefficient-layout.md).
   l2-cells:
     name: dataset tests with L2 cell-fastest (${{ matrix.shard }}/2)
     needs: changes
@@ -754,6 +754,7 @@ jobs:
           packages/tack-dataset/tests/test_connected_components.py
           packages/tack-dataset/tests/test_merge_pieces.py
           packages/tack-dataset/tests/test_amr_probe.py
+          packages/tack-dataset/tests/test_amr_dual_ranks.py
 
       # VTK's wheel has no MPI, so the world is given (an mpi4py communicator);
       # taking it from VTK's controller is tested where VTK is built with MPI.

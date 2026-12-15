@@ -1035,6 +1035,22 @@ class CPUBackend(Backend):
     device_options = frozenset({"num_threads"})
 
 
+
+    def device_memory(self):
+        """Host memory: the physical total and, where the system says (Linux), what
+        is available."""
+        import os
+
+        try:
+            page = os.sysconf("SC_PAGE_SIZE")
+            total = page * os.sysconf("SC_PHYS_PAGES")
+        except (ValueError, OSError, AttributeError):
+            return None, None
+        try:
+            free = page * os.sysconf("SC_AVPHYS_PAGES")
+        except (ValueError, OSError):
+            free = None
+        return free, total
     def __init__(self, num_threads: int | None = None):
         if num_threads is None:
             env = os.environ.get("TACK_CPU_THREADS")

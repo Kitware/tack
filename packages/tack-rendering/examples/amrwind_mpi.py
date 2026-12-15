@@ -1,29 +1,24 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """AMR-Wind's mag_vorticity volume rendered over MPI ranks: each rank reads its share of
-the boxes (the reader's deal, or DEAL=space), renders its kd region and the ranks
+the boxes (by space, the reader's default, or DEAL=file), renders its kd region and the ranks
 composite by direct send. CHECK=1 also renders the whole on rank 0 in one process and
 compares. BALANCE=1 cuts the regions for the transfer function (``balance=``);
 MEASURED=N then cuts them again N times by each rank's last march.
 `mpiexec -n N python amrwind_mpi.py`."""
 import os
 import resource
-import sys
 import time
 
 import numpy as np
 from mpi4py import MPI
-
-sys.path.insert(0, os.path.expanduser("~/Work/amrex-reader"))
-import vtkmodules.vtkCommonDataModel  # noqa: F401
-from amrex_reader import read_plotfile
 from vtkmodules.vtkCommonDataModel import vtkPiecewiseFunction
 from vtkmodules.vtkRenderingCore import vtkCamera, vtkColorTransferFunction
 
 import tack
 import tack.rendering as tr
 from tack import communication as tc
-from tack.interop.vtk import vtk_to_dataset
+from tack.io.amrex import read_plotfile
 
 F = "mag_vorticity"
 PLOT = os.path.expanduser("~/Data/amrwind/plt255900")
@@ -45,26 +40,9 @@ def phase(label, f):
     return out
 
 
-owner = None
-if os.environ.get("DEAL") == "space":
-    from amrex_reader import read_header
-    plot = read_header(PLOT)
-    scale, centres, cells = 1.0, [], []
-    for k, lv in enumerate(plot.levels):
-        lo, hi = lv.boxes[:, 0], lv.boxes[:, 1] + 1
-        centres.append((lo + hi) / 2 / scale)
-        cells.append(np.prod(hi - lo, axis=1))
-        if k < len(plot.ratios):
-            r = plot.ratios[k]
-            scale *= r if np.isscalar(r) else r[0]
-    centres, cells = np.concatenate(centres), np.concatenate(cells)
-    axis = int(np.argmax(centres.max(axis=0) - centres.min(axis=0)))
-    order = np.argsort(centres[:, axis], kind="stable")
-    share = np.cumsum(cells[order]) / cells.sum()
-    owner = np.empty(len(cells), np.int64)
-    owner[order] = np.minimum((share * size_ - 1e-12).astype(np.int64), size_ - 1)
-source = phase("read_plotfile", lambda: read_plotfile(PLOT, fields=[F], comm=comm, owner=owner))
-amr = phase("vtk_to_dataset", lambda: vtk_to_dataset(source, copy=False, world=tc.World(comm)))
+amr = phase("read_plotfile", lambda: read_plotfile(
+    PLOT, fields=[F], world=tc.World(comm),
+    partition="file" if os.environ.get("DEAL") == "file" else "space"))
 lo, hi = 0.4, 2.0
 color, opacity = vtkColorTransferFunction(), vtkPiecewiseFunction()
 color.SetColorSpaceToDiverging()
@@ -95,7 +73,7 @@ size = (1280, 800)
 view = tr.vtk_view(camera, size[0] / size[1])
 if rank == 0:
     print(f"{size_} ranks, {os.environ.get('TACK_CPU_THREADS', 'all')} threads a rank, "
-          f"{os.environ.get('DEVICE', 'cpu')}; deal {os.environ.get('DEAL', 'reader')}; "
+          f"{os.environ.get('DEVICE', 'cpu')}; deal {os.environ.get('DEAL', 'space')}; "
           f"{'balanced for the table' if balance else 'balanced by cells'}; "
           f"{size[0]}x{size[1]}", flush=True)
 for options in ({}, {"min_step": 4 * renderer.cell}):
@@ -118,7 +96,7 @@ for options in ({}, {"min_step": 4 * renderer.cell}):
               f"{min(comp):.1f}-{max(comp):.1f} ms", flush=True)
         if os.environ.get("CHECK"):
             if "alone" not in globals():
-                whole = vtk_to_dataset(read_plotfile(PLOT, fields=[F]), copy=False)
+                whole = read_plotfile(PLOT, fields=[F])
                 alone = tr.AMRRenderer(whole, F)
             expected = alone.render(view, size, table, lo, hi, **options)
             diff = np.abs(picture - expected)

@@ -114,15 +114,25 @@ or a runtime call is shaped around a defect in a vendor compiler, driver or
 binding rather than by the language contract: the symptom, the workaround,
 the test that guards it, and when it can go.
 
+**[The Warp Backend](warp-backend.md).** The prototype sixth backend on NVIDIA
+Warp: typed IR written as Warp kernels, Tack's semantics carried where Warp's
+differ, arrays and datasets shared with Warp and warp-simdata, and what it does
+not yet do.
+
 **[Interoperability](interoperability.md).** Sharing memory with other
 libraries and frameworks without copying: wrapping external pointers,
 DLPack, exported device memory, and VTK interop.
+
+**[The Communication Layer](communication-layer.md).** `tack.communication`:
+blocks with global ids, the world that moves messages (one process or MPI,
+staged or GPU-aware), exchanges, plans, routing points to blocks, and the sort
+over every block.
 
 **[Plans](plans/index.md).** Work with decisions in it, proposed and
 reviewed before the code: each plan's status, decisions and, once done, how it
 came out.
 
-The two design records of `tack.dataset` are kept with the
+The design records of `tack.dataset` are kept with the
 [Visualization Guide](../visualization/index.md):
 
 **[Dataset API](../vis-guide/design/dataset-api.md).** The design record of `tack.dataset`: how
@@ -133,3 +143,36 @@ partitioned data and ghost marks were reasoned out. The API as it stands is the
 **[Polyhedra](../vis-guide/design/polyhedra.md).** The design record of the polyhedral path in
 `tack.dataset`: faces shared between cells, their orientation, and the
 algorithms that run on arbitrary polyhedra.
+
+**[Polyhedral Interpolation](../vis-guide/design/polyhedral-interpolation.md).**
+Values, derivatives, integrals and locating inside a polyhedron, by
+sub-tetrahedra, and what happens in cells that are not star-shaped.
+
+**[Higher Order](../vis-guide/design/higher-order.md).** Bases and spaces of
+any order, curved cells, and the cuts of high-order data: bounds, subdivision,
+exact crossings.
+
+**[The Coefficient Layout of L2 Fields](../vis-guide/design/coefficient-layout.md).**
+Blocks or cell-fastest, chosen per device, and the measurements behind it.
+
+**[Units](../vis-guide/design/units.md).** Physical units on fields: what is
+kept, what is derived and refused, and how units cross to and from VTK.
+
+**[Partitioned Data and Ghosts](../vis-guide/design/partitioned-data.md).**
+Pieces, ghost marks, global ids, one owner for every cell and point, and the
+algorithms over pieces.
+
+**[AMR](../vis-guide/design/amr.md).** Block-structured AMR hierarchies, their
+marks, ghost fills and `average_down`, and what makes many boxes cheap.
+
+**[Point Clouds and SPH](../vis-guide/design/point-clouds.md).** Points as
+vertex cells on an origin of their own, the point locator, and the point and
+particle algorithms.
+
+**[Temporal Filters](../vis-guide/design/temporal-filters.md).** A dataset is one
+step; filters fed one step at a time, from statistics to particle paths and
+trajectories.
+
+**[VTK Algorithms](../vis-guide/design/vtk-algorithms.md).** Tack's filters as
+VTK algorithms in VTK pipelines: shared memory, trees, AMR, MPI, time and
+devices.

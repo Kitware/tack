@@ -20,6 +20,9 @@ __all__ = ['isovolume']
 #: implicit function's values, or a field given as a ``Field`` of another name).
 _RANGE = "__tack_isovolume__"
 
+#: False clips twice on structured grids too (a test compares the two).
+_ONE_PASS = True
+
 
 @on_inputs_device
 def isovolume(data, by, lower, upper, fields=None, subdivision=None, tolerance=None,
@@ -154,6 +157,14 @@ def isovolume(data, by, lower, upper, fields=None, subdivision=None, tolerance=N
     refines = not polyhedral and (subdivides(data, field) or tolerance is not None
                                   or (subdivision is not None and subdivision > 1))
     if not refines:
+        if _ONE_PASS:
+            # Hexahedra or quads numbered along the axes: both clips in one pass
+            # (_isovolume_structured), the same cells and points.
+            from tack.dataset.algorithms._isovolume_structured import isovolume_structured
+
+            joined = isovolume_structured(data, name, lower, upper, with_range, kept)
+            if joined is not None:
+                return joined
         first = clip(data, name, lower, False, with_range)
         return clip(first, name, upper, True, kept)
     if _masks(data)[1]:

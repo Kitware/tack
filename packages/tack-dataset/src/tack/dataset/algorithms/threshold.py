@@ -33,51 +33,90 @@ def _keep_by_corners(cells, u, lower, upper, all_points, keep):
 @on_inputs_device
 def threshold(data, field, lower, upper, all_points=True, fields=None, subdivision=None,
               tolerance=None, level=None, level_field=False):
-    """The cells whose ``field`` lies in ``[lower, upper]``, with only the points they use.
+    """Keeps the cells whose field lies in ``[lower, upper]``, with only the points they use.
 
-    ``field`` is a scalar field or its name. A cell field (``Constant``, values
-    on cells) keeps a cell by its value; a field with a basis (``H1``, ``L2``;
-    above order 1 or on curved cells, see below) or values on points by its
-    values at the cell's corners:
-    all of them in range, or with ``all_points=False`` any (VTK's
-    ``AllScalars``). The result's cells keep their shapes and order; its points
-    are the used ones, renumbered in order. Every field it can carry comes
-    along: point fields gathered to the kept points, cell fields to the kept
-    cells, ``L2`` fields (and an ``L2`` geometry) block by block, keeping each
-    cell's order. Fields on faces and edges, which the new topology derives
-    afresh, are left behind.
+    A cell field (``Constant``, values on cells) keeps a cell by its value; a
+    field with a basis (``H1``, ``L2``) or values on points by its values at
+    the cell's corners. The result's cells keep their shapes and order; its
+    points are the used ones, renumbered in order. Every field it can carry
+    comes along: point fields gathered to the kept points, cell fields to the
+    kept cells, ``L2`` fields (and an ``L2`` geometry) block by block, keeping
+    each cell's order. Fields on faces and edges, which the new topology
+    derives afresh, are left behind.
 
     On a polyhedral topology the kept cells keep their faces, stored once and
     numbered in their old order, so values on faces come along. A face whose
     side-0 cell is dropped is turned around for its remaining cell, and its
     oriented values (``Values(..., "faces", oriented=True)``) are negated. A
     polygonal topology's kept polygons keep their loops, and a polyline
-    topology's polylines their chains; their facets' values, whose numbering is
-    derived afresh, are left behind.
+    topology's polylines their chains; their facets' values, whose numbering
+    is derived afresh, are left behind.
 
-    A curved geometry or a field above order 1 (or ``subdivision`` above 1, or a
-    ``tolerance``) is thresholded through subdivision, and the result is
-    ``PartitionedDataSet([whole, part])``: ``whole`` the cells whose field's
-    Bernstein bound lies in the range, as they are (curved, their fields of any
-    order), and ``part`` the threshold of the sub-cells of the others whose bound
-    meets it, each cut into ``subdivision`` lattice steps (by default the largest
-    order of the field and the geometry; with ``tolerance``, in the field's unit,
-    the fewest whose estimated error is within it).
+    A curved geometry or a field above order 1 (or ``subdivision`` above 1, or
+    a ``tolerance``) is thresholded through subdivision: the cells whose
+    field's Bernstein bound lies in the range stay as they are (curved, their
+    fields of any order), and the sub-cells of the others whose bound meets
+    it are thresholded, each cut into ``subdivision`` lattice steps.
 
-    Of an ``AMRDataSet`` (``field`` by name), over its box set (``amr.box_set()``):
-    every box at once, refined cells left out, one dataset (over MPI ranks, a
-    ``PartitionedDataSet`` of one a rank). ``level`` takes one level's boxes alone;
-    ``level_field`` gives each kept cell its level, a cell field ``level``.
+    Of an ``AMRDataSet`` (``field`` by name), it runs over the box set: every
+    box at once, refined cells left out.
+
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        A scalar field on the points or cells, or its key.
+    lower : float
+        The range's lower end, itself in the range.
+    upper : float
+        The range's upper end, itself in the range.
+    all_points : bool, optional
+        Whether all of a cell's corner values must be in range (default
+        true), or any (VTK's ``AllScalars`` off).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    subdivision : int, optional
+        The lattice steps a cell is cut into along each axis; by default the
+        largest order of the field and the geometry.
+    tolerance : float or quantity, optional
+        In the field's unit: the fewest steps whose estimated error is within
+        it, in place of ``subdivision``.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each kept cell its level, a cell
+        field ``level`` (default false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The cells kept. Through subdivision,
+        ``PartitionedDataSet([whole, part])``: the cells kept whole and the
+        threshold of the sub-cells. Of an ``AMRDataSet``, one dataset; over MPI
+        ranks a ``PartitionedDataSet`` of one a rank.
+
+    Raises
+    ------
+    ValueError
+        If ``level`` or ``level_field`` is given for a dataset that is not an
+        ``AMRDataSet``, or ``subdivision`` and ``tolerance`` are both given.
+    TypeError
+        If the field is not scalar, or not on the points or cells.
     """
     from tack.dataset.amr import AMRDataSet
 
     if isinstance(data, AMRDataSet):
+        from tack.dataset.box_set import box_set, field_keys
         from tack.dataset.partitioned import PartitionedDataSet
 
+        fields = field_keys(fields)             # one name is a field, not its letters
         if level_field and fields is not None and "level" not in fields:
             fields = [*fields, "level"]
-        out = threshold(data.box_set(level=level, level_field=level_field), field, lower,
-                        upper, all_points, fields, subdivision, tolerance)
+        out = threshold(box_set(data, None, level, level_field, _collective=True), field,
+                        lower, upper, all_points, fields, subdivision, tolerance)
         return PartitionedDataSet([out], data.world) if data.world.size > 1 else out
     if level is not None or level_field:
         raise ValueError("level and level_field are for an AMRDataSet")

@@ -215,29 +215,58 @@ def _numbered_roots(labels, n, dtype):
 
 @on_inputs_device
 def merge_points(data, tolerance=0.0, fields=None):
-    """``data`` with each set of coincident points made one: points at most
-    ``tolerance`` apart (inclusive; 0, the default, merges only points of equal
-    coordinates) join, and so do chains of them, so a set may span more than
-    ``tolerance``. A set becomes the point of its smallest id, which keeps that
-    point's position, point fields, ghost marks and global id; the merged points
-    keep the order of those ids, and the cells are the same cells on them, a
-    cell's corners that merged kept as they are. Cell fields are unchanged.
+    """Makes each set of coincident points one.
 
-    For meshes written without merging their points (each piece of a
-    simulation's output storing a point once for every cell or block that
-    uses it), which nothing can stitch by matching points across cells or
-    pieces until each point is one. ``tolerance`` is in the dataset's spatial
-    unit, or a quantity (``"1e-9 m"``); it should be far below the distance
-    between points that are not copies, since every point compares itself with
-    every point that close. Takes an unstructured, polyhedral, polygonal or
-    polyline topology; a structured grid's points are its lattice. A polyhedral
-    topology's faces are matched again on the merged points: the copies of a face
-    that pieces each stored once, with one cell, become one face with both
-    (OpenFOAM's processor boundaries, written without merging), its first copy
-    kept with its values on faces; copies wound the same way, or a face with
-    more than two cells, are refused. Polygonal and polyline topologies derive
-    their facets from the merged loops and lines. Hidden cells are dropped
-    first, as every filter that makes cells drops them."""
+    Points at most ``tolerance`` apart join, and so do chains of them, so a
+    set may span more than ``tolerance``. A set becomes the point of its
+    smallest id, which keeps that point's position, point fields, ghost marks
+    and global id; the merged points keep the order of those ids, and the
+    cells are the same cells on them, a cell's corners that merged kept as
+    they are. Cell fields are unchanged. It is for meshes written without
+    merging their points (each piece of a simulation's output storing a point
+    once for every cell or block that uses it), which nothing can stitch by
+    matching points across cells or pieces until each point is one.
+
+    A polyhedral topology's faces are matched again on the merged points: the
+    copies of a face that pieces each stored once, with one cell, become one
+    face with both (OpenFOAM's processor boundaries, written without
+    merging), its first copy kept with its values on faces. Polygonal and
+    polyline topologies derive their facets from the merged loops and lines.
+    Hidden cells are dropped first, as every filter that makes cells drops
+    them.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset: an unstructured, polyhedral, polygonal or polyline
+        topology (a structured grid's points are its lattice), with an
+        order-1 ``H1`` geometry.
+    tolerance : float or quantity, optional
+        The farthest apart two points that join may be, inclusive, in the
+        spatial unit, or a quantity (``"1e-9 m"``); 0, the default, merges
+        only points of equal coordinates. It should be far below the distance
+        between points that are not copies, since every point compares itself
+        with every point that close.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The dataset on the merged points.
+
+    Raises
+    ------
+    ValueError
+        If ``tolerance`` is negative, or merged faces of polyhedra are wound
+        the same way or have more than one cell on a side.
+    TypeError
+        If the topology is structured, or the geometry is not order-1 ``H1``.
+    NotImplementedError
+        If the topology is of another kind, or the device lacks the atomics
+        the ids need.
+    """
     tolerance = _length(data, tolerance, "merge_points's tolerance")
     if not tolerance >= 0:
         raise ValueError(f"tolerance must be at least zero, not {tolerance!r}")

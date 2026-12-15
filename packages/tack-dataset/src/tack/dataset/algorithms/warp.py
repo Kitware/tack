@@ -41,18 +41,47 @@ def _warp_constant(positions, dx, dy, dz, factors, scale, out):
 
 @on_inputs_device
 def warp(data, direction, scale=1.0, scale_by=None, fields=None):
-    """The geometry moved along ``direction`` -- a 3-vector field in the geometry's
-    space (or its name), or one 3-vector for every point -- times ``scale``
-    and, if given, a scalar field ``scale_by`` in the same space (Viskores'
-    Warp; VTK's vtkWarpVector and vtkWarpScalar). Values on points are that
-    space when the geometry is order-1 ``H1`` (``surface_normals``' normals). A
-    2-vector field (a 2D problem's displacement) moves x and y.
+    """Moves the geometry along a direction.
 
-    ``direction`` may also be an ``H1`` field of higher order than the geometry
-    (a finite-element displacement, as MFEM's examples displace their meshes):
-    the geometry is first carried into its space (``project``, exact for the
-    lower order), so the output's geometry is curved, in that space; ``scale_by``
-    is then in that space too."""
+    It is Viskores' Warp and VTK's vtkWarpVector and vtkWarpScalar.
+
+    The geometry moves by ``direction`` times ``scale`` and, if given, the
+    scalar field ``scale_by``. A 2-vector field (a 2D problem's displacement)
+    moves x and y. ``direction`` may also be an ``H1`` field of higher order
+    than the geometry (a finite-element displacement, as MFEM's examples
+    displace their meshes): the geometry is first carried into its space
+    (``project``, exact for the lower order), so the output's geometry is
+    curved, in that space; ``scale_by`` is then in that space too.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    direction : Field or str or tuple or sequence of float
+        A 3-vector or 2-vector field in the geometry's space (values on
+        points are that space when the geometry is order-1 ``H1``:
+        ``surface_normals``' normals), or its key, or one 3-vector for every
+        point.
+    scale : float, optional
+        The scale (default 1).
+    scale_by : Field or str or tuple, optional
+        A scalar field in the geometry's space, or its key.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+
+    Returns
+    -------
+    DataSet
+        The moved dataset.
+
+    Raises
+    ------
+    ValueError
+        If ``direction`` is neither a 3-vector or 2-vector field in the
+        geometry's space (or a higher-order ``H1`` one) nor three numbers, or
+        ``scale_by`` is not a scalar field in the geometry's space.
+    """
     geometry = data.geometry
     dtype = data.dtype
     if isinstance(direction, Field) or is_field_key(direction):

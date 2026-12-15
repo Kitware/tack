@@ -39,9 +39,22 @@ def _face_centers(faces, out):
 
 @on_inputs_device
 def face_centers(data):
-    """Each face's area centroid: a field on faces. The face is fanned from its
-    points' mean, so both its cells -- which store it once -- see the same fan. A
-    2D mesh's face, an edge, has its midpoint, and a polyline's end its point."""
+    """Computes each face's area centroid.
+
+    The face is fanned from its points' mean, so both its cells -- which
+    store it once -- see the same fan. A 2D mesh's face, an edge, has its
+    midpoint, and a polyline's end its point.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+
+    Returns
+    -------
+    Field
+        The centroids, a field on faces, in the spatial unit.
+    """
     out = _vectors(data.topology.faces().num_faces, data.dtype)
     for_each(_face_centers, data, "faces", out)
     return Field(Values(data, "faces"), out, data.unit)

@@ -23,9 +23,19 @@ __all__ = ['Integrals', 'integrate']
 
 
 class Integrals(NamedTuple):
-    """``integrate``'s answer: ``measure`` (the total volume, area or length, in
-    ``measure_unit``) and, per field, its integral (a float, or a tuple for a vector
-    field) in ``values`` and that integral's unit in ``units``."""
+    """Holds ``integrate``'s answer.
+
+    Parameters
+    ----------
+    measure : float
+        The total volume, area or length.
+    measure_unit : str or None
+        The measure's unit.
+    values : dict
+        Each field's integral by name: a float, or a tuple for a vector field.
+    units : dict
+        Each integral's shared unit or ordered component units, by name.
+    """
 
     measure: float
     measure_unit: object
@@ -941,29 +951,77 @@ def _piece(data, names):
 
 
 @on_inputs_device
-def integrate(data, fields=None):
-    """The measure of ``data`` -- its cells' total volume, area or length -- and the
-    integral over it of each of ``fields`` (names; a mapping of names to field
-    arguments, each integral under its name; by default every field with a basis
-    or on the cells), as VTK's ``vtkIntegrateAttributes`` gives them:
-    ``Integrals(measure, measure_unit, values, units)``, ``values[name]`` a float or
-    a tuple for a vector field.
+def integrate(data, fields=None, level=None):
+    """Computes a dataset's measure and the integral over it of each field.
 
-    Each cell is integrated by Gauss quadrature in its reference element through
-    its own map (``quadrature``: collapsed onto simplices and wedges), with enough
-    points for the field's order and the geometry's, so a curved geometry and a
-    field of any order (``H1``, ``L2``, point and cell data) integrate exactly, to
-    rounding. An evaluated field (an expression's) is integrated through its view
-    in the same way, with points for its space's ``integration_order``: exact where
-    the field is a polynomial of that order, a quadrature approximation where it
-    is not. Polyhedra, polygons and polylines take their measure from
-    ``cell_geometry`` and integrate cell data and point data, which is linear on
-    their pieces (sub-tetrahedra, triangles, segments), exactly. Only the cells of the mesh's dimension count, as in VTK: a volume's
-    integrals leave out its surfaces, lines and vertices. Only owned cells count
-    (ghost marks), and a ``PartitionedDataSet`` sums its pieces over every rank, in
-    the pieces' order."""
+    It gives them as VTK's ``vtkIntegrateAttributes`` does.
+
+    Each cell is integrated by Gauss quadrature in its reference element
+    through its own map (``quadrature``: collapsed onto simplices and wedges),
+    with enough points for the field's order and the geometry's, so a curved
+    geometry and a field of any order (``H1``, ``L2``, point and cell data)
+    integrate exactly, to rounding. An evaluated field (an expression's) is
+    integrated through its view in the same way, with points for its space's
+    ``integration_order``: exact where the field is a polynomial of that
+    order, a quadrature approximation where it is not. Polyhedra, polygons
+    and polylines take their measure from ``cell_geometry`` and integrate
+    cell data and point data, which is linear on their pieces
+    (sub-tetrahedra, triangles, segments), exactly.
+
+    Only the cells of the mesh's dimension count, as in VTK: a volume's
+    integrals leave out its surfaces, lines and vertices. Only owned cells
+    count (ghost marks), and a ``PartitionedDataSet`` sums its pieces over
+    every rank, in the pieces' order. Of an ``AMRDataSet``, it runs over the
+    box set (``amr.box_set()``, or one ``level``'s), its refined cells left
+    out, as the box set masks them, so each region is integrated once, at
+    its finest level; over MPI ranks the ranks' sums are added.
+
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet or AMRDataSet
+        The dataset.
+    fields : sequence of str or dict, optional
+        Names, or a mapping of names to field arguments, each integral under
+        its name; by default every field with a basis or on the cells. Of an
+        ``AMRDataSet``, names alone.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Integrals
+        ``(measure, measure_unit, values, units)``.
+
+    Raises
+    ------
+    TypeError
+        If a ``Field`` is given unnamed, a field is not given by name over
+        pieces or of an ``AMRDataSet``, or an evaluated field's space gives
+        no ``integration_order``.
+    ValueError
+        If the pieces do not have the same fields to integrate, or ``level``
+        is given for a dataset that is not an ``AMRDataSet``.
+    NotImplementedError
+        If a field other than point or cell data is on cells without a
+        reference element.
+    """
     from tack.dataset.algorithms._common import _measure_unit
+    from tack.dataset.amr import AMRDataSet
     from tack.dataset.partitioned import PartitionedDataSet, agree
+
+    if isinstance(data, AMRDataSet):
+        if fields is None or is_field_key(fields):
+            names = None if fields is None else [fields]
+        elif hasattr(fields, "items"):
+            names = list(fields.values())
+        else:
+            names = list(fields)
+        if names is not None and not all(isinstance(n, str) for n in names):
+            raise TypeError("integrate of an AMRDataSet takes its fields by name")
+        return integrate(PartitionedDataSet([data.box_set(names, level)], data.world), fields)
+    if level is not None:
+        raise ValueError("level is for an AMRDataSet")
 
     if isinstance(data, PartitionedDataSet):
         from tack.dataset.algorithms.statistics import _over_pieces
@@ -1003,14 +1061,17 @@ def integrate(data, fields=None):
                        for name in labels}
         measure = math.fsum(m for m, _, _ in parts)
         values = {name: np.sum([v[name] for _, v, _ in parts], axis=0) for name in labels}
-        out_units = {name: units.derived((field_units[name], 1), (measure_unit, 1))
-                     for name in labels}
     else:
         names = _names(data, fields)
         measure, values, field_units = _piece(data, names)
         measure_unit = _measure_unit(data)
-        out_units = {name: units.derived((field_units[name], 1), (measure_unit, 1))
-                     for name, _ in names}
+    out_units = {}
+    for name, label in field_units.items():
+        if isinstance(label, tuple):
+            components = [units.derived(u, measure_unit) for u in label]
+            out_units[name] = units.for_components(components, len(components))
+        else:
+            out_units[name] = units.derived(label, measure_unit)
     return Integrals(measure=measure, measure_unit=measure_unit,
                      values={name: (float(v) if np.ndim(v) == 0 else tuple(map(float, v)))
                              for name, v in values.items()},

@@ -6,7 +6,7 @@
 #   TestPyPI instead: the dry run before a release. Files TestPyPI already has
 #   are skipped, so a run that stopped part way can run again; to test changed
 #   packages again, use a dev version (`0.8.0.dev1` in both packages'
-#   pyproject.toml, and tack-dataset's tack-core>=) on a branch.
+#   pyproject.toml, and tack-dataset's tack-core[cpu]>=) on a branch.
 #
 # Uploads use trusted publishing (GitHub's OIDC token): no API token is stored.
 # PyPI and TestPyPI each have a trusted publisher for each project, naming this
@@ -35,14 +35,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: One version, and tack-dataset needs the tack-core of it
+      - name: One version, and tack-dataset needs the tack-core of it, with the CPU
         run: |
           python3 - <<'EOF'
           import tomllib
           core, data = (tomllib.load(open(f"packages/{p}/pyproject.toml", "rb"))["project"]
                         for p in ("tack-core", "tack-dataset"))
           assert core["version"] == data["version"], (core["version"], data["version"])
-          needs = f"tack-core>={core['version']}"
+          needs = f"tack-core[cpu]>={core['version']}"
           assert needs in data["dependencies"], f"tack-dataset needs {needs}: {data['dependencies']}"
           print(core["version"])
           EOF
@@ -71,12 +71,14 @@ jobs:
 
       - name: tack-dataset over tack-core, from the wheels and from the sdists
         run: |
+          # tack-core without its cpu extra: tack-dataset's requirement brings it.
           for kind in whl tar.gz; do
             rm -rf /tmp/dataenv && uv venv -q /tmp/dataenv --python 3.13
-            VIRTUAL_ENV=/tmp/dataenv uv pip install -q "$(ls dist/tack_core-*.$kind)[cpu]" \
+            VIRTUAL_ENV=/tmp/dataenv uv pip install -q "$(ls dist/tack_core-*.$kind)" \
               "$(ls dist/tack_dataset-*.$kind)"
             (cd /tmp && /tmp/dataenv/bin/python -c "import tack, tack.dataset as td, tack.expr as fx; \
               assert 'site-packages' in tack.__file__, tack.__file__; \
+              print(tack.device('cpu')); \
               print(td.contour(td.wavelet(4), 'RTData', 150.0).num_cells, 'triangles'); \
               print(fx.evaluate('2*RTData', td.wavelet(4)).values.numpy().max(), 'at most')")
           done

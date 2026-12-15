@@ -28,7 +28,6 @@ import contextlib
 import contextvars
 import hashlib
 import importlib.util
-import math
 import os
 import re
 import time
@@ -37,9 +36,9 @@ import numpy as np
 
 import tack
 import tack.dataset as td
-from tack.arrays import materialize
+from tack.arrays import materialize, width_of
 
-from ._helpers import component, entry_cells, gather, position_cells
+from ._helpers import entry_cells, gather, position_cells
 
 try:  # public in a Tack with the world_gradient export
     from tack.dataset import world_gradient as _world_gradient_fn  # noqa: F401
@@ -70,6 +69,9 @@ def bound(fields):
 
 
 class ExprError(ValueError):
+    """An expression that does not parse or check: its message names the column,
+    and shows the text with a caret under it (``pos``, from 0)."""
+
     def __init__(self, message, pos, text):
         super().__init__(f"{message} at column {pos + 1}\n  {text}\n  {' ' * pos}^")
         self.pos = pos
@@ -125,11 +127,8 @@ def _kind(field):
 
 
 def _width(values):
-    """Scalars per value, read from the dtype when there are no values to count."""
-    size = getattr(values, "size", 0)
-    if size:
-        return getattr(values, "scalar_size", size) // size
-    return math.prod(getattr(getattr(values, "dtype", None), "shape", None) or ())
+    """Scalars per value of a stored or implicit array, including empty arrays."""
+    return width_of(values) or 1
 
 
 def _is_vector(field):
@@ -1019,33 +1018,8 @@ def _kept(topology, key, make):
 
 
 def _components(field):
-    """A vector field's three components as scalar fields in its space, copied now, each
-    with its row of the field's given gradient where it has one."""
-    values = materialize(field.values)
-    rows = _gradient_rows(getattr(field, "gradient", None))
-    parts = []
-    for k in range(3):
-        part = tack.empty((field.space.size,), tack.arrays.dtype_of(values), device=field.device)
-        component(values, k, part, field.space.size)
-        if rows is None:
-            parts.append(td.Field(field.space, part))
-        else:
-            parts.append(td.Field(field.space, part, gradient=rows[k]))
-    return parts
-
-
-def _gradient_rows(given):
-    """A vector field's given gradient (9 values each, row by row) as three fields of rows."""
-    if given is None:
-        return None
-    values = materialize(given.values)
-    flat = np.asarray(values.numpy()).reshape(given.space.size, 9)
-    out = []
-    for k in range(3):
-        row = tack.empty((given.space.size,), tack.vec3(values.scalar_dtype), device=given.device)
-        tack.copyto(row, np.ascontiguousarray(flat[:, 3 * k:3 * k + 3]))
-        out.append(td.Field(given.space, row, given.unit))
-    return out
+    """A vector field's three scalar components, with any supplied gradient rows."""
+    return [field.component(i) for i in range(3)]
 
 
 def _stored_expression(field):
@@ -1492,7 +1466,8 @@ def compile_expression(text, data, at="cells", replace_invalid=None, fields=None
     fields: a tack.expr.FieldDictionary, or {name: unit}, giving the names the expression
     may use and the units of fields that have none of their own (Field.unit). Units are
     checked and converted where they meet, and with units ("kPa") the result is given in
-    them. compiled.unit is the result's unit, None when unknown."""
+    them. A three-vector accepts a target unit per component. compiled.unit is the
+    result's unit, None when unknown."""
     from ._front import expands, needs_front
     if needs_front(text, fields, units, data):
         return _prepared([text], data, at, replace_invalid, None, fields, units)
@@ -1617,10 +1592,19 @@ class Function:
         return self.cls(*views, *[float(_scalar(data, v)) for v in self.consts])
 
 
-def function(text, data, at="cells"):
+def function(text, data, at="cells", fields=None, units=None):
     """Compile text, read at cells or at faces, as a Function for use inside other kernels."""
     if at not in ("cells", "faces"):
         raise ValueError("a function is read at 'cells' or 'faces'")
+    from . import _front
+    if _front.needs_front(text, fields, units, data) or _front.expands(text, data):
+        text, labels, _ = _front.prepare(text, data, fields, units)
+        with bound({**(_BINDINGS.get() or {}), **labels}):
+            return _function(text, data, at)
+    return _function(text, data, at)
+
+
+def _function(text, data, at):
     c = _Compiler(text, data, at)
     result, rtype = c.parse()
     names = [f"A{k}" for k in range(len(c.args))] + [f"c{k}" for k in range(len(c.consts))]

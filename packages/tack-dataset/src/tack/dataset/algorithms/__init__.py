@@ -24,6 +24,7 @@ from tack.dataset.algorithms.cylindrical import cylindrical
 from tack.dataset.algorithms.deposit import deposit
 from tack.dataset.algorithms.divergence import divergence
 from tack.dataset.algorithms.dot import dot
+from tack.dataset.algorithms.dual_grid import dual_grid
 from tack.dataset.algorithms.edge_lengths import edge_lengths
 from tack.dataset.algorithms.entropy import entropy
 from tack.dataset.algorithms.extract_cells import extract_cells
@@ -112,6 +113,7 @@ __all__ = [
     "deposit",
     "divergence",
     "dot",
+    "dual_grid",
     "edge_lengths",
     "entropy",
     "extract_cells",

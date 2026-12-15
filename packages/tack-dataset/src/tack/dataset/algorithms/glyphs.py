@@ -116,32 +116,70 @@ def _cell_wise(field):
 
 @on_inputs_device
 def glyphs(data, vectors, scale=1.0, scale_by=None, resolution=8, fields=None, at=None):
-    """An arrow along ``vectors`` (a 3-vector field, or its name) at each of ``data``'s
-    points, or with ``at="cells"`` at each cell's centre, as VTK's ``vtkGlyph3D``
-    places its arrow source: from the place toward the vector, ``scale`` times its
-    length long, or ``scale`` times ``scale_by`` (a scalar field, or its name) where
-    given. An arrow of length 1 has a shaft 0.65 long and 0.03 in radius and a head
-    0.1 in radius, ``resolution`` points round, as triangles wound outward. A zero
+    """Places an arrow along a vector field at each point, or each cell's centre.
+
+    It places them as VTK's ``vtkGlyph3D`` places its arrow source.
+
+    An arrow goes from the place toward the vector, ``scale`` times its
+    length long, or ``scale`` times ``scale_by`` where given. An arrow of
+    length 1 has a shaft 0.65 long and 0.03 in radius and a head 0.1 in
+    radius, ``resolution`` points round, as triangles wound outward. A zero
     vector gives an arrow of no size.
 
     How many arrows there are follows the mesh, not the field's order. At the
-    points (the default for point fields), an ``H1`` field of any order and a
-    curved geometry give their values there, which are their stored corner
-    values, and the arrows' points carry the point fields; cell fields are left
-    behind. At the cells' centres -- where the geometry maps each cell's
-    parametric centre (``cell_centers``) -- every field is evaluated through its
-    basis (``values_at_centers``), and the arrows carry those values. A field
-    with a value per cell, ``L2`` (DG) above all, is glyphed there, the default
-    for it: a point several such cells share has a value in each, so ``at="points"``
-    refuses it (``project`` it into ``H1`` to average them).
+    points, an ``H1`` field of any order and a curved geometry give their
+    values there, which are their stored corner values, and the arrows'
+    points carry the point fields; cell fields are left behind. At the cells'
+    centres -- where the geometry maps each cell's parametric centre
+    (``cell_centers``) -- every field is evaluated through its basis
+    (``values_at_centers``), and the arrows carry those values.
 
-    Glyph a subset (``mask_points``) or a slice to see anything in a dense field,
-    and other places by probing first (``glyphs(probe(data, points), ...)``).
-    Points only hidden or refined cells use have no arrow, nor have those cells."""
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    vectors : Field or str or tuple
+        A 3-vector field, or its key.
+    scale : float, optional
+        The arrows' scale (default 1).
+    scale_by : Field or str or tuple, optional
+        A scalar field, or its key, scaling each arrow.
+    resolution : int, optional
+        The points round an arrow, at least 3 (default 8).
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    at : str, optional
+        ``"points"`` or ``"cells"``. By default the points for point fields
+        and the cells for a field with a value per cell, ``L2`` (DG) above
+        all: a point several such cells share has a value in each, so
+        ``"points"`` refuses it (``project`` it into ``H1`` to average them).
+
+    Returns
+    -------
+    DataSet
+        The arrows, triangles.
+
+    Raises
+    ------
+    ValueError
+        If ``at`` is neither value, or ``resolution`` is below 3.
+    TypeError
+        If ``vectors`` is not a 3-vector field or ``scale_by`` not a scalar
+        one; at the points, if a field has a value per cell or the geometry is
+        not ``H1``; at the cells' centres, if a field cannot be carried there.
+
+    Notes
+    -----
+    Glyph a subset (``mask_points``) or a slice to see anything in a dense
+    field, and other places by probing first
+    (``glyphs(probe(data, points), ...)``). Points only hidden or refined
+    cells use have no arrow, nor have those cells.
+    """
     from tack.dataset.algorithms._refine import _masks
     from tack.dataset.ghosts import visible
 
-    field = _field(data, vectors)
+    field = _field(data, vectors, uniform_for="glyph orientation")
     sizes = None if scale_by is None else _field(data, scale_by)
     if at is None:
         at = "cells" if _cell_wise(field) or (sizes is not None and _cell_wise(sizes)) \

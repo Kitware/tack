@@ -41,11 +41,11 @@ class DeviceMemoryError(MemoryError):
 
 
 class Backend:
-    """Base class for Tack compute backends.
+    """Defines what a compute backend provides.
 
-    Subclasses declare their capabilities as class attributes (or set them
-    in `__init__` when they are device-dependent, as Level Zero does for
-    f64) and implement the methods below.
+    Subclasses declare their capabilities as class attributes (or set them in
+    ``__init__`` when they depend on the device, as Level Zero does for f64)
+    and implement the methods below.
     """
 
     # ── Identity ─────────────────────────────────────────────────────
@@ -65,13 +65,25 @@ class Backend:
 
     @classmethod
     def device_count(cls) -> int:
-        """How many devices of this type the machine has."""
+        """Counts the devices of this type the machine has.
+
+        Returns
+        -------
+        int
+            The number of devices.
+        """
         return 1
 
     @classmethod
     def current_ordinal(cls) -> int:
-        """The device a bare spec names (``"cuda"``): the one the calling
-        thread already uses, as another library may have chosen it."""
+        """Gives the device a bare spec (``"cuda"``) names.
+
+        Returns
+        -------
+        int
+            The device the calling thread already uses, as another library may
+            have chosen it.
+        """
         return 0
 
     #: How the backend is written in messages meant for people. Defaults to
@@ -118,116 +130,243 @@ class Backend:
 
     @property
     def supported_atomic_dtypes(self) -> frozenset[ScalarType]:
-        """Global array types supporting add/min/max on this target."""
+        """Gives the global array types that support atomic add, min and max on this target."""
         from tack.lang.atomic_support import ATOMIC_DTYPES
         return ATOMIC_DTYPES.get(self.name, frozenset()) & self.supported_dtypes
 
     @property
     def supports_f64(self) -> bool:
-        """Whether kernels can be dispatched with f64 arrays.
+        """Says whether kernels can be dispatched with f64 arrays.
 
-        Derived, so it cannot disagree with `supported_dtypes`.
+        It derives from ``supported_dtypes``, so the two cannot disagree.
         """
         return f64 in self.supported_dtypes
 
     @property
     def memory_domain(self) -> tuple:
-        """What an array's memory is valid in: two backends with one domain can use
-        each other's arrays (two CPU backends with different thread counts,
-        say). CUDA and Level Zero add their context, since a pointer belongs
-        to one."""
+        """Gives what an array's memory is valid in.
+
+        Two backends with one domain can use each other's arrays (two CPU
+        backends with different thread counts, say). CUDA and Level Zero add
+        their context, since a pointer belongs to one.
+        """
         return (self.name, self.ordinal)
 
     @property
     def label(self) -> str:
-        """The backend's name as it should appear in a message."""
+        """Gives the backend's name as a message should show it."""
         return self.display_name or self.name
 
     # ── Required of every backend ────────────────────────────────────
 
     def allocate_array(self, dtype: ScalarType, shape: tuple[int, ...],
                        exportable: bool = False):
-        """Allocate backend storage for an array, returning a DeviceBuffer."""
+        """Allocates storage for an array; subclasses implement it.
+
+        Parameters
+        ----------
+        dtype : tack.ScalarType
+            The scalar component type.
+        shape : tuple of int
+            The scalar storage dimensions.
+        exportable : bool, optional
+            Whether ``export_memory`` must be able to hand the memory out
+            (default ``False``).
+
+        Returns
+        -------
+        tack.lang.array.DeviceBuffer
+            The storage.
+        """
         raise NotImplementedError
 
     def wrap_ptr(self, ptr, dtype: ScalarType, shape: tuple[int, ...]):
-        """Wrap existing memory as a DeviceBuffer without copying."""
+        """Wraps existing memory as storage, without copying; subclasses implement it.
+
+        Parameters
+        ----------
+        ptr : int or object
+            The memory: an address, or a backend-specific buffer object.
+        dtype : tack.ScalarType
+            The scalar component type.
+        shape : tuple of int
+            The scalar storage dimensions.
+
+        Returns
+        -------
+        tack.lang.array.DeviceBuffer
+            The storage over the memory.
+        """
         raise NotImplementedError
 
     def addresses_dlpack(self, device_type: int, device_id: int) -> bool:
-        """Whether this backend can wrap a DLPack tensor on ``(device_type,
-        device_id)`` without copying, so `from_dlpack` may put it here. By
-        default by the backend's name (``lang/dlpack.py``'s
-        ``_DEVICE_BACKENDS``) and, for a type with several devices, its ordinal.
-        The Warp backend answers for the one device it drives."""
+        """Says whether this backend can wrap a DLPack tensor of a device without copying.
+
+        ``from_dlpack`` may then put the tensor here. By default it answers by
+        the backend's name (``lang/dlpack.py``'s ``_DEVICE_BACKENDS``) and, for a
+        type with several devices, its ordinal; the Warp backend answers for the
+        one device it drives.
+
+        Parameters
+        ----------
+        device_type : int
+            The DLPack device type.
+        device_id : int
+            The DLPack device id.
+
+        Returns
+        -------
+        bool
+            Whether the tensor can be wrapped here.
+        """
         from tack.lang.dlpack import _DEVICE_BACKENDS
         return self.name in _DEVICE_BACKENDS.get(device_type, ()) and (
             not self.multi_device or self.ordinal == device_id)
 
     def mpi_direct(self, buffer) -> bool:
-        """Whether a GPU-aware MPI may read and write ``buffer``'s memory as it is
-        (``tack.communication.World(comm, gpu_aware=True)``). True by default;
-        a backend says no for memory such an MPI does not know -- the
-        stream-ordered pools of CUDA and HIP, which Cray MPICH cannot export
-        and MVAPICH-Plus's UCX takes for host memory -- and the exchange goes
-        through `allocate_mpi_array`'s memory instead."""
+        """Says whether a GPU-aware MPI may read and write a buffer's memory as it is.
+
+        ``tack.communication.World(comm, gpu_aware=True)`` asks. Where the answer
+        is no, the exchange goes through ``allocate_mpi_array``'s memory instead.
+
+        Parameters
+        ----------
+        buffer : tack.lang.array.DeviceBuffer
+            The storage to send or receive.
+
+        Returns
+        -------
+        bool
+            ``True`` by default; CUDA and HIP say no for their stream-ordered
+            pools, which Cray MPICH cannot export and MVAPICH-Plus's UCX takes for
+            host memory.
+        """
         return True
 
     def allocate_mpi_array(self, dtype: ScalarType, shape: tuple[int, ...]):
-        """Storage a GPU-aware MPI reads and writes directly (`mpi_direct`): by
-        default what `allocate_array` gives."""
+        """Allocates storage a GPU-aware MPI reads and writes directly (see ``mpi_direct``).
+
+        Parameters
+        ----------
+        dtype : tack.ScalarType
+            The scalar component type.
+        shape : tuple of int
+            The scalar storage dimensions.
+
+        Returns
+        -------
+        tack.lang.array.DeviceBuffer
+            The storage; by default what ``allocate_array`` gives.
+        """
         return self.allocate_array(dtype, shape)
 
     def fill_array(self, array, value) -> bool:
-        """Fill an array with one scalar the backend's own way; false to let
-        `Array.fill` fill the buffer in place.
+        """Fills an array with one scalar the backend's own way.
 
-        The CPU backend runs a large fill as a kernel through its dispatch,
-        so the threads first-touch the pages. GPU buffers fill on the
-        device through `DeviceBuffer.fill` and need nothing here.
+        Parameters
+        ----------
+        array : tack.Array
+            The array to fill.
+        value : int or float
+            The value.
+
+        Returns
+        -------
+        bool
+            Whether the backend filled it; ``False`` lets ``Array.fill`` fill the
+            buffer in place.
+
+        Notes
+        -----
+        The CPU backend runs a large fill as a kernel through its dispatch, so
+        the threads first-touch the pages. GPU buffers fill on the device through
+        ``DeviceBuffer.fill`` and need nothing here.
         """
         return False
 
     def execute(self, kernel, args, kwargs):
-        """Compile (or reuse) and run a kernel with these arguments."""
+        """Compiles (or reuses) a kernel's variant and runs it; subclasses implement it.
+
+        Parameters
+        ----------
+        kernel : tack.lang.kernel.Kernel
+            The kernel.
+        args : tuple
+            Its positional arguments.
+        kwargs : dict
+            Its keyword arguments.
+        """
         raise NotImplementedError
 
     # ── Optional, with honest defaults ───────────────────────────────
 
     def release_memory(self):
-        """Free memory kept for reuse (a cache of dropped arrays' buffers), so an
-        allocation that ran out of memory can try again (``lang.array._allocate``).
-        Nothing by default."""
+        """Frees memory kept for reuse, such as a cache of dropped arrays' buffers.
+
+        An allocation that ran out of memory calls it before trying again
+        (``lang.array._allocate``). This default frees nothing.
+        """
+
+    #: Whether the device's memory is the host's (Apple silicon, an integrated
+    #: GPU): `tack.memory_info` reports it, and spilling to host memory would
+    #: only copy within one RAM (the device-memory plan's D4).
+    integrated = False
+
+    def memory_cached(self) -> int:
+        """Bytes this backend keeps for reuse beyond its live arrays (a cache of
+        dropped arrays' buffers, a pool's reserve), for `tack.memory_info`. 0 by
+        default."""
+        return 0
+
+    def device_memory(self):
+        """``(free, total)`` bytes of the device's memory as its driver reports
+        them, for `tack.memory_info`; ``None`` for either it does not."""
+        return None, None
 
     def synchronize(self):
-        """Wait until every kernel launched so far has finished.
+        """Waits until every kernel launched so far has finished.
 
         Backends whose launches complete before ``execute`` returns need not
-        override it. Metal queues launches and waits only when the host
-        touches array memory, so ``tack.sync()`` is how a caller timing
-        kernels, or handing memory to a library Tack cannot see, waits.
+        override it.
+
+        Notes
+        -----
+        Metal (as CUDA, HIP and Level Zero) queues launches and waits only when
+        the host touches array memory, so ``tack.sync()``, which calls this, is
+        how a caller timing kernels, or handing memory to a library Tack cannot
+        see, waits.
         """
 
     def async_marker(self):
-        """A mark after every launch queued so far that another thread can
-        wait on -- an object with a blocking ``wait()``, which raises a
-        launch's error as `synchronize` would -- or None.
+        """Marks the launches queued so far, for another thread to wait on.
 
-        `tack.sync_async` waits on it in a worker thread so an ``asyncio``
-        loop keeps running. None, the default, means there is no such mark,
-        and the coroutine calls `synchronize` inline: right for a backend
-        whose launches complete before returning, and still correct, if
-        blocking, for one that queues launches and has not added a mark.
+        ``tack.sync_async`` waits on the mark in a worker thread so an
+        ``asyncio`` loop keeps running.
+
+        Returns
+        -------
+        object or None
+            An object whose blocking ``wait()`` covers every launch queued so far
+            and raises a launch's error as ``synchronize`` would; or ``None`` (the
+            default), and the coroutine calls ``synchronize`` inline, which is
+            right for a backend whose launches complete before returning.
         """
         return
 
     def memory_space(self, ptr) -> str:
-        """Classify where an integer pointer lives.
+        """Classifies where an integer pointer lives.
 
-        The default says host memory, which is correct for backends whose
-        allocations are CPU-addressable. Backends with distinct device
-        memory override this and list the results in
-        `device_memory_spaces`.
+        Parameters
+        ----------
+        ptr : int
+            The pointer.
+
+        Returns
+        -------
+        str
+            The memory space's name; this default says host memory (``'cpu'``),
+            and backends with distinct device memory override it and list their
+            answers in ``device_memory_spaces``.
         """
         return "cpu"
 
@@ -242,46 +381,139 @@ class Backend:
         _store_texture_shapes(ir_func, effective_args)
 
     def cache_target(self):
-        """What compiled code for this backend depends on besides the kernel, as a
-        string (the device, the compiler's version), or None if this backend
-        does not store compiled variants on disk. See ``disk_cache``."""
+        """Names what compiled code for this backend depends on besides the kernel.
+
+        Returns
+        -------
+        str or None
+            The device, compiler versions and options, as a string; or ``None``
+            if this backend stores no compiled variants on disk. See
+            ``disk_cache``.
+        """
+
+    def cache_targets(self):
+        """Gives the targets a stored variant may be found under, most wanted first.
+
+        Returns
+        -------
+        list of str
+            ``cache_target()`` alone by default. A backend whose code takes
+            another form where the first fails gives that form's target after
+            its own (CUDA: its CUBIN's, then PTX's, which a process whose
+            driver refused the CUBIN stored), so a lookup tries each before
+            compiling.
+        """
+        target = self.cache_target()
+        return [] if target is None else [target]
+
+    def artifact_target(self, payload):
+        """Gives the target a compiled variant's code is for: what its disk key names.
+
+        Parameters
+        ----------
+        payload : object
+            The compiled variant's payload.
+
+        Returns
+        -------
+        str or None
+            ``cache_target()`` by default. A backend whose target can change
+            while it compiles answers from the payload itself (CUDA: PTX or a
+            CUBIN), so a variant is stored under what it holds, whatever another
+            thread changed meanwhile.
+        """
+        return self.cache_target()
 
     def variant_artifact(self, payload):
-        """What of a compiled variant's payload to store on disk: picklable data
-        from which ``load_variant`` rebuilds it in another process."""
+        """Gives what of a compiled variant to store on disk; backends that cache implement it.
+
+        Parameters
+        ----------
+        payload : object
+            The compiled variant's payload.
+
+        Returns
+        -------
+        object
+            Picklable data from which ``load_variant`` rebuilds the payload in
+            another process.
+        """
         raise NotImplementedError
 
     def load_variant(self, ir_func, artifact, effective_args):
-        """The payload of a variant, from what ``variant_artifact`` stored.
+        """Rebuilds a variant's payload from what ``variant_artifact`` stored.
 
-        ``effective_args`` are the call's arguments, for what the payload
-        holds per process rather than on disk: the GPU backends' scalar
-        pack buffers. CPU and Metal ignore them."""
+        Parameters
+        ----------
+        ir_func : tack.lang.ir.IRFunction
+            The variant's IR.
+        artifact : object
+            What ``variant_artifact`` stored.
+        effective_args : tuple
+            The call's arguments, for what the payload holds per process rather
+            than on disk: the GPU backends' scalar pack buffers. CPU and Metal
+            ignore them.
+
+        Returns
+        -------
+        object
+            The payload.
+        """
         raise NotImplementedError
 
     def reduce_array(self, array, op: str) -> float:
-        """Reduce an array on the device. Only called when
-        `supports_device_reductions` is True."""
+        """Reduces an array on the device; called only when ``supports_device_reductions`` is true.
+
+        Parameters
+        ----------
+        array : tack.Array
+            The array.
+        op : str
+            ``'sum'``, ``'min'`` or ``'max'``.
+
+        Returns
+        -------
+        float
+            The reduction.
+        """
         raise NotImplementedError(
             f"{self.label} backend does not implement device reductions")
 
     def texture_in_hardware(self, shape_3d) -> bool:
-        """Whether a `Texture3D` of this extent is sampled by texture units.
+        """Says whether texture units sample a ``Texture3D`` of an extent.
 
-        False means the texture keeps a private array and the generated
-        code interpolates it in software, which is what CPU does. `Texture3D`
-        asks when choosing its storage, and backends whose answer varies by
-        device or extent ask again when preparing a variant, so a texture
-        always holds the storage its compiled kernel binds.
+        ``Texture3D`` asks when choosing its storage, and backends whose answer
+        varies by device or extent ask again when preparing a variant, so a
+        texture always holds the storage its compiled kernel binds.
+
+        Parameters
+        ----------
+        shape_3d : tuple of (int, int, int)
+            The texture's ``(W, H, D)``.
+
+        Returns
+        -------
+        bool
+            ``True`` for a texture image; ``False`` for a private array the
+            generated code interpolates in software, as on the CPU.
         """
         return False
 
     def create_texture_image(self, shape_3d):
-        """Allocate a single-channel f32 3D texture image.
+        """Allocates a single-channel f32 3D texture image.
 
-        Only called when `texture_in_hardware()` is True. The result is
-        owned by one `Texture3D`: it exposes ``upload(array)``, which copies
-        the array into it, and frees the device objects when collected.
+        It is called only when ``texture_in_hardware()`` is true.
+
+        Parameters
+        ----------
+        shape_3d : tuple of (int, int, int)
+            The texture's ``(W, H, D)``.
+
+        Returns
+        -------
+        object
+            An image one ``Texture3D`` owns: its ``upload(array)`` copies the
+            array into it, and it frees the device objects when collected.
         """
         raise NotImplementedError(
             f"{self.label} backend has no hardware textures")

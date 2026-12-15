@@ -1035,6 +1035,22 @@ class CPUBackend(Backend):
     device_options = frozenset({"num_threads"})
 
 
+
+    def device_memory(self):
+        """Host memory: the physical total and, where the system says (Linux), what
+        is available."""
+        import os
+
+        try:
+            page = os.sysconf("SC_PAGE_SIZE")
+            total = page * os.sysconf("SC_PHYS_PAGES")
+        except (ValueError, OSError, AttributeError):
+            return None, None
+        try:
+            free = page * os.sysconf("SC_AVPHYS_PAGES")
+        except (ValueError, OSError):
+            free = None
+        return free, total
     def __init__(self, num_threads: int | None = None):
         if num_threads is None:
             env = os.environ.get("TACK_CPU_THREADS")
@@ -1154,6 +1170,7 @@ class CPUBackend(Backend):
                 (ctypes.c_char * (int(math.prod(shape)) * np.dtype(dtype.numpy_dtype).itemsize))
                 .from_address(int(ptr)))
             buf._data = np.frombuffer(ct, dtype=dtype.numpy_dtype).reshape(shape)
+        buf._external_writes = True     # someone else's memory, written without Tack
         return buf
 
     def execute(self, kernel, args, kwargs):

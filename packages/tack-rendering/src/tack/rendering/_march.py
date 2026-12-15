@@ -45,6 +45,19 @@ LEVELS = 15
 DIVIDED = (1 << 17) - 1
 
 
+def _table_range(lo, hi):
+    """``[lo, hi]`` as the table spans it. A range of one value (a constant field's,
+    by default) is widened about it, so that value takes the table's middle entry, in
+    the march and in what can show alike: both divide by ``hi - lo``."""
+    lo, hi = float(lo), float(hi)
+    if hi < lo:
+        raise ValueError(f"the table's range runs from lo to hi, not from {lo} to {hi}")
+    if hi == lo:
+        half = max(abs(lo), 1.0) * 1e-3
+        lo, hi = lo - half, hi + half
+    return lo, hi
+
+
 def transfer_table(table):
     """``table`` as the march and ``visible`` read it: ``(n, 4)`` f32 RGBA, n at least
     2. One row is a constant transfer function, its row twice (interpolation reads two
@@ -137,21 +150,69 @@ def _leave(q, d, inv, lo, hi, m):
 def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_step, unit, gx,
           gy, gz, ox, oy, oz, mx, my, mz, skip, jitter, width, near, shift, most, truncated,
           out):
-    """Each ray's premultiplied colour and opacity (``out``, RGBA).
+    """Marches each ray through the volume, writing its premultiplied colour and opacity.
 
-    - Steps of ``factor`` times the size ``sampler.sample`` gives, at least
-      ``min_step``, sampled at each step's start; the transfer function ``tf``
-      over ``[lo, hi]``; opacity per ``unit`` of length.
-    - ``macro`` is the macrocells' words (``macro_words``) on a grid of ``(gx, gy,
-      gz)`` cells ``(mx, my, mz)`` wide from ``(ox, oy, oz)``; a ray leaves a block
-      of hidden ones in one step, ``skip`` past its face.
-    - Within a divided macrocell, ``near`` (``sub_away``) skips blocks of its cells;
-      ``shift`` -1 does not ask.
-    - ``jitter`` (0 to 1) shortens each ray's first step by its pixel's hash, the
-      pixel ``k`` being ``(k % width, k // width)``.
-    - At most ``most`` steps a ray, skips included (enough for the whole volume at
-      the smallest step, which the renderer works out); a ray stopped by it before
-      its end, still not opaque, counts one in ``truncated[0]``."""
+    Each ray steps ``factor`` times the size ``sampler.sample`` gives, at
+    least ``min_step``, sampled at each step's start. A ray leaves a block of
+    hidden macrocells in one step, ``skip`` past its face.
+
+    Parameters
+    ----------
+    sampler : device class
+        The sampler, with ``sample(p, first, stop)``.
+    starts : tack.Array
+        Each ray's entry point (3-vectors).
+    dirs : tack.Array
+        Each ray's direction (3-vectors).
+    tmins : tack.Array
+        Where each ray's march starts along it.
+    tmaxs : tack.Array
+        Where each ray's march ends along it.
+    tf : tack.Array
+        The transfer function's RGBA table (4-vectors) over ``[lo, hi]``.
+    macro : tack.Array
+        The macrocells' words (``macro_words``).
+    lo : float
+        The value the table's first entry is at.
+    hi : float
+        The value the table's last entry is at.
+    factor : float
+        The step as a multiple of the size the sampler gives.
+    min_step : float
+        The shortest step.
+    unit : float
+        The length opacity is given per.
+    gx, gy, gz : int
+        The macrocell grid's cells along each axis.
+    ox, oy, oz : float
+        The macrocell grid's origin.
+    mx, my, mz : float
+        A macrocell's width along each axis.
+    skip : float
+        How far past a hidden block's face a ray lands.
+    jitter : float
+        From 0 to 1: how much each ray's first step is shortened by its
+        pixel's hash.
+    width : int
+        The picture's width, so pixel ``k`` is ``(k % width, k // width)``.
+    near : tack.Array
+        The blocks of a divided macrocell's cells that can be skipped
+        (``sub_away``).
+    shift : int
+        The division level asked of ``near``, or -1 not to ask.
+    most : int
+        The most steps a ray takes, skips included.
+    truncated : tack.Array
+        A one-element ``i32`` counter of the rays stopped by ``most`` before
+        their end, still not opaque.
+    out : tack.Array
+        Each ray's RGBA (4-vectors), written.
+
+    Notes
+    -----
+    The renderer makes ``most`` enough for the whole volume at the smallest
+    step.
+    """
     for k in range(starts.shape[0]):
         p0 = starts[k]
         d = dirs[k]

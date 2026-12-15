@@ -69,7 +69,15 @@ def _end_geometry(cells, normals, areas):
 
 
 class FaceGeometry(NamedTuple):
-    """``face_geometry``'s fields, on the faces."""
+    """Holds ``face_geometry``'s fields, on the faces.
+
+    Parameters
+    ----------
+    normal : Field
+        Each face's unit normal, out of its side 0.
+    area : Field
+        Each face's area (an edge's length, a polyline end's 1).
+    """
 
     normal: Field
     area: Field
@@ -77,15 +85,29 @@ class FaceGeometry(NamedTuple):
 
 @on_inputs_device
 def face_geometry(data):
-    """``FaceGeometry(normal, area)``: fields on faces. A face's normal points out of
-    its side 0. A 3D mesh's faces are polygons of any size, the normal the mean
-    one on a non-planar face; a 2D mesh's faces are edges, the normal in the
-    plane of side 0's cell and the "area" the edge's length; a polyline mesh's
-    faces are the polylines' ends, the normal along the line out of side 0 and
-    the "area" 1.
+    """Computes each face's normal and area.
 
-    The fields are kept with the mesh (``mesh_kept``): computed once a mesh, and
-    again when its geometry changes."""
+    A face's normal points out of its side 0. A 3D mesh's faces are polygons
+    of any size, the normal the mean one on a non-planar face; a 2D mesh's
+    faces are edges, the normal in the plane of side 0's cell and the "area"
+    the edge's length; a polyline mesh's faces are the polylines' ends, the
+    normal along the line out of side 0 and the "area" 1.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+
+    Returns
+    -------
+    FaceGeometry
+        ``(normal, area)``, fields on faces.
+
+    Notes
+    -----
+    The fields are kept with the mesh (``mesh_kept``): computed once a mesh,
+    and again when its geometry changes.
+    """
     from tack.dataset.algorithms._common import mesh_kept
 
     return mesh_kept(data, "face_geometry", lambda: _face_geometry_of(data))

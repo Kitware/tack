@@ -17,6 +17,7 @@ import pytest
 
 import tack.dataset as td
 import tack.dataset.algorithms as algorithms
+import tack.expr as fx
 
 pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
 
@@ -48,3 +49,15 @@ def test_everything_else_tack_dataset_exports_has_an_entry_on_the_data_model_pag
     rest = set(td.__all__) - set(algorithms.__all__) - {"algorithms"}
     missing = [name for name in sorted(rest) if f"tack.dataset.{name}" not in entries]
     assert missing == []
+
+
+#: tack.expr's names of the syntax itself, instances listed in a table, not rendered.
+_SYNTAX_NAMES = {"coords", "identity", "pi"}
+
+
+def test_everything_tack_expr_exports_has_an_entry_on_the_expressions_page():
+    entries = _entries("expressions.md")
+    rendered = set(fx.__all__) - _SYNTAX_NAMES
+    assert sorted(f"tack.expr.{name}" for name in rendered) == sorted(entries)
+    text = (REFERENCE / "expressions.md").read_text()
+    assert all(f"`fx.{name}`" in text for name in _SYNTAX_NAMES)

@@ -90,15 +90,18 @@ _live = weakref.WeakSet()       # every backend made, for sync()
 _lock = threading.RLock()
 _scope = threading.local()      # `with tack.device(...)` stack, per thread
 _open_scopes = 0                # blocks open on any thread: none, no lookup
+_run_on = threading.local()     # `with tack.run_on(...)` stack, per thread
+_open_run_on = 0                # such blocks open on any thread: none, no lookup
 
 
 class Device:
-    """A device: where arrays live and kernels run. ``tack.device(...)`` makes one.
+    """Names a device: where arrays live and kernels run.
 
-    ``type`` is ``"cpu"``, ``"metal"``, ``"cuda"``, ``"hip"`` or
-    ``"level_zero"``; ``index`` numbers the devices of a type. Two devices are
-    equal when they are the same backend. ``with device:`` makes it the
-    default device inside the block, on this thread.
+    ``tack.device(...)`` makes one. ``type`` is ``"cpu"``, ``"metal"``,
+    ``"cuda"``, ``"hip"`` or ``"level_zero"``; ``index`` numbers the devices
+    of a type. Two devices are equal when they are the same backend.
+    ``with device:`` makes it the default device inside the block, on this
+    thread.
     """
 
     __slots__ = ("__weakref__", "_backend")
@@ -115,7 +118,7 @@ class Device:
         return self._backend.ordinal
 
     def synchronize(self):
-        """Wait for every kernel launched on this device so far."""
+        """Waits for every kernel launched on this device so far."""
         self._backend.synchronize()
 
     def __enter__(self):
@@ -172,25 +175,50 @@ def _parse(spec):
 
 
 def device(spec="cpu", **options) -> Device:
-    """The device ``spec`` names: ``"cpu"``, ``"metal"``, ``"cuda"``, ``"cuda:0"``,
-    ``"hip"``, ``"level_zero"``; a `Device` is returned as it is.
+    """Gives the device a spec names.
 
-    Without options it is made on first use and the same device afterwards,
-    so its compiled kernels and arrays are shared by everything that asks.
-    Options go to the backend and must be ones it declares in
-    `Backend.device_options`; they make a new device each call. The CPU
-    takes ``num_threads``; Level Zero takes ``external_context``, the
-    driver, device and context handles of a context owned by another
-    library, so both can address the same memory.
-
-    ``"cuda:N"`` is device N as the runtime numbers it (CUDA's ordinal,
-    HIP's device id, the index among the first Level Zero driver's
-    devices); `device_count` says how many there are. A bare ``"cuda"`` or
+    Without options the device is made on first use and is the same device
+    afterwards, so its compiled kernels and arrays are shared by everything
+    that asks; options make a new device each call. ``"cuda:N"`` is device N
+    as the runtime numbers it (CUDA's ordinal, HIP's device id, the index
+    among the first Level Zero driver's devices). A bare ``"cuda"`` or
     ``"hip"`` is the device the calling thread already uses: the one of a
     CUDA context another library made current, HIP's current device, else
-    device 0. ``"level_zero"`` is device 0.
+    device 0. ``"level_zero"`` is device 0; ``device_count`` says how many
+    devices of a type there are. ``with tack.device("cuda"):`` makes it the
+    default device in the block.
 
-    ``with tack.device("cuda"):`` makes it the default device in the block.
+    Parameters
+    ----------
+    spec : str or Device, optional
+        The device: ``"cpu"`` (default), ``"metal"``, ``"cuda"``,
+        ``"cuda:0"``, ``"hip"``, ``"level_zero"``, ... or a ``Device``.
+    **options
+        Options for the backend, which it declares in
+        ``Backend.device_options``: the CPU takes ``num_threads``, Level Zero
+        ``external_context``.
+
+    Returns
+    -------
+    Device
+        The device; a ``Device`` given as ``spec`` is returned as it is.
+
+    Raises
+    ------
+    TypeError
+        If ``spec`` is neither a string nor a ``Device``, or options are given
+        with a ``Device``.
+    ValueError
+        If ``spec`` names no device type or a bad number (``"cpu:1"``,
+        ``"cuda:x"``), or the backend does not accept an option.
+    RuntimeError
+        If the device cannot start: a missing dependency, or no such device.
+
+    Notes
+    -----
+    Level Zero's ``external_context`` takes the driver, device and context
+    handles of a context another library owns, so both can address the same
+    memory.
     """
     if isinstance(spec, Device):
         if options:
@@ -209,10 +237,22 @@ def device(spec="cpu", **options) -> Device:
 
 
 def device_count(kind: str) -> int:
-    """How many devices of type ``kind`` this machine has: 0 where it cannot start.
+    """Counts the devices of a type on this machine, without making any.
 
-    Counting makes no device: ``tack.device(f"cuda:{n}")`` for ``n`` below
-    the count does.
+    Parameters
+    ----------
+    kind : str
+        The device type: ``"cuda"``, ``"hip"``, ``"level_zero"``, ...
+
+    Returns
+    -------
+    int
+        The number of devices; 0 where the type cannot start.
+
+    Raises
+    ------
+    ValueError
+        If ``kind`` names no device type.
     """
     if kind not in _CONSTRUCTORS:
         available = ", ".join(sorted(_CONSTRUCTORS))
@@ -276,14 +316,41 @@ def backend_of(device_or_spec):
 
 
 def set_default_device(spec="cpu", **options) -> Device:
-    """Make ``spec``'s device the default: where arrays are allocated, and where
-    kernels without arrays run. Returns it.
+    """Makes a device the default: where arrays are allocated, and where kernels without arrays run.
 
     The device is ``tack.device(spec, **options)``: without options the same
     one as before, so arrays and compiled kernels survive another call.
 
-    Set ``TACK_NO_REINIT=1`` to leave the default alone once one is set
-    (useful when embedded in an ANARI device that shares the process).
+    Parameters
+    ----------
+    spec : str or Device, optional
+        The device: ``"cpu"`` (default), ``"metal"``, ``"cuda"``,
+        ``"cuda:0"``, ``"hip"``, ``"level_zero"``, ... or a ``Device``.
+    **options
+        Options for the backend, which it declares in
+        ``Backend.device_options``: the CPU takes ``num_threads``, Level Zero
+        ``external_context``.
+
+    Returns
+    -------
+    Device
+        The default device.
+
+    Raises
+    ------
+    TypeError
+        If ``spec`` is neither a string nor a ``Device``, or options are given
+        with a ``Device``.
+    ValueError
+        If ``spec`` names no device type or a bad number (``"cpu:1"``,
+        ``"cuda:x"``), or the backend does not accept an option.
+    RuntimeError
+        If the device cannot start: a missing dependency, or no such device.
+
+    Notes
+    -----
+    ``TACK_NO_REINIT=1`` leaves the default alone once one is set (for an
+    embedding, such as an ANARI device, that shares the process).
     """
     global _current_backend
     if _current_backend is not None and env_flag("TACK_NO_REINIT"):
@@ -293,18 +360,29 @@ def set_default_device(spec="cpu", **options) -> Device:
 
 
 def get_default_device() -> Device:
-    """The default device: the innermost ``with tack.device(...)`` block's, else
-    the one `set_default_device` chose, else the CPU."""
+    """Gives the default device.
+
+    Returns
+    -------
+    Device
+        The innermost ``with tack.device(...)`` block's device, else the one
+        ``set_default_device`` chose, else the CPU.
+    """
     return as_device(get_backend())
 
 
 def set_debug(enabled: bool = True):
-    """Check every array index in every kernel launched from now on.
+    """Turns bounds checks of every array index on or off, for kernels launched from now on.
 
-    A launch that went out of bounds raises ``IndexError`` naming the access;
-    the access itself is skipped. Kernels compile separately in debug mode
-    and run slower; each launch waits to finish. ``TACK_DEBUG=1`` turns it on
-    when Tack is imported.
+    A launch that went out of bounds raises ``IndexError`` naming the
+    access, and the access itself is skipped. Kernels compile separately in
+    debug mode and run slower; each launch waits to finish. ``TACK_DEBUG=1``
+    turns it on when Tack is imported.
+
+    Parameters
+    ----------
+    enabled : bool, optional
+        Whether to check (default ``True``).
     """
     global _debug
     _debug = bool(enabled)
@@ -331,13 +409,16 @@ def on_inputs_device(func):
     what = (func.__qualname__.removesuffix(".__init__") if func.__name__ == "__init__"
             else func.__name__) + "()"
     name = func.__name__
+    first_parameter = func.__code__.co_varnames[0] if func.__code__.co_argcount else None
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        if args:
-            check = getattr(type(args[0]), "_check_call", None)
-            if check is not None:
-                check(args[0], name)
+        first = args[0] if args else kwargs.get(first_parameter)
+        check = getattr(type(first), "_check_call", None)
+        if check is not None:
+            check(first, name)
+        if _open_run_on and running_on() is not None:
+            return func(*args, **kwargs)         # `run_on` decides, and reads the rest
         dev = same_device(what, (*args, *kwargs.values()))
         if dev is None or dev is get_backend():   # already where it runs: no scope to push
             return func(*args, **kwargs)
@@ -375,6 +456,10 @@ def launch_backend(name, args):
     it; else the arrays' own device does. A device class's arrays count
     when no plain array decides; dispatch checks them all (`check_devices`).
     """
+    if _open_run_on:
+        forced = running_on()
+        if forced is not None:
+            return forced
     default = get_backend()
     found = None
     templates = False
@@ -394,6 +479,38 @@ def launch_backend(name, args):
     if found is None or found is default or found.memory_domain == default.memory_domain:
         return default
     return found
+
+
+def bind_devices(name, backend, args):
+    """``args`` (template arrays expanded) as a launch on ``backend`` takes them:
+    inside `run_on`, each array in another device's memory replaced by its
+    read-only copy there (`tack.Array.on`); outside, as they are, once
+    `check_devices` has found them all in ``backend``'s memory."""
+    if _open_run_on and running_on() is backend:
+        return reading_on(backend, args)
+    check_devices(name, backend, args)
+    return args
+
+
+def reading_on(backend, args):
+    """``args`` with every array ``backend`` cannot address replaced by its
+    read-only copy there (`tack.Array.on`)."""
+    out = None
+    for i, arg in enumerate(args):
+        if type(arg) in _SCALARS:
+            continue
+        dev = getattr(arg, "_device", None)
+        if dev is None or dev is backend or dev.memory_domain == backend.memory_domain:
+            continue
+        reader = getattr(arg, "on", None)
+        if reader is None:
+            raise ValueError(f"tack.run_on({as_device(backend)}) reads arrays on other "
+                             f"devices through copies, but a {type(arg).__name__} on "
+                             f"{as_device(dev)} has none: make it on {as_device(backend)}")
+        if out is None:
+            out = list(args)
+        out[i] = reader(as_device(backend))
+    return args if out is None else (tuple(out) if isinstance(args, tuple) else out)
 
 
 def check_devices(name, backend, args):
@@ -423,12 +540,12 @@ def _two_devices(what, first, second):
 
 
 def sync():
-    """Wait until every kernel launched so far, on every device, has finished.
+    """Waits until every kernel launched so far, on every device, has finished.
 
     Reading or writing an array from the host (``numpy``, ``tack.copyto``,
     indexing, reductions, DLPack export) already waits for the kernels
-    before it, so most code never needs this. It is for timing kernels, and
-    for memory shared with another library that reads it without Tack.
+    before it, so most code never needs this. It serves timing kernels, and
+    memory shared with another library that reads it without Tack.
     """
     for backend in live_backends():
         backend.synchronize()
@@ -440,24 +557,92 @@ def live_backends() -> list:
 
 
 async def sync_async():
-    """`sync` for ``asyncio``: ``await tack.sync_async()`` waits for every
-    kernel launched so far, on every device, without blocking the event
-    loop.
+    """Waits for every launched kernel without blocking an ``asyncio`` event loop.
 
+    ``await tack.sync_async()`` is ``sync`` for ``asyncio``: it waits for every
+    kernel launched so far, on every device. Launches made after the call
+    are not waited for, and a failed launch's error is raised here. See
+    ``tack.runtime.aio``.
+
+    Notes
+    -----
     On CUDA, HIP, Metal and Level Zero the wait runs in a worker thread and
-    the loop goes on; launches made after the call are not waited for. A
-    launch's error is raised here. On the CPU, whose launches complete
-    before returning, it returns at once. See `tack.runtime.aio`.
+    the loop goes on. On the CPU, whose launches complete before returning,
+    it returns at once.
     """
     from tack.runtime.aio import sync_async as _sync_async
     await _sync_async()
 
 
+class run_on:
+    """Runs every launch in a ``with`` block on one device.
+
+    ``with tack.run_on(device):`` runs every launch in the block on ``device``,
+    on this thread, whatever the devices of the arrays it is given.
+
+    An array in another device's memory, given to a kernel or held by a device
+    class, is read through its read-only copy on ``device`` (`tack.Array.on`),
+    made or made again as needed, so a kernel may store only to arrays on
+    ``device``: one that may store to another's raises, saying to give it a
+    writable array there (``a.to_device(...)``). New arrays are made on
+    ``device``, as under ``with device:`` -- inside the block ``device`` stays
+    the default even under a ``with`` naming another, so library code's
+    temporaries go where its launches run -- but an array made with an explicit
+    ``device=`` is made there. Library functions run on ``device`` too.
+
+    Outside it, launches run where their arrays are, as before: a copy is only
+    ever made where asked for. It is how the few particles at the end of an
+    advection run finish on the CPU while the mesh, its field and its locator
+    stay on the GPU, read through copies (or, on Metal, through the same
+    memory).
+
+    Parameters
+    ----------
+    device : str or tack.Device
+        The device, a ``tack.Device`` or a spec such as ``"cpu"``.
+    """
+
+    __slots__ = ("_backend",)
+
+    def __init__(self, device):
+        self._backend = backend_of(device)
+
+    def __enter__(self):
+        global _open_run_on
+        _run_on.__dict__.setdefault("stack", []).append(self._backend)
+        with _lock:
+            _open_run_on += 1
+        return as_device(self._backend)
+
+    def __exit__(self, *exc):
+        global _open_run_on
+        _run_on.stack.pop()
+        with _lock:
+            _open_run_on -= 1
+        return False
+
+
+def running_on():
+    """The backend of this thread's innermost `run_on` block, or None."""
+    stack = _run_on.__dict__.get("stack")
+    return stack[-1] if stack else None
+
+
 def get_backend():
-    """The default device's backend: the innermost ``with tack.device(...)``
-    block's, else the one `set_default_device` chose, starting the CPU if
-    none was."""
+    """Gives the default device's backend.
+
+    Returns
+    -------
+    tack.runtime.backend.Backend
+        The innermost `run_on` block's backend, else the innermost
+        ``with tack.device(...)`` block's, else the one ``set_default_device``
+        chose, starting the CPU if none was.
+    """
     global _current_backend
+    if _open_run_on:
+        forced = running_on()
+        if forced is not None:
+            return forced
     if _open_scopes:     # a failed thread-local lookup costs ~0.2 us a launch
         stack = _scope.__dict__.get("stack")
         if stack:

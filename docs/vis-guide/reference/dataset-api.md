@@ -452,8 +452,9 @@ What takes or gives absolute positions converts on the host in double
 precision:
 
 - **Implicit functions** are given in world coordinates. `Plane`, `Sphere`,
-  `Cylinder`, `Box` and `Planes` move their parameters by the origin exactly
-  (`implicit.relative_to`); another object with a `value` is evaluated at the
+  `Cylinder`, `Box`, `Planes` and `SelectionLoop` move their parameters by the
+  origin exactly (`implicit.relative_to`), and `Transformed` moves the
+  function it holds by the origin's image; another object with a `value` is evaluated at the
   value plus the origin, added in the geometry's type.
 - **`probe` points and `advect`/`streamlines` seeds** given as host arrays are
   world positions; a dataset's points (a target, `advect`'s particles) are its
@@ -580,17 +581,19 @@ level covers is a matter of integer boxes. VTK's AMR holds images and (since
 | marks | made with the hierarchy: `REFINEDCELL` on cells a finer box covers; `REFINEDPOINT` on points at whose location a finer level has a point, so a coarse point on the edge of a refined region is one; `DUPLICATEPOINT` on points a lower-numbered sibling also holds. Every location and region is then owned once, at the finest level holding it. Marks given are recomputed; other bits are kept |
 | refused | overlapping boxes in a level; a fine box that, coarsened, is not within its coarser level's boxes (proper nesting); a level's images off one lattice (one spacing and origin, axis-aligned: VTK's model); boxes with ghost cells; boxes of mixed dimension |
 | `statistics(amr, name)`, `entropy(amr, name, bins)` | over every box of every level, each region and location once |
-| per box | every filter: contours, slices, clips and thresholds leave refined cells out (cracks at level boundaries remain); algorithms whose output is on the same cells (gradients, projections) compute there, refined data being valid |
+| `td.contour(amr, name, value)` | A floating-point scalar cell field contours across levels on the dual mesh of a 3D axis-aligned image hierarchy, with one device per rank. Point fields use the original boxes' cells and can crack at level boundaries. |
+| per box | Slices, clips and thresholds leave refined cells out. Gradients and projections compute on the original cells, where refined data remain valid. |
 | `amr_gaussian_pulse(dimension=3, ...)` | VTK's `vtkAMRGaussianPulseSource`: two levels, `Gaussian-Pulse` and `Centroid` on the cells |
 | `ghost_cells(amr, layers=1, fields=None)` | each box grown by `layers` cells within its level's domain (`amr.level_domain(level)`), the ghosts marked `DUPLICATECELL` and `DUPLICATEPOINT`: a ghost a sibling box holds is its value, copied (AMReX's `FillBoundary`); one no sibling holds takes the coarser level's -- the coarse cell's value for a cell (injection), the coarse cell's corners by linear weights for a point (`FillPatchTwoLevels`) -- read from each value's owner; one neither holds is `HIDDENCELL`/`HIDDENPOINT`. A grid's ghost positions are filled the same way (an image's are its lattice), so rectilinear and curvilinear boxes grow too, a hidden point's position extrapolated along the grid. Ghosts a finer box covers are refined. `amr.layers` says how many |
 | `update_ghosts(amr, *names)` | refreshes both kinds of ghost, and the points a box shares with a lower sibling, from their owners, after a filter: one `tack.communication.Plan` per kind, kept, and a kernel summing by weight |
 | `probe(amr, where)` | each point evaluated in the finest level's cell holding it (refined cells hold nothing; on a level boundary the finer box wins), over every rank's boxes: a probe onto an image is the hierarchy resampled, as VTK's `vtkAMRResampleFilter` gives it (equal at every point VTK sets; VTK leaves points on the domain's upper faces unset) |
-| `average_down(amr, name)` | in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's `average_down`) |
+| `average_down(amr, name)` | in place, finest level first: each refined coarse cell the volume-weighted average of the fine cells over it, each refined coarse point the coinciding fine point's value (AMReX's `average_down`); an extensive field (`kind.extent`) summed onto the cells, and refused on points |
 | storage | the marks the hierarchy makes are one array per device, levels in order, each box's a view of it (`array[i:j]`); `vtk_to_dataset` (copying), `amr_gaussian_pulse` and `ghost_cells` lay fields out the same way (`tack.dataset.amr.in_device_buffers`), so statistics take a level, and ghost fills and `average_down` a device's boxes, without copying them |
-| interop | `vtk_to_dataset(vtkOverlappingAMR)` gives an `AMRDataSet` (blocks placed by their `vtkAMRBox`); `dataset_to_vtk(amr)` a `vtkOverlappingAMR` when every box is an image or a rectilinear grid and each ratio is the same along every axis, else a `vtkPartitionedDataSetCollection` of a partitioned dataset per level. VTK's `BlankCells` marks the export as Tack does |
+| interop | `vtk_to_dataset(vtkOverlappingAMR)` gives an `AMRDataSet`, placing blocks by their `vtkAMRBox`. Export to `vtkOverlappingAMR` accepts image and rectilinear boxes and requires the same refinement ratio along every active axis at each level. VTK's `BlankCells` marks that export as Tack does. Curvilinear boxes or differing ratios give a `vtkPartitionedDataSetCollection` with one partitioned dataset per level. |
 
-Not here: crack-free contouring across levels, periodic domains, tagging and
-regridding, conservative interpolation (the vault's AMR proposal).
+The [AMR design record](../design/amr.md#considered-and-not-done) lists
+open work on crack-free point-field contouring, periodic domains, tagging,
+regridding and conservative interpolation.
 
 ## Octrees
 
@@ -898,9 +901,8 @@ with ghost layers, their marks, work in a loop, reductions of the grid and
 of the pieces' isosurfaces checked against the whole, pieces spread over
 several GPUs where there are, and `.vtpd` files for ParaView.
 
-**Next** (the partitioned-data proposal's later phases): more than one generated layer, and
-the algorithms that need more than ghosts (particles across pieces, probe of
-a partitioned source), on `tack.communication`.
+Why it is built this way is recorded in
+[Partitioned data and ghosts](../design/partitioned-data.md).
 
 ## Kernels
 
@@ -1188,6 +1190,16 @@ largest, and the first's or the rest's union's negated, whichever is larger.
 They hold their operands as nested device classes, so a kernel inlines the
 whole tree, and move them by an origin and match a `Planes` to the data as
 each operand would be.
+
+`SelectionLoop(points, normal=None)` is VTK's `vtkImplicitSelectionLoop`: the
+infinite prism over a closed loop, its value the distance from the position
+projected onto the loop's plane to the nearest side, negative inside (by
+winding number). `Transformed(function, matrix)` evaluates `function` at
+`A p + b`, the affine map of a 3x4 (or 4x4) matrix, as VTK's `SetTransform`
+does; it holds the function as the booleans hold theirs. The map takes world
+positions into the function's frame, the inverse of where it puts the
+function: a function that follows `transform(data, m)` is
+`Transformed(function, inv(m))`.
 
 Each is a `@tack.device_class` object whose parameters are instance values,
 so moving or resizing one compiles nothing anew; a kernel takes it as a

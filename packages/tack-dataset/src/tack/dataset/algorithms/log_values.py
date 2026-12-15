@@ -25,14 +25,43 @@ def _logs(values, scale, smallest, out):
 
 @on_inputs_device
 def log_values(data, field, base=math.e, min_value=None, level=None):
-    """The logarithm of a scalar field in ``base`` (e, 2, 10, or any), values below
-    ``min_value`` -- by default the smallest positive normal float, as in
-    Viskores' LogValues -- taken as ``min_value``. The field must be a pure number
-    (``"dimensionless"``) or of unknown unit: a logarithm of metres is refused.
+    """Computes the logarithm of a scalar field, as Viskores' LogValues.
 
-    Of an ``AMRDataSet`` (``field`` by name), over its box set (``amr.box_set()``, or one
-    ``level``'s): every box at once, each box's own, bit for bit; a field result
-    is on the set, which ``amr.with_field`` puts on the boxes.
+    Parameters
+    ----------
+    data : DataSet or AMRDataSet
+        The dataset.
+    field : Field or str or tuple
+        A scalar field, or its key (by name on an ``AMRDataSet``): a pure
+        number (``"dimensionless"``) or of unknown unit.
+    base : float, optional
+        The base (default e): 2, 10, or any positive number but 1.
+    min_value : float, optional
+        The least value taken: values below it are taken as it. By default the
+        smallest positive normal float, as in Viskores.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone; every level by
+        default.
+
+    Returns
+    -------
+    Field
+        The logarithms, floating-point, in the field's space.
+
+    Raises
+    ------
+    TypeError
+        If the field is not scalar.
+    ValueError
+        If the field has a unit with dimensions or a scale (a logarithm of
+        metres is refused), the base is not positive or is 1, or
+        ``level`` is given for a dataset that is not an ``AMRDataSet``.
+
+    Notes
+    -----
+    Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
+    one ``level``'s): every box at once, each box's own, bit for bit; a field
+    result is on the set, which ``amr.with_field`` puts on the boxes.
     """
     from tack.dataset.box_set import over_box_set
 

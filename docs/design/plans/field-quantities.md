@@ -1,6 +1,6 @@
 # Field quantities
 
-**Status: proposed.** Issue [#467](https://github.com/Kitware/tack/issues/467),
+**Status: in progress.** Issue [#467](https://github.com/Kitware/tack/issues/467),
 2026-11-15. Related: [#459](https://github.com/Kitware/tack/issues/459), units per
 component.
 
@@ -139,13 +139,15 @@ A field whose components are different quantities is split into one field
 per quantity, as views at no copy: `ExtractComponent` for one component, and
 `Components` over three of them for a vector. `[rho, rho*u, rho*v, rho*w, E]`
 becomes a density, a momentum vector (components 1 to 3, which `transform`
-turns together) and an energy, each with its own kind and unit. Every field
-then has one kind and one unit, no filter needs a mixed path, and
-`Field.unit` keeps one meaning.
+turns together) and an energy, each with its own kind and unit.
 
-*Recommended*, as the answer to #459. Other: a kind per group of components
-(`((0, density), (1..3, momentum), (4, energy))`), which keeps the stored
-field whole and makes every filter handle groups.
+`Field.from_components` implements the split for independent quantities.
+[Fields and where values live](../../data/fields.md#several-quantities-in-one-array)
+shows the conserved-state example. Coordinate tuples can also remain one
+field with a unit per axis, including when used as dataset geometry.
+[Coordinates with different axis units](../../data/units-coordinates-time.md#coordinates-with-different-axis-units)
+describes extraction and conversion. The VTK units round-trip in #459 is
+deferred until VTK's units support is available.
 
 ### D4. Frames: the geometry's and a field's, later
 

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``extract_surface``: the faces of set ``name`` as a surface dataset: triangles and quads on the points they use, each in its side 0's outward order. Fields on faces become the surface's cell fields, and so do cell fields (``Constant``, values on cells), each face taking its side 0 cell's value; point fields (``H1``, values on points) come with the points, and ``L2`` fields as each face's trace. A solid's order-2 field or geometry stays order 2 on its surface, gathered by entity: the faces' points, edges and quad centers are the surface's. The geometry must be ``H1``: an ``L2`` one has no shared points for the faces to stand on."""
+"""``extract_surface``: the faces of set ``name`` as a surface dataset: triangles and quads on the points they use, each in its side 0's outward order. Fields on faces become the surface's cell fields, and so do cell fields (``Constant``, values on cells), each face taking its side 0 cell's value; point fields (``H1``, values on points) come with the points, and ``L2`` fields as each face's trace. A solid's ``H1`` field or geometry of order 2 or more keeps its order and basis on its surface, each face's nodes copied from its cell's. The geometry must be ``H1``: an ``L2`` one has no shared points for the faces to stand on."""
 
 import itertools
 
@@ -28,7 +28,7 @@ from tack.dataset.topology import (
     _row_points,
     _same_key,
 )
-from tack.runtime.dispatch import on_inputs_device
+from tack.runtime.dispatch import get_backend, on_inputs_device
 
 __all__ = ['extract_surface']
 
@@ -170,6 +170,58 @@ def _open_grid_faces(cells, marks, face_starts, point_starts, types, offsets, co
                     p += n
 
 
+# Cells a CPU thread counts and writes together (_open_grid_batch_counts): their
+# faces' totals are kept a batch, not a cell.
+_GRID_BATCH = 256
+
+
+@tack.func
+def _grid_cell(cells, e):
+    # Cell ``e`` of a structured grid's view, by its (i, j, k), x fastest.
+    return [e % cells.cx, (e // cells.cx) % cells.cy, e // (cells.cx * cells.cy)]
+
+
+@tack.kernel
+def _open_grid_batch_counts(cells, marks, n, batch, faces, points):
+    # _open_grid_face_counts a batch of cells at a time, in id order: each batch's
+    # faces and their points.
+    for b in range(faces.shape[0]):
+        nf = 0
+        npts = 0
+        for e in range(b * batch, min(n, b * batch + batch)):
+            if (tack.i32(marks[e]) & 40) == 0:
+                c = _grid_cell(cells, e)
+                for k in range(cells.NUM_FACES):
+                    if _open_grid_side(cells, c, k, marks):
+                        nf += 1
+                        npts += _row_points(_face_row(cells, c, k))
+        faces[b] = nf
+        points[b] = npts
+
+
+@tack.kernel
+def _open_grid_batch_faces(cells, marks, n, batch, face_starts, point_starts, types, offsets,
+                           connectivity, owners):
+    # _open_grid_faces a batch of cells at a time, from the batch's starts.
+    for b in range(face_starts.shape[0]):
+        at = face_starts[b]
+        p = point_starts[b]
+        for e in range(b * batch, min(n, b * batch + batch)):
+            if (tack.i32(marks[e]) & 40) == 0:
+                c = _grid_cell(cells, e)
+                for k in range(cells.NUM_FACES):
+                    if _open_grid_side(cells, c, k, marks):
+                        row = _face_row(cells, c, k)
+                        m = _row_points(row)
+                        types[at] = tack.u8(_row_kind(row))
+                        offsets[at] = p
+                        for j in range(m):
+                            connectivity[p + j] = row[j]
+                        owners[at] = e
+                        at += 1
+                        p += m
+
+
 def _masked_grid_surface(data, marks, fields):
     """``_masked_surface`` of a structured grid of hexahedra with no field on its faces:
     the same faces, in the same order, on the same points, each cell's neighbours
@@ -178,21 +230,33 @@ def _masked_grid_surface(data, marks, fields):
     see ``test_masked_grid_surface_is_the_derived_faces_one``)."""
     n = data.num_cells
     idt = data.id_dtype
-    face_counts = tack.empty((n,), tack.i32)
-    point_counts = tack.empty((n,), tack.i32)
     group = next(g for g in data.launch_groups("cells", []) if g.count)
     cells = data.domain_view("cells", group)
-    _open_grid_face_counts(cells, marks, face_counts, point_counts)
     odt = id_types.for_output(data, 24 * n)
-    face_starts = tack.empty((n,), odt)
-    point_starts = tack.empty((n,), odt)
-    count = exclusive_scan(face_counts, face_starts, n) if n else 0
-    length = exclusive_scan(point_counts, point_starts, n) if n else 0
+    # On the CPU a batch of cells a thread, its totals kept, not each cell's: two
+    # counts a cell and their scans were most of a large grid's time (AMR-Wind's box
+    # set, 183M cells). A GPU keeps a cell a thread.
+    batched = not get_backend().supports_workgroups
+    m = -(-n // _GRID_BATCH) if batched else n
+    face_counts = tack.empty((m,), tack.i32)
+    point_counts = tack.empty((m,), tack.i32)
+    if batched:
+        if n:
+            _open_grid_batch_counts(cells, marks, n, _GRID_BATCH, face_counts, point_counts)
+    else:
+        _open_grid_face_counts(cells, marks, face_counts, point_counts)
+    face_starts = tack.empty((m,), odt)
+    point_starts = tack.empty((m,), odt)
+    count = exclusive_scan(face_counts, face_starts, m) if m else 0
+    length = exclusive_scan(point_counts, point_starts, m) if m else 0
     types = tack.empty((count,), tack.u8)
     offsets = tack.empty((count + 1,), odt)
     connectivity = tack.empty((length,), odt)
     owners = tack.empty((count,), idt)
-    if count:
+    if count and batched:
+        _open_grid_batch_faces(cells, marks, n, _GRID_BATCH, face_starts, point_starts, types,
+                               offsets, connectivity, owners)
+    elif count:
         _open_grid_faces(cells, marks, face_starts, point_starts, types, offsets, connectivity,
                          owners)
     _close(offsets, count, length)
@@ -562,53 +626,99 @@ def _hierarchy_boundary(amr, data, fields):
 @on_inputs_device
 def extract_surface(data, faces=None, fields=None, level=None, level_field=False,
                     each_box=False):
-    """The ``faces`` -- a face ``Set`` (as ``boundary_faces`` returns), a set's name
-    in ``data.sets``, or face ids (a field or an array); by default the boundary
-    (``boundary_faces``), VTK's external faces -- as a dataset on the points they use: a 3D
-    mesh's faces as triangles, quads or polygons, each in its side 0's outward
-    order; a 2D mesh's edges as line cells; a polyline mesh's ends as vertex
-    cells. By default a 2D mesh is its own surface: its cells pass through (its
-    hidden ones left out), as VTK's geometry filter passes polygons; its
-    boundary edges are ``extract_surface(data, boundary_faces(data))``. Fields on faces become the surface's
-    cell fields, and so do cell fields (``Constant``, values on cells), each face
-    taking its side 0 cell's value; point fields (``H1``, values on points) come with
-    the points, which are the ones the faces use, renumbered in order, as VTK's
-    geometry filter keeps them (so a surface's point statistics are the
-    surface's). A 3D mesh's order-2 ``H1`` fields and geometry stay order 2
-    on the surface, the trace of the solid's: each face's corners, edge middles
-    and (a quad's) center are the surface cell's, so their values are gathered,
-    not evaluated. (A pyramid's triangle face holds a centre value too, which an
-    order-2 surface triangle has no node for: the surface keeps the face's
-    quadratic part, the solid's trace wherever that centre is the quadratic's.) A 2D mesh's boundary lines take an order-2 field's values at
-    the points. ``L2`` (DG) fields of one order stay in the same space on the
-    surface, each face holding its side 0 cell's trace (the cell's field at the
-    face's nodes, through the cell's parametric coordinates, exact for every
-    basis); an order-0 one takes its cell's value, as cell fields do, and on no
-    faces each is there with no values. Polyhedra have no ``L2`` fields (``L2``
-    needs reference cells): a value a cell on them is a ``Constant`` field,
-    which comes to the surface as cell fields do. The geometry must be ``H1``: an
-    ``L2`` one has no shared points for the faces to stand on.
+    """Extracts faces -- by default the boundary -- as a dataset on the points they use.
 
-    Given a ``PartitionedDataSet``, the whole's surface, a piece each: each
-    piece's boundary, less the faces two pieces share. Pieces without ghost
-    cells take the faces between them for boundary; the faces of every piece's
-    surface are matched over the pieces by their points (by position, as
-    ``generate_global_ids`` matches them), and a face held unmarked by two
-    pieces is between them and dropped. On pieces with ghost cells no such face
-    is on a boundary, and each piece's surface is its own, its ghost faces
-    marked. The surface's points are owned once (``generate_global_ids`` marks
-    them where the pieces had no ghost cells).
+    A 3D mesh's faces become triangles, quads or polygons, each in its side
+    0's outward order; a 2D mesh's edges line cells; a polyline mesh's ends
+    vertex cells. By default a 2D mesh is its own surface: its cells pass
+    through (its hidden ones left out), as VTK's geometry filter passes
+    polygons; its boundary edges are
+    ``extract_surface(data, boundary_faces(data))``.
 
-    Of a 3D ``AMRDataSet``, the hierarchy's boundary: the faces of its visible cells
-    (refined cells left out) whose cell beyond is in no box of their level or a
-    coarser one, or hidden in their own box -- not the faces between sibling boxes,
-    nor around refined regions or against a coarser level; any rank's boxes count.
-    With ``each_box``, every box's own surface (its open faces, as box by box gives
-    them). Over its box set (``amr.box_set()``, or one ``level``'s, that level's part
-    of the boundary; with ``level_field`` each face's level), one dataset (over MPI
-    ranks, one a rank); each group of same-shaped boxes stacked into one structured
-    grid, so the open faces are found by index. A box set itself, given with no
-    ``faces``, gives its boxes' surfaces.
+    Fields on faces become the surface's cell fields, and so do cell fields
+    (``Constant``, values on cells), each face taking its side 0 cell's value;
+    point fields (``H1``, values on points) come with the points, which are
+    the ones the faces use, renumbered in order, as VTK's geometry filter
+    keeps them (so a surface's point statistics are the surface's). A 3D
+    mesh's ``H1`` fields and geometry of order 2 or more keep their order and
+    basis on the surface, the trace of the solid's: a face's nodes are its
+    cell's nodes on it, so their values are copied, not evaluated, as
+    ``vtkUnstructuredGridGeometryFilter`` keeps a higher-order cell's faces. A
+    2D mesh's boundary lines take such a field's values at the points. ``L2``
+    (DG) fields of one order stay in the same space on the surface, each face
+    holding its side 0 cell's trace (the cell's field at the face's nodes,
+    through the cell's parametric coordinates, exact for every basis); an
+    order-0 one takes its cell's value, as cell fields do. Polyhedra have no
+    ``L2`` fields: a value a cell on them is a ``Constant`` field, which comes
+    to the surface as cell fields do.
+
+    Given a ``PartitionedDataSet``, it gives the whole's surface, a piece
+    each: each piece's boundary, less the faces two pieces share. Pieces
+    without ghost cells take the faces between them for boundary; the faces
+    of every piece's surface are matched over the pieces by their points (by
+    position, as ``generate_global_ids`` matches them), and a face held
+    unmarked by two pieces is between them and dropped. On pieces with ghost
+    cells no such face is on a boundary, and each piece's surface is its own,
+    its ghost faces marked. The surface's points are owned once.
+
+    Of a 3D ``AMRDataSet``, it gives the hierarchy's boundary: the faces of
+    its visible cells (refined cells left out) whose cell beyond is in no box
+    of their level or a coarser one, or hidden in their own box -- not the
+    faces between sibling boxes, nor around refined regions or against a
+    coarser level; any rank's boxes count. It runs over the box set, each
+    group of same-shaped boxes stacked into one structured grid, so the open
+    faces are found by index. A box set itself, given with no ``faces``,
+    gives its boxes' surfaces.
+
+    Parameters
+    ----------
+    data : DataSet, PartitionedDataSet or AMRDataSet
+        The dataset, with an ``H1`` geometry: an ``L2`` one has no shared
+        points for the faces to stand on.
+    faces : Set or str or Field or array_like, optional
+        A face ``Set`` (as ``boundary_faces`` returns), a set's name in
+        ``data.sets``, or face ids (a field or an array); by default the
+        boundary (``boundary_faces``), VTK's external faces. Not over pieces
+        or of an ``AMRDataSet``.
+    fields : sequence, optional
+        The fields to carry, by key: ``None`` (default) for all, an empty
+        list for none.
+    level : int, optional
+        Of an ``AMRDataSet``, one level's boxes alone: that level's part of
+        the boundary.
+    level_field : bool, optional
+        Of an ``AMRDataSet``, whether to give each face its level, a cell
+        field ``level`` (default false).
+    each_box : bool, optional
+        Of an ``AMRDataSet``, whether to give every box's own surface (its open
+        faces, as box by box gives them) in place of the boundary (default
+        false).
+
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        The surface; a piece each over pieces. Of an ``AMRDataSet``, one
+        dataset (over MPI ranks, one a rank).
+
+    Raises
+    ------
+    ValueError
+        If the set is not a set of this dataset's faces, or ``level``,
+        ``level_field`` or ``each_box`` is given for a dataset that is not an
+        ``AMRDataSet``.
+    TypeError
+        If the geometry is not ``H1``, or faces are chosen over pieces or of
+        an ``AMRDataSet``.
+    NotImplementedError
+        If pieces are meshes of lines, whose faces are not derived.
+
+    Notes
+    -----
+    A pyramid's triangle face holds a centre value too, which an order-2
+    surface triangle has no node for: the surface keeps the face's quadratic
+    part, the solid's trace wherever that centre is the quadratic's. An
+    ``L2`` field on no faces is there with no values. ``generate_global_ids``
+    marks the surface's points' owners where the pieces had no ghost cells.
     """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology
@@ -648,7 +758,7 @@ def extract_surface(data, faces=None, fields=None, level=None, level_field=False
     marks, hidden = _masks(data)
     if (faces is None and hidden and isinstance(data.geometry.space, H1)
             and data.topology.dimension == 3 and getattr(data.topology, "reference_cells", True)
-            and not _has_order_two(data, fields)):
+            and not _has_high_order(data, fields)):
         # Hidden and refined cells left out in place, the topology's faces kept; a
         # structured grid's open faces found by index.
         if (isinstance(data.topology, StructuredTopology)
@@ -672,7 +782,7 @@ def extract_surface(data, faces=None, fields=None, level=None, level_field=False
             return fresh
         kept = data.topology._boundary
         if kept is not None and kept[0] == "faces" and not (
-                data.topology.dimension == 3 and _has_order_two(data, fields)):
+                data.topology.dimension == 3 and _has_high_order(data, fields)):
             return _on_boundary(data, fields)
         from tack.dataset.algorithms.boundary_faces import boundary_faces
         faces = boundary_faces(data)
@@ -707,13 +817,13 @@ def extract_surface(data, faces=None, fields=None, level=None, level_field=False
     cells = tack.empty((n,), idt)
     if n:
         _face_cells(ids, faces.sides, cells)
-    if data.topology.dimension == 3 and _has_order_two(data, fields):
-        # The order-2 values are gathered from the solid's nodes by its point
+    if data.topology.dimension == 3 and _has_high_order(data, fields):
+        # The values above order 1 are gathered from the solid's nodes by its point
         # numbering, so the surface is put on its points after.
         surface = UnstructuredTopology(types, offsets, connectivity, num_points=data.num_points)
         out = carry(data, surface, points=Same(), cells=Pieces(cells), faces_to_cells=Take(ids),
                     fields=fields)
-        _keep_order_two(data, out, ids, fields)
+        _keep_orders(data, out, cells, fields)
         return _on_used_points(_keep_traces(data, out, cells, None, fields))
     count, points = _used_points(connectivity, data.num_points, idt)
     surface = UnstructuredTopology(types, offsets, connectivity, num_points=count)
@@ -775,12 +885,12 @@ def _on_used_points(surface):
     return _keep_cells(surface, keep)
 
 
-def _has_order_two(data, fields):
-    return _order_two(data.geometry) or any(_order_two(data.fields[name])
-                                            for name in selected(data, fields))
+def _has_high_order(data, fields):
+    return _high_order(data.geometry) or any(_high_order(data.fields[name])
+                                             for name in selected(data, fields))
 
 
-# ── Order 2 ─────────────────────────────────────────────────────────
+# ── Orders 2 and up ─────────────────────────────────────────────────
 
 @tack.kernel
 def _point_sources(sources, n):
@@ -789,34 +899,69 @@ def _point_sources(sources, n):
 
 
 @tack.kernel
-def _edge_sources(rows, solid_rows, sources, base, count):
-    # A surface edge's middle is the solid's edge of the same (low, high) points.
-    # Edges are numbered in increasing (low, high) order, so bisection finds it.
-    for e in range(rows.shape[0]):
-        key = rows[e]
-        lo = 0
-        hi = count
-        while lo < hi:
-            mid = (lo + hi) // 2
-            r = solid_rows[mid]
-            if r[0] < key[0] or (r[0] == key[0] and r[1] < key[1]):
-                lo = mid + 1
-            else:
-                hi = mid
-        sources[base + e] = base + lo
+def _node_table(solid, u, surface, t, table):
+    # A face's nodes among its cell's, by the cell's corners (a, b, c) that are the
+    # face's first three: entry ((a * NUM_POINTS + b) * NUM_POINTS + c) * NODES + n
+    # is the cell's node at face node n, the one nearest its parametric point taken
+    # to the cell's by the corners' blend (a quad's fourth corner a + c - b, its
+    # faces parallelograms there), compared there (a pyramid's nodes with r and s
+    # times 1 - t, as the blend gives them). The same for every cell of a shape, so
+    # searched once a shape and not a face; triples that are no face's are unread.
+    for r in range(table.shape[0]):
+        n = r % t.NODES
+        key = r // t.NODES
+        p0 = solid.parametric_point(key // (solid.NUM_POINTS * solid.NUM_POINTS))
+        p1 = solid.parametric_point((key // solid.NUM_POINTS) % solid.NUM_POINTS)
+        p2 = solid.parametric_point(key % solid.NUM_POINTS)
+        f = t.node_parametric(n)
+        pc = (surface.shape_function(0, f) * p0 + surface.shape_function(1, f) * p1
+              + surface.shape_function(2, f) * p2)
+        if surface.NUM_POINTS == 4:
+            pc = pc + surface.shape_function(3, f) * (p0 + p2 - p1)
+        best = 0
+        nearest = 0.0
+        for m in range(u.NODES):
+            q = u.node_parametric(m)
+            if solid.ID == shapes.PYRAMID:
+                q[0] = q[0] * (1.0 - q[2])
+                q[1] = q[1] * (1.0 - q[2])
+            d = q - pc
+            if m == 0 or d.dot(d) < nearest:
+                best = m
+                nearest = d.dot(d)
+        table[r] = best
+
+
+@tack.func
+def _corner_of(solid, c, point):
+    # Which of solid cell c's corners is input point `point`.
+    k = 0
+    for m in range(1, solid.NUM_POINTS):
+        if solid.point_id(c, m) == point:
+            k = m
+    return k
 
 
 @tack.kernel
-def _center_sources(ids, kinds, face_dofs, cell_dofs, sources):
-    # A quad face's center is the surface quad's.
-    for c in range(ids.shape[0]):
-        f = ids[c]
-        if kinds[f] == shapes.QUAD:
-            sources[cell_dofs[c]] = face_dofs[f]
+def _node_sources(solid, u, surface, t, points, starts, faces, table, sources):
+    # Each surface cell's nodes, the solid cell's it is a face of: a face's nodes
+    # are its cell's nodes on it (the same order, the same family of nodes), found
+    # in _node_table by the cell's corners the face starts with. Faces sharing a
+    # node take it from one shared solid node, so they write the same source.
+    for c in solid:
+        e = solid.entity_id(c)
+        for k in range(starts[e], starts[e + 1]):
+            s = faces[k]
+            a = _corner_of(solid, c, points[surface.point_id(s, 0)])
+            b = _corner_of(solid, c, points[surface.point_id(s, 1)])
+            d = _corner_of(solid, c, points[surface.point_id(s, 2)])
+            row = ((a * solid.NUM_POINTS + b) * solid.NUM_POINTS + d) * t.NODES
+            for n in range(t.NODES):
+                sources[t.dof_index(s, n)] = u.dof_index(c, table[row + n])
 
 
-def _order_two(field):
-    return isinstance(field.space, H1) and field.space.order == 2
+def _high_order(field):
+    return isinstance(field.space, H1) and field.space.order >= 2
 
 
 # ── L2 fields: each face's trace ───────────────────────────────────
@@ -945,7 +1090,7 @@ def _keep_traces(data, out, cells, points, fields):
 
 
 def _by_entity(data, field):
-    """``field`` with its values numbered by entity, as ``_keep_order_two`` gathers
+    """``field`` with its values numbered by entity, as ``_keep_orders`` gathers
     them: one numbered by a table (``H1(dofs=...)``, as MFEM and VTK's cell grids
     number theirs) projected into the space numbered by entity (the same functions)."""
     space = field.space
@@ -957,34 +1102,75 @@ def _by_entity(data, field):
                                    **({"basis": space.basis} if space.basis else {})))
 
 
-def _keep_order_two(data, out, ids, fields):
-    """``out``'s fields and geometry that are order 2 in ``data``, made order 2 on the
-    surface ``out`` of ``data``'s faces ``ids``: the surface's nodes are the
-    solid's, so each value is the solid's at the same node."""
-    names = [name for name in selected(data, fields) if _order_two(data.fields[name])]
-    curved = _order_two(data.geometry)
-    if not (names or curved):
+def _bounded_by(solid, face):
+    """Whether cells of shape ``solid`` have faces of shape ``face``: tetrahedra
+    triangles alone, hexahedra and voxels quads alone, wedges and pyramids both."""
+    corners = face.NUM_POINTS
+    return solid.DIMENSION == 3 and ((corners == 3 and solid.NUM_POINTS < 8)
+                                     or (corners == 4 and solid.NUM_POINTS > 4))
+
+
+def _keep_orders(data, out, cells, fields):
+    """``out``'s fields and geometry that are ``H1`` of order 2 or more in ``data``,
+    kept at their order and basis on the surface ``out`` (on ``data``'s points),
+    whose cell ``s`` is a face of cell ``cells[s]``: the surface's nodes are the
+    solid's, so each value is copied from the solid's at the same node, as
+    ``vtkUnstructuredGridGeometryFilter`` keeps a higher-order cell's faces."""
+    from tack.dataset.buckets import bucket_groups
+    from tack.dataset.dataset import field_name
+
+    names = [name for name in selected(data, fields) if _high_order(data.fields[name])]
+    kept = [(name, _by_entity(data, data.fields[name])) for name in names]
+    if _high_order(data.geometry):
+        kept.append((None, _by_entity(data, data.geometry)))
+    if not kept:
         return
-    solid = H1(data, order=2)
-    space = H1(out, order=2)
-    solid_face_dofs, _, _ = solid._layout()
-    _, cell_dofs, size = space._layout()
-    surface_edges, solid_edges = out.topology.edges(), data.topology.edges()
-    base = data.num_points
-    sources = tack.empty((size,), id_types.at_least(data.id_dtype, solid.size))
-    if base:
-        _point_sources(sources, base)
-    if surface_edges.num_edges:
-        _edge_sources(surface_edges.rows, solid_edges.rows, sources, base,
-                      solid_edges.num_edges)
-    if ids.shape[0]:
-        _center_sources(ids, data.topology.faces().kinds, solid_face_dofs, cell_dofs, sources)
-    for name in names:
-        out.fields[name] = Field(space, _take(_by_entity(data, data.fields[name]).values,
-                                              sources), data.fields[name].unit)
-    if curved:
-        out.geometry = Field(space, _take(_by_entity(data, data.geometry).values, sources),
-                             data.unit)
+    points = CountingArray(out.num_points, dtype=data.id_dtype)
+    links, maps = {}, {}
+    for name, field in kept:
+        # Spaces are interned, so the surface's space keys the sources it needs.
+        space = H1(out, **{k: v for k, v in field.space.params.items() if k != "dofs"})
+        if space not in maps:
+            # Each surface node's source among the solid's values, once a space.
+            sources = tack.empty((space.size,), id_types.at_least(data.id_dtype,
+                                                                  field.space.size))
+            if data.num_points:
+                _point_sources(sources, data.num_points)
+            # Values for views to be made on (whose node numbering is all that is
+            # read), stored nowhere.
+            nodes = Field(space, arrays.ConstantArray(0.0, space.size, dtype=tack.f32,
+                                                      device=out.device))
+            for h in out.launch_groups("cells", [nodes]):
+                if not h.count:
+                    continue
+                surface = out.domain_view("cells", h)
+                t = nodes.view(h)
+                if h.shape not in links:
+                    # This group's faces by the solid cell they bound.
+                    keys = tack.empty((h.count,), cells.dtype)
+                    _solid_keys(surface, cells, keys)
+                    links[h.shape] = bucket_groups(keys, data.num_cells,
+                                                   id_types.at_least(data.id_dtype, h.count))
+                faces, starts = links[h.shape]
+                for g in data.launch_groups("cells", [field]):
+                    if g.count and _bounded_by(g.shape, h.shape):
+                        solid, u = data.domain_view("cells", g), field.view(g)
+                        table = tack.empty((g.shape.NUM_POINTS ** 3 * t.NODES,), tack.i32)
+                        _node_table(solid, u, surface, t, table)
+                        _node_sources(solid, u, surface, t, points, starts, faces, table,
+                                      sources)
+            maps[space] = sources
+        sources = maps[space]
+        if name is None:
+            out.geometry = Field(space, _take(field.values, sources), data.unit)
+            continue
+        kept_field = Field(space, _take(field.values, sources), field.unit, kind=field.kind)
+        if isinstance(name, str):
+            out.fields[name] = kept_field
+        else:
+            # A name fields share: carry's copy at order 1 replaced, as this one's.
+            out.fields.pop((field_name(name), H1(out)), None)
+            out.fields[field_name(name), space] = kept_field
 
 
 @tack.kernel

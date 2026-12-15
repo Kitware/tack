@@ -54,11 +54,27 @@ def _mean_upwind(faces, values, normals, areas, vx, vy, vz, out):
 
 @on_inputs_device
 def upwind_flux(data, field, velocity):
-    """The flux of ``field`` carried by a constant ``velocity`` through each face, out
-    of side 0: ``(v . n) * area * u``, ``u`` taken from the upwind side at the face's
-    center -- the side the flow leaves -- as a DG advection scheme does. A boundary
-    face takes its one side's value whichever way the flow goes. ``divergence`` of
-    the result is each cell's net outflow."""
+    """Computes the flux of a field a constant velocity carries through each face.
+
+    It is ``(v . n) * area * u``, ``u`` taken from the upwind side at the
+    face's center -- the side the flow leaves -- as a DG advection scheme
+    does. A boundary face takes its one side's value whichever way the flow
+    goes. ``divergence`` of the result is each cell's net outflow.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset.
+    field : Field or str or tuple
+        The field carried, or its key.
+    velocity : sequence of float or quantity
+        The constant velocity, three numbers (with a unit, or unknown).
+
+    Returns
+    -------
+    Field
+        The fluxes out of each face's side 0, a field on faces.
+    """
     field = _field(data, field)
     normals, areas = face_geometry(data)
     out = _like(field.values, data.topology.faces().num_faces)

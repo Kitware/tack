@@ -47,8 +47,11 @@ ENTRY_POINTS = "tack.deprecations"
 
 
 class TackDeprecationWarning(DeprecationWarning):
-    """Something Tack deprecated: it works as before until ``removed_in``, and the
-    message says what to use instead."""
+    """Warns of a feature Tack deprecated.
+
+    The feature works as before until its ``removed_in`` version, and the
+    message says what to use instead.
+    """
 
 
 @dataclass(frozen=True)

@@ -58,8 +58,21 @@ __all__ = ["H1", "L2", "Constant", "SideTraces", "Space", "Values"]
 
 
 class Space:
-    """What every space has: ``topology``, ``size``, ``on`` and a field-view ``mixin``,
-    and the layout ``attributes`` that mixin reads."""
+    """Says where a field's values live, on one topology: what every space has.
+
+    A space has ``topology``, ``size`` (the number of values a field on it
+    holds), ``on`` (the entities a loop runs over to read it), a field-view
+    ``mixin``, and the layout ``attributes`` that mixin reads. Spaces are
+    interned on their topology: the same kind and parameters on the same
+    topology make the same object.
+
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    *args, **kwargs : object
+        The space's own parameters.
+    """
 
     on = "cells"
     mixin = None
@@ -97,16 +110,42 @@ class Space:
     integration_order = None
 
     def rebind(self, field, data):
-        """For an evaluated space: ``field`` on ``data``, a filter's output, made
-        again from what the filter carried there, or ``None`` when it cannot be (a
-        field it reads was not carried); the filter then leaves it out. Other
-        spaces' fields are carried by their values and never asked."""
+        """Makes an evaluated space's field again on a filter's output.
+
+        Other spaces' fields are carried by their values and never asked.
+
+        Parameters
+        ----------
+        field : Field
+            A field of this space.
+        data : DataSet
+            The filter's output.
+
+        Returns
+        -------
+        Field or None
+            ``field`` on ``data``, made again from what the filter carried there,
+            or ``None`` when it cannot be (a field it reads was not carried); the
+            filter then leaves it out.
+        """
 
     def stored(self, field, data):
-        """``field`` (of this space, on ``data``) as a field of stored values on
-        ``data``'s device, for an algorithm that reads values rather than the view:
-        ``field`` itself for a space that stores its values; an evaluated space gives
-        its values at the points or cells, in a space that stores them."""
+        """Gives a field as stored values, for an algorithm that reads values, not the view.
+
+        Parameters
+        ----------
+        field : Field
+            A field of this space, on ``data``.
+        data : DataSet
+            The dataset.
+
+        Returns
+        -------
+        Field
+            ``field`` itself for a space that stores its values; for an evaluated
+            space, its values at the points or cells on ``data``'s device, in a
+            space that stores them.
+        """
         return field
 
     def __new__(cls, where, *args, **kwargs):
@@ -170,23 +209,63 @@ class Space:
                                        for k, v in self.params.items()})
 
     def attributes(self, group=None, dtype=None):
-        """The layout a view of this space reads for ``group``, beside the values;
-        ``dtype`` the float type a basis is evaluated in, for the spaces that have
-        tables of nodes."""
+        """Gives the layout a view of this space reads beside the values.
+
+        Parameters
+        ----------
+        group : DomainGroup, optional
+            The group of cells the view is for.
+        dtype : tack.ScalarType, optional
+            The float type a basis is evaluated in, for the spaces that have
+            tables of nodes.
+
+        Returns
+        -------
+        dict
+            The view's attributes, by name.
+        """
         return {}
 
     def extra_mixins(self, group):
-        """Mixins a field view of this space needs for ``group`` beyond its own and
-        the storage."""
+        """Gives the mixins a field view of this space needs beyond its own and the storage.
+
+        Parameters
+        ----------
+        group : DomainGroup
+            The group of cells the view is for.
+
+        Returns
+        -------
+        tuple of type
+            The mixins.
+        """
         return ()
 
     def mixin_for(self, key, shape=None):
-        """The field-view mixin for cells of ``key`` (``None`` for a uniform space) and
-        ``shape``."""
+        """Gives the field-view mixin for cells of one key and shape.
+
+        Parameters
+        ----------
+        key : object
+            The cells' key (``cell_keys``), or ``None`` for a uniform space.
+        shape : type, optional
+            The cells' shape.
+
+        Returns
+        -------
+        type
+            The mixin.
+        """
         return self.mixin
 
     def cell_keys(self):
-        """For a space that ``varies``: an i32 array of each cell's key, by cell id."""
+        """Gives each cell's key, for a space that ``varies``.
+
+        Returns
+        -------
+        tack.Array
+            An ``i32`` array of each cell's key, by cell id.
+        """
         return
 
     @property
@@ -482,7 +561,7 @@ def _wedge_tables(space, group, dtype):
 
 
 def _refuse_simplex_nodes(space, shape):
-    """Simplices and wedges above order 2 have equispaced nodes only (round 2): any
+    """Simplices and wedges above order 2 have equispaced nodes only: any
     other family is refused, with the remedy."""
     _refuse_bernstein(space, shape)
     if (bases.simplex_shape(shape) or bases.wedge_shape(shape)) and space.order > 2 \
@@ -528,39 +607,61 @@ def _float_type(dtype, device):
 
 
 class H1(Space):
-    """Continuous: values shared by the cells around them, interpolated by the shape's
-    functions. Order 1 holds one value per point -- today's point data; order 2
-    adds one per edge, per quad face and per hexahedron or quad, for the shape's
-    quadratic Lagrange functions (tetrahedra, hexahedra, voxels, wedges,
-    triangles, quads and pixels). Order 3 and up are on segments, quads, pixels,
-    hexahedra and voxels (``tack.dataset.bases``): ``order - 1`` values per edge,
-    ``(order - 1)^2`` per quad face and ``(order - 1)^d`` per cell, in the
-    ``basis`` ``"gauss_lobatto"`` (Lagrange polynomials on Gauss-Lobatto nodes) or
-    ``"equispaced"`` (on equispaced nodes), which agree up to order 2 (by default
-    equispaced where the mesh has triangles, tetrahedra or wedges, else
-    Gauss-Lobatto); or ``"bernstein"``: the Bernstein polynomials' coefficients,
-    not values at nodes (VTK's Bezier cells; from order 2, on every shape here).
-    On triangles, tetrahedra and wedges with ``basis="equispaced"`` (VTK's and
-    gmsh's) or ``"bernstein"``: ``(order - 1)(order - 2) / 2`` per
-    triangle face or triangle, ``(order - 1)(order - 2)(order - 3) / 6`` per
+    """Holds continuous values, shared by the cells around them, interpolated by shape functions.
+
+    Order 1 holds one value per point -- point data; order 2 adds one per
+    edge, per quad face and per hexahedron or quad, for the shape's quadratic
+    Lagrange functions (tetrahedra, hexahedra, voxels, wedges, triangles,
+    quads and pixels). Order 3 and up are on segments, quads, pixels,
+    hexahedra and voxels (``tack.dataset.bases``): ``order - 1`` values per
+    edge, ``(order - 1)^2`` per quad face and ``(order - 1)^d`` per cell. On
+    triangles, tetrahedra and wedges with ``basis="equispaced"`` (VTK's and
+    gmsh's) or ``"bernstein"``: ``(order - 1)(order - 2) / 2`` per triangle
+    face or triangle, ``(order - 1)(order - 2)(order - 3) / 6`` per
     tetrahedron, ``(order - 1)^2 (order - 2) / 2`` per wedge.
 
-    ``basis="serendipity"`` (order 2 alone) is the full order-2 space less its values
-    at quad faces' centres and cells' insides, which its functions determine from
-    the corners and edges (quad8, hex20, wedge15; the full space on triangles and
-    tetrahedra): it stores the points' values, then one per edge, as the full
-    space numbers them, and its views read the full space's values
-    (``_serendipity.full_values``).
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    order : int, optional
+        The order, at least 1 (default 1).
+    basis : str, optional
+        ``"gauss_lobatto"`` (Lagrange polynomials on Gauss-Lobatto nodes),
+        ``"equispaced"`` (on equispaced nodes), which agree up to order 2;
+        ``"bernstein"``, the Bernstein polynomials' coefficients rather than
+        values at nodes (VTK's Bezier cells; from order 2, on every shape
+        here); or ``"serendipity"`` (order 2 alone). By default equispaced
+        where the mesh has triangles, tetrahedra or wedges, else Gauss-Lobatto.
+    dofs : tack.Array, optional
+        From order 2, an element-to-DOF table numbering the values instead of
+        by entity, as MFEM and VTK's cell grids store them: an integer array
+        of a row per cell (``(num_cells, nodes)``, or flat), each node's value
+        index in Tack's node order for the shape (``bases.lattice_ijk``).
+        Each cell lists its shared values in its own local order, so the field
+        is continuous when the table shares them; a cell's corners must be its
+        points, and the space holds as many values as the largest index and
+        the points need.
 
-    ``dofs``, from order 2, numbers the values by an element-to-DOF table instead
-    of by entity, as MFEM and VTK's cell grids store them: an integer array of a
-    row per cell (``(num_cells, nodes)``, or flat), each node's value index in
-    Tack's node order for the shape (``bases.lattice_ijk``: the tensor lattice,
-    first axis fastest; the simplex's and the wedge's lattices). Each cell lists
-    its shared values in its own local order, so the field is continuous when the
-    table shares them; a cell's corners must be its points (so a corner's value
-    is its point's), and the space holds as many values as the largest index and
-    the points need. A filter's output numbers its values by entity again."""
+    Raises
+    ------
+    ValueError
+        If ``order`` is below 1, or ``dofs`` is given at order 1.
+    TypeError
+        If ``dofs`` is not an integer array.
+    NotImplementedError
+        If ``basis="serendipity"`` is given at an order other than 2 or with
+        ``dofs``, or the order or basis is not supported on the mesh's shapes.
+
+    Notes
+    -----
+    Serendipity is the full order-2 space less its values at quad faces'
+    centres and cells' insides, which its functions determine from the
+    corners and edges (quad8, hex20, wedge15; the full space on triangles
+    and tetrahedra): it stores the points' values, then one per edge, as the
+    full space numbers them, and its views read the full space's values. A
+    filter's output numbers a table space's values by entity again.
+    """
 
     continuous = True
 
@@ -757,8 +858,18 @@ class H1(Space):
         return shape.DIMENSION == 3 if self._any_order(shape) else bool(shape.QUADRATIC_FACES)
 
     def stored_nodes(self, shape):
-        """The lexicographic nodes of a ``shape`` cell (order 2 and up) whose values the
-        space stores: all of them, or serendipity's corners and edges."""
+        """Gives the lexicographic nodes of a cell whose values the space stores.
+
+        Parameters
+        ----------
+        shape : type
+            The cell's shape; the space is of order 2 or more.
+
+        Returns
+        -------
+        sequence of int
+            All of the shape's nodes, or serendipity's corners and edges.
+        """
         if not bases.has_bases(shape):
             self._layout()                        # refuses the shape, with the remedy
         kind = bases.dof_tables(shape, self.order)[0]
@@ -767,10 +878,20 @@ class H1(Space):
         return np.arange(len(kind), dtype=np.int32)
 
     def quadratic_count(self, shape):
-        """The nodes a view reads on a ``shape`` cell when it reads this space as the shape's
-        own functions, in their order: the corners at order 1; at order 2 all the
-        quadratic nodes, or serendipity's corners and edges (the first ones). Spaces
-        read as a basis of any order (above order 2, and some at 2) have none."""
+        """Counts the nodes a view reads on a cell as the shape's own functions.
+
+        Parameters
+        ----------
+        shape : type
+            The cell's shape.
+
+        Returns
+        -------
+        int
+            The corners at order 1; at order 2 all the quadratic nodes, or
+            serendipity's corners and edges (the first ones); 0 for spaces read as
+            a basis of any order (above order 2, and some at 2).
+        """
         if self._any_order(shape):
             raise ValueError(f"{self!r} is read as a basis of any order on {shape.__name__}: "
                              "its nodes are stored_nodes(shape)")
@@ -936,34 +1057,55 @@ def _set_last(offsets, n, total):
 
 
 class L2(Space):
-    """Discontinuous: each cell's own values, at ``offsets[cell]``. Order 1 holds a
-    value at each of the cell's corners -- a linear DG field -- and order 0 one
-    value per cell. ``order`` is one order for every cell, or an array of one per
-    cell (p-adaptive, orders 0 to 15), read when the space is made: each cell is
-    then read as the space of its order is (``at_order``), in the one ``basis``,
-    its values in blocks at ``offsets[c]``. Order 2 and
-    up, or ``basis="gauss_legendre"`` at any order from 1, are on segments, quads,
-    pixels, hexahedra and voxels (``tack.dataset.bases``): ``(order + 1)^d`` values
-    a cell in node order, the first axis fastest, in the ``basis``
-    ``"gauss_lobatto"``, ``"equispaced"`` or ``"gauss_legendre"``
-    (by default equispaced where the mesh has triangles, tetrahedra or wedges, else
-    Gauss-Lobatto)
-    (Lagrange polynomials on those nodes) or ``"bernstein"`` (the Bernstein
-    polynomials' coefficients); and from order 2 on triangles, tetrahedra and
-    wedges with ``basis="equispaced"`` or ``"bernstein"``: each cell's values at its lattice's nodes
+    """Holds discontinuous values: each cell's own, at ``offsets[cell]``.
+
+    Order 1 holds a value at each of the cell's corners -- a linear DG field
+    -- and order 0 one value per cell. Order 2 and up, or
+    ``basis="gauss_legendre"`` at any order from 1, are on segments, quads,
+    pixels, hexahedra and voxels (``tack.dataset.bases``): ``(order + 1)^d``
+    values a cell in node order, the first axis fastest; and from order 2 on
+    triangles, tetrahedra and wedges with ``basis="equispaced"`` or
+    ``"bernstein"``: each cell's values at its lattice's nodes
     (``bases.lattice_ijk``), always in blocks.
 
-    ``layout`` says how a tensor basis' values are stored: ``"blocks"``, each
-    cell's together (value ``n`` of cell ``c`` at ``offsets[c] + n``: MFEM's and
-    VTK cell grids' layout), or ``"cells"``, cell-fastest (``n * num_cells + c``,
-    so neighbouring GPU threads read neighbouring values). ``"auto"`` (the
-    default) is ``"cells"`` for a tensor basis of order 3 or more on a GPU and
-    ``"blocks"`` otherwise -- each faster where it is chosen (the vault's
-    coefficient-layout proposal) -- read from the topology's device, so moving
-    a field to another device may change it (``to_device`` transposes). The
-    environment variable ``TACK_L2_LAYOUT`` (``cells`` or ``blocks``) overrides
-    ``"auto"`` for tensor bases, to run everything one way. Corner values (order
-    0 and 1) and an order per cell are always blocks."""
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    order : int or tack.Array, optional
+        One order for every cell, at least 0 (default 1), or an array of one
+        per cell (p-adaptive, orders 0 to 15), read when the space is made:
+        each cell is then read as the space of its order is (``at_order``), in
+        the one ``basis``, its values in blocks at ``offsets[c]``.
+    basis : str, optional
+        ``"gauss_lobatto"``, ``"equispaced"`` or ``"gauss_legendre"``
+        (Lagrange polynomials on those nodes) or ``"bernstein"`` (the
+        Bernstein polynomials' coefficients). By default equispaced where the
+        mesh has triangles, tetrahedra or wedges, else Gauss-Lobatto.
+    layout : str, optional
+        How a tensor basis' values are stored: ``"blocks"``, each cell's
+        together (value ``n`` of cell ``c`` at ``offsets[c] + n``: MFEM's and
+        VTK cell grids' layout), ``"cells"``, cell-fastest
+        (``n * num_cells + c``, so neighbouring GPU threads read neighbouring
+        values), or ``"auto"`` (default): ``"cells"`` for a tensor basis of
+        order 3 or more on a GPU and ``"blocks"`` otherwise, read from the
+        topology's device.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is below 0, or ``basis`` or ``layout`` is not one of the
+        above, or a cell-fastest layout is asked of corner values or an order
+        per cell.
+
+    Notes
+    -----
+    ``layout="auto"`` is read from the topology's device, so moving a field to
+    another device may change it (``to_device`` transposes). The environment
+    variable ``TACK_L2_LAYOUT`` (``cells`` or ``blocks``) overrides ``"auto"``
+    for tensor bases. Corner values (order 0 and 1) and an order per cell are
+    always blocks.
+    """
 
     interpolated = True
     basis = None
@@ -1004,7 +1146,7 @@ class L2(Space):
 
     @property
     def layout(self):
-        """``"blocks"`` or ``"cells"``: how this space stores a cell's values."""
+        """Gives how this space stores a cell's values, ``"blocks"`` or ``"cells"``."""
         asked = self.params.get("layout", "auto")
         if not self.tensor:
             return "blocks"
@@ -1044,9 +1186,19 @@ class L2(Space):
         return self.size // max(n, 1)
 
     def indices(self):
-        """A host ``(num_cells, values a cell)`` array: where each cell's value ``n`` is
-        in this space's values. Every cell must hold the same number of values;
-        on a mixed mesh read ``offsets``."""
+        """Gives where each cell's values are in this space's values.
+
+        Returns
+        -------
+        numpy.ndarray
+            A host ``(num_cells, values a cell)`` array: the index of each cell's
+            value ``n``.
+
+        Notes
+        -----
+        Every cell must hold the same number of values; on a mixed mesh read
+        ``offsets``.
+        """
         n = self.topology.num_cells
         per_cell = self._per_cell("indices()")
         if self.layout == "cells":
@@ -1055,10 +1207,23 @@ class L2(Space):
         return offsets[:n, None] + np.arange(per_cell)[None, :]
 
     def blocks(self, values):
-        """``values`` (a host array of a field of this space) as ``(num_cells, values a
-        cell, ...)``, each cell's in node order, whatever the layout. Blocks of one
-        size only (a tensor basis, or corner values of one shape); on a mixed mesh
-        read ``offsets``."""
+        """Gives a field's values cell by cell, in node order, whatever the layout.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            A host array of a field of this space.
+
+        Returns
+        -------
+        numpy.ndarray
+            The values as ``(num_cells, values a cell, ...)``.
+
+        Notes
+        -----
+        Blocks of one size only (a tensor basis, or corner values of one shape);
+        on a mixed mesh read ``offsets``.
+        """
         values = np.asarray(values)
         n = self.topology.num_cells
         per_cell = self._per_cell("blocks()")
@@ -1072,7 +1237,7 @@ class L2(Space):
 
     @property
     def tensor(self):
-        """Whether the cells' values are a tensor basis' nodes, not their corners."""
+        """Tells whether the cells' values are a tensor basis' nodes, not their corners."""
         return not self.varies and (self.order >= 2 or self.basis == "gauss_legendre")
 
     @property
@@ -1084,14 +1249,32 @@ class L2(Space):
         return views._L2Field
 
     def at_order(self, order):
-        """The space of one order this one reads its cells of ``order`` as (one with
-        an order per cell): the same basis, in blocks. Its views and tables read
-        those cells; their values are at this space's ``offsets``."""
+        """Gives the space this one, with an order per cell, reads its cells of one order as.
+
+        Its views and tables read those cells; their values are at this space's
+        ``offsets``.
+
+        Parameters
+        ----------
+        order : int
+            The order.
+
+        Returns
+        -------
+        L2
+            The space of that order in the same basis, in blocks.
+        """
         return L2(self.topology, order=int(order), basis=self.basis or "gauss_lobatto",
                   layout="blocks")
 
     def orders(self):
-        """The orders its cells have, sorted: the one order, or each present."""
+        """Gives the orders its cells have.
+
+        Returns
+        -------
+        list of int
+            The one order, or each order present, sorted.
+        """
         if not self.varies:
             return [self.order]
         if "_present" not in self.__dict__:
@@ -1101,7 +1284,7 @@ class L2(Space):
 
     @property
     def max_order(self):
-        """The highest order of its cells (0 for a mesh without cells)."""
+        """Gives the highest order of its cells (0 for a mesh without cells)."""
         present = self.orders()
         return max(present) if present else 0
 
@@ -1126,7 +1309,13 @@ class L2(Space):
 
     @on_inputs_device
     def cell_keys(self):
-        """Each cell's order, an i32 array (for a space with an order per cell)."""
+        """Gives each cell's order, for a space with an order per cell.
+
+        Returns
+        -------
+        tack.Array
+            An ``i32`` array, by cell id.
+        """
         if not self.varies:
             return None
         if "_orders" not in self.__dict__:
@@ -1231,8 +1420,11 @@ class L2(Space):
 
     @property
     def offsets(self):
-        """Where each cell's values start: value ``j`` of cell ``c`` is value
-        ``offsets[c] + j``, and ``offsets[num_cells]`` is ``size``."""
+        """Gives where each cell's values start.
+
+        Value ``j`` of cell ``c`` is value ``offsets[c] + j``, and
+        ``offsets[num_cells]`` is ``size``.
+        """
         return self._layout()[0]
 
     @property
@@ -1267,7 +1459,13 @@ class L2(Space):
 
 
 class Constant(Space):
-    """One value per cell (L2, order 0). Today's cell data."""
+    """Holds one value per cell (``L2`` of order 0): cell data.
+
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    """
 
     mixin = views._ConstantField
     interpolated = True
@@ -1282,14 +1480,28 @@ class Constant(Space):
 
 
 class Values(Space):
-    """One value per entity of kind ``on`` -- points, edges, faces or cells -- with no
-    basis: data about the entity, not a function to interpolate.
+    """Holds one value per entity -- point, edge, face or cell -- with no basis.
 
-    On faces, ``oriented=True`` says the value is measured along the face's stored
-    normal (out of its side 0): a normal flux or velocity component, as MPAS's
-    ``normalVelocity`` or ``upwind_flux``'s output. Turning a face around -- as
-    ``threshold`` must when it keeps only a face's side-1 cell -- negates it. A
-    plain face value (an area, an id, a quality) is left alone.
+    The values are data about the entity, not a function to interpolate.
+
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    on : str
+        ``"points"``, ``"edges"``, ``"faces"`` or ``"cells"``.
+    oriented : bool, optional
+        On faces, whether the value is measured along the face's stored normal
+        (out of its side 0): a normal flux or velocity component, as MPAS's
+        ``normalVelocity`` or ``upwind_flux``'s output. Turning a face around
+        -- as ``threshold`` must when it keeps only a face's side-1 cell --
+        negates it. Default false: a plain face value (an area, an id, a
+        quality) is left alone.
+
+    Raises
+    ------
+    ValueError
+        If ``on`` is none of the four, or ``oriented`` is asked off faces.
     """
 
     mixin = views._ValuesField
@@ -1312,11 +1524,20 @@ class Values(Space):
 
 
 class SideTraces(Space):
-    """Per side: each face holds, for each of its sides, a value at each of its
-    points (in the face's own row) -- a field's trace from each cell onto the
-    face, MFEM's double-valued face E-vector. Laid out ``(face * 2 + side) * 4 +
-    point``, triangles leaving the fourth slot unused and boundary faces side 1.
-    ``tack.dataset.algorithms.traces`` fills one from any field with a basis."""
+    """Holds values on each side of each face, at the face's points.
+
+    Each face holds, for each of its sides, a value at each of its points (in
+    the face's own row) -- a field's trace from each cell onto the face,
+    MFEM's double-valued face E-vector. Laid out
+    ``(face * 2 + side) * 4 + point``, triangles leaving the fourth slot
+    unused and boundary faces side 1. ``tack.dataset.algorithms.traces``
+    fills one from any field with a basis.
+
+    Parameters
+    ----------
+    where : DataSet or topology
+        The topology the space is on, or a dataset, for its topology.
+    """
 
     on = "faces"
     mixin = views._SideTracesField

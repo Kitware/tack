@@ -10,8 +10,8 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.algorithms.scan import exclusive_scan
-from tack.dataset import ids
-from tack.dataset.algorithms._common import _length
+from tack.dataset import ids, units
+from tack.dataset.algorithms._common import _length, _spatial_unit
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.partitioned import PartitionedDataSet, common_origin
@@ -357,52 +357,82 @@ def _join_across_edges(data, feature_angle, labels, changed):
 @on_inputs_device
 def connected_components(data, radius=None, min_size=None, periodic=None, locator=None,
                          feature_angle=None):
-    """Which cells are connected, through shared points: ``data`` with ``region``, a
-    field on its cells and one on its points, the regions numbered from 0 in
-    order of their lowest cell id, as VTK's vtkConnectivityFilter (``RegionId``,
-    all regions) and Viskores' CellSetConnectivity: ``region`` on the cells,
-    ``point_region`` on the points. A point takes its cells' region; a point no
-    cell uses, and a hidden cell, has -1. The largest region, or any, is a
-    ``threshold`` of ``region`` away.
+    """Labels the regions of cells connected through shared points.
 
-    Computed on the device: union-find over the cells and their points, each
-    cell-point pair hooking the larger root under the smaller with an atomic
-    minimum, then every node jumping to its root, until nothing changes.
+    It is VTK's vtkConnectivityFilter (``RegionId``, all regions) and
+    Viskores' CellSetConnectivity. A point takes its cells' region; a point
+    no cell uses, and a hidden cell, has -1. The largest region, or any, is a
+    ``threshold`` of ``region`` away. It runs on the device: union-find over
+    the cells and their points, each cell-point pair hooking the larger root
+    under the smaller with an atomic minimum, then every node jumping to its
+    root, until nothing changes.
 
     Over a ``PartitionedDataSet``, regions are numbered across every piece of
     every rank: each piece labels its own, and pieces join the regions that
-    meet at the points they share. With global ids on
-    every piece, regions are numbered in order of their lowest global cell id
-    -- the whole's numbering, for pieces carrying the whole's ids -- else of
-    their lowest (piece, cell). With ``radius``, the pieces are point clouds:
-    each labels itself with copies of the other pieces' points within
-    ``radius`` (``ghost_points``), and a copy joins its region to its owner's.
-    ``min_size`` counts each point once, where it is owned.
+    meet at the points they share. With global ids on every piece, regions
+    are numbered in order of their lowest global cell id -- the whole's
+    numbering, for pieces carrying the whole's ids -- else of their lowest
+    (piece, cell). With ``radius``, the pieces are point clouds: each labels
+    itself with copies of the other pieces' points within ``radius``
+    (``ghost_points``), and a copy joins its region to its owner's.
 
-    With ``radius``, points within that distance of each other (inclusive) are
-    connected too: on a point cloud, whose cells are its points, that is
-    Euclidean clustering (VTK's vtkEuclideanClusterExtraction, PCL's) and,
-    with the linking length, friends-of-friends halo finding (yt's FoF).
-    ``min_size`` gives regions whose cells use fewer points -1, the rest
-    numbered again in the same order. ``periodic`` (a box, as ``PointLocator`` takes it) joins
-    points across its faces, as a cosmology box needs. ``locator`` reuses a
-    ``PointLocator`` of ``data``.
+    Parameters
+    ----------
+    data : DataSet or PartitionedDataSet
+        The dataset.
+    radius : float or quantity, optional
+        A distance within which (inclusive) points are connected too: on a
+        point cloud, whose cells are its points, that is Euclidean clustering
+        (VTK's vtkEuclideanClusterExtraction, PCL's) and, with the linking
+        length, friends-of-friends halo finding (yt's FoF).
+    min_size : int, optional
+        The fewest points a region's cells may use: smaller regions get -1,
+        the rest numbered again in the same order. Over pieces, each point
+        counts once, where it is owned.
+    periodic : box, optional
+        A box, as ``PointLocator`` takes it, across whose faces points join,
+        as a cosmology box needs; with ``radius``.
+    locator : PointLocator, optional
+        A ``PointLocator`` of ``data`` to reuse; not over pieces.
+    feature_angle : float, optional
+        In degrees, 0 to 180: split a surface at its sharp edges, as CMB's
+        "split face" split a model's faces. Two cells join only through an
+        edge they share, and only where their normals are less than
+        ``feature_angle`` apart.
 
-    With ``feature_angle`` (degrees), a surface splits at its sharp edges, as CMB's
-    "split face" split a model's faces: two cells join only through an edge they
-    share, and only where their normals are less than ``feature_angle`` apart --
-    a box's six sides at any angle under 90, a smooth fillet kept with the faces
-    it joins. The angle is the surface's however its cells are wound (two cells
-    wound against each other have one normal turned first). An edge of three or
-    more cells, a boundary edge and a corner point join nothing; cells that are
-    not 2D (lines, vertices) are each a region of their own, as is a cell of no
-    area, whose normal is zero, below 90 degrees. A point takes the region of its
-    lowest cell, so a point on a split edge is in one of the regions that meet
-    there. ``min_size`` still counts the points a region's cells use, so a point
-    on a split edge counts in every region there (a 5x4x3 box's six sides use
+    Returns
+    -------
+    DataSet or PartitionedDataSet
+        ``data`` with ``region`` on its cells and ``point_region`` on its
+        points, the regions numbered from 0 in order of their lowest cell id.
+
+    Raises
+    ------
+    ValueError
+        If ``feature_angle`` is out of range, or given with ``radius`` or on a
+        3D mesh (take its surface with ``extract_surface`` first); if
+        ``radius`` is negative; or if ``locator`` is given over pieces, or
+        ``periodic`` without ``radius`` over pieces.
+    NotImplementedError
+        If the device lacks the atomics the ids need; ``feature_angle`` is
+        given over pieces or on polygons with hidden cells; or pieces of
+        lines have neither global ids nor ghost points.
+
+    Notes
+    -----
+    With ``feature_angle`` the angle is the surface's however its cells are
+    wound (two cells wound against each other have one normal turned first):
+    a box's six sides split at any angle under 90, a smooth fillet stays with
+    the faces it joins. An edge of three or more cells, a boundary edge and a
+    corner point join nothing; cells that are not 2D (lines, vertices) are
+    each a region of their own, as is a cell of no area, whose normal is
+    zero, below 90 degrees. A point takes the region of its lowest cell, so a
+    point on a split edge is in one of the regions that meet there.
+    ``min_size`` still counts the points a region's cells use, so a point on
+    a split edge counts in every region there (a 5x4x3 box's six sides use
     20, 20, 15, 15, 12 and 12 points); a point whose lowest cell's region is
-    dropped takes its lowest kept cell's. A volume mesh's surface comes from
-    ``extract_surface`` first; pieces and ``radius`` are refused with it."""
+    dropped takes its lowest kept cell's.
+    """
     if feature_angle is not None:
         if not 0.0 <= feature_angle <= 180.0:
             raise ValueError(f"the feature angle is in degrees, 0 to 180, not "
@@ -416,6 +446,8 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
         if data.topology.dimension == 3:
             raise ValueError("feature_angle splits a surface: take a volume mesh's with "
                              "extract_surface first")
+    if radius is not None or feature_angle is not None:
+        units.uniform("connected_components with a radius or angle", _spatial_unit(data))
     radius = _length(data, radius, "connected_components's radius")
     periodic = _length(data, periodic, "connected_components's periodic box")
     if radius is not None and not radius >= 0:

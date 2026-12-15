@@ -230,25 +230,51 @@ def _found_valid(found, out):
 
 
 class OctreeDataSet:
-    """A grid of octrees, Morton-sorted: VTK's ``vtkHyperTreeGrid`` with branching
-    factor 2, as a linear octree.
+    """Holds a grid of octrees as a Morton-sorted linear octree, as ``vtkHyperTreeGrid``.
 
-    ``roots`` is the grid of root cells, a dataset of a ``StructuredTopology``
-    over an image's or a rectilinear grid's coordinates, 2D or 3D
-    (``uniform_grid``, ``rectilinear_grid``); its cell ``t`` (x fastest) is
-    tree ``t``. ``tree``, ``level`` and ``key`` give each node: its tree, its
-    level (0 at the root) and its Morton key at that level (integer coordinates
-    in the tree interleaved, x lowest). Every node's ancestors must be among
-    the nodes. ``fields`` maps names to one value per node (cell data), in the
-    order the nodes are given; ``mask`` (one per node, nonzero hides) becomes
-    ``HIDDENCELL``. The nodes are sorted in pre-order and the fields with them.
-    ``world`` is where other ranks' trees are, for reductions: each rank holds
-    whole trees. ``units`` maps field names to their units
-    (``tack.dataset.units``); the spatial unit is the roots' (``unit``).
+    The trees branch by 2 along each axis. The nodes are sorted in pre-order and the fields with them. Each rank
+    holds whole trees. ``OctreeDataSet.from_cells`` makes one from cells'
+    levels and positions, as a RAMSES reader gives them; ``tack.interop.vtk``
+    converts ``vtkHyperTreeGrid``s.
 
-    ``OctreeDataSet.from_cells`` makes one from cells' levels and positions, as
-    a RAMSES reader gives them; ``tack.interop.vtk`` converts
-    ``vtkHyperTreeGrid``s."""
+    Parameters
+    ----------
+    roots : DataSet
+        The grid of root cells, a ``StructuredTopology`` over an image's or a
+        rectilinear grid's coordinates, 2D or 3D (``uniform_grid``,
+        ``rectilinear_grid``); its cell ``t`` (x fastest) is tree ``t``. The
+        spatial unit is its.
+    tree : array_like of int
+        Each node's tree.
+    level : array_like of int
+        Each node's level, 0 at the root.
+    key : array_like of int
+        Each node's Morton key at its level: integer coordinates in the tree
+        interleaved, x lowest. Every node's ancestors must be among the
+        nodes.
+    fields : dict of str to array_like, optional
+        Names to one value per node (cell data), in the order the nodes are
+        given.
+    mask : array_like, optional
+        One per node, nonzero hides it (``HIDDENCELL``).
+    world : tack.communication.World, optional
+        Where other ranks' trees are, for reductions; this process by default.
+    units : dict, optional
+        Each field's shared unit or ordered component units, by name.
+
+    Raises
+    ------
+    TypeError
+        If the roots are not an image or a rectilinear grid.
+    ValueError
+        If the roots are not 2D or 3D, the nodes are not one tree, level and
+        key each, a level or tree is out of range, a key is too large for its
+        level, a node is given twice, a node's ancestors are missing, a
+        refined node has fewer than ``2**d`` children, or a field has not one
+        value per node.
+    KeyError
+        If ``units`` names a field not given.
+    """
 
     def __init__(self, roots, tree, level, key, fields=None, mask=None, world=None,
                  units=None):
@@ -302,7 +328,8 @@ class OctreeDataSet:
         unknown = set(units or {}) - set(self.fields)
         if unknown:
             raise KeyError(f"units for fields not given: {', '.join(map(repr, sorted(unknown)))}")
-        self.units = {name: _units.canonical(unit) for name, unit in (units or {}).items()}
+        self.units = {name: _units.for_components(unit, arrays.width_of(self.fields[name]) or 1)
+                      for name, unit in (units or {}).items()}
         self._geometry = None
         self._carried_keys = None
 
@@ -314,7 +341,7 @@ class OctreeDataSet:
 
     @property
     def num_trees(self):
-        """The trees this rank holds."""
+        """Gives the number of trees this rank holds."""
         return len(np.unique(self._tree))
 
     @property
@@ -327,17 +354,17 @@ class OctreeDataSet:
 
     @property
     def unit(self):
-        """The spatial unit, the roots' (``DataSet.unit``)."""
+        """Gives the spatial unit, the roots' (``DataSet.unit``)."""
         return self.roots.unit
 
     @property
     def time(self):
-        """The step's time, the roots' (``DataSet.time``)."""
+        """Gives the step's time, the roots' (``DataSet.time``)."""
         return self.roots.time
 
     @property
     def time_unit(self):
-        """The unit of ``time``, the roots'."""
+        """Gives the unit of ``time``, the roots'."""
         return self.roots.time_unit
 
     def _frame(self):
@@ -345,12 +372,12 @@ class OctreeDataSet:
 
     @property
     def is_leaf(self):
-        """Which nodes are leaves: a bool host array, in the nodes' order."""
+        """Gives which nodes are leaves: a bool host array, in the nodes' order."""
         return (self.marks.numpy() & Ghosts.REFINEDCELL) == 0
 
     @property
     def finest(self):
-        """The deepest level of this rank's nodes (0 with none)."""
+        """Gives the deepest level of this rank's nodes (0 with none)."""
         return int(self._level.max()) if len(self._level) else 0
 
     def __repr__(self):
@@ -358,9 +385,14 @@ class OctreeDataSet:
                 f"{int(self.is_leaf.sum())} leaves, {self.dimension}D)")
 
     def geometry(self):
-        """Each node's lower corner and sides, relative to ``origin``: two arrays of
-        3-vectors (f64 where the device has it, else the roots' type), from the
-        keys, made once."""
+        """Gives each node's lower corner and sides, relative to ``origin``, made once.
+
+        Returns
+        -------
+        tuple of tack.Array
+            Two arrays of 3-vectors, f64 where the device has it, else the roots'
+            type.
+        """
         if self._geometry is None:
             dtype = _compute_type(self.device, self.roots.dtype)
             lo, size = _root_cells(self.roots)
@@ -376,12 +408,24 @@ class OctreeDataSet:
         return self._geometry
 
     def centers(self):
-        """Each node's centre, relative to ``origin``: a host ``(n, 3)`` array."""
+        """Gives each node's centre, relative to ``origin``.
+
+        Returns
+        -------
+        numpy.ndarray
+            A host ``(n, 3)`` array.
+        """
         corner, sides = self.geometry()
         return corner.numpy().reshape(-1, 3) + 0.5 * sides.numpy().reshape(-1, 3)
 
     def measures(self):
-        """Each node's volume (area in 2D): a host array."""
+        """Gives each node's volume (area in 2D).
+
+        Returns
+        -------
+        numpy.ndarray
+            A host array.
+        """
         _, sides = self.geometry()
         s = sides.numpy().reshape(-1, 3)
         return s[:, 0] * s[:, 1] * (s[:, 2] if self.dimension == 3 else 1.0)
@@ -389,16 +433,25 @@ class OctreeDataSet:
     # -- the leaves as cells --------------------------------------------
 
     def leaves(self):
-        """This rank's leaves as a ``DataSet`` of voxels (pixels in 2D), relative to
-        ``origin``: cell ``c`` is the ``c``-th leaf in the nodes' order
-        (``np.flatnonzero(octree.is_leaf)[c]``), with every field's value there as
-        cell data, and hidden leaves ``HIDDENCELL``. Corners that coincide are one
-        point, found by sorting their indices on the finest level's lattice;
-        hanging corners stay hanging, as the tree has them. Every filter that
-        reads cell data works on it (``threshold``, ``cell_centers``, ``probe``).
+        """Gives this rank's leaves as a dataset of voxels (pixels in 2D), relative to ``origin``.
 
+        Corners that coincide are one point, found by sorting their indices on
+        the finest level's lattice; hanging corners stay hanging, as the tree has
+        them. Every filter that reads cell data works on it (``threshold``,
+        ``cell_centers``, ``probe``).
+
+        Returns
+        -------
+        DataSet
+            Cell ``c`` is the ``c``-th leaf in the nodes' order
+            (``np.flatnonzero(octree.is_leaf)[c]``), with every field's value
+            there as cell data, and hidden leaves ``HIDDENCELL``.
+
+        Notes
+        -----
         Each rank gives its own trees' leaves; a corner on a face between two
-        ranks' trees is a point on both, unmarked."""
+        ranks' trees is a point on both, unmarked.
+        """
         from tack.algorithms import argsort, gather, inclusive_scan
         from tack.dataset import ids, shapes
         from tack.dataset.dataset import DataSet, Field
@@ -589,13 +642,39 @@ class OctreeDataSet:
 
     @classmethod
     def from_cells(cls, roots, level, position, fields=None, world=None, units=None):
-        """An octree of cells given by their ``level`` and ``position`` (an ``(n, 3)``
-        world position inside each cell, its centre say), as a RAMSES reader or
-        yt gives them -- whole octs: every refined cell's children. Each cell's
-        tree is the root cell holding the position; its key, the integer
-        coordinates there at its level. Ancestors no cell gives are added, their
-        fields NaN (integer fields 0): reductions of the leaves never read
-        them."""
+        """Makes an octree of cells given by level and position, as RAMSES readers give them.
+
+        The cells are whole octs: every refined cell's children. Each cell's tree
+        is the root cell holding the position; its key, the integer coordinates
+        there at its level. Ancestors no cell gives are added, their fields NaN
+        (integer fields 0): reductions of the leaves never read them.
+
+        Parameters
+        ----------
+        roots : DataSet
+            The grid of root cells, as the constructor takes it.
+        level : array_like of int
+            Each cell's level.
+        position : array_like
+            An ``(n, 3)`` world position inside each cell, its centre say.
+        fields : dict of str to array_like, optional
+            Names to one value per cell.
+        world : tack.communication.World, optional
+            Where other ranks' trees are.
+        units : dict, optional
+            Each field's shared unit or ordered component units, by name.
+
+        Returns
+        -------
+        OctreeDataSet
+            The octree.
+
+        Raises
+        ------
+        ValueError
+            If the cells do not make whole octs within the roots, as the
+            constructor checks them.
+        """
         level = np.asarray(level, np.int64).reshape(-1)
         position = np.asarray(position, np.float64).reshape(-1, 3) - np.asarray(roots.origin)
         d = len(roots.topology.point_dims)
@@ -652,10 +731,10 @@ class OctreeDataSet:
             weight_unit = _units.derived((self.unit, self.dimension))
         else:
             weight_unit = self.units.get(weights)
-        return _summary(*moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
+        return _summary(moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
 
     def _entropy(self, name, bins, weights, level):
-        from tack.dataset.algorithms.entropy import _bits, _weighted_counts
+        from tack.dataset.algorithms.entropy import _bits, _host_weighted_counts
 
         chosen = self._selected(level)
         values = np.asarray(self._field(name).numpy())[chosen].astype(np.float64)
@@ -667,7 +746,7 @@ class OctreeDataSet:
         if not extrema:
             raise ValueError("entropy of no values")
         value_range = (min(e[0] for e in extrema), max(e[1] for e in extrema))
-        counts = _weighted_counts(values, w, bins, value_range) if len(values) else \
+        counts = _host_weighted_counts(values, w, bins, value_range) if len(values) else \
             np.zeros(bins)
         return _bits(sum(self.world._allgather(counts)))
 

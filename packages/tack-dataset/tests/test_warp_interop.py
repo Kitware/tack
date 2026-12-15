@@ -151,3 +151,27 @@ def test_warp_kernels_around_a_tack_filter(device, wp_device):
     centre = (n - 1) / 2
     radii = np.linalg.norm(out.numpy() - [centre, centre, centre + 100.0], axis=1)
     assert iso.num_points > 0 and np.abs(radii - 8.0).max() < 0.02
+
+
+@pytest.mark.parametrize("way", ["from_warp", "to_warp"])
+def test_marks_warp_writes_are_read_again(device, wp_device, way):
+    """Marks Warp shares (imported by `from_warp`, or handed out by `to_warp` after
+    a clip) are written on Warp's side without Tack: the next clip sees a cell
+    hidden there (``ghosts._has`` keeps no answer for them)."""
+    with device:
+        data = td.uniform_grid((3, 2, 2))
+        if way == "from_warp":
+            shared = wp.zeros(2, dtype=wp.uint8, device=wp_device)
+            marks = from_warp(shared)
+        else:
+            marks = tack.zeros((2,), tack.u8)
+        data.ghosts = td.Ghosts(cells=marks)
+        data.fields["f"] = td.Field(td.H1(data), tack.full((data.num_points,), 1.0, tack.f32))
+        assert td.clip(data, "f", 0.5).num_cells == 2
+        if way == "to_warp":
+            shared = to_warp(marks)
+        hidden = np.array([int(td.Ghosts.HIDDENCELL), 0], np.uint8)
+        wp.copy(shared, wp.array(hidden, dtype=wp.uint8, device=wp_device))
+        wp.synchronize_device(wp_device)
+        assert marks.numpy().tolist() == hidden.tolist()
+        assert td.clip(data, "f", 0.5).num_cells == 1

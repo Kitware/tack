@@ -298,28 +298,46 @@ def _nearest_in_rows(grid, queries, k, own, ids, d2s):
 
 
 class PointLocator:
-    """Uniform bins over ``data``'s points, for finding points near points; build
-    once, query many times. ``bin_size`` is a bin's side (in the geometry's
-    units); by default bins hold about ``points_per_bin`` points each, cubes
-    along the axes the points span.
+    """Bins a dataset's points uniformly, for finding points near points.
 
-    ``periodic`` is a periodic box, in world coordinates: its side (a number,
-    the box from zero), its three sides, or ``(lower, upper)`` corners. The bins
-    then tile the box exactly, points outside it are wrapped in, and every
-    distance is to a point's nearest image.
-
-    It records the geometry it was made from and that geometry's state
+    Build it once and query it many times. It records the geometry it was made from and that geometry's state
     (``serves``), as ``CellLocator`` does: filters take it for any dataset of
     the same topology and geometry, and refuse it once Tack has written the
-    positions since."""
+    positions since.
+
+    Parameters
+    ----------
+    data : DataSet
+        The dataset, with an ``H1`` geometry.
+    bin_size : float or quantity, optional
+        A bin's side, in the geometry's unit; by default bins hold about
+        ``points_per_bin`` points each, cubes along the axes the points span.
+    points_per_bin : int, optional
+        The points a bin holds by default (default 4).
+    periodic : float or sequence, optional
+        A periodic box, in world coordinates: its side (a number, the box from
+        zero), its three sides, or ``(lower, upper)`` corners. The bins then
+        tile the box exactly, points outside it are wrapped in, and every
+        distance is to a point's nearest image.
+
+    Raises
+    ------
+    TypeError
+        If the geometry is not ``H1``.
+    ValueError
+        If ``bin_size`` is not positive, or ``periodic`` is not a side, three
+        sides or two corners of positive, finite sides.
+    """
 
     @on_inputs_device
     def __init__(self, data, bin_size=None, points_per_bin=4, periodic=None):
+        from tack.dataset import units
         from tack.dataset.algorithms._common import _length
         from tack.dataset.carry import _point_values
         from tack.dataset.dataset import DataSet
         from tack.dataset.spaces import H1
 
+        units.uniform("PointLocator geometry", data.unit)
         bin_size = _length(data, bin_size, "the bin size")
         periodic = _length(data, periodic, "the periodic box")
         if not isinstance(data.geometry.space, H1):
@@ -378,22 +396,53 @@ class PointLocator:
         return data._device if data is not None else None
 
     def serves(self, data, periodic=None):
-        """Whether it finds ``data``'s points as they are -- the topology and the
-        geometry's values it was made from, with nothing written to them by Tack
-        since -- in the periodic box given (or none)."""
+        """Tells whether it finds a dataset's points as they are, in a periodic box.
+
+        Parameters
+        ----------
+        data : DataSet
+            The dataset.
+        periodic : float or sequence, optional
+            The periodic box, as the constructor takes it, or ``None`` for none.
+
+        Returns
+        -------
+        bool
+            Whether ``data`` has the topology and the geometry's values it was
+            made from, with nothing written to them by Tack since, and the box is
+            its own.
+        """
         return (data.topology is self.data.topology
                 and data.geometry.values is self._geometry
                 and arrays._revision(self._geometry) == self._revision
                 and self.periodic == periodic_box(periodic))
 
     def grid(self):
-        """The sorted points and the grid, as a template for kernels (``_PointGrid``)."""
+        """Gives the sorted points and the grid, as a template for kernels (``_PointGrid``).
+
+        Returns
+        -------
+        device class
+            The grid.
+        """
         return _PointGrid(self.positions, self.order, self.starts, self.origin,
                           self.inverse, self.dims, self.side, self._box)
 
     def check_radius(self, radius):
-        """Refuse a search radius of half a periodic box or more: a point's nearest
-        image is then not the only one within it."""
+        """Refuses a search radius of half a periodic box or more.
+
+        A point's nearest image is then not the only one within it.
+
+        Parameters
+        ----------
+        radius : float
+            The radius.
+
+        Raises
+        ------
+        ValueError
+            If ``radius`` is half a periodic box's side or more.
+        """
         if self._box is not None and radius >= 0.5 * float(np.min(self._box)):
             raise ValueError(f"a radius of {radius} reaches half the periodic box "
                              f"({float(np.min(self._box))} across): search less far")
@@ -416,10 +465,27 @@ class PointLocator:
 
     @on_inputs_device
     def neighbors(self, radius, points=None):
-        """Every point within ``radius`` (inclusive) of each query point, CSR:
-        ``(offsets, ids)``, the neighbours of query ``q`` at ``ids[offsets[q]:
-        offsets[q + 1]]``, by bin and then by index. The queries are the points
-        themselves (each leaving itself out) unless ``points`` are given."""
+        """Finds every point within a radius (inclusive) of each query point.
+
+        Parameters
+        ----------
+        radius : float
+            The radius.
+        points : numpy.ndarray or tack.Array, optional
+            The query points; by default the points themselves, each leaving
+            itself out.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(offsets, ids)``, CSR: query ``q``'s neighbours at
+            ``ids[offsets[q]:offsets[q + 1]]``, by bin and then by index.
+
+        Raises
+        ------
+        ValueError
+            If ``radius`` is negative or reaches half a periodic box.
+        """
         from tack.dataset.algorithms._common import _length
 
         radius = _length(self.data, radius, "the radius")
@@ -444,11 +510,28 @@ class PointLocator:
 
     @on_inputs_device
     def nearest(self, k, points=None):
-        """The ``k`` nearest points (``k`` at least 1) to each query point:
-        ``(ids, squared_distances)``, each ``(m, k)``, nearest first, ties by
-        index; -1 (and a squared distance of -1) where there are fewer points
-        than ``k``. The queries are the points themselves (each leaving itself
-        out) unless ``points`` are given."""
+        """Finds the nearest points to each query point.
+
+        Parameters
+        ----------
+        k : int
+            How many, at least 1.
+        points : numpy.ndarray or tack.Array, optional
+            The query points; by default the points themselves, each leaving
+            itself out.
+
+        Returns
+        -------
+        tuple of tack.Array
+            ``(ids, squared_distances)``, each ``(m, k)``, nearest first, ties by
+            index; -1 (and a squared distance of -1) where there are fewer points
+            than ``k``.
+
+        Raises
+        ------
+        ValueError
+            If ``k`` is not a whole number of at least 1.
+        """
         k = check_k(k)
         queries, own = self._queries(points)
         m = int(queries.shape[0])

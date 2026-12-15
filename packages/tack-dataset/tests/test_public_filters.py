@@ -12,8 +12,8 @@ origin, unit, time -- on an image with a far origin, a unit and a time, its
 tetrahedra, and pieces with ghost marks and global ids. A built-in that comes
 to need something users cannot reach fails here.
 
-The vault's "Extensibility audit - findings" has the audit these come from;
-three of its gaps were silent errors, each with a test below: a dataset built
+An audit of what the built-ins use that users cannot reach found these; three
+of its gaps were silent errors, each with a test below: a dataset built
 by hand lost the record of lost ghost marks (``keep_marks``), a difference of
 degrees Celsius kept the unit (``units.delta``), and a hidden cell was
 processed (``visible``).

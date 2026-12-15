@@ -36,9 +36,10 @@ token.
      `CITATION.cff` with its `date-released`.
    - Update the release named in `docs/reference/language-contract.md`'s
      opening paragraph ("updated for the X.Y.0 release on <date>").
-   - Raise tack-dataset's `tack-core>=` requirement to the new version, so
-     tack-dataset never pairs with an older tack-core from PyPI. The workflow
-     refuses a build whose versions or requirement disagree.
+   - Raise tack-dataset's `tack-core[cpu]>=` requirement to the new version,
+     so tack-dataset never pairs with an older tack-core from PyPI. The
+     workflow refuses a build whose versions or requirement disagree, or whose
+     requirement leaves out `[cpu]` (#538).
 2. **The CHANGELOG.** Run `python tools/changelog.py release 0.8.0 YYYY-MM-DD`,
    and write the release's summary in `CHANGELOG.md`.
 3. **Merge** those changes to `main`, through a pull request as usual.
@@ -84,11 +85,12 @@ token.
    notes to 125,000 characters.
 7. **Check PyPI.**
    - Run `pip install 'tack-core[cpu]'` in a clean environment, then
-     `pip install tack-dataset`.
+     `pip install tack-dataset`; and in another, `pip install tack-dataset`
+     alone, which brings tack-core with its CPU backend.
    - The GPU extras are checked on the GPU machines (`[cuda]` on jura, `[hip]`
      on illyad, `[level_zero]` on headroom). A GPU extra brings no llvmlite,
-     so install it beside `cpu` (`'tack-core[cpu,cuda]'`) for anything that
-     uses the CPU device.
+     so with tack-core alone install it beside `cpu` (`'tack-core[cpu,cuda]'`)
+     for anything that uses the CPU device; tack-dataset brings `cpu` itself.
    - For a minute or so after the upload, an installer may not see the new
      version yet ("unsatisfiable" from uv): wait and try again.
 

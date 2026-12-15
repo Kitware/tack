@@ -133,6 +133,30 @@ The array methods follow the same rule. Copies, reductions such as `a.sum()`,
 and the functions in `tack.algorithms` run on their input's device, whatever
 the default is.
 
+## Read arrays on another device
+
+`a.on(d)` gives `a`'s values on `d`, read-only. Where `d` can address `a`'s
+memory it reads that memory without a copy; on Apple silicon the CPU reads a
+Metal array's memory this way. Elsewhere it reads a copy that Tack keeps with
+the array, counted in `tack.memory_info(d).copies` and made again after the
+array is written.
+
+`with tack.run_on(d):` runs every launch in the block on `d`, reading arrays on
+other devices through such copies. It is for work a GPU does badly, such as a
+few particles walking a mesh one step at a time, run on the CPU while the mesh
+stays on the GPU:
+
+```python
+particles = particles.to_device("cpu")      # what the kernels write
+with tack.run_on("cpu"):
+    step(mesh_on_gpu, velocity_on_gpu, particles)   # reads the GPU arrays' copies
+```
+
+A kernel may store only to arrays on `d`; given one on another device to
+write, it raises. New arrays inside the block are made on `d`.
+`tack.memory_info(d)` reports what Tack's arrays, copies and caches hold there,
+and `with tack.memory_peak(d) as peak:` measures a block's peak.
+
 ## Use several GPUs
 
 On a machine with several GPUs of one kind, `tack.device_count("cuda")` says
@@ -274,6 +298,10 @@ integer expression, and the kernel then returns a wrong value without an
 error. Use a ROCm release newer than 7.1 if you can. On 7.0 and 7.1, check
 integer-heavy kernels against the CPU. Go by the ROCm release, not by
 `hiprtcVersion()`, which reports 9.0 on 7.0.2.
+
+The same releases also miscompile some kernels for the MI300X (gfx942).
+Tack turns off the compiler pass at fault there, so you don't need to do
+anything; ROCm 7.2 and later don't need it.
 
 Tack compiles HIP kernels with ROCm's compiler library, comgr, directly,
 which takes about a quarter of hipRTC's time. Kernels that use textures still

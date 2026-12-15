@@ -1315,6 +1315,20 @@ def test_a_polydatas_poly_vertices_are_its_vertices():
     np.testing.assert_array_equal(mixed.fields["c"].values.numpy(), [7, 7, 7, 8, 9, 10])
 
 
+@pytest.mark.parametrize("cell_type", ["vtkDGTet", "vtkDGWdg", "vtkDGPyr"])
+def test_a_cell_grid_shape_in_the_f_basis_is_refused(cell_type):
+    """A curved cell grid shape in VTK's F2 basis (the complete order 2 and bubbles) is
+    refused, not resampled onto Tack's complete order 2 without its bubbles; C2 and
+    serendipity's I2 are read."""
+    from tack.interop.vtk._cellgrid import _refuse_shape_basis
+
+    with pytest.raises(NotImplementedError, match="F2 basis"):
+        _refuse_shape_basis(cell_type, "F", 2)
+    _refuse_shape_basis(cell_type, "C", 2)
+    if cell_type == "vtkDGWdg":
+        _refuse_shape_basis(cell_type, "I", 2)
+
+
 @needs_vtk
 def test_a_grids_poly_vertices_are_its_vertices():
     """In a vtkUnstructuredGrid too, a poly vertex is one vertex per point, each taking

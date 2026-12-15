@@ -206,6 +206,8 @@ class LLVMCodeGen:
         """Emit an expression and return its LLVM value."""
         if isinstance(node, ir.IRTableLoad):
             return self._emit_table_load(node)
+        if isinstance(node, ir.IRIndirectLoad):
+            return self._emit_indirect_load(node)
         if isinstance(node, ir.IRConstant):
             return self._emit_constant(node)
         if isinstance(node, ir.IRName):
@@ -1124,6 +1126,21 @@ class LLVMCodeGen:
         # Track unsigned values for correct coercion (uitofp vs sitofp)
         dtype = getattr(node, 'dtype', None)
         if dtype in (u8, u16, u32, u64):
+            self._unsigned_vals.add(id(val))
+        return val
+
+    def _emit_indirect_load(self, node: ir.IRIndirectLoad) -> llvm_ir.Value:
+        """``address[index]``: the address (an ``ArrayTable`` entry's, a host
+        pointer) made a pointer to the element type, then one load. A written
+        array overlapping a table's array makes the call not disjoint, so no
+        ``noalias`` promise covers memory read this way (`arrays_disjoint`)."""
+        address = self._to_i64(self._emit_expr(node.address))
+        index = self._to_i64(self._emit_expr(node.index))
+        base = self.builder.inttoptr(address, _llvm_type(node.dtype).as_pointer(),
+                                     name="indirect.base")
+        elem_ptr = self.builder.gep(base, [index], inbounds=True, name="indirect.ptr")
+        val = self.builder.load(elem_ptr, name="indirect.val", align=1)
+        if node.dtype in (u8, u16, u32, u64):
             self._unsigned_vals.add(id(val))
         return val
 

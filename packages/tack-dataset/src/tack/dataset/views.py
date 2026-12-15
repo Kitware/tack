@@ -1605,6 +1605,12 @@ class _ExplicitStorage:
     def get(self, k):
         return self.values[k]
 
+    @tack.func
+    def entity_value(self, i):
+        """The value of entity ``i`` of a field with one value an entity (a cell's,
+        in ``Constant``): at the entity's id."""
+        return self.values[self.entity_id(i)]
+
 
 class _ArrayStorage:
     """An implicit array (``tack.arrays``), a template the view holds: value ``k``
@@ -1614,6 +1620,11 @@ class _ArrayStorage:
     def get(self, k):
         return self.array.get(k)
 
+    @tack.func
+    def entity_value(self, i):
+        """The value of entity ``i`` of a field with one value an entity: at its id."""
+        return self.array.get(self.entity_id(i))
+
 
 class _ArrayIJKStorage(_ArrayStorage):
     """An implicit array of grid points, which also reads the point at ``(i, j, k)``."""
@@ -1621,6 +1632,36 @@ class _ArrayIJKStorage(_ArrayStorage):
     @tack.func
     def get_ijk(self, at):
         return self.array.get_ijk(at)
+
+
+class _ArrayBoxTableStorage(_ArrayStorage):
+    """An implicit array of many boxes' own arrays (a box set's table,
+    ``tack.dataset.box_set._BoxTable``), which also reads value ``k`` of box ``b``:
+    for a box set's cells (``cell_box_index``), a cell's value is read in its box, at
+    its index there, with no search for its box (``_space_parts`` takes
+    ``_ArrayStorage`` for other entities)."""
+
+    @tack.func
+    def get_box(self, b, k):
+        return self.array.get_box(b, k)
+
+    @tack.func
+    def entity_value(self, i):
+        return self.array.get_box(self.point_box(i), self.cell_box_index(i))
+
+
+class _ArrayBoxGridStorage(_ArrayBoxTableStorage):
+    """A box set's table of windows of its boxes' grown arrays
+    (``tack.dataset.box_set._BoxGridTable``): a cell's value read by its (i, j, k)
+    in its box, with no division."""
+
+    @tack.func
+    def get_box_at(self, b, at):
+        return self.array.get_box_at(b, at)
+
+    @tack.func
+    def entity_value(self, i):
+        return self.array.get_box_at(self.point_box(i), self.cell_box_ijk(i))
 
 
 class _ArrayBoxStorage(_ArrayStorage):
@@ -1661,9 +1702,32 @@ class _BoxPointAddress:
         return self.get_box_ijk(self.point_box(c), self.point_index(c, j))
 
 
+class _BoxTablePointAddress:
+    """For a box set's cells over its table of the boxes' own arrays: a corner's value
+    is read in its cell's box, at the corner's index there, with no search for the
+    point's box."""
+
+    @tack.func
+    def point_value(self, c, j):
+        return self.get_box(self.point_box(c), self.point_box_index(c, j))
+
+
+class _BoxGridPointAddress:
+    """For a box set's cells over its table of windows of the boxes' grown arrays: a
+    corner's value read by its (i, j, k) in its cell's box, with no division."""
+
+    @tack.func
+    def point_value(self, c, j):
+        return self.get_box_at(self.point_box(c), self.point_index(c, j))
+
+
 def point_address(kind, storage, ijk=True):
     """The addressing mixin for entities of ``kind`` over ``storage``; ``ijk`` False
     when the storage's (i, j, k) are not the cells' (see ``_space_parts``)."""
+    if hasattr(kind, "point_box_index") and hasattr(storage, "get_box_at"):
+        return _BoxGridPointAddress
+    if hasattr(kind, "point_box_index") and hasattr(storage, "get_box"):
+        return _BoxTablePointAddress
     if hasattr(kind, "point_box") and hasattr(storage, "get_box_ijk"):
         return _BoxPointAddress
     if ijk and issubclass(kind, _StructuredCells) and hasattr(storage, "get_ijk"):
@@ -3982,11 +4046,11 @@ class _CellValue:
 
     @tack.func
     def dof(self, i, j):
-        return self.get(self.entity_id(i))
+        return self.entity_value(i)
 
     @tack.func
     def value(self, i, pc):
-        return self.get(self.entity_id(i))
+        return self.entity_value(i)
 
     @tack.func
     def parametric_gradient(self, i, pc):
@@ -3994,7 +4058,7 @@ class _CellValue:
 
     @tack.func
     def corner_value(self, i, j):
-        return self.get(self.entity_id(i))
+        return self.entity_value(i)
 
     @tack.func
     def parametric_hessian(self, i, pc):
@@ -4099,7 +4163,7 @@ class _PolyhedralCellField(_CellValue):
 
     @tack.func
     def tet_value(self, c, t, pc):
-        return self.get(self.entity_id(c))
+        return self.entity_value(c)
 
     @tack.func
     def tet_parametric_gradient(self, c, t):
@@ -4129,7 +4193,7 @@ class _ValuesField:
 
     @tack.func
     def at(self, i):
-        return self.get(self.entity_id(i))
+        return self.entity_value(i)
 
 
 # ── A space's nodes (for_each over a space) ─────────────────────────
@@ -4807,6 +4871,8 @@ def storage(values):
 
     if isinstance(values, _Implicit):
         mixin = (_ArrayBoxStorage if hasattr(values, "get_box_ijk")
+                 else _ArrayBoxGridStorage if hasattr(values, "get_box_at")
+                 else _ArrayBoxTableStorage if hasattr(values, "get_box")
                  else _ArrayIJKStorage if hasattr(values, "get_ijk") else _ArrayStorage)
         return mixin, {"array": values}
     if isinstance(values, _DeviceArray):

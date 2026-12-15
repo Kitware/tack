@@ -405,3 +405,25 @@ def merged_across(world, structured, high_order=False):
         return (type(merged.topology).__name__, merged.geometry.values.numpy().tolist(),
                 {n: merged.fields[n].values.numpy().tolist() for n in sorted(merged.fields)})
     return (type(merged.topology).__name__, described(_marked(merged)))
+
+
+def test_rows_on_the_device_are_the_hosts():
+    """``_device_rows``, which gathers the owned cells' points of each piece (through
+    its global point ids) and orders the merged cells where they arrive out of
+    order, gives ``_csr_rows``' rows and sizes."""
+    from tack.dataset.algorithms._common import _csr_rows
+    from tack.dataset.algorithms.merge_pieces import _device_rows
+
+    rng = np.random.default_rng(313)
+    sizes = rng.integers(1, 9, 1000)
+    offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+    connectivity = rng.integers(0, 500, offsets[-1]).astype(np.int64)
+    ids = rng.permutation(500).astype(np.int64)
+    for cells in (rng.permutation(1000)[:700], np.arange(1000), np.zeros(0, np.int64)):
+        rows, counts = _csr_rows(offsets, connectivity, cells)
+        for mapped in (None, ids):
+            got_counts, got = _device_rows(tack.array(offsets), tack.array(connectivity),
+                                           tack.array(cells.astype(np.int64)),
+                                           None if mapped is None else tack.array(mapped))
+            np.testing.assert_array_equal(got_counts.numpy(), counts)
+            np.testing.assert_array_equal(got.numpy(), rows if mapped is None else ids[rows])

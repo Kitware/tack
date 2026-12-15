@@ -27,7 +27,9 @@ one more layer on their far sides, so a sample reads one table entry and eight
 neighbouring values; `bits=16` halves that memory.
 
 **Over MPI ranks.** When the hierarchy's `world` has more than one rank, the
-domain is cut into one region a rank by a kd-tree, balanced by the boxes' cells.
+domain is cut into one region a rank by a kd-tree, balanced by the boxes' cells,
+each box whole on the side of its centre: the regions `tack.io`'s readers deal the
+boxes by, so a hierarchy they read already has each region's boxes on its rank.
 Each rank receives, once, every box that reaches its region (its own and other
 ranks'), renders that region, and the ranks composite by direct send: each owns a
 band of the image's rows, composites what the others send it front to back in the

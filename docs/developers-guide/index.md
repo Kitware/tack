@@ -24,6 +24,7 @@ them. Two other sections go deeper:
 6. [Runtime and Dispatch](06-runtime.md) — Backend lifecycle, array allocation, kernel dispatch
 7. [Template System](07-templates.md) — @tack.device_class, template rewrite, @tack.func inlining
 8. [Adding a New Feature](08-adding-features.md) — Walkthrough of adding a new IR node
+9. [Writing Tack Code](writing-tack-code.md) — Rules for library and algorithm code: compute on the device, functionality rather than convenience, arrays, VTK
 
 ## Host compiler checks
 

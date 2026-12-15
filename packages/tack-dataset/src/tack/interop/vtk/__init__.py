@@ -619,7 +619,7 @@ def _label(array, unit):
     """Set a VTK array's ``UNITS_LABEL`` to ``unit``, if known; returns the array."""
     from vtkmodules.vtkCommonCore import vtkDataArray
 
-    if unit is not None and array is not None:
+    if isinstance(unit, str) and array is not None:
         array.GetInformation().Set(vtkDataArray.UNITS_LABEL(), unit)
     return array
 
@@ -2495,8 +2495,8 @@ class _Staging:
 class _SharedSpans:
     """``copy=False``'s counterpart of ``_Staging``: a field whose blocks' VTK arrays lie
     end to end in memory, in block order -- one buffer, as a reader that reads each
-    field into one array and hands each block a view of it lays them out
-    (``~/Work/amrex-reader``) -- shared as one CPU array over all of it, each box's
+    field into one array and hands each block a view of it lays them out --
+    shared as one CPU array over all of it, each box's
     values a view of it: the single-array form, without a copy. Found from each
     block's address (about 1 us a block; the blocks are visited anyway). The array
     holds every block's VTK array, so it lives as long as they do: abutting arrays
@@ -2749,20 +2749,22 @@ def _amr_to_vtk(amr, copy=True):
     # VTK's origin and spacing per level: from a level-0 box, its lattice for an
     # image, its first cell for a rectilinear grid (VTK reads blocks' own
     # coordinates for those).
-    level, first = next((lv, box) for lv, box in amr)
-    if level != 0:
-        return None
-    coordinates = first.geometry.values
-    world = first.world_positions()
-    if isinstance(coordinates, UniformCoordinates):
-        spacing0 = np.asarray(coordinates._spacing, np.float64)
+    if amr._image_lattice is not None:
+        spacing0, origin = amr._image_lattice
     else:
-        axes = [a.numpy().astype(np.float64) for a in (coordinates.x, coordinates.y,
-                                                         coordinates.z)]
-        spacing0 = np.array([a[1] - a[0] if len(a) > 1 else 1.0 for a in axes])
-    offset = np.zeros(3)
-    offset[:d] = first.topology.offset
-    origin = world[0] - offset * spacing0
+        first = next(iter(amr.levels[0]), None)
+        if first is None:
+            return None
+        coordinates = first.geometry.values
+        if isinstance(coordinates, UniformCoordinates):
+            spacing0 = np.asarray(coordinates._spacing, np.float64)
+        else:
+            axes = [a.numpy().astype(np.float64) for a in (coordinates.x, coordinates.y,
+                                                           coordinates.z)]
+            spacing0 = np.array([a[1] - a[0] if len(a) > 1 else 1.0 for a in axes])
+        offset = np.zeros(3)
+        offset[:d] = first.topology.offset
+        origin = first.world_positions()[0] - offset * spacing0
     out = vtkOverlappingAMR()
     out.Initialize([len(amr.boxes(level)) for level in range(amr.num_levels)])
     out.SetOrigin(list(map(float, origin)))

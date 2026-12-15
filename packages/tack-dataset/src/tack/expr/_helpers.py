@@ -1,15 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Pre-pass kernels: one component of a vector array, and the cell of each point link."""
+"""Pre-pass kernels for finding cells and gathering their values."""
 
 import tack
-
-
-@tack.kernel
-def component(values, k, out, n):
-    for i in range(n):
-        out[i] = values[i][k]
 
 
 @tack.kernel

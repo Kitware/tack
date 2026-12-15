@@ -64,6 +64,7 @@ def _unyt():
 
 @lru_cache(maxsize=1024)
 def _parsed(text):
+    uniform("unit arithmetic", text)
     unyt, registry = _unyt()
     try:
         return unyt.Unit(text.replace("^", "**"), registry=registry)
@@ -108,6 +109,38 @@ def _spelled(text):
     printer, about 5 us, and every field made (thousands for an AMR hierarchy's
     boxes) asks."""
     return str(_parsed(text))
+
+
+def for_components(unit, width):
+    """Canonical unit of a field, or an ordered tuple when its columns differ."""
+    if not isinstance(unit, (tuple, list)):
+        return canonical(unit)
+    if len(unit) != width:
+        raise ValueError(f"expected {width} component units, got {len(unit)}")
+    labels = tuple(canonical(label) for label in unit)
+    return labels[0] if all(same(labels[0], label) for label in labels[1:]) else labels
+
+
+def uniform(what, unit):
+    """Require one unit before an operation combines components numerically."""
+    if isinstance(unit, tuple):
+        raise ValueError(f"{what} requires one common unit for its components, got {unit!r}")
+    return unit
+
+
+# Operations that use a common spatial metric for distances, normals or derivatives.
+_METRIC_GEOMETRY = frozenset("""
+    advect advection cell_geometry cell_quality cylindrical divergence edge_lengths face_centers face_geometry
+    feature_edges finite_differences flow_quantities ghost_points glyphs gradients halo_catalog
+    integrate outliers perot point_elevation point_normals probe sph_density
+    sph_interpolate spherical streamlines surface_normals tubes upwind_flux voxel_downsample
+""".split())
+
+
+def check_geometry(operation, unit):
+    """Check the coordinate units before an operation uses a spatial metric."""
+    if isinstance(unit, tuple) and operation.split()[0] in _METRIC_GEOMETRY:
+        uniform(f"{operation} on this geometry", unit)
 
 
 def conversion(source, target):
@@ -162,6 +195,9 @@ def same(a, b):
     """
     if a == b:
         return True
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b)
+                and all(same(x, y) for x, y in zip(a, b)))
     if a is None or b is None:
         return False
     a, b = _parsed(a), _parsed(b)
@@ -189,7 +225,18 @@ def same_dimensions(a, b):
         Whether they have; true if either is ``None``, which cannot be
         checked.
     """
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return _compare_components(same_dimensions, a, b)
     return a is None or b is None or _parsed(a).same_dimensions_as(_parsed(b))
+
+
+def _compare_components(compare, a, b):
+    """Compare labels in storage order, broadcasting a shared unit to every column."""
+    if not isinstance(a, tuple):
+        a = (a,) * len(b)
+    if not isinstance(b, tuple):
+        b = (b,) * len(a)
+    return len(a) == len(b) and all(compare(x, y) for x, y in zip(a, b))
 
 
 def compatible(a, b):
@@ -208,7 +255,11 @@ def compatible(a, b):
         Whether they are one unit, or either is unknown (which cannot be
         checked, so it is not refused).
     """
-    return a is None or b is None or same(a, b)
+    if a is None or b is None or a == b:
+        return True
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return _compare_components(compatible, a, b)
+    return same(a, b)
 
 
 def common(what, units):
@@ -233,6 +284,15 @@ def common(what, units):
         If two known units differ.
     """
     units = list(units)
+    widths = {len(u) for u in units if isinstance(u, tuple)}
+    if widths:
+        if len(widths) != 1:
+            raise ValueError(f"{what} has inconsistent numbers of component units")
+        width = widths.pop()
+        rows = [u if isinstance(u, tuple) else (u,) * width for u in units]
+        labels = [common(f"{what}, component {i}", column)
+                  for i, column in enumerate(zip(*rows))]
+        return for_components(labels, width)
     known = [unit for unit in units if unit is not None]
     for unit in known[1:]:
         if not same(known[0], unit):
@@ -278,6 +338,8 @@ def delta(unit):
         of the same size (kelvin for degrees Celsius, Rankine for Fahrenheit);
         ``None`` stays ``None``.
     """
+    if isinstance(unit, tuple):
+        return for_components(tuple(delta(label) for label in unit), len(unit))
     if unit is None:
         return None
     parsed = _parsed(unit)
@@ -300,29 +362,60 @@ def derived(*terms):
     Returns
     -------
     str or None
-        The unit, or ``None`` if any unit is unknown.
+        The unit, or ``None`` if any unit is unknown, or if a logarithmic unit
+        (``dB``, ``B``, ``Np``) is raised to a power or multiplied by another:
+        such a product has no unit (a gradient of decibels is not decibels per
+        metre). A logarithmic unit alone is itself.
 
     Raises
     ------
     ValueError
         If a unit has an offset zero (take its ``delta`` first, or convert).
     """
-    terms = [(t, 1) if not isinstance(t, tuple) else t for t in terms]
+    terms = [t if isinstance(t, tuple) and len(t) == 2 and isinstance(t[1], (int, float, np.number))
+             else (t, 1) for t in terms]
+    for unit, _ in terms:
+        uniform("derived unit", unit)
     if any(unit is None for unit, _ in terms):
         return None
-    result = None
+    factors = []
+    has_logarithmic = False
     for unit, exponent in terms:
         parsed = _parsed(unit)
         if parsed.base_offset:
             raise ValueError(f"{unit!r} has an offset zero, so its values do not multiply: "
                              "convert to an absolute unit (K) first")
-        if parsed.is_dimensionless and parsed.base_value == 1.0:
+        if _contains_logarithmic(unit):
+            has_logarithmic = True
+        elif exponent == 0 or (parsed.is_dimensionless and parsed.base_value == 1.0):
             continue
+        factors.append((parsed, exponent))
+
+    if has_logarithmic:
+        if len(factors) == 1:
+            parsed, exponent = factors[0]
+            _, unscaled = parsed.expr.as_independent(*parsed.expr.free_symbols, as_Add=False)
+            if exponent == 1 and unscaled.is_Symbol:
+                return str(parsed)
+        return None
+
+    result = None
+    for parsed, exponent in factors:
         power = parsed if exponent == 1 else parsed ** exponent
         result = power if result is None else result * power
     if result is None or (result.is_dimensionless and result.base_value == 1.0):
         return "dimensionless"
     return canonical(str(result))
+
+
+@lru_cache(maxsize=1024)
+def _contains_logarithmic(unit):
+    """Check the symbols because unyt accepts compound spellings such as dB/m
+    and dB/Np. The latter's dimensions even cancel."""
+    from unyt.dimensions import logarithmic
+
+    return any(_parsed(str(symbol)).dimensions == logarithmic
+               for symbol in _parsed(unit).expr.free_symbols)
 
 
 #: SI derived units a filter may name its result by (``named``), leaving out
@@ -346,6 +439,8 @@ def named(unit):
     str or None
         The SI derived unit, or ``unit`` unchanged.
     """
+    if isinstance(unit, tuple):
+        return tuple(named(label) for label in unit)
     if unit is None:
         return None
     parsed = _parsed(unit)
@@ -456,6 +551,12 @@ def magnitude(value, unit, what):
         differ.
     """
     found = quantity(value)
+    if isinstance(unit, tuple):
+        if found is not None and np.shape(found[0]) == (len(unit),):
+            values, label = found
+            return np.asarray([magnitude((v, label), u, what) for v, u in zip(values, unit)])
+        if found is None and isinstance(value, (tuple, list)) and len(value) == len(unit):
+            return type(value)(magnitude(v, u, what) for v, u in zip(value, unit))
     if found is None:
         if isinstance(value, (tuple, list)) and any(quantity(v) is not None
                                                     for v in value):

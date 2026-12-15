@@ -704,6 +704,11 @@ def across(world):
         keys.append(chosen)
     # Boxes are numbered by rank, then in order: map ours back to the whole's.
     amr = amr_of(mine, [2, 2], world=world)
+    for _, box in amr:
+        box.fields["rank_weight"] = td.Field(td.Constant(box), tack.full(
+            (box.num_cells,), 1.0 if world.rank else 0.0, dtype=tack.f32))
+    with pytest.raises(ValueError, match="positive sum of weights"):
+        td.statistics(amr, "c", weights="rank_weight")
     out = {}
     for level, boxes in enumerate(amr.levels):
         for box, whole in zip(boxes, keys[level]):
@@ -866,13 +871,24 @@ def test_entropy_of_a_hierarchy_takes_a_scalar_field():
         td.entropy(amr, "v")
 
 
-def test_statistics_of_a_level_take_ids_that_reach_the_level(monkeypatch):
+def test_statistics_of_a_level_take_ids_that_reach_the_level(backend, monkeypatch):
     """A level's marks are its boxes' end to end, so the owned ids taken from them
     are as wide as the level needs, whatever one box's ids are: ``i64`` for a level
-    past ``i32``'s limit (made small here, since 2**31 entries do not fit a test)."""
+    past ``i32``'s limit (made small here, since 2**31 entries do not fit a test).
+    Integer fields take them; a float field's level is read in place, its marks
+    beside it, and takes none (#487)."""
+    from importlib import import_module
+
     from tack.dataset import ghosts, ids
 
-    amr = amr_of(_three_levels("image"), [2, 2])
+    stats = import_module("tack.dataset.algorithms.statistics")
+
+    levels = _three_levels("image")
+    for level in levels:
+        for box in level:
+            c = box.fields["c"].values.numpy()
+            box.fields["i"] = td.Field(td.Constant(box), tack.array((4 * c).astype(np.int32)))
+    amr = amr_of(levels, [2, 2])
     seen = []
     taking = ghosts.owned_ids
 
@@ -880,10 +896,24 @@ def test_statistics_of_a_level_take_ids_that_reach_the_level(monkeypatch):
         seen.append((marks.shape[0], id_dtype))
         return taking(marks, skipped, id_dtype)
 
+    joins = []
+    join = stats._level_arrays
+
+    def record_join(boxes, given, d):
+        joins.append(len(boxes))
+        return join(boxes, given, d)
+
+    monkeypatch.setattr(stats, "_level_arrays", record_join)
     monkeypatch.setattr(ghosts, "owned_ids", spy)
     monkeypatch.setattr(ids, "LIMIT", 8)
-    td.statistics(amr, "c")
+    td.statistics(amr, "i")
     assert seen and all(kind == tack.i64 for n, kind in seen if n > ids.LIMIT)
+    assert len(joins) == len(levels)
+    joins.clear()
+    seen.clear()
+    td.statistics(amr, "c")
+    assert len(joins) == len(levels)
+    assert bool(seen) == (not levels[0][0].device._backend.supports_f64)
 
 
 @pytest.mark.parametrize("weights", [None, "volume", "w"])
@@ -1319,3 +1349,181 @@ def test_blocks_lying_end_to_end_come_back_as_one_shared_array():
         assert not _is_view_of_one([box.fields["c"].values for _, box in other])
         for (_, box), want in zip(other, expected["c"]):
             np.testing.assert_array_equal(box.fields["c"].values.numpy(), want)
+
+
+def _numpy_moments(x, marks, w):
+    keep = marks == 0
+    xs = x[keep]
+    ws = np.ones(keep.sum()) if w is None else w[keep]
+    total = ws.sum()
+    mean = (ws * xs).sum() / total
+    return (keep.sum(), total, (ws * ws).sum(), xs.min(), xs.max(), (ws * xs).sum(), mean,
+            (ws * (xs - mean) ** 2).sum(), (ws * (xs - mean) ** 3).sum(),
+            (ws * (xs - mean) ** 4).sum())
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_a_level_s_moments_in_one_pass_are_numpy_s(f64_backend, weighted):
+    """A float field's level is read once (`_one_pass_moments`, #487): chunks sum
+    the powers of each owned value's difference from the chunk's first owned one,
+    in f64, and are merged in order. It agrees with NumPy's two passes over the
+    owned values whatever the skipped entries hold (a NaN first, values of 1e30
+    that a shift taken from them would ruin), over chunks with few owned values or
+    none, merged on the device and on the host, and a NaN among the owned values
+    makes the moments NaN."""
+    from tack.dataset.algorithms.statistics import _MERGE_GROUP, _MOMENT_CHUNK, _one_pass_moments
+
+    rng = np.random.default_rng(487)
+    n = (_MERGE_GROUP + 3) * _MOMENT_CHUNK + 1001        # merged on the device too
+    for x in (rng.normal(3.0, 2.0, n), rng.lognormal(0.0, 3.0, n)):
+        marks = (rng.random(n) < 0.2).astype(np.uint8) * 4
+        marks[_MOMENT_CHUNK:2 * _MOMENT_CHUNK] = 4                 # a chunk of ghosts...
+        marks[_MOMENT_CHUNK + 77:_MOMENT_CHUNK + 80] = 0           # ...but three
+        x[marks != 0] = 1e30
+        x[0], marks[0] = np.nan, 4
+        w = rng.random(n) if weighted else None
+        got = _one_pass_moments(tack.array(x), tack.array(marks), 4,
+                                None if w is None else tack.array(w))
+        np.testing.assert_allclose(got[:10], _numpy_moments(x, marks, w), rtol=1e-11)
+    assert _one_pass_moments(tack.array(x), tack.array(np.full(n, 4, np.uint8)), 4, None) is None
+    x[5000] = np.nan
+    got = _one_pass_moments(tack.array(x), None, 0, None)
+    assert all(np.isnan(got[k]) for k in (3, 4, 6, 7))
+
+
+@pytest.mark.parametrize("merge_group", [64, 2], ids=["host", "device"])
+@pytest.mark.parametrize("leading_weight", [0.0, -0.125, np.nan])
+def test_chunk_weights_are_validated_over_the_level(f64_backend, monkeypatch, merge_group, leading_weight):
+    from importlib import import_module
+
+    stats = import_module("tack.dataset.algorithms.statistics")
+    monkeypatch.setattr(stats, "_MOMENT_CHUNK", 4)
+    monkeypatch.setattr(stats, "_MERGE_GROUP", merge_group)
+    x = np.tile([1., 3., 2., 4.], 5)
+    w = np.ones_like(x)
+    w[:8] = leading_weight
+    box = td.uniform_grid((len(x) + 1, 2))
+    box.fields["x"] = td.Field(td.Constant(box), tack.array(x))
+    box.fields["w"] = td.Field(td.Constant(box), tack.array(w))
+    amr = amr_of([[box]])
+    if np.isnan(leading_weight):
+        with pytest.raises(ValueError, match="positive sum of weights"):
+            td.statistics(amr, "x", weights="w")
+    else:
+        got = td.statistics(amr, "x", weights="w")
+        expected = td.statistics(box, "x", weights="w")
+        np.testing.assert_allclose(got[:-2], expected[:-2], atol=1e-14)
+
+
+def test_a_zero_weight_outlier_and_cancelling_values(f64_backend):
+    from tack.dataset.algorithms.statistics import _one_pass_moments
+
+    x = np.array([1e20, 1., 2., 3.])
+    w = np.array([0., 1., 1., 1.])
+    got = _one_pass_moments(tack.array(x), None, 0, tack.array(w))
+    np.testing.assert_allclose(got[:10], _numpy_moments(x, np.zeros(4), w), atol=1e-14)
+    # The weighted mean of the two nearby values is halfway between floats;
+    # the zero-weight first value forces the chunk to choose a new center.
+    spacing = np.spacing(1e14)
+    x = np.array([1e20, 1e14, 1e14 + spacing])
+    got = _one_pass_moments(tack.array(x), None, 0, tack.array(np.array([0., 1., 1.])))
+    np.testing.assert_allclose((got.m2, got.m3, got.m4),
+                               (2 * (spacing / 2) ** 2, 0., 2 * (spacing / 2) ** 4), atol=0)
+
+    x = np.array([1e16, -1e16, 1.])
+    got = _one_pass_moments(tack.array(x), None, 0, None)
+    assert got[5] == 1.0 and got[6] == 1.0 / 3.0
+
+
+def test_a_finite_field_can_have_an_infinite_sum(f64_backend):
+    from tack.dataset.algorithms.statistics import _one_pass_moments
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        got = _one_pass_moments(tack.array(np.full(4, 1e308)), None, 0, None)
+    assert got[5] == np.inf and got[6] == np.inf
+
+
+def test_moment_merges_are_independent_of_weight_scale(f64_backend, monkeypatch):
+    from importlib import import_module
+
+    stats = import_module("tack.dataset.algorithms.statistics")
+    monkeypatch.setattr(stats, "_MOMENT_CHUNK", 4)
+    monkeypatch.setattr(stats, "_MERGE_GROUP", 2)
+    x = np.arange(31, dtype=np.float64) ** 2
+    for scale in (1e-120, 1e120):
+        w = np.full_like(x, scale)
+        got = stats._one_pass_moments(tack.array(x), None, 0, tack.array(w))
+        np.testing.assert_allclose(got[:10], _numpy_moments(x, np.zeros(x.size), w), rtol=1e-12, atol=0)
+
+
+def test_statistics_of_amr_rejects_a_vector_field():
+    grid = td.uniform_grid((2, 2))
+    grid.fields["position"] = grid.geometry
+    with pytest.raises(TypeError, match="statistics takes a scalar field"):
+        td.statistics(amr_of([[grid]]), "position")
+
+
+def test_amr_statistics_uses_each_fields_own_ghost_marks():
+    left, right = [image((x, 0), (2, 2), 1.) for x in (0, 2)]
+    left.fields["mixed"] = left.fields["c"]
+    right.fields["mixed"] = right.fields["p"]
+    amr = td.AMRDataSet([[left, right]])
+    got = td.statistics(amr, "mixed")
+    expected = td.statistics(amr._as_pieces(), "mixed")
+    np.testing.assert_allclose(got[:-2], expected[:-2])
+
+
+@pytest.mark.parametrize("merge_group", [64, 2], ids=["host", "device"])
+def test_chunk_merges_keep_low_bits_of_means_and_sums(f64_backend, monkeypatch, merge_group):
+    from importlib import import_module
+
+    stats = import_module("tack.dataset.algorithms.statistics")
+    monkeypatch.setattr(stats, "_MOMENT_CHUNK", 4)
+    monkeypatch.setattr(stats, "_MERGE_GROUP", merge_group)
+    grid = td.uniform_grid((17, 2))
+    space = td.Constant(grid)
+    # Half the chunks have a mean halfway between adjacent representable values.
+    offsets = np.array([0., 0., 0., 0., 0., 2., 0., 2.] * 2)
+    grid.fields["x"] = td.Field(space, tack.array(1e16 + offsets))
+    result = td.statistics(td.AMRDataSet([[grid]]), "x")
+    centered = offsets - offsets.mean()
+    np.testing.assert_allclose((result.m2, result.m3, result.m4),
+                               [np.sum(centered ** k) for k in (2, 3, 4)], rtol=1e-14)
+
+    for positions in ((0, 1, 2), (0, 1, 4), (0, 4, 8)):
+        x = np.zeros(16)
+        x[list(positions)] = [1e16, 1., -1e16]
+        grid.fields["x"] = td.Field(space, tack.array(x))
+        result = td.statistics(td.AMRDataSet([[grid]]), "x")
+        assert result.sum == 1. and result.mean == 1. / len(x)
+
+    grid.fields["x"] = td.Field(space, tack.array(np.full(16, 2e307)))
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = td.statistics(td.AMRDataSet([[grid]]), "x")
+    assert result.sum == np.inf and result.mean == np.inf
+
+
+@pytest.mark.parametrize("weight", [1e-120, 1e120])
+def test_standardized_moments_are_independent_of_units_and_weight_scale(f64_backend, weight):
+    grid = td.uniform_grid((3, 2))
+    space = td.Constant(grid)
+    scale = 1e-25 if weight < 1 else 1e25
+    grid.fields["x"] = td.Field(space, tack.array(np.array([2., 4.]) * scale))
+    grid.fields["w"] = td.Field(space, tack.array(np.full(2, weight)))
+    result = td.statistics(td.AMRDataSet([[grid]]), "x", weights="w")
+    assert result.population_stddev == pytest.approx(scale, abs=0)
+    assert result.skewness == pytest.approx(0., abs=1e-14)
+    assert result.kurtosis == pytest.approx(1.)
+
+
+@pytest.mark.parametrize("mixed", ["values", "weights"])
+def test_statistics_of_boxes_with_different_storage_types(f64_backend, mixed):
+    left, right = [image((x, 0), (2, 2), 1.) for x in (0, 2)]
+    for key in ("values", "weights"):
+        for box in (left, right):
+            dtype = np.float64 if box is right and mixed == key else np.float32
+            box.fields[key] = td.Field(td.Constant(box), tack.array(np.arange(1, 5, dtype=dtype)))
+    amr = td.AMRDataSet([[left, right]])
+    got = td.statistics(amr, "values", weights="weights")
+    expected = td.statistics(amr._as_pieces(), "values", weights="weights")
+    np.testing.assert_allclose(got[:-2], expected[:-2])

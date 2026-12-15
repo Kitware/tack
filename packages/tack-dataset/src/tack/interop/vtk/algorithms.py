@@ -200,8 +200,10 @@ _TREES = (vtkMultiBlockDataSet, vtkPartitionedDataSetCollection)
 # Python wrapper (``_CACHE``): VTK keeps a wrapper's attributes while its C++ object
 # lives, on every later wrapper of it (the one GetInputData gives in the next
 # filter), and frees them with the object, so an entry lives exactly as long as its
-# dataset, with no observer to call (a DeleteEvent observer crashed Python's
-# collector, VTK bugs 19 in the vault). On VTK master a wrapper costs the same however
+# dataset, with no observer to call (not a DeleteEvent observer: when Python's
+# collector frees a cycle holding the dataset's wrapper, it clears the observer,
+# which only the dataset refers to, first, and the DeleteEvent then called the
+# cleared function and crashed Python). On VTK master a wrapper costs the same however
 # many objects keep attributes (0.6 us); VTK 9.7.1 sweeps them at every wrapper (50 us
 # with 10,000), as it does the attributes the pythonic API gives every wrapper.
 #
@@ -1459,8 +1461,8 @@ def _component_of(data, key, component):
     filters take one: ``component`` (by default the first), or ``"magnitude"``. A
     component is a view of the vector's values (``ExtractComponent``), nothing
     copied."""
-    from tack.arrays import ExtractComponent, width_of
-    from tack.dataset import Field, magnitude
+    from tack.arrays import width_of
+    from tack.dataset import magnitude
 
     field = data.fields[key]
     width = width_of(field.values)
@@ -1473,7 +1475,7 @@ def _component_of(data, key, component):
     c = 0 if component is None else int(component)
     if not 0 <= c < width:
         raise ValueError(f"{key!r} has {width} components, not a component {c}")
-    return Field(field.space, ExtractComponent(field.values, c), field.unit)
+    return field.component(c)
 
 
 class _OfAComponent(TackAlgorithm):
@@ -3998,16 +4000,13 @@ def _on_points(space):
 def _component_pieces(pieces, key, component):
     """``pieces`` with the field ``key``'s ``component`` (a scalar field's self for None)
     as the field ``__value__``."""
-    from tack.arrays import ExtractComponent
-    from tack.dataset import DataSet, Field, PartitionedDataSet
+    from tack.dataset import DataSet, PartitionedDataSet
 
     out = []
     for piece in pieces:
         field = piece.fields[key]
-        values = field.values if component is None else ExtractComponent(field.values,
-                                                                          component)
         out.append(DataSet(piece.topology, piece.geometry,
-                           fields={"__value__": Field(field.space, values, field.unit)},
+                           fields={"__value__": field if component is None else field.component(component)},
                            ghosts=piece.ghosts, global_ids=piece.global_ids,
                            **piece._frame()))
     return PartitionedDataSet(out, world=pieces.world)

@@ -138,14 +138,6 @@ class Expr:
 
     # --- evaluation -------------------------------------------------------
 
-    def _prepare(self, data, fields=None, units=None):
-        """(text, names, unit): through the tree passes when fields, units or complex values
-        call for them."""
-        from . import _front
-        if fields is not None or units is not None or _front.needs_tree(self):
-            return _front.prepare(self, data, fields, units)
-        return (*self.render(data), None)
-
     def eval(self, data, at="cells", replace_invalid=None, name=None, project=False, fields=None, units=None):
         """The expression at ``at`` ("cells", "points", "faces" or a space of ``data``'s), a
         td.Field; with ``name``, also put in ``data.fields``. fields and units: as
@@ -164,25 +156,16 @@ class Expr:
 
     def compile(self, data, at="cells", replace_invalid=None, fields=None, units=None):
         """A Compiled kernel, called as ``compiled(data)`` as often as the values change."""
-        text, names, unit = self._prepare(data, fields, units)
-        with P.bound(names):
-            compiled = P.compile_expression(text, data, at, replace_invalid)
-        compiled.unit = unit
-        return compiled
+        return P.compile_expression(self, data, at, replace_invalid, fields, units)
 
     def field(self, data, fields=None, units=None):
         """A td.Field computed wherever an algorithm reads it, stored nowhere; its unit the
         expression's."""
-        text, names, unit = self._prepare(data, fields, units)
-        with P.bound(names):
-            f = lazy.field(text, data)
-        return td.Field(f.space, f.values, unit) if unit is not None else f
+        return lazy.field(self, data, fields, units)
 
     def function(self, data, at="cells", fields=None, units=None):
         """The expression as a device class for kernels of your own (tack.expr.for_each)."""
-        text, names, _ = self._prepare(data, fields, units)
-        with P.bound(names):
-            return P.function(text, data, at)
+        return P.function(self, data, at, fields, units)
 
     def render(self, data=None, names=None):
         """The calculator text and the fields its names stand for. A field is named as

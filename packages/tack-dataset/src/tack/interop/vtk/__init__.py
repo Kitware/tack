@@ -2487,8 +2487,8 @@ class _Staging:
 class _SharedSpans:
     """``copy=False``'s counterpart of ``_Staging``: a field whose blocks' VTK arrays lie
     end to end in memory, in block order -- one buffer, as a reader that reads each
-    field into one array and hands each block a view of it lays them out
-    (``~/Work/amrex-reader``) -- shared as one CPU array over all of it, each box's
+    field into one array and hands each block a view of it lays them out (an
+    AMReX plotfile reader can) -- shared as one CPU array over all of it, each box's
     values a view of it: the single-array form, without a copy. Found from each
     block's address (about 1 us a block; the blocks are visited anyway). The array
     holds every block's VTK array, so it lives as long as they do: abutting arrays

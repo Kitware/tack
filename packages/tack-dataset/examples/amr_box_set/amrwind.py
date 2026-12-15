@@ -9,7 +9,10 @@ import time
 
 import numpy as np
 
-sys.path.insert(0, os.path.expanduser("~/Work/amrex-reader"))
+# The AMReX plotfile reader (``amrex_reader``), installed or checked out where
+# AMREX_READER names.
+if os.environ.get("AMREX_READER"):
+    sys.path.insert(0, os.environ["AMREX_READER"])
 import vtkmodules.vtkCommonDataModel  # noqa: F401
 from amrex_reader import read_plotfile
 

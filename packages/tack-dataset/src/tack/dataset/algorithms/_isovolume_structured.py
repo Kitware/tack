@@ -953,7 +953,8 @@ def _second_stage(data, fp, name, upper, precision, with_range, kept):
     part = carry(data, pieces, points=rows, cells=Pieces(piece_sources), fields=with_range)
     groups2 = [(g, general._shape_tables(int(g.shape.ID), True)) for g in pieces.groups()
                if g.count]
-    values2 = _converted(_point_values(part.fields[name].values, part.num_points), precision)
+    values2 = arrays._computed(_converted(_point_values(part.fields[name].values,
+                                                       part.num_points), precision))
     marks2, hidden2 = _masks(part)
     out2, points2, sources2 = general._clip_parts(
         part, groups2, values2, float(upper), 1, marks2, hidden2, pieces.id_dtype,
@@ -1090,7 +1091,11 @@ def isovolume_structured(data, name, lower, upper, with_range, kept):
     if steps is None:
         return None
     precision = _floating_dtype(field.values)
-    values = _converted(_point_values(field.values, data.num_points), precision)
+    # Stored, as clip stores them: the kernels keep a cell's corners in a local
+    # array like the values, and a box set's table of its boxes' arrays (#663)
+    # is a device class, which tack.local_array_like refuses.
+    values = arrays._computed(_converted(_point_values(field.values, data.num_points),
+                                         precision))
     marks, hidden = _masks(data)
     fp = _first_pass(data, groups, values, float(lower), float(upper), marks, hidden, idt, odt,
                      precision, steps)

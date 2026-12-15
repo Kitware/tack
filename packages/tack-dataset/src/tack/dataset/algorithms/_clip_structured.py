@@ -23,7 +23,7 @@ from tack.algorithms.scan import exclusive_scan
 from tack.dataset import _clip_tables as tables
 from tack.dataset.algorithms._common import _close, _crossing, _first_end, _table
 from tack.dataset.algorithms._refine import _left_out
-from tack.dataset.algorithms.clip import _case, _cell_case
+from tack.dataset.algorithms.clip import _case, _near, _span_case
 from tack.dataset.carry import Interpolate, Pieces, carry
 from tack.dataset.topology import UnstructuredTopology
 from tack.runtime.dispatch import get_backend
@@ -255,20 +255,19 @@ _CLEAR_OF_UPPER = tack.constant(1e-5)
 
 
 @tack.func
-def _range_mode(cells, c, values, lo, hi, remap):
+def _range_mode(cells, corner, lo, hi):
     """Which clip of a range's two gives a cell's part of it, as isovolume's two
-    clips (at ``lo``, then below ``hi``) would: 0, the lower end's, where every
-    corner is clear below ``hi`` (``_CLEAR_OF_UPPER``), so the upper clip keeps its
-    pieces whole; 1, the upper end's, where every corner is at least ``lo``, so the
-    lower clip keeps the cell whole; 2, both, for the second stage (corners below
-    ``lo`` and above or near ``hi``, or a NaN)."""
-    first = values[cells.point_id(c, remap[0])]
-    least = first
-    most = first
+    clips (at ``lo``, then below ``hi``) would, from its corners' values: 0, the
+    lower end's, where every corner is clear below ``hi`` (``_CLEAR_OF_UPPER``), so
+    the upper clip keeps its pieces whole; 1, the upper end's, where every corner is
+    at least ``lo``, so the lower clip keeps the cell whole; 2, both, for the second
+    stage (corners below ``lo`` and above or near ``hi``, or a NaN)."""
+    least = corner[0]
+    most = corner[0]
     low = 1
     high = 1
     for k in range(cells.NUM_POINTS):
-        v = values[cells.point_id(c, remap[k])]
+        v = corner[k]
         if not v >= lo:
             low = 0
         if not v <= hi:
@@ -286,20 +285,77 @@ def _range_mode(cells, c, values, lo, hi, remap):
 
 
 @tack.func
-def _ranged_case(cells, c, e, values, value, invert, cases, base, remap, marks, hidden):
-    # clip's _case through tables of both ends end to end (``range_tables``), the
-    # upper end's cases from ``base``.
+def _extremes(cells, corner):
+    least = corner[0]
+    most = corner[0]
+    for k in range(1, cells.NUM_POINTS):
+        least = min(least, corner[k])
+        most = max(most, corner[k])
+    return least, most
+
+
+@tack.func
+def _corner_case(cells, corner, value, invert):
+    """clip's ``_cell_case`` from the corners' values, read once already."""
     full = (1 << cells.NUM_POINTS) - 1
-    case = 0 if invert == 0 else full
+    below = 1
+    over = 1
+    span = abs(corner[0] - value) * 0
+    least = span
+    for k in range(cells.NUM_POINTS):
+        v = corner[k]
+        if not v < value:
+            below = 0
+        if not v > value:
+            over = 0
+        a = abs(v - value)
+        if a - a == 0:
+            span = max(span, a)
+        least = a if k == 0 else min(least, a)
+    case = 0
+    at = 0
+    if (below == 1 or over == 1) and least > _near(span):
+        if over == 1:
+            case = full
+    else:
+        case, at = _span_case(cells, corner, value, invert, full)
+    return case, at
+
+
+@tack.func
+def _ranged_case(cells, c, e, values, lo, hi, cases, base_hi, remap, marks, hidden):
+    """A cell's mode (``_range_mode``), its clip's ``invert``, its case and its record
+    in both ends' tables end to end (``range_tables``, the upper end's cases from
+    ``base_hi``), its corners read once. A hidden or refined cell is dropped by
+    either clip: mode 0."""
+    full = (1 << cells.NUM_POINTS) - 1
+    mode = 0
+    invert = 0
+    case = 0
     at = 0
     if not _left_out(marks, hidden, e):
-        case, at = _cell_case(cells, c, values, value, invert, remap)
+        corner = tack.local_array_like(values, 8)
+        for k in range(cells.NUM_POINTS):
+            corner[k] = values[cells.point_id(c, remap[k])]
+        mode = _range_mode(cells, corner, lo, hi)
+        invert = 1 if mode == 1 else 0
+        value = hi if mode == 1 else lo
+        # Most cells lie clear to one side of their end: no corner within _near of
+        # its span, which the extremes tell (modes 0 and 1 have no NaN).
+        least, most = _extremes(cells, corner)
+        if mode != 2 and most < value and value - most > _near(value - least):
+            case = 0
+        elif mode != 2 and least > value and least - value > _near(most - value):
+            case = full
+        else:
+            case, at = _corner_case(cells, corner, value, invert)
+    base = base_hi if mode == 1 else 0
     record = cases[base + case]
     if at != 0:
         snapped = cases[base + (1 << cells.NUM_POINTS) + ((case << cells.NUM_POINTS) | at)]
         if snapped >= 0:
             record = snapped
-    return case, record
+    return mode, invert, case, record
 
 
 @tack.kernel
@@ -309,12 +365,8 @@ def _ranged_counts(cells, values, lo, hi, data, cases, base_hi, remap, counts, k
     # (both: the lower, its pieces left for the second stage), its mode kept.
     for c in cells:
         e = cells.entity_id(c)
-        # A hidden or refined cell is dropped by either clip: mode 0, never cut again.
-        mode = 0 if _left_out(marks, hidden, e) else _range_mode(cells, c, values, lo, hi,
-                                                                remap)
-        invert = 1 if mode == 1 else 0
-        case, at = _ranged_case(cells, c, e, values, hi if mode == 1 else lo, invert, cases,
-                                base_hi if mode == 1 else 0, remap, marks, hidden)
+        mode, invert, case, at = _ranged_case(cells, c, e, values, lo, hi, cases, base_hi,
+                                              remap, marks, hidden)
         kept_case[e] = tack.u8(case)
         kept_record[e] = at
         kept_mode[e] = tack.u8(mode)
@@ -330,12 +382,8 @@ def _ranged_plane_counts(cells, values, lo, hi, data, cases, base_hi, remap, cou
                          kept_case, kept_record, kept_mode, marks, hidden):
     for c in cells:
         e = cells.entity_id(c)
-        # A hidden or refined cell is dropped by either clip: mode 0, never cut again.
-        mode = 0 if _left_out(marks, hidden, e) else _range_mode(cells, c, values, lo, hi,
-                                                                remap)
-        invert = 1 if mode == 1 else 0
-        case, at = _ranged_case(cells, c, e, values, hi if mode == 1 else lo, invert, cases,
-                                base_hi if mode == 1 else 0, remap, marks, hidden)
+        mode, invert, case, at = _ranged_case(cells, c, e, values, lo, hi, cases, base_hi,
+                                              remap, marks, hidden)
         kept_case[e] = tack.u8(case)
         kept_record[e] = at
         kept_mode[e] = tack.u8(mode)

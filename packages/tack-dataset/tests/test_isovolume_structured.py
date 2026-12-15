@@ -241,9 +241,9 @@ def test_f64_positions_and_an_f32_field_decide_each_end_alike():
     it, its crossing at the lower end where the upper end's clip cut the edge.
 
     A narrow range, so that every point at f32(lo) is a corner of a cell the
-    range crosses. With a wide one, a point at f32(lo) whose neighbours are all
-    below lo is kept by clip, used by no cell (structured and general paths
-    alike), and the second of two clips drops it where the one pass keeps it."""
+    range crosses. With a wide one, a point at the value whose neighbours are all
+    below it is kept by clip, used by no cell (#674), and the second of two clips
+    drops it where the one pass keeps it."""
     lo, hi = 0.9, 0.95
     image = td.uniform_grid((8, 7, 6), spacing=(0.5, 0.5, 0.5))
     x = image.positions().astype(np.float64)

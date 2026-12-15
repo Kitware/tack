@@ -26,8 +26,8 @@ import tack.dataset as td
 
 TETRA = 10
 # Two tetrahedra sharing the face (1, 2, 3), then sharing (0, 1, 2) instead.
-FIRST = np.array([0, 1, 2, 3, 1, 2, 3, 4], np.int32)
-SECOND = np.array([0, 1, 2, 3, 0, 2, 1, 4], np.int32)
+FIRST = np.array([0, 1, 2, 3, 1, 2, 3, 4], np.int64)
+SECOND = np.array([0, 1, 2, 3, 0, 2, 1, 4], np.int64)
 POINTS = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], np.float32)
 
 
@@ -180,7 +180,7 @@ def test_debug_mode_checks_the_ids_derived_again(backend, debug):
     connectivity = tack.array(FIRST)
     topology = _tets(connectivity.read_only())
     topology.faces()
-    tack.copyto(connectivity, np.array([0, 1, 2, 3, 1, 2, 3, 9], np.int32))
+    tack.copyto(connectivity, np.array([0, 1, 2, 3, 1, 2, 3, 9], np.int64))
     with pytest.raises(ValueError, match="connectivity are outside"):
         topology.faces()
 
@@ -196,21 +196,21 @@ def test_structural_attributes_cannot_be_reassigned(backend):
         grid.point_dims = (4, 4)
     lines = td.PolylineTopology([0, 2, 4], [0, 1, 1, 2])
     with pytest.raises(AttributeError, match="line_points cannot be reassigned"):
-        lines.line_points = tack.array(np.array([0, 1, 1, 2], np.int32))
+        lines.line_points = tack.array(np.array([0, 1, 1, 2], np.int64))
 
 
 def test_polylines_and_polygons_derive_again(backend):
-    points = tack.array(np.array([0, 1, 1, 2], np.int32))
+    points = tack.array(np.array([0, 1, 1, 2], np.int64))
     lines = td.PolylineTopology([0, 2, 4], points.read_only(), num_points=4)
     assert lines.faces().num_faces == 3                      # ends 0, 1 (shared), 2
-    tack.copyto(points, np.array([0, 1, 2, 3], np.int32))    # two chains apart
+    tack.copyto(points, np.array([0, 1, 2, 3], np.int64))    # two chains apart
     assert lines.faces().num_faces == 4
     with pytest.raises(RuntimeError, match="sealed"):
         lines.face_points.fill(0)
-    loops = tack.array(np.array([0, 1, 2, 2, 1, 3], np.int32))
+    loops = tack.array(np.array([0, 1, 2, 2, 1, 3], np.int64))
     polygons = td.PolygonalTopology([0, 3, 6], loops.read_only(), num_points=5)
     assert polygons.faces().num_faces == 5                   # sharing edge (1, 2)
-    tack.copyto(loops, np.array([0, 1, 2, 2, 4, 3], np.int32))
+    tack.copyto(loops, np.array([0, 1, 2, 2, 4, 3], np.int64))
     assert polygons.faces().num_faces == 6
 
 

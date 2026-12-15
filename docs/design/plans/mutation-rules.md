@@ -389,4 +389,9 @@ storage (refused on sealed storage, which nothing may write), and
 nothing: they carry fields by identity only within one filter call, so no
 write can come between.
 
-Step 3 is not started.
+Step 3 is done (2026-12-14), as planned: `Blocks.exchange` hands every sent
+array over (`SENT_REMEDY` names `keep=True`), and every transport's same-rank
+delivery goes through `_world._delivered` (a new array over the sent memory,
+or a copy with `keep=True`). The threaded test world waits at a barrier
+before returning, so no sender hands an array over before every receiver has
+taken it, as MPI's waits do.

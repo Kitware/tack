@@ -30,6 +30,11 @@
   handed over: read-only to whoever holds it, so writing it afterwards is
   refused, naming the remedy (write a copy, or give the topology
   `a.read_only()` and keep `a`). Fields' values are not handed over (#323).
+- **Breaking:** an array sent through `Blocks.exchange` becomes read-only to
+  its sender, on every transport; a receiver on the sender's rank gets a new
+  array over the same memory. `exchange(..., keep=True)` keeps the sender's
+  arrays writable, to send from one buffer step after step, and copies for a
+  same-rank receiver instead (#323).
 - **Breaking:** `update_ghosts` refuses a field over a read-only array, whose
   ghosts are its owner's to refresh (#323).
 - **Breaking:** a topology's attributes (`types`, `offsets`, `connectivity`,

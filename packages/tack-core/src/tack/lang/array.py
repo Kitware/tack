@@ -487,6 +487,12 @@ HANDED_OVER_REMEDY = (
     "and keep a, the writable original: the topology notices writes to it and "
     "derives its faces, edges and links again.")
 
+#: What to do about writing an array sent through `tack.communication.Blocks.exchange`.
+SENT_REMEDY = (
+    "It was sent through Blocks.exchange, after which its arrays are the receiver's "
+    "(a receiver on the sender's rank shares their memory). Write a copy (a.copy()), "
+    "or pass keep=True to exchange to send from the same buffers again.")
+
 #: What to do about writing a read-only view `Array.read_only` made.
 READ_ONLY_VIEW_REMEDY = (
     "It is a read-only view (Array.read_only(), or a view of one): write the array "

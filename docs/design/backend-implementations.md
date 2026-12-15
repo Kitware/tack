@@ -371,7 +371,11 @@ and every compile failed on the include. A header the preamble cannot find
 recorded as a refusal: `hip_comgr` warns once and turns comgr off for the
 process, and every kernel from then on compiles through hipRTC, four times
 slower but the same code. `TACK_HIP_COMPILER=hiprtc` chooses that without
-the warning. The disk
+the warning. comgr's own environment variables point it back at its LLVM:
+with `LLVM_PATH=<ROCm>/lib/llvm` (there `/opt/rocm-7.0.2/lib/llvm`, clang
+20) or `ROCM_PATH=<ROCm>` set before the process started, comgr found the
+header and compiled every kernel (MI300X, 2026-12-15), and the warning
+names both. The disk
 cache's target names comgr's version and `hip_comgr.FINGERPRINT`, a hash
 of the preamble and its options, beside hipRTC's version.
 

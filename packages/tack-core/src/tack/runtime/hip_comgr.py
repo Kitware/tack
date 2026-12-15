@@ -291,8 +291,11 @@ def _turn_off(header):
         "<ROCm>/llvm/lib/clang/<version>/include; it is missing where "
         "<ROCm>/llvm is not the LLVM that comgr was built with). Kernels "
         "compile through hipRTC from now on: the same code, but about four "
-        "times as slow to compile. TACK_HIP_COMPILER=hiprtc chooses hipRTC "
-        "without this warning.", RuntimeWarning, stacklevel=2)
+        "times as slow to compile. To use comgr, point it at its own LLVM "
+        "before starting the process: LLVM_PATH=<ROCm>/lib/llvm (for "
+        "example /opt/rocm-7.0.2/lib/llvm), or ROCM_PATH=<ROCm>. "
+        "TACK_HIP_COMPILER=hiprtc chooses hipRTC without this warning.",
+        RuntimeWarning, stacklevel=2)
 
 
 def needs_hiprtc(source):

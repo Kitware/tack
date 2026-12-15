@@ -289,7 +289,8 @@ def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch)
     monkeypatch.setattr(hip_backend, "_compile_with_hiprtc", spy)
     refused = len(hip_backend._comgr_refused)
 
-    with pytest.warns(RuntimeWarning, match="__tack_no_such_header.h.*hipRTC"):
+    with pytest.warns(RuntimeWarning,
+                      match="__tack_no_such_header.h.*hipRTC.*LLVM_PATH=.*ROCM_PATH="):
         code = hip_backend._compile_code_object(EMPTY, "empty", hip_device._isa)
     assert code[:4] == b"\x7fELF"
     assert hip_comgr.comgr() is None

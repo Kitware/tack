@@ -19,26 +19,36 @@ on a 16-thread Xeon and its RTX 4060 Ti:
 
 | | clip | isovolume, two clips | one pass |
 |---|---:|---:|---:|
-| CPU, range [-0.3, 0.6] | 1126 ms | 3035 ms | 828 ms |
-| CPU, range [0.1, 0.15] | 911 ms | 2368 ms | 533 ms |
-| CUDA, range [-0.3, 0.6] | 102 ms | 264 ms | 86 ms |
-| CUDA, range [0.1, 0.15] | 89 ms | 197 ms | 56 ms |
+| CPU, range [-0.3, 0.6] | 1216 ms | 3075 ms | 827 ms |
+| CPU, range [0.1, 0.15] | 921 ms | 2376 ms | 562 ms |
+| CUDA, range [-0.3, 0.6] | 102 ms | 265 ms | 82 ms |
+| CUDA, range [0.1, 0.15] | 88 ms | 197 ms | 56 ms |
 
 Where most cells cross the whole range (a 256³ field of lognormal noise over a
 smooth one, the range from its 90th to its 99th percentile; 5.7M of the first
-pass's 19.5M cells clipped again) the one pass is about the two clips' time: 1161
-against 1325 ms on the CPU, 126 against 136 ms on CUDA.
+pass's 19.5M cells clipped again) the one pass is about the two clips' time: 1229
+against 1293 ms on the CPU, 118 against 136 ms on CUDA.
 
 AMR-Wind's box set (183M cells, `mag_vorticity` projected to the points, read by
-`tack.io.amrex`), M1 Max, warm: between the field's 90th and 99th percentiles,
-1.40 s against the two clips' 1.98 (clip alone 0.93), 1.2M of the first pass's
-64M cells clipped again. What remains is the second stage's passes over all the
-first pass's cells and points (copying the cells that stay, a second carry), and
-its peak memory, which holds the first pass's output and the joined one at once,
-as the two clips hold theirs: between the 50th and 90th percentiles (167M cells,
-64-bit connectivity) both ran into swap, 10.0 s against 21.8. Writing the cut
-cells' pieces last, so the joined output reuses the first pass's arrays, would
-remove both.
+`tack.io.amrex`) on the Xeon, warm, each method in a process of its own with its
+peak resident memory:
+
+| | clip | two clips | one pass |
+|---|---:|---:|---:|
+| CPU, 90th to 99th percentile (65M cells kept) | 4.57 s, 7.6 GB | 9.20 s, 13.2 GB | 3.74 s, 8.7 GB |
+| CPU, 50th to 90th percentile (167M cells kept) | 6.87 s, 14.5 GB | 19.64 s, 35.9 GB | 5.87 s, 17.4 GB |
+| CUDA, 90th to 99th percentile | 0.31 s | 0.62 s | 0.46 s |
+
+Mode-2 cells are written last and their slots numbered apart, so the cells that
+stay are a prefix of the output whose point ids are final: nothing copies or
+renumbers them, and their arrays are the output's, with room left for the second
+stage. The second stage clips a small dataset of mode-2 cells' pieces carried
+from the input, and the second-stage points no row of the input gives (beside a
+lower-end crossing or centroid) take the two clips' values through the final
+carry's `Interpolate.exact`. So the output is carried once, and the peak memory is
+about one output's. A first version, which copied the first pass's output into
+the joined one and carried twice, took 7.08 s and 15.0 GB on the first row and
+12.68 s and 35.0 GB on the second.
 
 The implementation that gathers cell masks was checked on all five levels of
 AMR-Wind’s `plt255900`. Clipping projected `mag_vorticity` at 0.5 produced

@@ -152,7 +152,8 @@ _CLASSIC = {21: ("Line", 2), 22: ("Triangle", 2), 23: ("Quad", 2), 24: ("Tetra",
 _LINEAR_SHAPES = {3: "Line", 5: "Triangle", 9: "Quad", 10: "Tetra", 12: "Hexahedron",
                   13: "Wedge", 14: "Pyramid"}
 #: The types whose space is Tack's order-2 serendipity space (or, on simplices, the
-#: full one): a grid of these alone reads into it.
+#: full one): a grid of these alone reads into it, and of these and linear cells but
+#: pyramids, which serendipity lacks.
 _SERENDIPITY = {21, 22, 23, 24, 25, 26}
 #: Higher-order types Tack has no cell for.
 REFUSED = {27: "quadratic pyramids", 36: "quadratic polygons", 37: "triquadratic pyramids",
@@ -288,7 +289,7 @@ def to_dataset(grid, types, dtype, id_dtype, shift, unit_of, float_fields):
         raise NotImplementedError("Bezier cells of several orders (degree elevation is not "
                                   "supported)")
     basis = ("bernstein" if bezier else "serendipity"
-             if order == 2 and set(types) <= _SERENDIPITY | set(_LINEAR_SHAPES)
+             if order == 2 and set(types) <= _SERENDIPITY | set(_LINEAR_SHAPES) - {14}
              and set(types) & {23, 25, 26}
              else "equispaced")
 

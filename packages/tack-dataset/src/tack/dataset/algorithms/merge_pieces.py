@@ -9,6 +9,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack import communication as tc
+from tack.algorithms import exclusive_scan
 from tack.arrays import CartesianProduct, UniformCoordinates
 from tack.dataset.algorithms._cell_nodes import (
     add_nodes,
@@ -17,7 +18,7 @@ from tack.dataset.algorithms._cell_nodes import (
     nodes_placed,
     space_spec,
 )
-from tack.dataset.algorithms._common import _csr_rows, _tolerance
+from tack.dataset.algorithms._common import _csr_rows, _device_rows, _tolerance
 from tack.dataset.dataset import DataSet, Field, is_field_key
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.global_ids import GlobalIds
@@ -406,17 +407,19 @@ def _merged_unstructured(blocks, pieces, names, kind_of, target, device, toleran
                        or piece.ghosts.points is None else piece.ghosts.points.numpy())
         owned_cells = np.flatnonzero((cell_marks & Ghosts.DUPLICATECELL) == 0)
         owned_points = np.flatnonzero((point_marks & Ghosts.DUPLICATEPOINT) == 0)
-        offsets = np.asarray(arrays.to_host(piece.topology.offsets), np.int64).reshape(-1)
-        conn = np.asarray(arrays.to_host(piece.topology.connectivity), np.int64).reshape(-1)
         types = np.asarray(arrays.to_host(piece.topology.types), np.uint8).reshape(-1)
-        rows, sizes = _csr_rows(offsets, conn, owned_cells)
         dev = blocks.device(g)
+        with dev:
+            # The owned cells' points as merged points, gathered on the device: on the
+            # host they were most of merging four 4M-cell pieces.
+            sizes, connectivity = _device_rows(
+                piece.topology.offsets, piece.topology.connectivity,
+                tack.array(owned_cells.astype(np.int64), tack.i64),
+                piece.global_ids.points)
         message = {"cell_at": tack.array(cell_ids[owned_cells], tack.i64, device=dev),
                    "point_at": tack.array(point_ids[owned_points], tack.i64, device=dev),
                    "types": tack.array(types[owned_cells], tack.u8, device=dev),
-                   "sizes": tack.array(sizes.astype(np.int64), tack.i64, device=dev),
-                   "connectivity": tack.array(point_ids[rows].astype(np.int64), tack.i64,
-                                              device=dev)}
+                   "sizes": sizes, "connectivity": connectivity}
         if rings:
             message.update(_owned_rings(piece.topology, owned_cells, point_ids, dev))
         _add_values(message, original, names, kind_of, owned_points, owned_cells, dev,
@@ -430,19 +433,29 @@ def _merged_unstructured(blocks, pieces, names, kind_of, target, device, toleran
     np_ = sum(m["point_at"].size for m in messages)
     nc = sum(m["cell_at"].size for m in messages)
     with device:
-        order = np.argsort(np.concatenate([m["cell_at"].numpy() for m in messages]),
-                           kind="stable") if nc else np.zeros(0, np.int64)
-        types = np.concatenate([m["types"].numpy() for m in messages])[order] if nc \
+        cell_at = (np.concatenate([m["cell_at"].numpy() for m in messages]) if nc
+                   else np.zeros(0, np.int64))
+        types = np.concatenate([m["types"].numpy() for m in messages]) if nc \
             else np.zeros(0, np.uint8)
-        sizes_in = [m["sizes"].numpy() for m in messages]
-        conn_in = [m["connectivity"].numpy() for m in messages]
-        sizes = np.concatenate(sizes_in) if nc else np.zeros(0, np.int64)
-        starts = np.concatenate(([0], np.cumsum(sizes)))
-        conn = np.concatenate(conn_in) if nc else np.zeros(0, np.int64)
-        connectivity, ordered = _csr_rows(starts, conn, order)
-        offsets = np.concatenate(([0], np.cumsum(ordered)))
+        sizes = _concat([m["sizes"] for m in messages], tack.i64)
+        conn = _concat([m["connectivity"] for m in messages], tack.i64)
+        starts = tack.empty((nc + 1,), tack.i64)
+        exclusive_scan(sizes, starts, nc, close=True, total=False)
+        if nc and not (np.diff(cell_at) > 0).all():
+            # Not in the merged order (pieces' owned cells numbered apart): rows
+            # gathered in it on the device.
+            order = np.argsort(cell_at, kind="stable")
+            types = types[order]
+            ordered, connectivity = _device_rows(starts, conn,
+                                                 tack.array(order.astype(np.int64), tack.i64))
+            offsets = tack.empty((nc + 1,), tack.i64)
+            exclusive_scan(ordered, offsets, nc, close=True, total=False)
+        else:
+            order = np.arange(nc, dtype=np.int64)
+            offsets, connectivity = starts, conn
         if rings:
-            topology = _merged_rings(messages, order, types, offsets, connectivity, np_,
+            topology = _merged_rings(messages, order, types, arrays.to_host(offsets),
+                                     arrays.to_host(connectivity), np_,
                                      first.topology.id_dtype)
         else:
             topology = UnstructuredTopology(types, offsets, connectivity, num_points=np_,
@@ -450,6 +463,14 @@ def _merged_unstructured(blocks, pieces, names, kind_of, target, device, toleran
         parts = _placed(messages, np_, nc)
         return _assembled(topology, parts["points"].pop("\0positions"), first, names,
                           kind_of, parts, messages)
+
+
+def _concat(parts, dtype):
+    """``parts`` (arrays on one device) end to end, as ``dtype``."""
+    kept = [p for p in parts if p.size]
+    if not kept:
+        return tack.empty((0,), dtype)
+    return kept[0] if len(kept) == 1 else tack.concat(kept)
 
 
 def _owned_rings(topology, cells, point_ids, device):

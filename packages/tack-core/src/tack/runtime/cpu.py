@@ -1031,6 +1031,7 @@ class CPUBackend(Backend):
     supported_dtypes = _CPU_SUPPORTED_DTYPES
     # Reductions go through numpy on the host — the data is already there.
     supports_device_reductions = False
+    reads_array_tables = True
     # `tack.set_default_device("cpu", num_threads=4)`; overrides TACK_CPU_THREADS.
     device_options = frozenset({"num_threads"})
 

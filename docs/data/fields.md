@@ -76,6 +76,29 @@ dataset refuses a field whose space is on another topology. Allocate a
 field's array with `field.space.size`, not with the number of points, since
 the two differ for every space but point data.
 
+## Several quantities in one array
+
+A solver can store density, three components of momentum density and total
+energy density in one row per cell. Give each quantity a field and a unit.
+The fields read the original columns, so subsequent writes to the packed
+array are visible through all three fields.
+
+<!-- tack-check: packed-quantities -->
+```python
+import tack
+import tack.dataset as td
+
+data = td.uniform_grid((3, 2, 2))
+cells = td.Constant(data)
+state = tack.zeros((cells.size,), tack.vec(5))
+data.fields["rho"] = td.Field.from_components(
+    cells, state, 0, unit="kg/m**3", kind="Density")
+data.fields["momentum"] = td.Field.from_components(
+    cells, state, 1, 2, 3, unit="kg/(m**2*s)", kind="Momentum")
+data.fields["energy"] = td.Field.from_components(
+    cells, state, 4, unit="J/m**3", kind="EnergyStagnationDensity")
+```
+
 ## Point data and cell data
 
 The two spaces VTK users know best are these:

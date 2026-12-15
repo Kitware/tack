@@ -684,7 +684,7 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
 def _velocity(data, field):
     """The velocity, read by cell id (``by_id``): point data or cell data of
     3-vectors in the dataset's precision."""
-    field = _field(data, field)
+    field = _field(data, field, uniform_for="advection")
     if arrays.width_of(field.values) != 3:
         raise TypeError("advection needs a field of 3-vectors")
     velocity = Field(field.space, _as_vectors(arrays.materialize(field.values), data.dtype))

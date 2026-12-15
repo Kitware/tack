@@ -139,6 +139,7 @@ class AMRDataSet:
         out = cls.__new__(cls)
         out.world, out.dimension, out.ratios = base.world, base.dimension, base.ratios
         out._boxes, out._first, out.domain = base._boxes, base._first, base.domain
+        out._mixed_axis_units = base._mixed_axis_units
         out._extents, out.layers, out._fills = extents, layers, fills
         out.levels = tuple(PartitionedDataSet(pieces, base.world) for pieces in levels)
         return out
@@ -345,10 +346,12 @@ class AMRDataSet:
     def _check_call(self, name):
         """Refuse a filter that does not take a hierarchy (``on_inputs_device`` asks),
         by its name, saying which do and what to do instead."""
+        from tack.dataset import units
         from tack.dataset.box_set import FILTERS
 
         if name not in FILTERS:
             raise TypeError(_refused(f"{name}()"))
+        units.check_geometry(name, self._mixed_axis_units)
 
     _DATASET_ONLY = frozenset(("fields", "topology", "geometry", "ghosts", "num_cells",
                                "num_points", "origin", "id_dtype", "dtype", "sets",
@@ -435,11 +438,12 @@ class AMRDataSet:
                             (marks.cells.numpy() & Ghosts.DUPLICATECELL).any():
                         raise ValueError(f"box {k} of level {level} has ghost cells "
                                          "(DUPLICATECELL): give the boxes without them")
-            return sorted({piece.unit or "" for pieces in given for piece in pieces})
+            return sorted({piece.unit for pieces in given for piece in pieces}, key=repr)
 
         spatial = agree(self.world, mine)
-        units.common("an AMRDataSet's boxes' geometry",
-                     [unit or None for part in spatial for unit in part])
+        labels = [unit for part in spatial for unit in part]
+        units.common("an AMRDataSet's boxes' geometry", labels)
+        self._mixed_axis_units = next((u for u in labels if isinstance(u, tuple)), None)
         _one_time("an AMRDataSet's boxes", [t for part in self.world._allgather(
             sorted({(piece.time, piece.time_unit) for pieces in given for piece in pieces},
                    key=repr)) for t in part])

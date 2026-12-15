@@ -8,8 +8,10 @@ canonical spelling, so `"m/s"`, `"m*s**-1"` and `"m/s^1"` are one unit. `None`
 is **unknown**, which is not the same as `"dimensionless"`: nothing derived
 from an unknown unit is guessed.
 
-The **spatial unit** is the geometry field's (`data.unit`), and the dataset's
-`origin` is in it.
+A vector field can carry an ordered tuple of units. `field.component(i)`
+reads column `i` with its unit. Geometry uses the same convention for
+coordinates and the dataset origin. For example, `data.axis_units` can be
+`("m", "m", "s")` for easting, northing and travel time.
 
 ## Where units come from
 
@@ -54,7 +56,7 @@ Filters that compute a new quantity derive its unit from their inputs':
 | `gradients` | the field's per spatial unit; `flow_quantities`' divergence and vorticity the gradient's, the Q-criterion its square |
 | `jump` | the field's |
 | `dot`, `cross` | the product of the two, by its SI name where it has one (`N` times `m` is `J`) |
-| `composite` | the fields' one unit (two known units are refused) |
+| `composite` | each input field's unit, in component order |
 | `log_values` | a pure number, of a pure number (a dimensioned field is refused) |
 | `cell_geometry` | measures in the spatial unit to the cells' dimension (`m**3`, `m**2`, `m`), centroids in it |
 | `face_geometry`, `edge_lengths` | areas in the spatial unit to the faces' dimension (an edge's length on a surface), unit normals pure numbers; lengths in it |

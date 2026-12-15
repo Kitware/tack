@@ -55,7 +55,8 @@ def _both(data, *args, **kwargs):
 
 def _bits(values):
     values = np.ascontiguousarray(values)
-    return values.view(np.uint8).reshape(values.shape[0], -1)
+    width = int(np.prod(values.shape[1:])) * values.dtype.itemsize
+    return values.view(np.uint8).reshape(len(values), width)
 
 
 def _records(data):
@@ -73,10 +74,11 @@ def _records(data):
     cell_parts = [types.reshape(-1, 1).view(np.uint8)]
     for name in sorted(data.fields, key=str):
         field = data.fields[name]
-        values = field.values.numpy()
-        values = values.reshape(values.shape[0], -1)
-        (point_parts if values.shape[0] == data.num_points else cell_parts).append(
-            _bits(values))
+        for f in (field, field.gradient) if field.gradient is not None else (field,):
+            on_points = isinstance(f.space, td.H1) or getattr(f.space, "on", None) == "points"
+            (point_parts if on_points else cell_parts).append(_bits(f.values.numpy()))
+    if data.ghosts is not None and data.ghosts.points is not None:
+        point_parts.append(_bits(data.ghosts.points.numpy()))
     if data.ghosts is not None and data.ghosts.cells is not None:
         cell_parts.append(_bits(data.ghosts.cells.numpy().reshape(-1, 1)))
     points = np.concatenate(point_parts, axis=1)
@@ -177,3 +179,55 @@ def test_cells_the_one_pass_does_not_take_are_clipped_twice():
                       lambda *a, **k: called.append(1) or second(*a, **k))
         out = td.isovolume(data, "s", 0.3, 0.9)
     assert out.num_cells > 0 and not called
+
+
+def test_narrow_band_at_a_large_offset():
+    data = td.uniform_grid((5, 4, 3))
+    rng = np.random.default_rng(573)
+    values = (1e8 + 8 * rng.integers(-3, 3, data.num_points)).astype(np.float32)
+    data.fields["s"] = td.Field(td.H1(data), tack.array(values))
+    _same(*_both(data, "s", 1e8 - 8, 1e8 + 8)[:2])
+
+
+def test_second_stage_carries_attached_gradient_and_point_ownership():
+    data = td.uniform_grid((5, 4, 3))
+    rng = np.random.default_rng(573)
+    space = td.H1(data)
+    values = tack.array(rng.uniform(-1, 1, data.num_points).astype(np.float32))
+    grad = tack.empty((data.num_points,), tack.vec3(tack.f32))
+    tack.copyto(grad, rng.random((data.num_points, 3)).astype(np.float32))
+    data.fields["s"] = td.Field(space, values, gradient=td.Field(space, grad))
+    ours, theirs, ran = _both(data, "s", -0.15, 0.18)
+    assert ran["second"]
+    _same(ours, theirs)
+    data.ghosts = td.Ghosts(points=tack.array(rng.integers(0, 2, data.num_points, dtype=np.uint8)),
+                            cells=tack.array(rng.integers(0, 2, data.num_cells, dtype=np.uint8)))
+    _same(*_both(data, "s", -0.15, 0.18)[:2])
+
+
+def test_integer_range_field_survives_until_the_second_clip():
+    data = td.uniform_grid((5, 4, 3))
+    rng = np.random.default_rng(573)
+    labels = rng.integers(0, 10, data.num_points, dtype=np.int32)
+    data.fields["label"] = td.Field(td.H1(data), tack.array(labels))
+    # A user field can already have the internal scalar's usual name.
+    name = isovolume_module._RANGE
+    data.fields[name] = td.Field(td.H1(data), tack.array(labels.astype(np.float32) + 20))
+    result, reference, ran = _both(data, "label", 2.5, 5.5, fields=["label", name])
+    assert ran["second"] and list(result.fields) == [name]
+    _same(result, reference)
+    scalar = td.Field(td.H1(data), tack.array(labels.astype(np.float32)))
+    _same(result, td.isovolume(data, scalar, 2.5, 5.5, fields=[name]))
+
+
+def test_joined_connectivity_can_need_wider_ids(monkeypatch):
+    from tack.dataset import ids
+
+    data = td.uniform_grid((5, 4, 3))
+    rng = np.random.default_rng(573)
+    data.fields["s"] = td.Field(td.H1(data), tack.array(rng.random(data.num_points)))
+    # One clip fits this limit. The second can split its pieces again.
+    monkeypatch.setattr(ids, "LIMIT", 2000)
+    ours, theirs, ran = _both(data, "s", 0.45, 0.55)
+    assert ran["second"] and ours.id_dtype == tack.i64
+    _same(ours, theirs)

@@ -277,7 +277,11 @@ def _range_mode(cells, corner, lo, hi):
     mode = 2
     if high == 1:
         margin = (hi - min(least, lo)) * _CLEAR_OF_UPPER
-        if most <= hi - margin and hi - lo > margin:
+        # A lower-clip centroid averages up to eight values in the field's
+        # precision. Its rounding error also depends on their magnitude,
+        # particularly for a narrow range far from zero.
+        rounding = _near(max(abs(least), abs(most)))
+        if hi - most > margin + rounding and hi - lo > margin:
             mode = 0
     if mode == 2 and low == 1:
         mode = 1

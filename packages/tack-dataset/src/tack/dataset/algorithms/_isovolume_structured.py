@@ -621,6 +621,9 @@ def _first_pass(data, groups, values, lo, hi, marks, hidden, idt, odt, precision
     cells_a, conn_a, _, cent_a, members_a = totals_a
     cells_b, conn_b, _, cent_b, members_b = totals_b
 
+    # A lower-clip piece can split again. Size the joined connectivity and
+    # point ids for both stages, once the number of those pieces is known.
+    odt = ids.at_least(odt, conn_a + general._MOST * cells_b)
     fp = _FirstPass()
     fp.cells_a, fp.conn_a, fp.cent_a, fp.members_a = cells_a, conn_a, cent_a, members_a
     fp.cells_b, fp.conn_b, fp.cent_b, fp.members_b = cells_b, conn_b, cent_b, members_b
@@ -887,17 +890,18 @@ class _Placed:
     stage's carried output, its row ``rows[i]`` at output point ``at[i]``)."""
 
     def __init__(self, data, staged, rows, at):
-        self.data, self.staged, self.rows, self.at = data, staged, rows, at
+        self.rows, self.at = rows, at
+        self.values = {data.geometry: staged.geometry.values}
+        for key, field in data.fields.items():
+            if key in staged.fields:
+                carried = staged.fields[key]
+                self.values[field] = carried.values
+                if field.gradient is not None and carried.gradient is not None:
+                    self.values[field.gradient] = carried.gradient.values
 
     def __call__(self, field, values):
-        if field is self.data.geometry:
-            source = self.staged.geometry.values
-        else:
-            name = next((k for k, f in self.data.fields.items() if f is field), None)
-            if name is None or name not in self.staged.fields:
-                return
-            source = self.staged.fields[name].values
-        _scatter_rows(source, self.rows, self.at, values)
+        if field in self.values:
+            _scatter_rows(self.values[field], self.rows, self.at, values)
 
 
 def _grown(array, size, keep):
@@ -1012,7 +1016,8 @@ def _second_stage(data, fp, name, upper, precision, with_range, kept):
         rows_of = tack.empty((n_placed,), odt)
         at = tack.empty((n_placed,), odt)
         _placed_list(kind, fresh_index, main, slots, rows_of, at)
-        staged = carry(part, out2, points=points2, cells=Pieces(sources2), fields=kept)
+        remaining = None if kept is None else [k for k in kept if k in part.fields]
+        staged = carry(part, out2, points=points2, cells=Pieces(sources2), fields=remaining)
         placed = _Placed(data, staged, rows_of, at)
     averaged = na + n_avg2
     joined = Interpolate(ends[0:rows_total] if rows_total else tack.empty((0,), ends.dtype),
@@ -1060,6 +1065,15 @@ def isovolume_structured(data, name, lower, upper, with_range, kept):
     n = data.num_cells
     if not general._STRUCTURED or not n:
         return None
+    # Ownership of a second-stage crossing depends on its first-stage
+    # endpoints (sometimes centroids), and on which ghost cells survived
+    # the first clip. The two full carries preserve that information.
+    if data.ghosts is not None:
+        from tack.dataset.ghosts import Ghosts, _has
+
+        if (_has(data.ghosts.points, Ghosts.DUPLICATEPOINT)
+                or _has(data.ghosts.cells, Ghosts.DUPLICATECELL)):
+            return None
     groups = []
     for group in data.topology.groups():
         if group.count:

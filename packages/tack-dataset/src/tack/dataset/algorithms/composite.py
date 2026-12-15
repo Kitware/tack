@@ -6,7 +6,6 @@
 import tack
 from tack import arrays
 from tack.arrays import width_of
-from tack.dataset import units
 from tack.dataset.algorithms._common import _field, _same_dtype, _same_space, _vectors
 from tack.dataset.dataset import Field
 from tack.runtime.dispatch import on_inputs_device
@@ -32,7 +31,7 @@ def composite(data, *fields):
         The dataset.
     *fields : Field or str or tuple
         The scalar fields, at least two, in component order, all in one
-        space and one unit (an unknown one is not checked).
+        space. Each component keeps its own unit.
 
     Returns
     -------
@@ -42,8 +41,7 @@ def composite(data, *fields):
     Raises
     ------
     ValueError
-        If fewer than two fields are given, or they are in different spaces
-        or known units.
+        If fewer than two fields are given, or they are in different spaces.
     TypeError
         If a field is not scalar, or their types differ.
     """
@@ -54,7 +52,7 @@ def composite(data, *fields):
     if any(width_of(f.values) for f in fields):
         raise TypeError("composite takes scalar fields")
     _same_dtype("composite", *fields)
-    unit = units.common("composite's fields", [f.unit for f in fields])
+    unit = tuple(f.unit for f in fields)
     out = _vectors(n, arrays.dtype_of(fields[0].values), len(fields))
     for k, f in enumerate(fields):
         if n:

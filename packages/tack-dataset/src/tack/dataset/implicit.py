@@ -59,6 +59,20 @@ def relative_to(function, origin):
     return _Shifted(function, origin)
 
 
+def _value_unit(function, axes):
+    """Unit of a plane's signed distance, or unknown for a user function."""
+    from tack.dataset import units
+
+    if isinstance(function, Plane):
+        if not isinstance(axes, tuple):
+            return axes
+        active = [u for u, n in zip(axes, (function.nx, function.ny, function.nz)) if n]
+        return units.uniform("plane distance along its normal", units.for_components(active, len(active)))
+    if isinstance(function, (Sphere, Cylinder, Box, Planes, SelectionLoop, _Boolean, Transformed)):
+        units.uniform(f"{type(function).__name__} geometry", axes)
+    return None
+
+
 def _copy(original, **values):
     """A copy of ``original`` with some instance values replaced."""
     out = object.__new__(type(original))

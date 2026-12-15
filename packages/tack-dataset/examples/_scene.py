@@ -21,12 +21,33 @@ BACKGROUND = (0.12, 0.12, 0.16)
 
 
 def has_views():
-    """Whether this VTK has views and representations (VTK master)."""
+    """Whether the installed VTK supports the view, coloring and screenshot APIs this scene uses."""
     try:
-        import vtkmodules.vtkViewsScivis  # noqa: F401
+        from vtkmodules.vtkViewsScivis import (
+            vtkLookupTableManager,
+            vtkScivisExporter,
+            vtkScivisView,
+            vtkSurfaceRepresentation,
+        )
     except ImportError:
         return False
-    return True
+    # show() and size are Python additions on the class VTK actually constructs.
+    # Inspect it without opening a render window during the capability check.
+    view = getattr(vtkScivisView, "__override__", None) or vtkScivisView
+    if not callable(getattr(view, "show", None)) or not all(
+            hasattr(view, name) for name in ("size", "background", "lookup_table_manager", "render_window",
+                                             "renderer", "camera", "exporter", "Render")):
+        return False
+    if not callable(getattr(vtkScivisExporter, "SaveScreenshot", None)) or not all(
+            hasattr(vtkSurfaceRepresentation, name)
+            for name in ("ColorBySolidColor", "ColorByPointArray", "ColorByCellArray", "property", "representation")):
+        return False
+    try:
+        table = vtkLookupTableManager()["a name"]
+    except Exception:
+        # Older wrappers can expose indexing but reject an array name.
+        return False
+    return hasattr(table, "vector_mode") and hasattr(table, "SetRange")
 
 
 @dataclass

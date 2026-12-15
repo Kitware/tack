@@ -192,23 +192,36 @@ def mesh_kept(data, key, make):
     return kept[1][key]
 
 
-def _field(data, field):
+def _field(data, field, *, uniform_for=None):
     """A field argument as the ``Field`` it is on ``data``, checked against the dataset
     before launch: a ``Field``, a name, or an object whose ``on(data)`` gives the
     ``Field`` on ``data`` (a field expression's), so that one argument means a field
     in each piece of a ``PartitionedDataSet``."""
     from tack.dataset.dataset import Field, is_field_key
 
+    key = field
     if is_field_key(field):
         field = data.fields[field]
-    elif not isinstance(field, Field) and callable(getattr(field, "on", None)):
+    elif _expression(field):
         field = field.on(data)
     if not isinstance(field, Field):
         raise TypeError("a field argument is a tack.dataset.Field, its name, or an object "
                         "whose on(data) gives one")
     if field.space.topology is not data.topology:
         raise ValueError("a field argument belongs to another topology")
+    if uniform_for and isinstance(field.unit, tuple):
+        from tack.dataset import units
+        units.uniform(f"{uniform_for} of {key!r}", field.unit)
     return field
+
+
+def _expression(field):
+    """Whether ``field`` is an object whose ``on(data)`` gives a ``Field`` (a field
+    expression's): not a ``Field``, nor a Tack array, whose ``on(device)`` is
+    another thing (`tack.Array.on`)."""
+    from tack.dataset.dataset import Field
+
+    return not isinstance(field, (Field, tack.Array)) and callable(getattr(field, "on", None))
 
 
 def _stored_field(data, field):

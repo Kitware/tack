@@ -8,8 +8,10 @@ canonical spelling, so `"m/s"`, `"m*s**-1"` and `"m/s^1"` are one unit. `None`
 is **unknown**, which is not the same as `"dimensionless"`: nothing derived
 from an unknown unit is guessed.
 
-The **spatial unit** is the geometry field's (`data.unit`), and the dataset's
-`origin` is in it.
+A vector field can carry an ordered tuple of units. `field.component(i)`
+reads column `i` with its unit. Geometry uses the same convention for
+coordinates and the dataset origin. For example, `data.axis_units` can be
+`("m", "m", "s")` for easting, northing and travel time.
 
 ## Where units come from
 
@@ -19,12 +21,12 @@ The **spatial unit** is the geometry field's (`data.unit`), and the dataset's
   brings its own unit.
 - `OctreeDataSet(..., units={name: unit})` (and `from_cells`): octree fields
   are arrays, so their units are a mapping; the spatial unit is the roots'.
-- The VTK interop reads and writes each array's `UNITS_LABEL`, the one unit
-  VTK 9.7.1 keeps: on point and cell data, the points' array, a rectilinear
-  grid's axes and a HyperTreeGrid's arrays and axes. VTK has nowhere to keep
-  an image's spatial unit. A label that is no unit (VTK's labels are free
-  text) is dropped with a warning; `^` is read as a power, as LLNL units and
-  VTK write it.
+- The VTK interop reads and writes `UNITS_LABEL` on field arrays and on
+  the array of point coordinates. For rectilinear grids and HyperTreeGrid
+  root coordinates, Tack reads the X axis label as the geometry unit. Export
+  writes that unit on every axis without converting coordinate values. An
+  image loses its spatial unit on export. An unrecognized VTK label gives a
+  warning and an unknown unit. Tack reads `^` as a power.
 
 Code units are scaled units, `"3.0857e21*cm"`, which need no registry of
 their own. Besides unyt's units, Tack knows the US survey foot, `ftUS`
@@ -54,7 +56,7 @@ Filters that compute a new quantity derive its unit from their inputs':
 | `gradients` | the field's per spatial unit; `flow_quantities`' divergence and vorticity the gradient's, the Q-criterion its square |
 | `jump` | the field's |
 | `dot`, `cross` | the product of the two, by its SI name where it has one (`N` times `m` is `J`) |
-| `composite` | the fields' one unit (two known units are refused) |
+| `composite` | each input field's unit, in component order |
 | `log_values` | a pure number, of a pure number (a dimensioned field is refused) |
 | `cell_geometry` | measures in the spatial unit to the cells' dimension (`m**3`, `m**2`, `m`), centroids in it |
 | `face_geometry`, `edge_lengths` | areas in the spatial unit to the faces' dimension (an edge's length on a surface), unit normals pure numbers; lengths in it |
@@ -73,6 +75,11 @@ convert to kelvin first. Labels, ids, flags and counts that are not
 quantities (`region`, `cell_ids`, `outlier`, `neighbors`) have no unit, and a
 result computed from a bare number -- `upwind_flux`'s constant velocity, a
 mass given as one number, the potential's `G` -- is unknown.
+
+A gradient of a field in decibels still computes its values. Its unit is
+unknown (`None`), as for other products or nontrivial powers of logarithmic
+units (`dB`, `B`, `Np`). Multiplication by a pure number preserves the
+logarithmic unit.
 
 ## Quantities as parameters
 

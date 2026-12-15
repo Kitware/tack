@@ -1725,6 +1725,13 @@ class LevelZeroBackend(GPUBackend):
         for obj, _ in released:
             _release(obj)
 
+    @property
+    def integrated(self) -> bool:
+        """``ZE_DEVICE_PROPERTY_FLAG_INTEGRATED``: an Intel GPU sharing the host's
+        memory."""
+        props = getattr(self, "_dev_props", None)
+        return bool(props is not None and props.flags & 1)
+
     def synchronize(self):
         """Wait for every launch, fill and copy queued on this backend. A
         launch's error surfaces here, at the next host access, rather than

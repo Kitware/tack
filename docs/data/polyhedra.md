@@ -187,9 +187,11 @@ cells when it reads them, and its `orient=True` repairs them.
 **The cell is star-shaped from its cell point.** Every face must be visible
 from the mean of the cell's points. Otherwise some sub-tetrahedra turn
 inside out and overlap the others. Concave cells are fine as long as this
-holds, as the dented cube shows. A C-shaped prism, whose points' mean lies
-in its notch, is not. The cell locator refuses such cells, and so do
-`probe` and advection, which use it.
+holds, as the dented cube shows. A cell that is not star-shaped from its
+mean is fanned from a point inside it that sees every face. A cell with no
+such point, such as a C-shaped prism whose points' mean lies in its notch,
+holds points by its winding number, and point data there is read by mean
+value coordinates.
 
 **A face belongs to at most two cells.** A face (an edge, in 2D) shared by
 three cells or more is refused when the faces are derived, whatever the

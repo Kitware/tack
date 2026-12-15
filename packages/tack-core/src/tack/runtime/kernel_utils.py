@@ -32,7 +32,7 @@ import weakref
 import numpy as np
 
 from tack.lang import ir
-from tack.lang.array import READ_ONLY_REMEDY, Array, SoaArray, Texture3D
+from tack.lang.array import Array, SoaArray, Texture3D, read_only_remedy
 from tack.lang.atomic_support import check_atomic_alignment, check_atomic_support
 from tack.lang.ir_traversal import clone_ir
 from tack.lang.ir_traversal import walk_ir as _walk_ir
@@ -576,7 +576,7 @@ def check_writable_arrays(kernel_name, written_arrays, args):
         if not array._writable:
             raise ValueError(
                 f"Kernel '{kernel_name}': {name} may be written, "
-                f"but its array is read-only. {READ_ONLY_REMEDY}")
+                f"but its array is read-only. {read_only_remedy(array)}")
         array._buffer.version += 1
 
 
@@ -652,8 +652,8 @@ def _fast_resolve(backend, kernel, args, specialize_disjoint):
     # so no type test per call.
     plan, variants, array_slots = hit
     if plan:
-        effective_args = _expand_with_plan(args, plan)
-        dispatch.check_devices(kernel.name, backend, effective_args)
+        effective_args = dispatch.bind_devices(kernel.name, backend,
+                                               _expand_with_plan(args, plan))
     else:
         effective_args = args
     disjoint = specialize_disjoint and _disjoint_by_slots(effective_args, array_slots)
@@ -687,8 +687,8 @@ def _resolve_variant(backend, kernel, args, kwargs, build, store_texture_shapes,
     effective_args = _flatten_soa(expanded)
     if template_args:
         # Plain arrays chose the backend (dispatch.launch_backend); a device
-        # class's arrays must agree.
-        dispatch.check_devices(kernel.name, backend, effective_args)
+        # class's arrays must agree, or inside `run_on` are read through copies.
+        effective_args = dispatch.bind_devices(kernel.name, backend, effective_args)
     vector_arrays = _detect_vector_arrays_from_args(kernel, args, template_args)
     texture_arrays = _detect_texture_arrays(kernel, args, template_args)
 

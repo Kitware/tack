@@ -24,7 +24,7 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.dataset import shapes
+from tack.dataset import shapes, units
 from tack.dataset.algorithms._amr_probe import _HierarchySearch, _search
 from tack.dataset.by_id import _as_vectors, _CellValues, _NoPolyhedra, _PointValues
 
@@ -181,6 +181,7 @@ def _velocity_kind(box, name):
     from tack.dataset.spaces import H1, Constant, Values
 
     field = box.fields[name]
+    units.uniform(f"advection of {name!r}", field.unit)
     if arrays.width_of(field.values) != 3:
         raise TypeError("advection needs a field of 3-vectors")
     space = field.space

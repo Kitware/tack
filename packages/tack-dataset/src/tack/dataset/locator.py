@@ -728,8 +728,10 @@ class CellLocator:
 
     @on_inputs_device
     def __init__(self, data, density=1.0, levels=None):
+        from tack.dataset import units
         from tack.dataset.dataset import DataSet
 
+        units.uniform("CellLocator geometry", data.unit)
         if levels not in (None, 1, 2):
             raise ValueError(f"a cell locator has 1 or 2 levels of bins, not {levels!r}")
         #: Cells with no reference element -- polyhedra, polygons, polylines --

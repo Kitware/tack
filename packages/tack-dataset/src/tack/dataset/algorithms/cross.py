@@ -60,7 +60,8 @@ def cross(data, a, b, level=None):
     from tack.dataset.box_set import over_box_set
 
     data = over_box_set(data, [n for n in (a, b) if isinstance(n, str)], level)
-    a, b = _field(data, a), _field(data, b)
+    a = _field(data, a, uniform_for="cross")
+    b = _field(data, b, uniform_for="cross")
     space, n = _same_space(a, b)
     if width_of(a.values) != 3 or width_of(b.values) != 3:
         raise TypeError("cross takes two 3-vector fields")

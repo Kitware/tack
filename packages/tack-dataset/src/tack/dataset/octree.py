@@ -259,8 +259,8 @@ class OctreeDataSet:
         One per node, nonzero hides it (``HIDDENCELL``).
     world : tack.communication.World, optional
         Where other ranks' trees are, for reductions; this process by default.
-    units : dict of str to str, optional
-        The fields' units, by name (``tack.dataset.units``).
+    units : dict, optional
+        Each field's shared unit or ordered component units, by name.
 
     Raises
     ------
@@ -328,7 +328,8 @@ class OctreeDataSet:
         unknown = set(units or {}) - set(self.fields)
         if unknown:
             raise KeyError(f"units for fields not given: {', '.join(map(repr, sorted(unknown)))}")
-        self.units = {name: _units.canonical(unit) for name, unit in (units or {}).items()}
+        self.units = {name: _units.for_components(unit, arrays.width_of(self.fields[name]) or 1)
+                      for name, unit in (units or {}).items()}
         self._geometry = None
         self._carried_keys = None
 
@@ -660,8 +661,8 @@ class OctreeDataSet:
             Names to one value per cell.
         world : tack.communication.World, optional
             Where other ranks' trees are.
-        units : dict of str to str, optional
-            The fields' units, by name.
+        units : dict, optional
+            Each field's shared unit or ordered component units, by name.
 
         Returns
         -------
@@ -730,7 +731,7 @@ class OctreeDataSet:
             weight_unit = _units.derived((self.unit, self.dimension))
         else:
             weight_unit = self.units.get(weights)
-        return _summary(*moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
+        return _summary(moments)._replace(unit=self.units.get(name), weight_unit=weight_unit)
 
     def _entropy(self, name, bins, weights, level):
         from tack.dataset.algorithms.entropy import _bits, _host_weighted_counts

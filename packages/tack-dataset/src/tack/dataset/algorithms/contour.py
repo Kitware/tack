@@ -609,9 +609,9 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     NotImplementedError
         If an ``H1`` field above order 1 is on cells subdivision does not
         take, or a 1D mesh's field is not point data on positions on the
-        points; or, of a hierarchy's cell field, the hierarchy spans MPI ranks,
-        is not 3D, or has boxes other than images along the axes or on more
-        than one device.
+        points; or, of a hierarchy's cell field, the hierarchy is not 3D, or has
+        boxes other than images along the axes or on more than one device a
+        rank.
 
     Notes
     -----
@@ -633,8 +633,9 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     on a 4096^2 image at ten values, 0.18 GB against 14.1.
 
     A hierarchy's point field's contour does not meet between levels (it
-    cracks there); its cell field's does (the dual mesh's). The dual mesh is one
-    process's, of image boxes in 3D.
+    cracks there); its cell field's does (the dual mesh's), of image boxes in
+    3D. Over MPI ranks each rank gives the surface of the dual cells its own
+    cells make, a crossing on a rank boundary on both ranks' surfaces.
     """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology
@@ -756,19 +757,28 @@ def _dual_contour(amr, name, value, merge_points, fields, subdivision, tolerance
     if subdivision not in (None, 1) or tolerance is not None:
         raise ValueError("a contour of a hierarchy's cell field takes no subdivision or "
                          "tolerance: its dual mesh is linear")
+    from tack.dataset.algorithms._amr_dual import _agreed
+
     names = _cell_names(amr, fields)
     if name not in [n for n, _ in names]:
         names = [*names, (name, name)]
-    box = next(iter(amr))[1]
-    with box.device:
-        field = box.fields[name]
-        _scalar_floating("contour", field)
-        value = _in_unit_of(field, value, "contour's value")
-        levels, nlevels, several = _levels(value, field)
-        dual = dual_mesh(amr, names, crossing=(name, levels.numpy()))
-        carried = None
-        if fields is not None:
-            carried = [n for n, _ in _cell_names(amr, fields)]
+
+    def checked(boxes):
+        # The values in the field's unit and type, from a rank with boxes.
+        field = boxes[0][1].fields[name]
+        with boxes[0][1].device:
+            _scalar_floating("contour", field)
+            levels, nlevels, several = _levels(_in_unit_of(field, value, "contour's value"),
+                                               field)
+            return levels.numpy(), nlevels, several
+
+    host, nlevels, several = _agreed(amr, checked)
+    dual = dual_mesh(amr, names, crossing=(name, host))
+    carried = None
+    if fields is not None:
+        carried = [n for n, _ in _cell_names(amr, fields)]
+    with dual.device:
+        levels = tack.array(host)
         return _shaped_surface(dual, _with_basis(dual, dual.fields[name]), levels, nlevels,
                                several, merge_points, carried, snap=False)
 

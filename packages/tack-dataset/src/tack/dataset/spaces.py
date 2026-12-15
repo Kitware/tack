@@ -561,7 +561,7 @@ def _wedge_tables(space, group, dtype):
 
 
 def _refuse_simplex_nodes(space, shape):
-    """Simplices and wedges above order 2 have equispaced nodes only (round 2): any
+    """Simplices and wedges above order 2 have equispaced nodes only: any
     other family is refused, with the remedy."""
     _refuse_bernstein(space, shape)
     if (bases.simplex_shape(shape) or bases.wedge_shape(shape)) and space.order > 2 \

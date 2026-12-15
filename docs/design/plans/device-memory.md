@@ -599,10 +599,16 @@ Steps 1 and 2 are independent. Step 3 needs 2. Step 5 needs 2 and 4.
     `integrated`, nothing spilled, and under an 8 MiB budget every allocation
     made and three counted past it; Metal's and the touched modules' tests
     (275) pass.
+  - **jura's RTX 6000 Ada (47.5 GiB)**:
+    - AhmedML under an 8 GB budget: every output unchanged; device peak 26.3 to 8.0 GiB, 604 spills and 464 restores, host RSS 6.2 to 24.4 GB.
+    - The M6: equal with and without a budget and on main (16.4 GiB without; 7.5 GiB and 75 spills under it).
+    - No budget: 62 GiB of arrays on the card, all right.
+    - Warm launches equal main's; Tack's dispatch 0.25-0.45 µs above it.
+    - The quick tier fails only main's tests.
+    - A restore of 2 GiB took about 2.4 s, against about 1 s that the measured copy speeds (H2D 4.6-5.9 GiB/s, D2H 3.0-4.6) would give. Half the time goes elsewhere, not traced; a fresh host buffer per spill is one suspect.
   - Not yet: an integrated CUDA GPU, the DGX Spark's GB10
-    ([#671](https://github.com/Kitware/tack/issues/671)), a 48 GB card under a
-    budget (the jura ticket), and the H100 on illyad, which needs a reset (MIG
-    mode "GPU requires reset").
+    ([#671](https://github.com/Kitware/tack/issues/671)), and the H100 on illyad,
+    which needs a reset (MIG mode "GPU requires reset").
 
 ## Related
 

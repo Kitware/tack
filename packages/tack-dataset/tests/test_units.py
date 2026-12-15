@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Physical units (phase U0 of the vault's units proposal): units on fields, the
+"""Physical units (``docs/vis-guide/design/units.md``): units on fields, the
 spatial unit on the geometry, kept by every filter that keeps a quantity,
 unknown (``None``) from the rest, mismatched spatial units refused, ``convert``
 on the device, and VTK's ``UNITS_LABEL`` both ways."""
@@ -64,6 +64,177 @@ def test_units_are_canonical_strings():
         units.canonical("furlongs per fortnight")
     with pytest.raises(TypeError, match="a unit is a string"):
         units.canonical(3.0)
+
+
+def test_quantities_share_the_packed_state():
+    data = td.uniform_grid((3, 2, 2))
+    cells = td.Constant(data)
+    state = tack.zeros((cells.size,), tack.vec(5, tack.f32))
+    data.fields["rho"] = td.Field.from_components(cells, state, 0, unit="kg/m^3", kind="Density")
+    data.fields["momentum"] = td.Field.from_components(
+        cells, state, 3, 2, 1, unit="kg/(m^2*s)", kind="Momentum")
+    data.fields["energy"] = td.Field.from_components(
+        cells, state, 4, unit="J/m^3", kind="EnergyStagnationDensity")
+
+    rows = np.arange(10, dtype=np.float32).reshape(2, 5)
+    tack.copyto(state, rows)
+    for name, columns, unit in (("rho", 0, "kg/m**3"), ("momentum", [3, 2, 1], "kg/(m**2*s)"),
+                                ("energy", 4, "J/m**3")):
+        field = data.fields[name]
+        assert field.space is cells and units.same(field.unit, unit)
+        np.testing.assert_array_equal(field.values.numpy(), rows[:, columns])
+    assert data.fields["momentum"].kind == td.Kind("Momentum")
+    length = td.magnitude(data, "momentum")
+    assert length.unit == data.fields["momentum"].unit
+    np.testing.assert_allclose(length.values.numpy(), np.linalg.norm(rows[:, 1:4], axis=1))
+    with pytest.raises(ValueError, match="component 5"):
+        td.Field.from_components(cells, state, 5)
+    with pytest.raises(ValueError, match="units like"):
+        td.Field.from_components(cells, state, 0, unit="s", kind="Density")
+
+
+@pytest.mark.parametrize("layout", ["cloud", "image", "rectilinear"])
+def test_space_time_coordinates(layout):
+    labels = ("m", "m", "s")
+    origin = (1000., 2000., 10.)
+    if layout == "cloud":
+        points = np.array([[1001., 2002., 13.], [1002., 2003., 14.]])
+        data = td.point_cloud(points, origin=origin, unit=labels, dtype=tack.f64)
+    elif layout == "image":
+        data = td.uniform_grid((2, 2, 2), spacing=(2, 4, 0.5), unit=labels, dtype=tack.f64)
+        data.origin = origin
+    else:
+        data = td.rectilinear_grid([1., 2.], [5., 8.], [0., .1], unit=labels, dtype=tack.f64)
+        data.origin = origin
+    points = data.world_positions()
+    assert data.unit == data.geometry.component_units == labels
+    time_axis = data.geometry.component(2)
+    assert time_axis.unit == "s"
+    np.testing.assert_allclose(time_axis.values.numpy() + data.origin[2], points[:, 2])
+    rebased = data.rebased((900., 1900., 9.))
+    assert rebased.unit == labels
+    np.testing.assert_allclose(rebased.world_positions(), points)
+    scaled = td.convert(data, ("km", "m", "ms"))
+    assert scaled.unit == ("km", "m", "ms")
+    np.testing.assert_allclose(scaled.world_positions(), points * [.001, 1, 1000])
+    np.testing.assert_allclose(scaled.origin, np.array(origin) * [.001, 1, 1000])
+    with pytest.raises(ValueError, match="cannot convert"):
+        td.convert(data, "m")
+    with pytest.raises(ValueError, match="edge_lengths.*common unit"):
+        td.edge_lengths(data=data)
+    with pytest.raises(ValueError, match="PointLocator.*common unit"):
+        td.PointLocator(data)
+    swap = np.eye(4)[[2, 1, 0, 3]]
+    moved = td.transform(data, swap)
+    assert moved.unit == ("s", "m", "m")
+    np.testing.assert_allclose(moved.world_positions(), points[:, [2, 1, 0]])
+    swap[0, 0] = 1.
+    with pytest.raises(ValueError, match="mixes component units"):
+        td.transform(data, swap)
+
+
+def test_axis_units_on_oriented_grid_and_amr():
+    grid = td.uniform_grid((3, 2, 2), spacing=(2., 1., .125), unit=("m", "m", "s"),
+                           direction=[[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+    converted = td.convert(grid, ("cm", "km", "ms"))
+    np.testing.assert_allclose(converted.world_positions(), grid.world_positions() * [100., .001, 1000.])
+    amr = td.AMRDataSet([[td.uniform_grid((3, 2, 2), unit=grid.unit)]])
+    assert td.cell_centers(amr).unit == grid.axis_units
+    with pytest.raises(ValueError, match="cell_geometry.*common unit"):
+        td.cell_geometry(amr)
+
+
+def test_slice_along_time_axis():
+    grid = td.uniform_grid((3, 3, 3), spacing=(10., 20., .5), unit=("m", "m", "s"))
+    cut = td.slice_plane(grid, (0, 0, 0), (0, 0, 1), value="250 ms")
+    assert cut.axis_units == grid.axis_units and cut.num_points > 0
+    np.testing.assert_allclose(cut.world_positions()[:, 2], .25)
+    with pytest.raises(ValueError, match="plane distance.*common unit"):
+        td.slice_plane(grid, (0, 0, 0), (1, 0, 1))
+
+
+def test_mixed_unit_field():
+    data = td.uniform_grid((2, 2, 2))
+    coords = td.Field(data.geometry.space, data.geometry.values, ("m", "m", "s"))
+    data.fields["survey"] = coords
+    assert coords.values is data.geometry.values
+    for name, operation in (("magnitude", lambda: td.magnitude(data, "survey")),
+                            ("dot", lambda: td.dot(data, "survey", "survey")),
+                            ("gradients", lambda: td.gradients(data, "survey"))):
+        with pytest.raises(ValueError, match=rf"{name}.*survey.*common unit"):
+            operation()
+    kept = td.values_at_centers(data, "survey")
+    assert kept.unit == coords.unit
+    np.testing.assert_allclose(kept.component(2).values.numpy(), [.5])
+    converted = td.convert(data, ("cm", "m", "ms"), field="survey")
+    assert converted.unit is None
+    np.testing.assert_allclose(converted.fields["survey"].values.numpy(),
+                               coords.values.numpy() * [100, 1, 1000])
+    assert td.Field(coords.space, coords.values, ("m", "m", "m")).unit == "m"
+    with pytest.raises(ValueError, match="expected 3 component units"):
+        td.Field(coords.space, coords.values, ("m", "s"))
+    assert units.common("survey", [("km", "s"), ("km", None)]) == ("km", None)
+    assert units.same_dimensions(("km", "s"), ("m", "ms"))
+    assert units.same_dimensions(("m", None), "cm")
+    assert not units.same_dimensions(("m", "s"), "cm")
+    with pytest.raises(ValueError, match="survey, component 1"):
+        units.common("survey", [("km", "s"), ("km", "m")])
+
+
+@pytest.mark.parametrize("layout", ["aos", "soa"])
+def test_converting_components_preserves_reconstructed_gradient(layout):
+    grid = td.uniform_grid((2, 2, 2), unit="m")
+    space = td.H1(grid)
+    state = np.tile([1., 2., 20.], (space.size, 1)).astype(np.float32)
+    tensor = np.arange(1, 10, dtype=np.float32).reshape(1, 3, 3).repeat(space.size, axis=0)
+    gradient = td.Field(space, tack.array(tensor, tack.mat(3, 3, tack.f32), layout=layout),
+                        ("dimensionless",) * 3 + ("s/m",) * 3 + ("K/m",) * 3)
+    field = td.Field(space, tack.array(state, tack.vec3(), layout=layout),
+                     ("m", "s", "degC"), gradient=gradient)
+    converted = td.convert(field, ("cm", "ms", "degF"))
+    np.testing.assert_allclose(converted.values.numpy()[0], [100., 2000., 68.])
+    assert converted.values.layout == layout
+    for row, (scale, unit) in enumerate(zip((100., 1000., 1.8), ("cm/m", "ms/m", "R/m"))):
+        component = converted.component(row)
+        assert units.same(component.gradient.unit, unit)
+        expected = tensor[:, row, :] * scale
+        np.testing.assert_allclose(component.gradient.values.numpy(), expected)
+        np.testing.assert_allclose(td.gradients(grid, component).values.numpy(), expected[:1])
+    assert td.convert(field, field.unit).gradient is gradient
+    np.testing.assert_array_equal(gradient.values.numpy(), tensor)
+
+
+def test_converting_an_explicitly_labelled_logarithmic_gradient():
+    grid = td.uniform_grid((2, 2, 2), unit="m")
+    space = td.H1(grid)
+    gradient = td.Field(space, tack.ones((space.size,), tack.vec3()), "B/m")
+    level = td.Field(space, tack.ones((space.size,)), "B", gradient=gradient)
+    converted = td.convert(level, "dB")
+    assert converted.gradient.unit == "dB/m"
+    np.testing.assert_allclose(converted.gradient.values.numpy(), 10.)
+
+
+def test_mixed_axis_plane_parameters_and_octree_fields():
+    grid = td.uniform_grid((2, 2, 2), unit=("m", "m", "s"))
+    cut = td.slice_plane(grid, ("20 cm", "10 cm", "250 ms"), (0, 0, 1), value="250 ms")
+    assert cut.num_points
+    np.testing.assert_allclose(cut.world_positions()[:, 2], .5)
+    octree = td.OctreeDataSet(grid, [0], [0], [0], fields={"state": [[1., 2., 3.]]},
+                              units={"state": ("kg", "m", "s")})
+    leaves = octree.leaves()
+    assert leaves.axis_units == grid.axis_units
+    assert leaves.fields["state"].component(2).unit == "s"
+    np.testing.assert_allclose(leaves.fields["state"].component(2).values.numpy(), [3.])
+
+
+def test_integrating_mixed_components():
+    grid = td.uniform_grid((2, 2, 2), spacing=(2., 2., 2.), unit="m")
+    grid.fields["state"] = td.Field(td.Constant(grid), tack.array([[1., 2., 3.]], tack.vec3()),
+                                    ("kg/m**3", "1/s", None))
+    for data in (grid, td.PartitionedDataSet([grid])):
+        integral = td.integrate(data, ["state"])
+        np.testing.assert_allclose(integral.values["state"], [8., 16., 24.])
+        assert integral.units["state"] == ("kg", "m**3/s", None)
 
 
 def test_conversions_and_sameness():
@@ -384,7 +555,7 @@ def test_hypertreegrid_units_both_ways():
     assert back.unit == "kpc" and back.units == {"T": "K"}
 
 
-# -- derived units (U1) ------------------------------------------------------------------
+# -- derived units -----------------------------------------------------------------------
 
 def test_derived_units_deltas_and_names():
     assert units.derived(("K", 1), ("m", -1)) == "K/m"
@@ -406,6 +577,29 @@ def test_derived_units_deltas_and_names():
     assert units.dimensionless_or_none("x", None) is None
     with pytest.raises(ValueError, match="x takes a pure number"):
         units.dimensionless_or_none("x", "km/m")
+
+
+def test_products_of_logarithmic_units_have_no_unit():
+    # Decibels, bels and nepers do not multiply: a gradient of decibels is not
+    # decibels per metre, so its unit is unknown, not unyt's error (#619).
+    assert units.derived("dB") == "dB" and units.derived("dB", "1") == "dB"
+    for scaled in ("0.5*dB", "sqrt(2)*dB"):
+        assert units.derived(scaled) == units.canonical(scaled)
+    for terms in (("bel", ("m", 0)), (("m", 0), "bel")):
+        assert units.derived(*terms) == "B"
+    for terms in (("degC", "dB"), ("dB", "degC")):
+        with pytest.raises(ValueError, match="offset zero"):
+            units.derived(*terms)
+    for terms in ((("dB", 2),), (("dB", 0),), ("dB", "dB"), ("dB", ("m", -1)),
+                  ("Np", ("s", -1)), ("m", ("B", -1)), ("dB", "cm/m"),
+                  ("dB/m",), ("dB/m", "m"), ("dB**2",), ("dB/Np",)):
+        assert units.derived(*terms) is None, terms
+    data = _labelled(_hexes(tack.device("cpu")))
+    level = td.DataSet(data.topology, data.geometry, unit=data.unit, fields={
+        **data.fields, "level": td.Field(data.fields["s"].space, data.fields["s"].values, "dB")})
+    gradient = td.gradients(level, "level")
+    assert gradient.unit is None
+    assert np.allclose(gradient.values.numpy(), td.gradients(data, "s").values.numpy())
 
 
 def _celsius(data):
@@ -462,8 +656,7 @@ def test_products_composites_and_logarithms():
     assert td.log_values(data, "r").unit == "dimensionless"
     with pytest.raises(ValueError, match="takes a pure number"):
         td.log_values(data, "s")
-    with pytest.raises(ValueError, match="composite's fields is in"):
-        td.composite(data, "s", "r", "s")
+    assert td.composite(data, "s", "r", "s").unit == ("K", "dimensionless", "K")
 
 
 def test_geometry_and_fluxes():
@@ -529,7 +722,7 @@ def test_interpolate_takes_the_unit_it_cannot_infer():
     assert td.interpolate(data, _height, td.H1(data)).unit is None
 
 
-# -- quantities as parameters (U2) -------------------------------------------------------
+# -- quantities as parameters ------------------------------------------------------------
 
 def test_quantities_parse_and_convert():
     assert units.quantity("10 cm") == (10.0, "cm")

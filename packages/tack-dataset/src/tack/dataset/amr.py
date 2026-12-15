@@ -139,7 +139,9 @@ class AMRDataSet:
         out = cls.__new__(cls)
         out.world, out.dimension, out.ratios = base.world, base.dimension, base.ratios
         out._boxes, out._first, out.domain = base._boxes, base._first, base.domain
+        out._mixed_axis_units = base._mixed_axis_units
         out._extents, out.layers, out._fills = extents, layers, fills
+        out._image_lattice = base._image_lattice
         out.levels = tuple(PartitionedDataSet(pieces, base.world) for pieces in levels)
         return out
 
@@ -345,10 +347,12 @@ class AMRDataSet:
     def _check_call(self, name):
         """Refuse a filter that does not take a hierarchy (``on_inputs_device`` asks),
         by its name, saying which do and what to do instead."""
+        from tack.dataset import units
         from tack.dataset.box_set import FILTERS
 
         if name not in FILTERS:
             raise TypeError(_refused(f"{name}()"))
+        units.check_geometry(name, self._mixed_axis_units)
 
     _DATASET_ONLY = frozenset(("fields", "topology", "geometry", "ghosts", "num_cells",
                                "num_points", "origin", "id_dtype", "dtype", "sets",
@@ -435,25 +439,33 @@ class AMRDataSet:
                             (marks.cells.numpy() & Ghosts.DUPLICATECELL).any():
                         raise ValueError(f"box {k} of level {level} has ghost cells "
                                          "(DUPLICATECELL): give the boxes without them")
-            return sorted({piece.unit or "" for pieces in given for piece in pieces})
+            return sorted({piece.unit for pieces in given for piece in pieces}, key=repr)
 
         spatial = agree(self.world, mine)
-        units.common("an AMRDataSet's boxes' geometry",
-                     [unit or None for part in spatial for unit in part])
+        labels = [unit for part in spatial for unit in part]
+        units.common("an AMRDataSet's boxes' geometry", labels)
+        self._mixed_axis_units = next((u for u in labels if isinstance(u, tuple)), None)
         _one_time("an AMRDataSet's boxes", [t for part in self.world._allgather(
             sorted({(piece.time, piece.time_unit) for pieces in given for piece in pieces},
                    key=repr)) for t in part])
         device = next((pieces[0].device for pieces in given if pieces), None)
         with device if device is not None else contextlib.nullcontext():
             self._check_nesting()
+        # Keep level zero's world lattice on every rank, including those that
+        # own only fine boxes or no boxes. VTK can then convert a rank locally.
+        self._image_lattice = None
         for level, pieces in enumerate(given):
-            lattices = self.world._allgather([_lattice(piece, self.dimension)
+            lattices = self.world._allgather([_lattice(piece, 3)
                                               for piece in pieces])
             lattices = [entry for part in lattices for entry in part if entry is not None]
+            if level == 0 and lattices:
+                self._image_lattice = lattices[0]
+            if len(lattices) != len(self._boxes[level]):
+                self._image_lattice = None
             if len(lattices) < 2:
                 continue
-            spacings = np.array([np.asarray(entry[0], np.float64) for entry in lattices])
-            origins = np.array([np.asarray(entry[1], np.float64) for entry in lattices])
+            spacings = np.array([entry[0][:self.dimension] for entry in lattices])
+            origins = np.array([entry[1][:self.dimension] for entry in lattices])
             ref_spacing, ref_origin = spacings[0], origins[0]
             tolerance = 1e-6 * float(np.max(np.abs(ref_spacing)))
             # ``np.allclose`` of each against the first, every box at once.
@@ -814,40 +826,6 @@ def in_device_buffers(levels):
     return levels
 
 
-def _box_bins(boxes, lo, hi, d):
-    """Bins of a uniform grid over a level's cell-index box ``[lo, hi)``, each the
-    boxes of ``boxes`` (``(n, 2, 3)``, ``[lo, hi)``) that meet it, closed, in index
-    order: ``(size, dims, offsets, ids)``, a bin's cells along each axis (the
-    largest box's), the bins along each axis, and bin ``b``'s boxes
-    ``ids[offsets[b]:offsets[b + 1]]``. A bin is at least as large as any box, so
-    a box meets at most two bins along an axis, and the bins reach one past the
-    domain, so a closed box's upper corner has a bin."""
-    n = len(boxes)
-    size = np.ones(3, np.int64)
-    if n:
-        size[:d] = np.maximum((boxes[:, 1, :d] - boxes[:, 0, :d]).max(axis=0), 1)
-    dims = np.ones(3, np.int64)
-    dims[:d] = (hi[:d] - lo[:d]) // size[:d] + 2
-    first = (boxes[:, 0, :] - lo) // size
-    last = (boxes[:, 1, :] - lo) // size
-    first[:, d:], last[:, d:] = 0, 0
-    last = np.minimum(last, dims - 1)
-    span = (last - first + 1).max(axis=0) if n else np.ones(3, np.int64)
-    bins, ids = [], []
-    for dz in range(int(span[2])):
-        for dy in range(int(span[1])):
-            for dx in range(int(span[0])):
-                at = first + np.array([dx, dy, dz])
-                ok = (at <= last).all(axis=1)
-                bins.append(at[ok, 0] + dims[0] * (at[ok, 1] + dims[1] * at[ok, 2]))
-                ids.append(np.flatnonzero(ok))
-    bins = np.concatenate(bins) if bins else np.zeros(0, np.int64)
-    ids = np.concatenate(ids) if ids else np.zeros(0, np.int64)
-    order = np.lexsort((ids, bins))
-    offsets = np.concatenate([[0], np.cumsum(np.bincount(bins, minlength=int(np.prod(dims))))])
-    return size, dims, offsets, ids[order]
-
-
 def _box(piece, dimension):
     """A box's cell-index box in its level, three axes, ``[lo, hi)``."""
     topology = piece.topology
@@ -871,7 +849,8 @@ def _lattice(piece, dimension):
     if coordinates.ORIENTED:
         raise ValueError("an AMR image box is axis-aligned: give it no direction matrix")
     spacing = np.asarray(coordinates._spacing, np.float64)[:dimension]
-    offset = np.asarray(piece.topology.offset, np.float64)
+    offset = np.zeros(dimension)
+    offset[:len(piece.topology.offset)] = piece.topology.offset
     corner = np.asarray(coordinates._origin, np.float64)[:dimension] + \
         np.asarray(piece.origin, np.float64)[:dimension]
     return spacing, corner - offset * spacing

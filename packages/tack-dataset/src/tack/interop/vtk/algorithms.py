@@ -34,8 +34,8 @@ names and a collection's data assembly.
 An AMR hierarchy (``vtkOverlappingAMR``) is one Tack ``AMRDataSet``, its boxes marked
 with what a finer box covers (``REFINEDCELL``) and what a sibling holds. The filters
 whose Tack algorithm takes one take it whole -- ``Probe`` (as its source),
-``Statistics``, ``Entropy``, ``Integrate``, ``Voxelize``, ``GhostCells`` and
-``AverageDown`` -- so each region counts once; a hierarchy out (``GhostCells``,
+``Statistics``, ``Entropy``, ``Integrate``, ``Voxelize``, ``GhostCells``,
+``AverageDown`` and ``DualGrid`` -- so each region counts once; a hierarchy out (``GhostCells``,
 ``AverageDown``) has the input's boxes. The others run box by box, each level's
 boxes as the pieces of a partitioned dataset, leaving out the cells finer boxes
 cover, as Tack's filters do on AMR: a filter that computes fields gives the
@@ -104,6 +104,7 @@ __all__ = [
     "Cylindrical",
     "Deposit",
     "Dot",
+    "DualGrid",
     "EdgeLengths",
     "Elevation",
     "Entropy",
@@ -199,8 +200,10 @@ _TREES = (vtkMultiBlockDataSet, vtkPartitionedDataSetCollection)
 # Python wrapper (``_CACHE``): VTK keeps a wrapper's attributes while its C++ object
 # lives, on every later wrapper of it (the one GetInputData gives in the next
 # filter), and frees them with the object, so an entry lives exactly as long as its
-# dataset, with no observer to call (a DeleteEvent observer crashed Python's
-# collector, VTK bugs 19 in the vault). On VTK master a wrapper costs the same however
+# dataset, with no observer to call (not a DeleteEvent observer: when Python's
+# collector frees a cycle holding the dataset's wrapper, it clears the observer,
+# which only the dataset refers to, first, and the DeleteEvent then called the
+# cleared function and crashed Python). On VTK master a wrapper costs the same however
 # many objects keep attributes (0.6 us); VTK 9.7.1 sweeps them at every wrapper (50 us
 # with 10,000), as it does the attributes the pythonic API gives every wrapper.
 #
@@ -300,10 +303,9 @@ def _converted(vtk_data):
     """``vtk_to_dataset(vtk_data, dtype=None, copy=False)``, a grid with polyhedra read
     with every cell a polyhedron: most filters do not take polyhedra beside shaped
     cells yet (#307), and each wrapper keeps the reading it had."""
-    from tack.interop.vtk import vtk_to_dataset
+    from tack.interop.vtk import _has_polyhedra, vtk_to_dataset
 
-    faces = vtk_data.GetPolyhedronFaces() if hasattr(vtk_data, "GetPolyhedronFaces") else None
-    polyhedral = "all" if faces is not None and faces.GetNumberOfCells() else None
+    polyhedral = "all" if _has_polyhedra(vtk_data) else None
     return vtk_to_dataset(vtk_data, dtype=None, copy=False, polyhedral=polyhedral)
 
 
@@ -1459,8 +1461,8 @@ def _component_of(data, key, component):
     filters take one: ``component`` (by default the first), or ``"magnitude"``. A
     component is a view of the vector's values (``ExtractComponent``), nothing
     copied."""
-    from tack.arrays import ExtractComponent, width_of
-    from tack.dataset import Field, magnitude
+    from tack.arrays import width_of
+    from tack.dataset import magnitude
 
     field = data.fields[key]
     width = width_of(field.values)
@@ -1473,7 +1475,7 @@ def _component_of(data, key, component):
     c = 0 if component is None else int(component)
     if not 0 <= c < width:
         raise ValueError(f"{key!r} has {width} components, not a component {c}")
-    return Field(field.space, ExtractComponent(field.values, c), field.unit)
+    return field.component(c)
 
 
 class _OfAComponent(TackAlgorithm):
@@ -3838,6 +3840,41 @@ class AverageDown(TackAlgorithm):
         return out
 
 
+class DualGrid(TackAlgorithm):
+    """Runs ``td.dual_grid`` in a VTK pipeline.
+
+    It gives an AMR hierarchy's dual mesh as an unstructured grid: the cells'
+    centres as points, the cell arrays as point arrays, and hexahedra about the
+    corners leaf cells share, collapsed where levels meet. A ``vtkContourFilter``
+    of it does not crack between levels, where a contour of the boxes' own cells
+    does. ParaView's counterpart is ``vtkAMRDualGridHelper`` (its dual contour).
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.dual_grid``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    OUTPUT = "vtkUnstructuredGrid"
+    AMR_PORTS = (0,)
+    FUNCTION = "dual_grid"
+
+    def compute(self, data):
+        from tack.dataset import AMRDataSet
+
+        if not isinstance(data, AMRDataSet):
+            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR), not a "
+                            f"{type(data).__name__}")
+        return super().compute(data)
+
+
 def _with_copy_of(amr, key):
     """``amr`` with each box's field ``key`` a copy of it, the rest shared."""
     import tack
@@ -3963,16 +4000,13 @@ def _on_points(space):
 def _component_pieces(pieces, key, component):
     """``pieces`` with the field ``key``'s ``component`` (a scalar field's self for None)
     as the field ``__value__``."""
-    from tack.arrays import ExtractComponent
-    from tack.dataset import DataSet, Field, PartitionedDataSet
+    from tack.dataset import DataSet, PartitionedDataSet
 
     out = []
     for piece in pieces:
         field = piece.fields[key]
-        values = field.values if component is None else ExtractComponent(field.values,
-                                                                          component)
         out.append(DataSet(piece.topology, piece.geometry,
-                           fields={"__value__": Field(field.space, values, field.unit)},
+                           fields={"__value__": field if component is None else field.component(component)},
                            ghosts=piece.ghosts, global_ids=piece.global_ids,
                            **piece._frame()))
     return PartitionedDataSet(out, world=pieces.world)

@@ -55,19 +55,30 @@ def _listed_faces(starts, firsts, loc_faces, listed):
 
 @tack.kernel
 def _ring_sizes(listed, face_offsets, sizes):
+    # A listed -(n+1) is face n reversed (VTK 9.8's shared faces).
     for r in range(listed.shape[0]):
         f = listed[r]
+        if f < 0:
+            f = -f - 1
         sizes[r] = face_offsets[f + 1] - face_offsets[f]
 
 
 @tack.kernel
 def _ring_points_of(listed, face_offsets, ring_offsets, face_points, ring_points):
-    # Each ring's points, its face's as VTK stores them.
+    # Each ring's points, its face's as VTK stores them, or in reverse for a listed
+    # -(n+1), as VTK reads face n for that cell.
     for r in range(listed.shape[0]):
-        s = face_offsets[listed[r]]
+        f = listed[r]
         o = ring_offsets[r]
-        for j in range(ring_offsets[r + 1] - o):
-            ring_points[o + j] = face_points[s + j]
+        n = ring_offsets[r + 1] - o
+        if f < 0:
+            s = face_offsets[-f - 1]
+            for j in range(n):
+                ring_points[o + j] = face_points[s + n - 1 - j]
+        else:
+            s = face_offsets[f]
+            for j in range(n):
+                ring_points[o + j] = face_points[s + j]
 
 
 def device_for(grid, options):
@@ -137,6 +148,7 @@ def _convert(grid, options, shift, device):
         _lagrange,
         _negative_cells,
         _negative_volumes,
+        _polyhedron_arrays,
         _present_types,
         _suspect_frames,
         _units_label,
@@ -196,7 +208,7 @@ def _convert(grid, options, shift, device):
     polyhedra = inside_out_polyhedra = None
     if 42 in present:
         listed_cells = np.flatnonzero(types == 42)
-        locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
+        locations, faces = _polyhedron_arrays(grid)
         loc_offsets = np.asarray(locations.offsets_array).astype(np.int64, copy=False)
         loc_faces = np.asarray(locations.connectivity_array)
         face_offsets = np.asarray(faces.offsets_array)

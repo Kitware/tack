@@ -165,8 +165,31 @@ It is `f32` until set, and process-wide.
   prototype's device; and `from_dlpack`, which defaults to the default
   device when that can wrap the tensor, else the tensor's own device.
 - `a.to_device(device)` returns `a` itself when its memory is usable on
-  `device`, else a copy made through the host. `tack.array(a, device=...)`
+  `device`, else a copy made through the host, or on `device` from a
+  current copy there (`on`). `tack.array(a, device=...)`
   and `tack.asarray(a, device=...)` move a Tack array the same way.
+- `a.on(device)` returns a read-only array of `a`'s values on `device`: over
+  `a`'s own memory where `device` can address it (its device, its memory
+  domain, or the CPU for a Metal array, whose memory is the host's: the CPU
+  reads it once the Metal launches queued before are done), else over a copy
+  Tack keeps there. A copy belongs to the allocation (a view's copy is its
+  whole array's), is stamped with the allocation's write count
+  (`DeviceBuffer.version`), and is made again by the next `on` after a write;
+  until then the array `on` returned keeps the values it copied. Copies are
+  counted on their device (`tack.memory_info`'s `copies`) and live as long as
+  the array. A kernel that may store to an array `on` gave raises
+  `ValueError`, and a host write `RuntimeError`, saying to write the array
+  itself or give the kernel a writable array on its device. `a.touch()`
+  counts a write Tack did not see (through memory it handed out or wrapped),
+  so copies and what was derived from the values are made again.
+- `with tack.run_on(device):` runs every launch in the block on `device`, on
+  this thread, whatever its arrays' devices: an array (or a device class's
+  array) in another memory domain is bound as `array.on(device)`, so a kernel
+  may store only to arrays `device` can address. Inside the block `device` is
+  the default, even under `with other:`, so new arrays and library functions'
+  temporaries are made there; `device=` still names another. Blocks nest; the
+  innermost wins. Outside a block nothing changes, and a warm call pays no
+  measurable cost for it.
 - Copies, `astype`, `reshape`, reductions, `fill`, `concat` (the first
   array's device) and textures stay on their array's device.
 - **Launch placement:** a kernel runs on the default device when that
@@ -339,6 +362,23 @@ call, not for later ones, and raises a queued launch's error at the
 `await`, after waiting for the other devices; `await a.numpy_async()` does the same for a read. A backend
 waits off the loop through `Backend.async_marker()`; without one (the
 CPU), the wait is inline.
+
+### Memory
+
+Defined in `runtime/memory_stats.py`. `tack.memory_info(device=None)` returns a
+`tack.MemoryInfo` for a device (the default device for None), in bytes:
+`live`, Tack's live arrays there (the arrays whose home it is and the copies
+`on` made there, each counted for the bytes it asked for, a view with its
+array); `peak`, the most `live` has been since the device was first used or
+`tack.reset_peak_memory(device)`; `copies`, the part of `live` that is copies;
+`cached`, what Tack's caches keep for reuse, not in `live` (HIP's buffer cache,
+Metal's pool, what CUDA's pool reserves beyond its use); `device_free` and
+`device_total`, the driver's answer (`cuMemGetInfo`, `hipMemGetInfo`, Metal's
+working set, the host's memory on the CPU) or `None`; and `integrated`,
+whether the device's memory is the host's. Memory from outside
+(`array_from_ptr`, imports without a copy), scalar packs and texture images are
+not counted. `with tack.memory_peak(device) as peak:` gives in `peak.bytes`
+the most the block's arrays held at once above what was live when it began.
 
 ### Reductions
 

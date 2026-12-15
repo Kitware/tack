@@ -512,6 +512,10 @@ Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
 | [`average_down`](#tack.dataset.algorithms.amr_ghosts.average_down) | finer levels' data averaged into the coarse cells they cover, in place | AMR | — | — |
+| [`dual_grid`](#tack.dataset.algorithms.dual_grid.dual_grid) | the dual mesh: cells' centres joined across boxes and levels, whose contours do not crack | AMR | vtkAMRDualGridHelper (ParaView) | — |
 
 ::: tack.dataset.algorithms.amr_ghosts.average_down
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.dual_grid.dual_grid
     options: {show_root_full_path: false}

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 """Streamlines through AMR-Wind's hierarchy over MPI ranks: each rank reads its share of
-the boxes (the reader's deal, or DEAL=space for slabs of space balanced by cells), and
+the boxes (by space, the reader's default, or DEAL=file for stretches of the files), and
 the particles go through each rank's boxes and halo, routed to the rank of the finest
 leaf holding them. Rank 0 gives every seed. CHECK=1 also runs one process on rank 0
 and compares each path. `mpiexec -n N python amrwind_mpi.py [seeds] [steps]`."""
@@ -13,14 +13,10 @@ import time
 import numpy as np
 from mpi4py import MPI
 
-sys.path.insert(0, os.path.expanduser("~/Work/amrex-reader"))
-import vtkmodules.vtkCommonDataModel  # noqa: F401
-from amrex_reader import read_plotfile
-
 import tack
 import tack.dataset as td
 from tack import communication as tc
-from tack.interop.vtk import vtk_to_dataset
+from tack.io.amrex import read_plotfile
 
 F = "velocity"
 comm = MPI.COMM_WORLD
@@ -43,28 +39,9 @@ def phase(label, f):
     return out
 
 
-owner = None
-if os.environ.get("DEAL") == "space":
-    from amrex_reader import read_header
-    plot = read_header(PLOT)
-    scale, centres, cells = 1.0, [], []
-    for k, lv in enumerate(plot.levels):
-        lo, hi = lv.boxes[:, 0], lv.boxes[:, 1] + 1
-        centres.append((lo + hi) / 2 / scale)
-        cells.append(np.prod(hi - lo, axis=1))
-        if k < len(plot.ratios):
-            r = plot.ratios[k]
-            scale *= r if np.isscalar(r) else r[0]
-    centres, cells = np.concatenate(centres), np.concatenate(cells)
-    axis = int(np.argmax(centres.max(axis=0) - centres.min(axis=0)))
-    order = np.argsort(centres[:, axis], kind="stable")
-    share = np.cumsum(cells[order]) / cells.sum()
-    owner = np.empty(len(cells), np.int64)
-    owner[order] = np.minimum((share * size - 1e-12).astype(np.int64), size - 1)
-vtk_amr = phase("read_plotfile", lambda: read_plotfile(PLOT, fields=[F], comm=comm,
-                                                       owner=owner))
-amr = phase("vtk_to_dataset", lambda: vtk_to_dataset(vtk_amr, copy=True,
-                                                     world=tc.World(comm)))
+amr = phase("read_plotfile", lambda: read_plotfile(
+    PLOT, fields=[F], world=tc.World(comm),
+    partition="file" if os.environ.get("DEAL") == "file" else "space"))
 boxes = [b for _, b in amr]
 corners = []
 for box in boxes:
@@ -82,7 +59,7 @@ seeds = every if rank == 0 else np.zeros((0, 3))
 cells = comm.gather(sum(b.num_cells for b in boxes), root=0)
 if rank == 0:
     print(f"{size} ranks, {os.environ.get('TACK_CPU_THREADS', 'all')} threads a rank; {amr}; "
-          f"deal {os.environ.get('DEAL', 'reader')}; cells a rank {min(cells)}-{max(cells)}; "
+          f"deal {os.environ.get('DEAL', 'space')}; cells a rank {min(cells)}-{max(cells)}; "
           f"{len(every)} seeds, {steps} RK4 steps of 0.5 s", flush=True)
 
 
@@ -117,10 +94,10 @@ peak = comm.gather(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * rss_unit
 if rank == 0:
     print(f"peak RSS a rank {min(peak):.1f}-{max(peak):.1f} GiB", flush=True)
 if os.environ.get("CHECK") == "1":
-    del amr, boxes, vtk_amr, lines
+    del amr, boxes, lines
     gathered = comm.gather(mine, root=0)
     if rank == 0:
-        whole = vtk_to_dataset(read_plotfile(PLOT, fields=[F]), copy=True, world=tc.World())
+        whole = read_plotfile(PLOT, fields=[F])
         alone = td.streamlines(whole, F, every, 0.5, steps)
         x = alone.geometry.values.numpy().reshape(-1, 3)
         offsets = alone.topology.line_offsets.numpy()

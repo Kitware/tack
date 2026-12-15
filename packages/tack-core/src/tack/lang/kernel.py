@@ -276,6 +276,8 @@ class Kernel:
     def __call__(self, *args, **kwargs):
         # Where the arrays are: the default device if it can address them.
         backend = dispatch.launch_backend(self.name, args)
+        if dispatch._open_run_on and dispatch.running_on() is backend:
+            args = dispatch.reading_on(backend, args)   # others' arrays through copies
         try:
             backend.execute(self, args, kwargs)
             if dispatch._debug:

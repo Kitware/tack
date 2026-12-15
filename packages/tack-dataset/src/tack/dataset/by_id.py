@@ -517,7 +517,7 @@ class _ByShape:
 
 @tack.func
 def _locate_curved(view, c, p, tolerance):
-    # A curved cell inverted as it is (round 1's Newton on its own map), whether
+    # A curved cell inverted as it is (Newton on its own map), whether
     # it holds the point within ``tolerance``, and its nearest point there.
     pc, ok = view.curved_to_parametric(c, p)
     inside = 0

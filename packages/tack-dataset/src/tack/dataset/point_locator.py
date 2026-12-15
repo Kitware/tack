@@ -331,11 +331,13 @@ class PointLocator:
 
     @on_inputs_device
     def __init__(self, data, bin_size=None, points_per_bin=4, periodic=None):
+        from tack.dataset import units
         from tack.dataset.algorithms._common import _length
         from tack.dataset.carry import _point_values
         from tack.dataset.dataset import DataSet
         from tack.dataset.spaces import H1
 
+        units.uniform("PointLocator geometry", data.unit)
         bin_size = _length(data, bin_size, "the bin size")
         periodic = _length(data, periodic, "the periodic box")
         if not isinstance(data.geometry.space, H1):

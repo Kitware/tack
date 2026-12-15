@@ -7,6 +7,7 @@ import numpy as np
 
 import tack
 from tack.arrays import UniformCoordinates, size_of
+from tack.dataset import units
 from tack.dataset.algorithms._common import _vectors
 from tack.dataset.algorithms._moving import _moved
 from tack.runtime.dispatch import on_inputs_device
@@ -39,6 +40,19 @@ def _directions(values, a00, a01, a02, a10, a11, a12, a20, a21, a22, unit, out):
         out[i] = w
 
 
+def _mapped_unit(what, label, linear):
+    if not isinstance(label, tuple):
+        return label
+    rows = []
+    for i, row in enumerate(linear):
+        columns = np.flatnonzero(row)
+        labels = [label[j] for j in columns]
+        if labels and any(not units.same(labels[0], other) for other in labels[1:]):
+            raise ValueError(f"transform of {what} mixes component units {labels!r} on axis {i}")
+        rows.append(labels[0] if labels else label[i])
+    return tuple(rows)
+
+
 def _mapped(data, key, linear, unit):
     """Field ``key`` of ``data`` with each 3-vector under ``linear`` (3x3), made unit
     length again if ``unit``: a new field in the same space and unit."""
@@ -46,6 +60,9 @@ def _mapped(data, key, linear, unit):
     from tack.dataset.dataset import Field
 
     field = data.fields[key]
+    if unit:
+        units.uniform(f"normalizing {key!r}", field.unit)
+    label = _mapped_unit(key, field.unit, linear)
     values = materialize(field.values)
     if width_of(values) != 3:
         raise TypeError(f"transform maps 3-vector fields; {key!r} is not one")
@@ -54,7 +71,7 @@ def _mapped(data, key, linear, unit):
     out = _vectors(n, getattr(kind, "scalar_dtype", kind))
     if n:
         _directions(values, *map(float, np.asarray(linear).reshape(-1)), int(unit), out)
-    return Field(field.space, out, field.unit)
+    return Field(field.space, out, label)
 
 
 @on_inputs_device
@@ -115,7 +132,11 @@ def transform(data, matrix, fields=None, vectors=(), normals=()):
         m = m[:3]
     if m.shape != (3, 4):
         raise ValueError(f"transform takes a 4x4 or 3x4 matrix, not {m.shape}")
+    label = _mapped_unit("geometry", data.unit, m[:, :3])
     out = _placed(data, m, fields)
+    if label != data.unit:
+        from tack.dataset.dataset import Field
+        out.geometry = Field(out.geometry.space, out.geometry.values, label)
     from tack.dataset.dataset import is_field_key
 
     vectors = [vectors] if is_field_key(vectors) else list(vectors or ())

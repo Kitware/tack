@@ -56,7 +56,7 @@ def magnitude(data, field, level=None):
     from tack.dataset.box_set import over_box_set
 
     data = over_box_set(data, [field] if isinstance(field, str) else [], level)
-    field = _field(data, field)
+    field = _field(data, field, uniform_for="magnitude")
     if not width_of(field.values):
         raise TypeError("magnitude takes a vector field")
     n = size_of(field.values)

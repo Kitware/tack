@@ -34,7 +34,7 @@ class Integrals(NamedTuple):
     values : dict
         Each field's integral by name: a float, or a tuple for a vector field.
     units : dict
-        Each integral's unit by name.
+        Each integral's shared unit or ordered component units, by name.
     """
 
     measure: float
@@ -1061,14 +1061,17 @@ def integrate(data, fields=None, level=None):
                        for name in labels}
         measure = math.fsum(m for m, _, _ in parts)
         values = {name: np.sum([v[name] for _, v, _ in parts], axis=0) for name in labels}
-        out_units = {name: units.derived((field_units[name], 1), (measure_unit, 1))
-                     for name in labels}
     else:
         names = _names(data, fields)
         measure, values, field_units = _piece(data, names)
         measure_unit = _measure_unit(data)
-        out_units = {name: units.derived((field_units[name], 1), (measure_unit, 1))
-                     for name, _ in names}
+    out_units = {}
+    for name, label in field_units.items():
+        if isinstance(label, tuple):
+            components = [units.derived(u, measure_unit) for u in label]
+            out_units[name] = units.for_components(components, len(components))
+        else:
+            out_units[name] = units.derived(label, measure_unit)
     return Integrals(measure=measure, measure_unit=measure_unit,
                      values={name: (float(v) if np.ndim(v) == 0 else tuple(map(float, v)))
                              for name, v in values.items()},

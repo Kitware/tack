@@ -545,14 +545,14 @@ def test_vtk_polyhedra_wound_the_same_way_beside_shapes_are_refused():
     vtk = _vtk()
     data = _as_mixed(_hexes(), [0, 1])
     grid = vtk.dataset_to_vtk(data)
-    faces = grid.polyhedron_faces
+    locations, faces = vtk._polyhedron_arrays(grid)
     connectivity = np.asarray(faces.connectivity_array)
     offsets = np.asarray(faces.offsets_array)
     # Cell 1's copy of the face it shares with cell 0, turned: both wind it outward.
     sides = data.topology.faces().sides.numpy()
     shared = next(f for f, s in enumerate(sides) if {s[0], s[2]} == {0, 1})
     k = int(sides[shared][3] if sides[shared][2] == 1 else sides[shared][1])
-    copy = np.asarray(grid.polyhedron_face_locations.offsets_array)[1] + k
+    copy = np.asarray(locations.offsets_array)[1] + k
     a, b = offsets[copy], offsets[copy + 1]
     connectivity[a:b] = connectivity[a:b][::-1].copy()
     with pytest.raises(ValueError, match="wound the same way"):

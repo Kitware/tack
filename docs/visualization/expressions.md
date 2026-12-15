@@ -241,6 +241,13 @@ A field's `unit` and the dataset's spatial unit carry through an expression:
   by the geometry's unit.
 - **Conversion.** Units of one dimension are converted where they meet, in a
   sum, a comparison, `min`, `max` or a choice.
+- **Mixed-unit vectors.** If `offset` has units `("m", "m", "s")`, both
+  `2 * offset` and `offset * 2` keep those units. In `offset + other` and
+  `offset - other`, each component of `other` is converted to the corresponding
+  unit of `offset`. You can also add a vector literal such as
+  `{100[cm], 2[km], 3[ms]}` or choose between vectors with `if`.
+  Pass `units=("cm", "km", "ms")` to convert the result on each axis.
+  A magnitude or dot product requires a common unit within each vector.
 - **Refusal.** Units of different dimensions are refused where they meet.
 - **Unknown units.** A field without a unit gives a result without one: the
   unit is never guessed.

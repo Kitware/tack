@@ -188,6 +188,21 @@ def _parametric_nodes(shape, order, stored=None):
     return out
 
 
+def _cell_nodes(space, shape):
+    """The nodes of a ``shape`` cell that ``space`` stores, as parametric points, and
+    each one's number in a view of the space: an order-2 pyramid's eighteen as
+    ``shapes.Pyramid.quadratic_node`` numbers them."""
+    from tack.dataset import bases, shapes
+
+    if shape is shapes.Pyramid and space.order == 2 and space.basis != bases.SERENDIPITY:
+        from tack.interop.vtk._cellgrid import _pyramid_order2_nodes
+
+        return _pyramid_order2_nodes(), np.arange(18, dtype=np.int32)
+    stored = space.stored_nodes(shape)
+    order = bases.view_order(shape, space.order, space._any_order(shape))
+    return _parametric_nodes(shape, space.order, stored), np.asarray(order)[stored]
+
+
 def _node_matrix(cell, vtk_type, nodes):
     """How a VTK cell's node values give Tack's ``nodes`` (parametric points): an index
     per node where it is one of the cell's own nodes (``-1`` where not), and the
@@ -243,7 +258,7 @@ def to_dataset(grid, types, dtype, id_dtype, shift, unit_of, float_fields):
     first cell's value. Pyramids above order 1, quadratic polygons and rational
     Bezier cells are refused, and Bezier cells beside others."""
     from tack.arrays import ConstantArray
-    from tack.dataset import H1, Constant, DataSet, Field, UnstructuredTopology, bases, ids
+    from tack.dataset import H1, Constant, DataSet, Field, UnstructuredTopology, ids
 
     refused = sorted(REFUSED[t] for t in types if t in REFUSED)
     if refused:
@@ -310,37 +325,39 @@ def to_dataset(grid, types, dtype, id_dtype, shift, unit_of, float_fields):
     else:
         space = H1(data, order=order, basis=basis)
         # Where each cell's nodes live in the space, cell by cell.
-        stored = {s: space.stored_nodes(s) for s in set(shape_of_cell.tolist())}
-        sizes = np.array([len(stored[s]) for s in shape_of_cell], np.int64)
+        stored = {s: _cell_nodes(space, s) for s in set(shape_of_cell.tolist())}
+        sizes = np.array([len(stored[s][1]) for s in shape_of_cell], np.int64)
         starts = np.concatenate([[0], np.cumsum(sizes)])
         places = tack.empty((max(int(starts[-1]), 1),), ids.at_least(idt, space.size))
         field = Field(space, ConstantArray(0.0, space.size))
         starts_array = tack.array(starts[:-1].astype(np.int64))
         for group in data.launch_groups("cells", [field]):
             if group.count:
-                node_of = bases.view_order(group.shape, order, space._any_order(group.shape))
-                node_of = np.asarray(node_of)[stored[group.shape]]
                 _node_places(data.domain_view("cells", group), field.view(group),
-                             tack.array(node_of.astype(np.int32)), starts_array, places)
+                             tack.array(stored[group.shape][1].astype(np.int32)),
+                             starts_array, places)
         places = places.numpy()[:int(starts[-1])]
         node_values = [np.zeros((space.size, source.shape[1])) for source in sources]
         written = np.zeros(space.size, bool)
         shared_bad = False
         for (vtk_type, count), (shape, _) in kinds.items():
             cells_of = np.flatnonzero((cell_types == vtk_type) & (counts == count))
-            nodes = _parametric_nodes(shape, order, stored[shape])
+            nodes = stored[shape][0]
             index, weights = _node_matrix(grid.GetCell(int(cells_of[0])), vtk_type, nodes)
             rows = np.stack([connectivity[offsets[c]:offsets[c] + count] for c in cells_of])
             at = np.stack([places[starts[c]:starts[c + 1]] for c in cells_of])
+            # A pyramid's triangle face shared with a tetrahedron or a wedge keeps no
+            # value (a negative place): the space reads it from the face's others.
+            kept = at >= 0
             if (index >= 0).all():
                 # Tack's nodes are the cell's own: copied, to the bit.
-                vtk_points = rows[:, index]
+                vtk_points = rows[:, index][kept]
                 for out, source in zip(node_values, sources, strict=True):
-                    out[at.reshape(-1)] = source[vtk_points.reshape(-1)]
+                    out[at[kept]] = source[vtk_points]
                 seen = np.full(space.size, -1, np.int64)
-                seen[at.reshape(-1)] = vtk_points.reshape(-1)
-                node_of_point[vtk_points.reshape(-1)] = at.reshape(-1)
-                shared_bad |= bool((seen[at.reshape(-1)] != vtk_points.reshape(-1)).any())
+                seen[at[kept]] = vtk_points
+                node_of_point[vtk_points] = at[kept]
+                shared_bad |= bool((seen[at[kept]] != vtk_points).any())
             else:
                 if bezier:
                     raise NotImplementedError("Bezier cells whose nodes are not Tack's")
@@ -349,10 +366,10 @@ def to_dataset(grid, types, dtype, id_dtype, shift, unit_of, float_fields):
                     values = np.einsum("nj,cjk->cnk", weights, source[rows])
                     # The cell's own nodes copied, as above; the others interpolated.
                     values[:, own] = source[rows[:, index[own]]]
-                    fresh = ~written[at]
+                    fresh = kept & ~written[at]
                     out[at[fresh]] = values[fresh]
-                node_of_point[rows[:, index[own]].reshape(-1)] = at[:, own].reshape(-1)
-            written[at.reshape(-1)] = True
+                node_of_point[rows[:, index[own]][kept[:, own]]] = at[:, own][kept[:, own]]
+            written[at[kept]] = True
         if shared_bad:
             raise NotImplementedError("the higher-order cells do not share their points as an "
                                       "H1 space shares its nodes (each cell's own copies)")

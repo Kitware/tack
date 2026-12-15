@@ -56,11 +56,19 @@ def _missing_headers(isa):
 
 @pytest.fixture
 def hip(hip_device):
-    """The HIP backend, where comgr compiles with Tack's header."""
+    """The HIP backend, where comgr compiles with Tack's header.
+
+    Skips where comgr is not installed, or ``TACK_HIP_COMPILER=hiprtc`` turns
+    it off. Fails where comgr is installed but cannot find clang's headers:
+    every kernel then compiles through hipRTC, four times slower, and a skip
+    here hid that on an MI300X host whose ``<ROCm>/llvm`` was another ROCm's."""
     log = _missing_headers(hip_device._isa)
     if log:
         header = hip_comgr._MISSING_HEADER.search(log).group(1)
-        pytest.skip(f"comgr cannot find {header!r}; kernels compile through hipRTC here")
+        pytest.fail(f"comgr is installed but cannot find {header!r}, so every kernel "
+                    "compiles through hipRTC. Point comgr at its own LLVM with "
+                    "LLVM_PATH=<ROCm>/lib/llvm or ROCM_PATH=<ROCm>, or test hipRTC "
+                    "alone with TACK_HIP_COMPILER=hiprtc.", pytrace=False)
     if hip_comgr.comgr() is None:
         pytest.skip("comgr is not available")
     return hip_device

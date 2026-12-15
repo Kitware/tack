@@ -55,18 +55,20 @@ def implicit_values(data, function, level=None):
     from tack.dataset.box_set import over_box_set
 
     data = over_box_set(data, [], level)
+    from tack.dataset.implicit import _value_unit, relative_to
+
+    # A plane may measure just one axis of a space-time geometry.
+    unit = _value_unit(function, data.unit) if isinstance(data.unit, tuple) else None
     positions = data.geometry.values             # an image's computed as they are read
     n = size_of(data.geometry.values)
     dtype = arrays.dtype_of(data.geometry.values)
     out = tack.empty((n,), dtype)
     # A function holding arrays (Planes) gives a copy at the data's precision and
     # on its device; the others hold Python numbers, which take it anyway.
-    from tack.dataset.implicit import relative_to
-
     function = relative_to(function, data.origin)    # the geometry's values are relative
     matching = getattr(type(function), "_matching", None)
     if matching is not None:
         function = matching(function, dtype, data.device)
     if n:
         _implicit_values(positions, function, out)
-    return Field(data.geometry.space, out)
+    return Field(data.geometry.space, out, unit)

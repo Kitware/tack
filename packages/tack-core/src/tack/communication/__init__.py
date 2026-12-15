@@ -17,9 +17,10 @@ over them:
 - `Blocks.link_by_bounds`: each block's neighbours, by overlapping boxes.
 - `Plan`: an exchange kept for reuse -- which elements each block sends to
   which, and where the receiver puts them -- as ghost values are refreshed.
-- `Routing`: points to the lowest block that holds them (by the blocks'
-  boxes and a test of the caller's), values sent with them, and answers
-  sent back -- particles and probes across pieces.
+- `Routing`: sends a point and its values to the block with the highest
+  positive score from the caller's containment test. Only candidate boxes
+  are tested. The lowest block ID wins a tie. A point with no positive
+  score has no destination. Replies go back to the sender.
 - `sort_by_key`: every block's keys sorted together, the global order cut
   into one range per block, every copy of a key on one block -- where equal
   keys (matching points, global ids) are grouped.

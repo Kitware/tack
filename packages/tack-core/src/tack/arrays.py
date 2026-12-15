@@ -836,12 +836,12 @@ def _window_axes(values, what, pad):
 
 @tack.device_class
 class ExtractComponent(_Implicit):
-    """Reads one component of a vector array's values.
+    """Reads one component of each vector or one row-major entry of each matrix.
 
     Parameters
     ----------
     base : tack.Array or tack.arrays implicit array
-        Vector values to read.
+        Values to read.
     component : int
         Index of the component.
 
@@ -854,6 +854,7 @@ class ExtractComponent(_Implicit):
     """
 
     COMPONENT = 0                             # compile-time: the component read
+    MATRIX_COLUMNS = 0
 
     def __init__(self, base, component):
         self.base = _operand(base)
@@ -862,16 +863,25 @@ class ExtractComponent(_Implicit):
             raise ValueError(f"component {component} of an array of width "
                              f"{width_of(self.base)}")
         self.COMPONENT = component
+        shape = getattr(getattr(base, "dtype", None), "shape", None)
+        if shape and len(shape) == 2:
+            self.MATRIX_COLUMNS = shape[1]
         _metadata(self, size_of(self.base), None, dtype_of(self.base))
 
     @tack.func
     def get(self, k):
+        if self.MATRIX_COLUMNS:
+            return self.base.get(k)[self.COMPONENT // self.MATRIX_COLUMNS,
+                                    self.COMPONENT % self.MATRIX_COLUMNS]
         return self.base.get(k)[self.COMPONENT]
 
     @tack.func
     def __setitem__(self, k, v):
         element = self.base[k]
-        element[self.COMPONENT] = v
+        if self.MATRIX_COLUMNS:
+            element[self.COMPONENT // self.MATRIX_COLUMNS, self.COMPONENT % self.MATRIX_COLUMNS] = v
+        else:
+            element[self.COMPONENT] = v
         self.base[k] = element
 
 

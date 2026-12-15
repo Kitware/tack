@@ -264,15 +264,17 @@ def common_origin(data, what, world=None, check=None, units_of=None):
     if units_of is not None and error is None:
         local_units, error, said = _attempt(units_of)
     mine = sorted({piece.origin for piece in data})
-    spatial = sorted({piece.unit or "" for piece in data})
+    spatial = sorted({piece.unit for piece in data}, key=repr)
     times = sorted({(piece.time, piece.time_unit) for piece in data}, key=repr)
     gathered = world._allgather((mine, spatial, times, said, local_units))
     _agreed([g[3] for g in gathered], error)
     agreed_units = None if units_of is None else _agreed_units(what, [g[4] for g in gathered])
     gathered = [g[:3] for g in gathered]
     every = sorted({o for part, _, _ in gathered for o in part})
-    units.common(f"{what}'s pieces' geometry",
-                 [u or None for _, part, _ in gathered for u in part])
+    labels = [u for _, part, _ in gathered for u in part]
+    units.common(f"{what}'s pieces' geometry", labels)
+    for label in labels:
+        units.check_geometry(what, label)
     _one_time(f"{what}'s pieces", [t for _, _, part in gathered for t in part])
     if len(every) > 1:
         raise ValueError(f"{what} needs its pieces on one origin, not {every}: rebase "

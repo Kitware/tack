@@ -26,6 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+openpmd = ["openpmd-api>=0.17"]
 # Warp and warp-simdata, for tack.interop.warp (the Warp backend's arrays and
 # warp-simdata's datasets). No wheels for Intel macOS.
 warp = [

@@ -10,8 +10,8 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.algorithms.scan import exclusive_scan
-from tack.dataset import ids
-from tack.dataset.algorithms._common import _length
+from tack.dataset import ids, units
+from tack.dataset.algorithms._common import _length, _spatial_unit
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.partitioned import PartitionedDataSet, common_origin
@@ -446,6 +446,8 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
         if data.topology.dimension == 3:
             raise ValueError("feature_angle splits a surface: take a volume mesh's with "
                              "extract_surface first")
+    if radius is not None or feature_angle is not None:
+        units.uniform("connected_components with a radius or angle", _spatial_unit(data))
     radius = _length(data, radius, "connected_components's radius")
     periodic = _length(data, periodic, "connected_components's periodic box")
     if radius is not None and not radius >= 0:

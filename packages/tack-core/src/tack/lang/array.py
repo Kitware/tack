@@ -256,7 +256,7 @@ _VIEW_CLASSES: dict = {}
 #: (the write count, being shared, written outside Tack), what frees or recycles the allocation, and
 #: values cached for the root's own pointer.
 _NOT_VIEWED = frozenset({"version", "_shared", "_external_writes", "_owned", "_pool", "_capacity", "_export_buf",
-                         "_address", "_span", "starts_zeroed"})
+                         "_address", "_span", "starts_zeroed", "_copies"})
 
 
 def _view_class(root_class):
@@ -458,6 +458,14 @@ READ_ONLY_REMEDY = (
     "tack.from_dlpack(x, copy=True) (host memory only) or tack.array(x), "
     "or copy=True on the conversion.")
 
+#: What to do about writing an array `Array.on` gave, the one bound for another
+#: device's array inside `tack.run_on`: it reads a copy (or the array itself) and
+#: is never written.
+COPY_REMEDY = (
+    "It reads another array's values (Array.on, or an array on another device "
+    "inside tack.run_on, read through a copy): write to that array instead, or "
+    "give the kernel a writable array on the device it runs on (a.to_device(...)).")
+
 
 class Array:
     """Holds an n-dimensional array of scalar, vector or matrix elements on a device.
@@ -512,13 +520,58 @@ class Array:
         -------
         Array
             This array itself if its memory is usable on ``device``, else a copy
-            there.
+            there, a writable array of its own. A current copy there (`on`) is
+            copied on the device, not transferred again.
         """
         from tack.runtime.dispatch import backend_of
         target = backend_of(device)
         if target is self._backend or target.memory_domain == self._backend.memory_domain:
             return self
+        current = _current_copy(self, target)
+        if current is not None:
+            out = empty(self.shape, self.dtype, device=target)
+            copyto(out, current)
+            return out
         return array(self._host_values(), self.dtype, device=target)
+
+    def on(self, device) -> 'Array':
+        """Gives this array's values on another device, read-only.
+
+        Where ``device`` can address the array's memory (its own device, one
+        sharing its memory, or the CPU for a Metal array, whose memory is the
+        host's), the result reads that memory, without a copy. Elsewhere it reads
+        a copy Tack keeps there, made on first use and made again once the array
+        has been written since: a copy belongs to the allocation, so a view's is
+        its whole array's, and is counted on ``device`` (`tack.memory_info`'s
+        ``copies``). After a later write the result's values are unspecified --
+        a copy keeps what it copied -- so call ``on`` again after writing.
+        Writes Tack does not see (through DLPack or memory it handed out) leave a
+        copy stale: `touch` counts one. `tack.run_on` reads arrays on other
+        devices this way.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device, a ``tack.Device`` or a spec such as ``"cpu"``.
+
+        Returns
+        -------
+        Array
+            A read-only array of this array's dtype and shape on ``device``: a
+            kernel that may store to it is refused.
+        """
+        from tack.runtime.dispatch import backend_of
+        return _on(self, backend_of(device))
+
+    def touch(self):
+        """Counts a write Tack did not see.
+
+        A write through memory Tack handed out (DLPack, `export_memory`) or
+        wrapped (``wrap_ptr``) changes no write count, so copies of the array
+        (`on`) and what was derived from its values (a ``CellLocator``) would be
+        kept. After ``touch`` they are made again.
+        """
+        self._buffer.version += 1
 
     def _host_values(self) -> np.ndarray:
         """The values as `numpy` gives them, for reading at once: a CPU array's own
@@ -578,7 +631,7 @@ class Array:
         """Refuse a host write to a read-only array; count one to any other (every
         host write calls this first)."""
         if not self._writable:
-            raise RuntimeError(f"Array is read-only. {READ_ONLY_REMEDY}")
+            raise RuntimeError(f"Array is read-only. {read_only_remedy(self)}")
         self._buffer.version += 1
 
     def _vector_shape(self):
@@ -1103,6 +1156,13 @@ class SoaArray(Array):
             return self
         return SoaArray(moved, self.dtype.shape)
 
+    def on(self, device) -> 'Array':
+        return SoaArray(tuple(c.on(device) for c in self._components), self.dtype.shape)
+
+    def touch(self):
+        for c in self._components:
+            c.touch()
+
     def _check_writable(self):
         for c in self._components:
             c._check_writable()
@@ -1307,6 +1367,92 @@ def _array_view(dtype, shape, buffer, writable=True, device=None):
     return out
 
 
+def read_only_remedy(array) -> str:
+    """What to do about writing the read-only ``array``: `COPY_REMEDY` for one
+    `Array.on` gave, else `READ_ONLY_REMEDY`."""
+    return COPY_REMEDY if getattr(array, "_reads", False) else READ_ONLY_REMEDY
+
+
+def _addresses(target, home) -> bool:
+    return target is home or target.memory_domain == home.memory_domain
+
+
+def _on(source, target):
+    """`Array.on`: a read-only array on ``target`` over ``source``'s memory or a
+    current copy of it. The array made is kept on ``source`` per memory domain
+    and given again while it is current, so a launch that reads it every call
+    (`tack.run_on`) finds its call signature cached."""
+    home = source._backend
+    made = source.__dict__.get("_on_arrays")
+    if made is None:
+        made = source._on_arrays = {}
+    buffer = source._buffer
+    root = getattr(buffer, "_root", buffer)
+    key = target.memory_domain
+    kept = made.get(key)
+    if _addresses(target, home):
+        if kept is None:
+            kept = made[key] = (None, _reading(source, buffer, home))
+        return kept[1]
+    if home.name == "metal" and target.name == "cpu":
+        # Unified memory: the CPU reads the Metal buffer's own memory, once the
+        # launches that may write it are done (the device-memory plan's D4).
+        buffer.synchronize()
+        if kept is None:
+            alias = NumpyBuffer.__new__(NumpyBuffer)
+            alias._data = buffer._view
+            alias._home = buffer                # the Metal memory lives while this does
+            kept = made[key] = (None, _reading(source, alias, target))
+        return kept[1]
+    copy = _copy_of(root, target)
+    if kept is not None and kept[0] is copy:
+        return kept[1]
+    start = getattr(buffer, "_start", 0)
+    count = source.scalar_size
+    over = copy if start == 0 and count * source._dtype.numpy_dtype.itemsize == copy.nbytes \
+        else view_buffer(copy, start, count)
+    made[key] = (copy, _reading(source, over, target))
+    return made[key][1]
+
+
+def _reading(source, buffer, device):
+    """A read-only array of ``source``'s dtype and shape over ``buffer`` on
+    ``device``, marked as reading another array (`read_only_remedy`)."""
+    out = _array_view(source.dtype, source.shape, buffer, writable=False, device=device)
+    out._reads = True
+    return out
+
+
+def _copy_of(root, target):
+    """``root``'s copy on ``target``, current with the root's revision: the one it
+    keeps (``root._copies``, by memory domain), or one made now, counted on
+    ``target`` as a copy. A stale copy is replaced, not overwritten, so arrays
+    still holding it keep their values."""
+    table = root.__dict__.get("_copies")
+    if table is None:
+        table = root._copies = {}
+    version = root.version
+    kept = table.get(target.memory_domain)
+    if kept is not None and kept[1] == version:
+        return kept[0]
+    host = np.ascontiguousarray(root.to_numpy()).reshape(-1)
+    copy = _allocate(target, from_numpy_dtype(host.dtype), (host.size,), copy=True)
+    copy.from_numpy(host)
+    table[target.memory_domain] = (copy, version)
+    return copy
+
+
+def _current_copy(source, target):
+    """A read-only array over ``source``'s current copy on ``target``, if its
+    allocation keeps one; else None (none is made)."""
+    buffer = source._buffer
+    root = getattr(buffer, "_root", buffer)
+    kept = (root.__dict__.get("_copies") or {}).get(target.memory_domain)
+    if kept is None or kept[1] != root.version:
+        return None
+    return _on(source, target)
+
+
 def _host_dtype(host: np.ndarray, values) -> ScalarType:
     """The dtype an array made from host ``values`` gets when none is given.
 
@@ -1414,7 +1560,7 @@ def _check_dtype(backend, scalar):
                and scalar is not f32 else ""))
 
 
-def _allocate(backend, dtype, shape, **options):
+def _allocate(backend, dtype, shape, copy=False, **options):
     """``backend.allocate_array``, collecting Python's garbage and trying once more
     if the device is out of memory (``DeviceMemoryError``; NumPy's
     ``MemoryError`` on the CPU). A dropped array in a reference cycle -- a
@@ -1434,7 +1580,7 @@ def _allocate(backend, dtype, shape, **options):
         backend.synchronize()
         backend.release_memory()        # what the collection gave back to a cache
         buffer = backend.allocate_array(dtype, shape, **options)
-    return _filled_new(memory_stats.counted(backend, buffer), dtype)
+    return _filled_new(memory_stats.counted(backend, buffer, copy), dtype)
 
 
 #: ``TACK_FILL_NEW=off``: no fill, debug mode's included (unset leaves debug mode's).

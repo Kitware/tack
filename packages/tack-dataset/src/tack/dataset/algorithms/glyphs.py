@@ -179,7 +179,7 @@ def glyphs(data, vectors, scale=1.0, scale_by=None, resolution=8, fields=None, a
     from tack.dataset.algorithms._refine import _masks
     from tack.dataset.ghosts import visible
 
-    field = _field(data, vectors)
+    field = _field(data, vectors, uniform_for="glyph orientation")
     sizes = None if scale_by is None else _field(data, scale_by)
     if at is None:
         at = "cells" if _cell_wise(field) or (sizes is not None and _cell_wise(sizes)) \

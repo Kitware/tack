@@ -7,7 +7,7 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.arrays import materialize, size_of, width_of
+from tack.arrays import materialize, width_of
 from tack.dataset import shapes, units
 from tack.dataset.algorithms._common import _field, _vectors, _with_basis
 from tack.dataset.algorithms._links import _average_links, _cell_values_at_corners
@@ -742,24 +742,6 @@ def _polyhedral_scalar_gradients(data, field, at):
 
 
 @tack.kernel
-def _row(values, k, out):
-    for i in range(out.shape[0]):
-        v = values[i]
-        out[i] = tack.vec3(v[3 * k], v[3 * k + 1], v[3 * k + 2])
-
-
-def _gradient_row(gradient, k):
-    """Row ``k`` of a vector field's given gradient: its component ``k``'s."""
-    if gradient is None:
-        return None
-    values = materialize(gradient.values)
-    out = tack.empty((size_of(values),), tack.vec(3, arrays.dtype_of(values)))
-    if out.shape[0]:
-        _row(values, k, out)
-    return Field(gradient.space, out, gradient.unit)
-
-
-@tack.kernel
 def _component(values, k, out):
     for i in range(out.shape[0]):
         out[i] = values[i][k]
@@ -1060,7 +1042,7 @@ def gradients(data, field, at="cells", level=None):
             raise ValueError("gradients of an AMRDataSet are at 'cells' or 'points'")
         amr = data
         data = over_box_set(amr, [field], level)
-        source = _field(data, field)
+        source = _field(data, field, uniform_for="gradients")
         if _on_cells_alone(source.space):
             raise ValueError(
                 f"{field!r} is on the cells, whose gradient is zero in each: project it to "
@@ -1083,7 +1065,7 @@ def gradients(data, field, at="cells", level=None):
             return Field(Values(data, "points"), values, unit)
     elif level is not None:
         raise ValueError("level is for an AMRDataSet")
-    field = _with_basis(data, _field(data, field))
+    field = _with_basis(data, _field(data, field, uniform_for="gradients"))
     if not getattr(data.topology, "reference_cells", True) and field.gradient is not None:
         raise NotImplementedError("gradients of a field given its gradient on a mesh without "
                                   "reference elements")
@@ -1114,25 +1096,20 @@ def gradients(data, field, at="cells", level=None):
     n = space.size if isinstance(at, L2) else data.num_cells if at == "cells" \
         else data.num_points
     out = tack.empty((n,), tack.vec(3 * width, data.dtype))
-    values = materialize(field.values)
     if (at == "cells" and width == 3 and field.gradient is None
             and getattr(data.topology, "reference_cells", True) and not data.topology.mixed):
         # The three components' gradients in one pass, each read in place and written
         # into its row: the same values as a component at a time, without copying
         # each component out and its gradients into place (on AMR-Wind's box set,
         # 0.87 s to 0.43).
-        parts = [Field(field.space, arrays.ExtractComponent(values, k), field.unit)
-                 for k in range(3)]
+        parts = [field.component(k) for k in range(3)]
         for group in data.launch_groups("cells", parts):
             if group.count:
                 _row_gradients(data.domain_view("cells", group),
                                *(part.view(group) for part in parts), out)
         return Field(space, out, unit)
     for k in range(width):
-        part = tack.empty((size_of(field.values),), arrays.dtype_of(field.values))
-        if part.shape[0]:
-            _component(values, k, part)
-        rows = _scalar_gradients(data, Field(field.space, part, gradient=_gradient_row(field.gradient, k)), at)
+        rows = _scalar_gradients(data, field.component(k), at)
         if n:
             _place_rows(rows, k, out)
     return Field(space, out, unit)

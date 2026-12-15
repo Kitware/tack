@@ -254,6 +254,51 @@ def test_launches_of_a_few_steps_change_nothing(backend, mesh, budget, monkeypat
         np.testing.assert_array_equal(one, few)
 
 
+@pytest.mark.parametrize("tail", [2, 10])
+@pytest.mark.parametrize("mesh", ["structured", "structured as polyhedra"])
+def test_the_last_particles_finish_on_the_cpu_unchanged(mesh, tail, monkeypatch):
+    """Where the CPU reads a GPU's memory as it is (Metal), the last few moving
+    particles (#451) -- or every particle, when there are that few -- finish in
+    one CPU launch under ``tack.run_on``, their state and traces taken there and
+    put back (``_advection._finish_on_cpu``). Forced here on the CPU, with
+    launches of a few steps before it: one launch's paths, times, statuses and
+    steps, bit for bit, through a trace, RK45's step sizes and a resumed call."""
+    from tack.dataset.algorithms import _advection
+
+    data = MESHES[mesh]()
+    center = (0.0, 0.0)
+    _rotation(data, center)
+    seeds = np.array([[center[0] + 1.0, center[1], 0.1], [center[0] + 0.3, center[1] + 0.6, 0.2],
+                      [center[0] + 1.9, center[1] + 0.5, -0.45], [9.0, 9.0, 9.0]])
+    monkeypatch.setattr(_advection, "_CHUNKED_ON_CPU", True)
+    monkeypatch.setattr(_advection, "_GROWTH", 1)
+    monkeypatch.setattr(_advection, "_reads_in_place", lambda device: True)
+    finished = []
+    real = _advection._finish_on_cpu
+    monkeypatch.setattr(_advection, "_finish_on_cpu",
+                        lambda *a: (finished.append(len(a[8])), real(*a))[1])
+    runs = []
+    for first, cpu_tail in ((10**9, 0), (5, tail)):   # one launch; launches, then the CPU
+        monkeypatch.setattr(_advection, "_FIRST_STEPS", first)
+        monkeypatch.setattr(_advection, "_CPU_TAIL", cpu_tail)
+        out = td.streamlines(data, "v", seeds, 0.03, 200)
+        adaptive = td.streamlines(data, "v", seeds, 0.03, 200, integrator="rk45",
+                                  tolerance=1e-4)
+        moved = td.advect(data, "v", seeds, 0.03, 60, integrator="euler")
+        on = td.advect(data, "v", moved, 0.03, 90)
+        runs.append([out.geometry.values.numpy(), out.fields["time"].values.numpy(),
+                     adaptive.geometry.values.numpy()]
+                    + [d.fields[f].values.numpy() for d in (moved, on)
+                       for f in ("steps", "time", "status")]
+                    + [moved.geometry.values.numpy(), on.geometry.values.numpy()])
+    for one, few in zip(*runs):
+        np.testing.assert_array_equal(one, few)
+    # Every call when there are that few seeds; else those that ever had that few
+    # moving (a launch may stop the last three at once).
+    assert finished and all(0 < n <= tail for n in finished), finished
+    assert len(finished) == 4 or tail < len(seeds)
+
+
 def _path_steps(out):
     """Each path's step lengths (its points' distances), by line."""
     p = out.positions()
@@ -710,11 +755,14 @@ def test_particles_stay_on_the_device(backend, monkeypatch):
     there, and the streamlines' paths are chosen and numbered there: nothing is
     read back but counts. The particles went to the host and back, the seeds
     too, and the paths' choice ran in NumPy. (Debug mode reads each launch's
-    bounds check back, so it is off here.)"""
+    bounds check back, so it is off here; and on Metal a run of a few particles
+    finishes on the CPU by design, so that tail, tested by itself above, is off.)"""
+    from tack.dataset.algorithms import _advection
     from tack.lang.array import Array
     from tack.runtime import dispatch
 
     monkeypatch.setattr(dispatch, "_debug", False)
+    monkeypatch.setattr(_advection, "_CPU_TAIL", 0)
 
     data = _rotation(_grid())
     host = np.array([[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [5.0, 5.0, 5.0]], np.float32)

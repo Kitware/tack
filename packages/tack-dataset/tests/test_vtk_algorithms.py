@@ -486,7 +486,7 @@ def test_what_the_wrapper_supplies_is_no_parameter_of_the_functions():
 
 
 def test_a_required_argument_unset_is_named():
-    source = _wavelet()             # held: a temporary's port outlives it (VTK bugs)
+    source = _wavelet()             # held: a port does not keep its producer alive
     threshold = ta.Threshold(lower=0.0, upper=1.0)
     threshold.SetInputConnection(source.GetOutputPort())
     threshold.Update()
@@ -850,8 +850,9 @@ def _cloud_pieces():
 def _tack(vtk_data):
     """The Tack dataset (or pieces) a wrapper sees: a grid with polyhedra read with
     every cell a polyhedron (``algorithms._converted``)."""
-    faces = vtk_data.GetPolyhedronFaces() if hasattr(vtk_data, "GetPolyhedronFaces") else None
-    polyhedral = "all" if faces is not None and faces.GetNumberOfCells() else None
+    from tack.interop.vtk import _has_polyhedra
+
+    polyhedral = "all" if _has_polyhedra(vtk_data) else None
     return vtk_to_dataset(vtk_data, dtype=None, polyhedral=polyhedral)
 
 
@@ -1423,8 +1424,7 @@ def test_particles_go_from_piece_to_piece(make):
 def test_a_dataset_the_collector_frees_takes_its_entry():
     """A dataset an algorithm read, freed by Python's collector in a cycle made after
     it was read (as a traceback's frames hold one): a DeleteEvent observer, referenced
-    only by it, was cleared as garbage first and calling it crashed Python (VTK bugs
-    19). The entry is the wrapper's attribute, no observer: it goes with the dataset."""
+    only by it, was cleared as garbage first and calling it crashed Python. The entry is the wrapper's attribute, no observer: it goes with the dataset."""
     import gc
     import weakref
 
@@ -1651,6 +1651,21 @@ def test_average_down_puts_the_fine_values_in_the_coarse_cells_and_leaves_its_in
         np.testing.assert_array_equal(values, box.fields[PULSE].values.numpy())
         changed |= not np.array_equal(values, kept)
     assert changed                              # the coarse box's refined cells
+
+
+def test_dual_grid_gives_the_hierarchys_dual_mesh_and_refuses_a_dataset():
+    """``DualGrid`` gives ``td.dual_grid``'s mesh as an unstructured grid, the cell
+    arrays as point arrays, and refuses anything but a hierarchy."""
+    amr = _pulse()
+    out = ta.DualGrid(fields=[PULSE])(amr)
+    assert isinstance(out, vtk.vtkUnstructuredGrid)
+    expected = td.dual_grid(_hierarchy(amr), [PULSE])
+    assert (out.number_of_cells, out.number_of_points) == (expected.num_cells,
+                                                            expected.num_points)
+    np.testing.assert_array_equal(np.asarray(out.point_data["Gaussian-Pulse"]),
+                                  expected.fields["Gaussian-Pulse"].values.numpy())
+    with pytest.raises(TypeError, match="AMR hierarchy"):
+        ta.DualGrid().compute(td.uniform_grid((3, 3, 3)))
 
 
 def test_a_field_filter_runs_box_by_box_and_keeps_the_hierarchy():

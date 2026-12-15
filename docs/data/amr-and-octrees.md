@@ -298,10 +298,11 @@ share a view of the field's one array, nothing copied:
 amr = amr.with_field("speed", td.magnitude(amr, "velocity"))
 ```
 
-A contour needs values on points, and an AMR code's fields are on cells:
-`project` takes them there, each point the mean of its box's cells around it,
-found by index rather than through point links. The target space is a space's
-class (or a space of the box set):
+On 3D axis-aligned image hierarchies, `td.contour(amr, "mag_vorticity", 0.5)`
+contours the cell field directly on the dual mesh, joining cell centres
+across levels. To contour that cell field on the original points, project it first.
+`project` finds each point's surrounding cells by index and averages their
+values. The target is a space's class or a space of the box set:
 
 ```python
 amr = amr.with_field("vorticity_p", td.project(amr, "mag_vorticity", td.H1))
@@ -314,11 +315,10 @@ found by the level's bins of boxes, so boxes that share a point give it one
 value and a contour has no seams along box faces. Where every cell around a
 point lies in its level, the value is what a ghost layer (`ghost_cells(amr, 1)`)
 and a projection of each grown box give, bit for bit, without copying the
-siblings' cells. At a coarse-fine face only the level's own cells count, the
-mean of those there; the surfaces of two levels do not meet there (crack-free
-contours across levels are a separate plan). Over MPI ranks, a sibling on
-another rank is read through a halo one cell deep, received in one exchange a
-call, and the result is one process's.
+siblings' cells. At a coarse-fine face each level averages its own cells,
+so a contour of the projected point field can crack there. Under MPI, a halo
+one cell deep supplies sibling cells from other ranks in one exchange per
+call. The projection agrees with the single-process result.
 
 Derivatives build on that: a cell field goes to the points across box faces,
 then `gradients` at the cells and `flow_quantities` give, say, the vorticity of
@@ -337,7 +337,7 @@ sibling's cell gives its gradient at the point as the sibling computes it, so
 boxes sharing a point give it one gradient. Inside a box it is box by box's, bit
 for bit; where every cell around a point is in its level, a ghost layer's.
 
-`contour` and `slice` stack each group of same-shaped boxes into one
+Point-field `contour` and `slice` stack each group of same-shaped boxes into one
 structured grid, the layers of cells between boxes hidden, so flying edges runs
 on it as on one image; a slice leaves out the boxes its plane cannot cut. Each
 box's surface is what box by box gives, its points its own (no point is merged
@@ -346,10 +346,9 @@ AMR-Wind, a contour of the vorticity (projected to points) takes 1.0 s over the
 box set against 21 s box by box, with the same 21.8M triangles, and a slice
 through the middle 0.14 s against 15.5 s.
 
-A filter that makes new geometry gives one dataset, with no box structure.
-`level_field=True` gives each of its cells the level it came from, as a cell
-field `level`, and `level=k` takes one level's boxes alone (its refined cells
-still left out):
+Box-set filters such as `threshold` can record which level produced each
+output cell in a `level` field. Use `level_field=True` to keep that field,
+or `level=k` to take only level `k`'s boxes and omit their refined cells:
 
 ```python
 surface = td.threshold(amr, "density", 0.5, 2.0, level_field=True)
@@ -481,9 +480,9 @@ reductions leave out.
 
 ### Limits
 
-AMR: contours across levels are not joined crack-free, and periodic
-domains, tagging, regridding and conservative interpolation are not part of
-Tack. Octrees: point data, coarse values computed from the leaves (what
+AMR point-field contours can crack at level boundaries. Periodic domains,
+tagging, regridding and conservative interpolation are open work.
+Octrees: point data, coarse values computed from the leaves (what
 HyperTreeGrid calls `EvaluateCoarse`) and contours on the dual grid are not
 there yet.
 

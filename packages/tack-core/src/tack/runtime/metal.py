@@ -1190,6 +1190,20 @@ class MetalBackend(GPUBackend):
         _bury()
         self._pool.clear()
 
+    #: Apple silicon's GPU shares the host's memory.
+    integrated = True
+
+    def memory_cached(self) -> int:
+        """The bytes of dropped arrays' buffers the pool keeps for reuse."""
+        return int(self._pool.held)
+
+    def device_memory(self):
+        """Metal's working set: ``recommendedMaxWorkingSetSize`` as the total, and
+        what it leaves beside ``currentAllocatedSize`` (every buffer the device
+        holds, Tack's and others') as free."""
+        total = int(self._device.recommendedMaxWorkingSetSize())
+        return max(total - int(self._device.currentAllocatedSize()), 0), total
+
     def texture_in_hardware(self, shape_3d) -> bool:
         return True
 

@@ -112,6 +112,46 @@ def _histogram_rows(data, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
             rows[k] += 1
 
 
+# A weighted histogram sums each block's weights into a row of its own, in element
+# order, then the rows pairwise in a fixed tree, on every backend: float atomics
+# would add a bin's weights in whatever order threads arrive, so its sum would
+# differ between runs and backends. The block and the tree are the same everywhere,
+# so the sums are the same bits. They are made in f64 wherever the device has it:
+# f32 sums of AMR-Wind's temperature (183M cells, about 300 each) moved a weighted
+# entropy by 7e-4 of itself, and a tree in place of a running sum over the blocks
+# keeps the error to the log of their number on a device that has only f32.
+_WEIGHTED_BLOCK = 1024
+
+
+@tack.kernel
+def _weighted_rows(data, weights, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
+    """Sum block ``b``'s weights by bin into row ``b`` of ``rows``, in element order."""
+    for b in range(n_blocks):
+        row = b * n_bins
+        for t in range(n_bins):
+            rows[row + t] = 0
+        for i in range(b * block, min(b * block + block, n)):
+            k = row + _bin_of(data[i], lo, inv_bin_width, n_bins)
+            rows[k] += weights[i]
+
+
+@tack.kernel
+def _first_row(rows, sums):
+    for t in range(sums.shape[0]):
+        sums[t] = rows[t]
+
+
+@tack.kernel
+def _pair_weighted_rows(rows, n_bins, n_blocks, stride):
+    """One level of the tree: row ``2 p stride`` takes row ``(2 p + 1) stride``, where
+    there is one, bin by bin."""
+    for p, t in tack.ndindex((n_blocks + 2 * stride - 1) // (2 * stride), n_bins):
+        a = 2 * p * stride
+        b = a + stride
+        if b < n_blocks:
+            rows[a * n_bins + t] += rows[b * n_bins + t]
+
+
 @tack.kernel
 def _sum_rows(rows, counts, n_bins, n_blocks):
     """Each bin's count: its entries in every row, summed."""
@@ -390,7 +430,7 @@ def dot(a, b, n=None):
 
 
 @on_inputs_device
-def histogram(data, bins=10, range=None, n=None):
+def histogram(data, bins=10, range=None, n=None, weights=None):
     """Computes a histogram of an array's values.
 
     Parameters
@@ -404,11 +444,17 @@ def histogram(data, bins=10, range=None, n=None):
         of the elements read.
     n : int, optional
         Number of elements to read; by default the whole array.
+    weights : tack.Array or tack.arrays implicit array, optional
+        A floating-point weight per element, on ``data``'s device: each bin is
+        then the sum of its elements' weights rather than their count, made in
+        f64 wherever the device has it (f32 otherwise), whatever the weights'
+        type.
 
     Returns
     -------
     counts : tack.Array
-        An i32 array of ``bins`` counts.
+        An i32 array of ``bins`` counts, or with ``weights`` an array of
+        ``bins`` sums, f64 where the device has it, else f32.
     bin_edges : numpy.ndarray
         The ``bins + 1`` f64 bin edges.
 
@@ -416,15 +462,29 @@ def histogram(data, bins=10, range=None, n=None):
     ------
     ValueError
         If ``bins`` is below 1, the range is not finite or its minimum is
-        above its maximum, or no elements are read without a ``range``.
+        above its maximum, no elements are read without a ``range``, or
+        ``weights`` has fewer elements than are read.
+    TypeError
+        If ``weights`` is not of a floating-point type.
 
     Notes
     -----
     Values below the range are counted in the first bin and values above it
-    in the last, unlike ``numpy.histogram``, which drops them.
+    in the last, unlike ``numpy.histogram``, which drops them. Weighted sums
+    are the same bits on every backend with f64 (and on every one without):
+    each block of 1024 elements (or 16 a bin) sums its weights in element
+    order, then the blocks are summed pairwise in a fixed tree, without
+    atomics.
     """
     import numpy as np
-    n, data = _count(n, data)
+    if weights is not None:
+        n, data, weights = _count(n, data, weights)
+        if getattr(weights, "dtype", None) not in (tack.f32, tack.f64):
+            raise TypeError(f"histogram's weights are f32 or f64, not "
+                            f"{getattr(weights, 'dtype', type(weights).__name__)}: "
+                            "convert them with astype")
+    else:
+        n, data = _count(n, data)
     if int(bins) < 1:
         raise ValueError(f"histogram needs at least 1 bin, not {bins}")
     if range is None:
@@ -454,6 +514,24 @@ def histogram(data, bins=10, range=None, n=None):
     from tack.runtime.dispatch import get_backend
 
     bins = int(bins)
+    edges = np.linspace(lo, hi, bins + 1)
+    if weights is not None:
+        wide = tack.f64 if get_backend().supports_f64 else tack.f32
+        block = max(_WEIGHTED_BLOCK, 16 * bins)
+        n_blocks = -(-n // block)
+        if n_blocks == 0:
+            sums = tack.empty((bins,), wide)
+            sums.fill(0)
+            return sums, edges
+        rows = tack.empty((n_blocks * bins,), wide)
+        _weighted_rows(data, weights, rows, lo, inv_bw, bins, block, n_blocks, n)
+        stride = 1
+        while stride < n_blocks:
+            _pair_weighted_rows(rows, bins, n_blocks, stride)
+            stride *= 2
+        sums = tack.empty((bins,), wide)
+        _first_row(rows, sums)
+        return sums, edges
     counts = tack.empty((bins,), tack.i32)
     block = max(_BLOCK, 16 * bins)
     n_blocks = -(-n // block)
@@ -464,6 +542,4 @@ def histogram(data, bins=10, range=None, n=None):
     else:
         counts.fill(0)
         _histogram_kernel(data, counts, lo, inv_bw, bins, n)
-
-    edges = np.linspace(lo, hi, bins + 1)
     return counts, edges

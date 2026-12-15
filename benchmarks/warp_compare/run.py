@@ -29,9 +29,9 @@ Tack: install it beside Tack, e.g.
         git+https://github.com/NVIDIA/warp-simdata -e packages/tack-core[cpu] -e packages/tack-dataset
     /tmp/warp/bin/python benchmarks/warp_compare/run.py --device cpu --sizes 10k 100k 1M
 
-(add ``packages/tack-core[cuda]`` for ``--device cuda``). Results of the first
-runs (yavin's CPU, 2026-10-23; mustafar-linux's RTX 4060 Ti, 2026-10-23) are
-in the vault's "Comparison - Warp and warp-simdata".
+(add ``packages/tack-core[cuda]`` for ``--device cuda``). Results on an RTX 4060
+Ti are in ``docs/design/warp-backend.md`` ("Comparing Tack's filters with
+warp-simdata's").
 """
 import argparse
 import json

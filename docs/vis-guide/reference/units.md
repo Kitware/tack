@@ -74,6 +74,11 @@ quantities (`region`, `cell_ids`, `outlier`, `neighbors`) have no unit, and a
 result computed from a bare number -- `upwind_flux`'s constant velocity, a
 mass given as one number, the potential's `G` -- is unknown.
 
+A gradient of a field in decibels still computes its values. Its unit is
+unknown (`None`), as for other products or nontrivial powers of logarithmic
+units (`dB`, `B`, `Np`). Multiplication by a pure number preserves the
+logarithmic unit.
+
 ## Quantities as parameters
 
 A parameter in a unit takes a quantity: a string such as `"10 cm"`, a pair

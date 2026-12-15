@@ -595,9 +595,14 @@ Steps 1 and 2 are independent. Step 3 needs 2. Step 5 needs 2 and 4.
   - **A deadlock on main** turned up on HIP: a garbage collection inside the
     buffer cache's lock collected an array whose buffer went back to the
     cache on the same thread (`BufferCache`, now deferring such a buffer).
-  - Not yet: an integrated GPU with spilling off, the DGX Spark's GB10
-    ([#671](https://github.com/Kitware/tack/issues/671)), and the H100 on
-    illyad, which needs a reset (MIG mode "GPU requires reset").
+  - **Metal, the integrated case** (yavin's M1 Max, 64 GB shared): reported
+    `integrated`, nothing spilled, and under an 8 MiB budget every allocation
+    made and three counted past it; Metal's and the touched modules' tests
+    (275) pass.
+  - Not yet: an integrated CUDA GPU, the DGX Spark's GB10
+    ([#671](https://github.com/Kitware/tack/issues/671)), a 48 GB card under a
+    budget (the jura ticket), and the H100 on illyad, which needs a reset (MIG
+    mode "GPU requires reset").
 
 ## Related
 

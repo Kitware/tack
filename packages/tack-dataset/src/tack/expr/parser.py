@@ -1466,7 +1466,8 @@ def compile_expression(text, data, at="cells", replace_invalid=None, fields=None
     fields: a tack.expr.FieldDictionary, or {name: unit}, giving the names the expression
     may use and the units of fields that have none of their own (Field.unit). Units are
     checked and converted where they meet, and with units ("kPa") the result is given in
-    them. compiled.unit is the result's unit, None when unknown."""
+    them. A three-vector accepts a target unit per component. compiled.unit is the
+    result's unit, None when unknown."""
     from ._front import expands, needs_front
     if needs_front(text, fields, units, data):
         return _prepared([text], data, at, replace_invalid, None, fields, units)
@@ -1591,10 +1592,19 @@ class Function:
         return self.cls(*views, *[float(_scalar(data, v)) for v in self.consts])
 
 
-def function(text, data, at="cells"):
+def function(text, data, at="cells", fields=None, units=None):
     """Compile text, read at cells or at faces, as a Function for use inside other kernels."""
     if at not in ("cells", "faces"):
         raise ValueError("a function is read at 'cells' or 'faces'")
+    from . import _front
+    if _front.needs_front(text, fields, units, data) or _front.expands(text, data):
+        text, labels, _ = _front.prepare(text, data, fields, units)
+        with bound({**(_BINDINGS.get() or {}), **labels}):
+            return _function(text, data, at)
+    return _function(text, data, at)
+
+
+def _function(text, data, at):
     c = _Compiler(text, data, at)
     result, rtype = c.parse()
     names = [f"A{k}" for k in range(len(c.args))] + [f"c{k}" for k in range(len(c.consts))]

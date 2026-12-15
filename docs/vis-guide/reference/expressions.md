@@ -41,8 +41,10 @@ the ordering comparisons, `+ -`, `* / %`, unary signs, `^`, `[ ]`.
 
 **Units.** A field's unit comes from `td.Field.unit`. Functions such as `exp`
 and `sin` take dimensionless arguments, a sum's terms must agree, and a bare
-number takes the unit of what it meets. The result's unit is the field's
-(`evaluate`'s `units=` and `fields=` say how to read fields without one).
+number takes the unit of what it meets. For vectors with mixed units, sums
+and differences convert corresponding components. Use `units=` to request
+a shared output unit or a unit per vector component. Use `fields=` to supply
+units for input fields that have none.
 
 **Where the result lives.** `at` is `"cells"`, `"points"`, `"faces"` or a
 space: `L2` of any order evaluates at every node of every cell, `H1` needs

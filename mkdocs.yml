@@ -278,6 +278,7 @@ nav:
           - AMR box sets over per-box arrays: design/plans/box-set-tables.md
           - Octrees: design/plans/octrees.md
           - AMR filters' working memory: design/plans/amr-filters-memory.md
+          - The enriched order-2 basis: design/plans/enriched-basis.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

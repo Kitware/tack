@@ -178,6 +178,13 @@ class DeviceBuffer:
         raise NotImplementedError
 
     @property
+    def device_address(self) -> int:
+        """Gives the address a kernel reads the first element through, as an
+        `ArrayTable` records it: `address`, unless the device's kernels see
+        memory at another address (Metal's ``gpuAddress``)."""
+        return self.address
+
+    @property
     def host_address(self) -> int:
         """Gives the address a CPU kernel reads and writes through.
 

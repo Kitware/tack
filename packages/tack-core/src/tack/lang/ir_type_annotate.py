@@ -283,6 +283,11 @@ def _annotate_expr(node, env, array_params) -> ScalarType | None:
         _annotate_expr(node.index, env, array_params)
         return node.dtype
 
+    if isinstance(node, ir.IRIndirectLoad):
+        _annotate_expr(node.address, env, array_params)
+        _annotate_expr(node.index, env, array_params)
+        return node.dtype
+
     if isinstance(node, ir.IRTextureSample):
         for c in node.coords:
             _annotate_expr(c, env, array_params)

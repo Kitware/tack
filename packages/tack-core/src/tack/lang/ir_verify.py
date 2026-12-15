@@ -54,7 +54,7 @@ EXPRS = {
     ir.IRArrayLoad, ir.IRConstant, ir.IRName, ir.IRAttribute, ir.IRCall,
     ir.IRCast, ir.IRBlockReduce, ir.IRThreadId, ir.IRDimSize, ir.IRTextureSample,
     ir.IRAtomicOp,     # as the value of an assignment: the element's old value
-    ir.IRTableLoad, ir.IRArrayExtent, ir.IRBoundsCheck,
+    ir.IRTableLoad, ir.IRArrayExtent, ir.IRBoundsCheck, ir.IRIndirectLoad,
 }
 STMTS = {
     ir.IRParallelFor, ir.IRSequentialFor, ir.IRWhile, ir.IRBreak, ir.IRContinue,
@@ -76,6 +76,7 @@ ATTRIBUTES = {
     ir.IRBoolOp: ('op',), ir.IRAtomicOp: ('op',), ir.IRBlockReduce: ('op',),
     ir.IRConstant: ('value',), ir.IRName: ('name',), ir.IRAttribute: ('attr',),
     ir.IRCall: ('func_name',), ir.IRAssign: ('target',), ir.IRCast: ('dtype',), ir.IRTableLoad: ('values', 'dtype'),
+    ir.IRIndirectLoad: ('dtype',),
     ir.IRSharedAlloc: ('name', 'dtype', 'array_name'),
     ir.IRLocalAlloc: ('name', 'dtype', 'array_name'),
     ir.IRDimSize: ('array_name', 'dim'), ir.IRTextureSample: ('array_name', 'shape'),
@@ -220,6 +221,9 @@ def verify_ir(function: ir.IRFunction, stage: str):
             require(node, path, isinstance(node.values, tuple) and node.values
                     and all(type(v) in (int, float) for v in node.values),
                     'table values must be a non-empty tuple of numbers')
+        if kind is ir.IRIndirectLoad:
+            require(node, path, isinstance(node.dtype, ScalarType),
+                    'indirect load type must be a ScalarType')
         if kind is ir.IRTextureSample:
             name(node, path, 'array_name')
             if resolved:

@@ -755,7 +755,10 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
                              or (isinstance(space, Values) and space.on == "points")):
         raise TypeError(f"clip takes point data or an implicit function, not {space!r}")
     precision = _floating_dtype(field.values)
-    values = _converted(_point_values(field.values, data.num_points), precision)
+    # Stored: the kernels keep a cell's corners in a local array like the values
+    # (a box set's table of the boxes' arrays is computed into one).
+    values = arrays._computed(_converted(_point_values(field.values, data.num_points),
+                                         precision))
     if mixed:
         from tack.dataset.algorithms._clip_polyhedra import clip_mixed
 

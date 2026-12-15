@@ -369,3 +369,16 @@ Each step is its own pull request, linking this plan:
    `Array.modified()`.
 3. D5, sent arrays, with `keep=True`.
 4. This plan's status: done, with what changed on the way.
+
+**Progress.** Step 1 is done (2026-12-14). Two things changed on the way:
+
+- A topology a filter or reader makes hands its arrays over, as a caller's
+  are, rather than sealing them: a constructor cannot tell a filter's new
+  arrays from a solver's. What it converts or copies, and everything it
+  derives, is sealed as planned.
+- The topology watches the storage of every array it was given that is not
+  sealed (`_Topology._watched`), and any write to one makes it derive its
+  structure again and count a new `_structure`, which spaces compare. This
+  holds even when nothing had been derived yet.
+
+Steps 2 and 3 are not started.

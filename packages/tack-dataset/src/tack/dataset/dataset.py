@@ -95,6 +95,7 @@ class Field:
         if not isinstance(space, Space):
             raise TypeError(f"a field's space is a Space on a topology, not {space!r}")
         views.storage(values)                       # refuses what is not an array
+        space._current()                            # refuses a space of an old layout
         if arrays.size_of(values) != space.size:
             raise ValueError(f"{space!r} holds {space.size} values, not "
                              f"{arrays.size_of(values)}")
@@ -290,7 +291,7 @@ def _space_parts(field, group, space_mixin=None, corners_only=False):
     """The mixins and attributes that read ``field`` for ``group``: its space's (or
     ``space_mixin``, for the geometry), an addressing mixin for values shared by
     points, and its storage's."""
-    space = field.space
+    space = field.space._current()
     values = field.values
     if isinstance(space, H1) and space.basis == bases.SERENDIPITY:
         from tack.dataset._serendipity import full_values
@@ -1865,7 +1866,7 @@ def _subgroups(group, spaces):
     and kept on the topology, since the spaces' keys are fixed when they are made.
     A subgroup's cells are gathered into rows, ids and positions sorted by key,
     shared by all the subgroups; each is a slice of them."""
-    cache = spaces[0].topology.__dict__.setdefault("_subgroups", {})
+    cache = spaces[0].topology._current().__dict__.setdefault("_subgroups", {})
     cache_key = (group, spaces)
     if cache_key in cache:
         return cache[cache_key]

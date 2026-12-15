@@ -410,7 +410,10 @@ def array_to_dlpack(array, versioned=False):
     if versioned:
         managed = DLManagedTensorVersioned()
         managed.version = DLPackVersion(major=1, minor=0)
-        managed.flags = 0 if array._writable else DLPACK_FLAG_BITMASK_READ_ONLY
+        # Sealed structure is read-only to every consumer that reads the flag;
+        # the legacy capsule cannot carry it (the mutation-rules plan's D1).
+        managed.flags = (0 if array._writable and not array._buffer.sealed
+                         else DLPACK_FLAG_BITMASK_READ_ONLY)
         capsule_name = b"dltensor_versioned"
         deleter = _dlpack_deleter_versioned
     else:

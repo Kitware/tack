@@ -1257,7 +1257,7 @@ def cached_locator(data):
     now if it has none or the one it has does not serve ``data``: another
     geometry, or positions Tack has written since. `probe` and advection use
     it when given no locator, so repeated calls build the bins once."""
-    topology = data.topology
+    topology = data.topology._current()
     locator = topology._locator
     if locator is None or not locator.serves(data):
         # A geometry of the same positions -- a temporal filter's copy of a step,

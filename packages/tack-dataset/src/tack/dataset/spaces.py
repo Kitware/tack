@@ -54,6 +54,13 @@ from tack.arrays import CountingArray, size_of
 from tack.dataset import bases, ids, shapes, views
 from tack.runtime.dispatch import on_inputs_device
 
+
+def _sealed(value):
+    """``value``, a space's table that Tack made, sealed (`topology._sealed`)."""
+    from tack.dataset.topology import _sealed as seal
+
+    return seal(value)
+
 __all__ = ["H1", "L2", "Constant", "SideTraces", "Space", "Values"]
 
 
@@ -101,6 +108,34 @@ class Space:
     #: (``default_level``), as an ``H1`` field's order does; 1 samples the cell's
     #: corners only.
     default_subdivision = 1
+
+    #: Whether its layout follows its topology's derived structure (edges, faces,
+    #: an order-2 numbering, cells' offsets), so that it cannot be used once the
+    #: topology has derived that structure again (`_current`). Spaces on points
+    #: and cells (``H1`` of order 1, ``Constant``, ``Values`` on points or cells)
+    #: do not, and stay usable.
+    _follows_structure = False
+    #: Its topology's ``_structure`` when it was made.
+    _structure = 0
+
+    def _current(self):
+        """Itself, if its topology's structure is the one it was laid out by: refused
+        (``ValueError``) once the arrays the topology was given have been written and
+        it has derived its faces and edges again, since this space's values are laid
+        out by the old ones and nothing can reinterpret them (the mutation-rules
+        plan's D2). Every field view calls it (`dataset._space_parts`), and so does
+        making a field."""
+        topology = self.topology
+        current = getattr(topology, "_current", None)
+        if current is not None:
+            current()
+        if self._follows_structure and self._structure != getattr(topology, "_structure", 0):
+            raise ValueError(
+                f"{self!r} was laid out by its topology's derived structure (its edges, "
+                "faces or cell offsets) before the arrays the topology was given were "
+                "written, and the topology has derived that structure again: make the "
+                "space, and its fields, again on the topology")
+        return self
 
     #: For an evaluated space: the polynomial order along each axis ``integrate``
     #: integrates it exactly to. Its quadrature takes enough points for that order
@@ -180,6 +215,7 @@ class Space:
         if space is None:
             space = super().__new__(cls)
             space.topology = topology
+            space._structure = getattr(topology, "_structure", 0)
             space.params = dict(params)
             for name, value in kept:
                 setattr(space, name, value)
@@ -670,6 +706,10 @@ class H1(Space):
     basis = None
     dofs = None
 
+    @property
+    def _follows_structure(self):
+        return self.order >= 2
+
     _defaults = classmethod(_default_basis)
 
     @classmethod
@@ -698,7 +738,7 @@ class H1(Space):
         """The element-to-DOF table, flat on the topology's device, checked: ``(table,
         nodes a cell, size)``."""
         if "_dof_table" not in self.__dict__:
-            self.__dict__["_dof_table"] = _checked_table(self)
+            self.__dict__["_dof_table"] = _sealed(_checked_table(self))
         return self.__dict__["_dof_table"]
 
     @property
@@ -791,7 +831,7 @@ class H1(Space):
             inside = exclusive_scan(counts, slots, n) if n else 0
             if n:
                 _place(counts, slots, base + on_faces, cell_dofs)
-            self._order2 = (face_dofs, cell_dofs, base + on_faces + inside)
+            self._order2 = _sealed((face_dofs, cell_dofs, base + on_faces + inside))
         return self._order2
 
     @property
@@ -1107,6 +1147,9 @@ class L2(Space):
     always blocks.
     """
 
+    #: Its cells' offsets follow the topology's (or its groups', for an order per cell).
+    _follows_structure = True
+
     interpolated = True
     basis = None
     LAYOUTS = ("auto", "blocks", "cells")
@@ -1337,7 +1380,7 @@ class L2(Space):
             orders = tack.empty(host.shape, tack.i32)
             if host.size:
                 tack.copyto(orders, host.astype(np.int32))
-            self._orders = orders
+            self._orders = _sealed(orders)
         return self._orders
 
     @on_inputs_device
@@ -1394,6 +1437,7 @@ class L2(Space):
                 dtype = ids.at_least(topology.id_dtype, n * k)
                 self._offsets = CountingArray(n + 1, 0, k, dtype=dtype)    # k values a cell
                 self._size = n * k
+            _sealed(self._offsets)          # Tack's, not the topology's offsets it shares
         return self._offsets, self._size
 
     def _check_orders(self):
@@ -1506,6 +1550,10 @@ class Values(Space):
 
     mixin = views._ValuesField
 
+    @property
+    def _follows_structure(self):
+        return self.on in ("faces", "edges")
+
     @classmethod
     def _params(cls, on, oriented=False):
         if on not in ("points", "edges", "faces", "cells"):
@@ -1542,6 +1590,7 @@ class SideTraces(Space):
     on = "faces"
     mixin = views._SideTracesField
     interpolated = True
+    _follows_structure = True
     #: Values per face: two sides of at most four points.
     PER_FACE = 8
 

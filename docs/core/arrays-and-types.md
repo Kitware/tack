@@ -111,7 +111,10 @@ rows over the same memory, as in NumPy, on every device. Kernels, `fill`,
 they write lands in `a`. Bounds follow Python's (negative from the end,
 clamped to the array); a step is refused, since a view is one contiguous
 stretch. A view keeps the array it views alive, and is read-only if that
-array is.
+array is. `a.read_only()` is a view of all of `a` that cannot write, from the
+host or in a kernel, nor can any view made from it; `a` still writes, and the
+view sees it. Hand one to code that should only read, as a solver gives its
+mesh to a `tack.dataset` topology and keeps writing it in place.
 
 <!-- tack-check: row-views -->
 ```python

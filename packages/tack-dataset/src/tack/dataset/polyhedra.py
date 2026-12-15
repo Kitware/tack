@@ -42,10 +42,12 @@ from tack.dataset.topology import (
     _as_field,
     _checks_ids,
     _csr_problems,
+    _Fixed,
     _id_problems,
     _ids_of,
     _OnItsArrays,
     _refuse,
+    _sealed,
     _Topology,
     edge_groups,
 )
@@ -184,7 +186,7 @@ class PolygonFaces(_OnItsArrays):
         groups = [DomainGroup(_PolygonFaces, t.facet_shape,
                               (t.face_offsets, t.face_points, face_ids, self.sides, n), n, 0)]
         if subset is None:
-            self._groups = groups
+            self._groups = _sealed(groups)
         return groups
 
     @on_inputs_device
@@ -200,7 +202,7 @@ class PolygonFaces(_OnItsArrays):
             boundary = tack.empty((count,), self.id_dtype)
             if count:
                 _compact(flags, slots, boundary)
-            self._boundary = boundary
+            self._boundary = _sealed(boundary)
         return self._boundary
 
 
@@ -374,6 +376,16 @@ class PolyhedralTopology(_Topology):
 
     _STORED = ("face_offsets", "face_points", "cell_offsets", "cell_faces", "cell_face_sides")
 
+    face_offsets = _Fixed("Where each face's points start in ``face_points``, and one more "
+                          "entry.")
+    face_points = _Fixed("Each face's points, in the order that winds it out of its side 0.")
+    cell_offsets = _Fixed("Where each cell's faces start in ``cell_faces``, and one more "
+                          "entry.")
+    cell_faces = _Fixed("Each cell's faces.")
+    cell_face_sides = _Fixed("Per ``cell_faces`` entry, 0 where the face is wound out of "
+                             "the cell and 1 where into it.")
+    num_faces = _Fixed("The number of faces.")
+
     def _moved(self, target):
         return PolyhedralTopology(
             *(getattr(self, name).to_device(target) for name in self._STORED),
@@ -390,23 +402,24 @@ class PolyhedralTopology(_Topology):
         extent = max(int(num_points), 2 * size_of(face_points),
                      2 * size_of(face_offsets), size_of(cell_faces))
         given = (face_offsets, face_points, cell_offsets, cell_faces)
-        self.id_dtype = idt = ids.choose(id_dtype, extent, given)
-        self.face_offsets = _ids_of(face_offsets, idt)
-        self.face_points = _ids_of(face_points, idt)
-        self.cell_offsets = _ids_of(cell_offsets, idt)
-        self.cell_faces = _ids_of(cell_faces, idt)
-        self.cell_face_sides = _as_field(cell_face_sides, tack.u8)
-        self.num_faces = size_of(self.face_offsets) - 1
-        self.num_cells = size_of(self.cell_offsets) - 1
+        self._id_dtype = idt = ids.choose(id_dtype, extent, given)
+        self._face_offsets = _ids_of(face_offsets, idt)
+        self._face_points = _ids_of(face_points, idt)
+        self._cell_offsets = _ids_of(cell_offsets, idt)
+        self._cell_faces = _ids_of(cell_faces, idt)
+        self._cell_face_sides = _as_field(cell_face_sides, tack.u8)
+        self._num_faces = size_of(self.face_offsets) - 1
+        self._num_cells = size_of(self.cell_offsets) - 1
         if self.num_faces < 0 or self.num_cells < 0:
             raise ValueError("offsets have one entry more than there are faces or cells")
         if size_of(self.cell_face_sides) != size_of(self.cell_faces):
             raise ValueError("cell_face_sides needs one entry per cell_faces entry")
-        self.num_points = int(num_points)
+        self._num_points = int(num_points)
         self._cell_points = None
         self._groups = None
         if _checks_ids():
             _refuse("polyhedral topology", self._id_problems())
+        self._settle((*given, cell_face_sides))
 
     def _id_problems(self):
         found = _csr_problems(self.face_offsets, self.face_points, self.num_points,
@@ -436,8 +449,8 @@ class PolyhedralTopology(_Topology):
         PolygonFaces
             The faces.
         """
-        if self._faces is None:
-            self._faces = PolygonFaces(self)
+        if self._current()._faces is None:
+            self._faces = self._derived(PolygonFaces(self))
         return self._faces
 
     @on_inputs_device
@@ -449,8 +462,8 @@ class PolyhedralTopology(_Topology):
         PolygonEdges
             The edges.
         """
-        if self._edges is None:
-            self._edges = PolygonEdges(self)
+        if self._current()._edges is None:
+            self._edges = self._derived(PolygonEdges(self))
         return self._edges
 
     def point_links(self):
@@ -462,10 +475,10 @@ class PolyhedralTopology(_Topology):
             ``(offsets, entries)``, CSR by point, entries in increasing order (so
             in cell order).
         """
-        if self._point_links is None:
+        if self._current()._point_links is None:
             _, point_ids = self.cell_points()
             order, offsets = bucket_order(point_ids, self.num_points, self.id_dtype)
-            self._point_links = (offsets, order)
+            self._point_links = self._derived((offsets, order))
         return self._point_links
 
     def _cell_walk(self):
@@ -483,10 +496,10 @@ class PolyhedralTopology(_Topology):
         tuple of tack.Array
             ``(offsets, point_ids)``, CSR.
         """
-        if self._cell_points is None:
+        if self._current()._cell_points is None:
             cell_offsets, cell_faces, _, face_offsets, face_points = self._cell_walk()
-            self._cell_points = _derive_cell_points(self, cell_offsets, cell_faces,
-                                                    face_offsets, face_points)
+            self._cell_points = self._derived(_derive_cell_points(
+                self, cell_offsets, cell_faces, face_offsets, face_points))
         return self._cell_points
 
     @on_inputs_device
@@ -498,12 +511,12 @@ class PolyhedralTopology(_Topology):
         list of DomainGroup
             The one group.
         """
-        if self._groups is None:
+        if self._current()._groups is None:
             point_offsets, point_ids = self.cell_points()
-            self._groups = [DomainGroup(
+            self._groups = self._derived([DomainGroup(
                 _PolyhedralCells, self.cell_shape,
                 (*self._cell_walk(), point_offsets, point_ids, self.num_cells),
-                self.num_cells, 0)]
+                self.num_cells, 0)])
         return self._groups
 
     @classmethod
@@ -649,7 +662,7 @@ class SizeBuckets(_OnItsArrays):
 
     def __new__(cls, topology, caps=(16, 32, 64, 128, 256)):
         caps = tuple(int(c) for c in caps)
-        kept = topology.__dict__.setdefault("_size_buckets", {})
+        kept = topology._current().__dict__.setdefault("_size_buckets", {})
         if caps not in kept:
             buckets = super().__new__(cls)
             buckets.topology = topology
@@ -822,6 +835,10 @@ class PolygonalTopology(PolyhedralTopology):
     _STORED = ("loop_offsets", "loop_points")
     _matched = None
 
+    loop_offsets = _Fixed("Where each polygon's points start in ``loop_points``, and one "
+                          "more entry.")
+    loop_points = _Fixed("Each polygon's points in order.")
+
     # The matched facets, derived on first use: each edge once, wound out of its
     # side 0.
     face_offsets = _facet_array(0)
@@ -851,22 +868,27 @@ class PolygonalTopology(PolyhedralTopology):
             _refuse("polygonal topology", _csr_problems(
                 loop_offsets, loop_points, int(num_points), "loop_offsets", "loop_points",
                 "num_points"))
-        self.id_dtype = idt
-        self.loop_offsets = self.cell_offsets = loop_offsets
-        self.loop_points = loop_points
-        self.num_points = int(num_points)
-        self.num_cells = size_of(loop_offsets) - 1
+        self._id_dtype = idt
+        self._loop_offsets = self._cell_offsets = loop_offsets
+        self._loop_points = loop_points
+        self._num_points = int(num_points)
+        self._num_cells = size_of(loop_offsets) - 1
         if self.num_cells < 0:
             raise ValueError("loop_offsets has one entry more than there are polygons")
         self._cell_points = None
         self._groups = None
+        self._settle((loop_offsets, loop_points))
+
+    def _id_problems(self):
+        return _csr_problems(self.loop_offsets, self.loop_points, self.num_points,
+                             "loop_offsets", "loop_points", "num_points")
 
     def _facets(self):
         """The edges matched: ``(face_offsets, face_points, cell_faces, sides,
         num_faces)``, derived once; refused (``ValueError``) where an edge meets
         three or more polygons or two walk it the same way."""
-        if self._matched is None:
-            self._matched = self._match()
+        if self._current()._matched is None:
+            self._matched = self._derived(self._match())
         if isinstance(self._matched, str):
             raise ValueError(self._matched)
         return self._matched
@@ -1014,6 +1036,21 @@ class PolylineTopology(_Topology):
 
     _STORED = ("line_offsets", "line_points")
 
+    line_offsets = _Fixed("Where each polyline's points start in ``line_points``, and one "
+                          "more entry.")
+    line_points = _Fixed("Each polyline's points in order.")
+    # Its facets, the chains' ends, laid out as a polyhedral topology's faces
+    # (derived by ``faces()``).
+    face_offsets = _Fixed("Where each end's point starts in ``face_points`` (derived by "
+                          "``faces()``).")
+    face_points = _Fixed("Each end's point (derived by ``faces()``).")
+    cell_offsets = _Fixed("Where each chain's ends start in ``cell_faces`` (derived by "
+                          "``faces()``).")
+    cell_faces = _Fixed("Each chain's two ends (derived by ``faces()``).")
+    cell_face_sides = _Fixed("Per ``cell_faces`` entry, the chain's side of the end "
+                             "(derived by ``faces()``).")
+    num_faces = _Fixed("The number of ends (derived by ``faces()``).")
+
     def _moved(self, target):
         return PolylineTopology(self.line_offsets.to_device(target),
                                 self.line_points.to_device(target),
@@ -1028,28 +1065,36 @@ class PolylineTopology(_Topology):
         n = size_of(line_offsets) - 1
         if n < 0:
             raise ValueError("line_offsets has one entry more than there are polylines")
-        self.id_dtype = idt = ids.choose(id_dtype, max(int(num_points), total, 2 * n + 1),
-                                         given=(line_offsets, line_points))
-        self.line_offsets = _ids_of(line_offsets, idt)
-        self.line_points = _ids_of(line_points, idt)
-        self.num_cells = n
-        self.num_points = int(num_points)
+        self._id_dtype = idt = ids.choose(id_dtype, max(int(num_points), total, 2 * n + 1),
+                                          given=(line_offsets, line_points))
+        self._line_offsets = _ids_of(line_offsets, idt)
+        self._line_points = _ids_of(line_points, idt)
+        self._num_cells = n
+        self._num_points = int(num_points)
         if _checks_ids():
             # Before the ends are read from the lines.
             self.validate()
-        self._ends = tack.empty((2 * n,), idt)
-        if n:
-            short = tack.zeros((1,), tack.i32)
-            _line_ends(self.line_offsets, self.line_points, self._ends, short, n)
-            if short[0]:
-                raise ValueError(f"{short[0]} polylines have fewer than two points")
         self._cell_points = None
         self._groups = None
+        self._settle((line_offsets, line_points))
+        self._rebuilt()
+
+    def _rebuilt(self):
+        n = self.num_cells
+        ends = tack.empty((2 * n,), self.id_dtype)
+        if n:
+            short = tack.zeros((1,), tack.i32)
+            _line_ends(self.line_offsets, self.line_points, ends, short, n)
+            if short[0]:
+                raise ValueError(f"{short[0]} polylines have fewer than two points")
+        self._ends = _sealed(ends)
+
+    def _id_problems(self):
+        return _csr_problems(self.line_offsets, self.line_points, self.num_points,
+                             "line_offsets", "line_points", "num_points")
 
     def validate(self):
-        _refuse("polyline topology", _csr_problems(
-            self.line_offsets, self.line_points, self.num_points, "line_offsets",
-            "line_points", "num_points"))
+        _refuse("polyline topology", self._id_problems())
         return self
 
     def lines(self):
@@ -1071,12 +1116,12 @@ class PolylineTopology(_Topology):
         tuple of tack.Array
             ``(offsets, point_ids)``, CSR.
         """
-        if self._cell_points is None:
+        if self._current()._cell_points is None:
             # Each chain as its cell's one "face".
             identity = tack.empty((self.num_cells + 1,), self.id_dtype)
             _counting(identity)
-            self._cell_points = _derive_cell_points(self, identity, identity, self.line_offsets,
-                                                    self.line_points)
+            self._cell_points = self._derived(_derive_cell_points(
+                self, identity, identity, self.line_offsets, self.line_points))
         return self._cell_points
 
     point_links = PolyhedralTopology.point_links
@@ -1090,12 +1135,12 @@ class PolylineTopology(_Topology):
         list of DomainGroup
             The one group.
         """
-        if self._groups is None:
+        if self._current()._groups is None:
             point_offsets, point_ids = self.cell_points()
-            self._groups = [DomainGroup(
+            self._groups = self._derived([DomainGroup(
                 _PolylineCells, self.cell_shape,
                 (self.line_offsets, self.line_points, point_offsets, point_ids, self.num_cells),
-                self.num_cells, 0)]
+                self.num_cells, 0)])
         return self._groups
 
     @on_inputs_device
@@ -1114,7 +1159,7 @@ class PolylineTopology(_Topology):
             hold, as an edge of three polygons is refused. The topology itself,
             and everything that does not need its faces, works there.
         """
-        if self._faces is None:
+        if self._current()._faces is None:
             n, idt = self.num_cells, self.id_dtype
             cell_faces = tack.empty((2 * n,), idt)
             sides = tack.empty((2 * n,), tack.u8)
@@ -1131,15 +1176,15 @@ class PolylineTopology(_Topology):
                     raise ValueError(
                         f"more than two polylines end at {crowded[0]} points: the faces of a "
                         "branching network are not defined (split it at the branches)")
-            self.face_offsets = tack.empty((count + 1,), idt)
-            _counting(self.face_offsets)
-            self.face_points = face_points
-            self.cell_offsets = tack.empty((n + 1,), idt)
-            _every_other(self.cell_offsets)
-            self.cell_faces = cell_faces
-            self.cell_face_sides = sides
-            self.num_faces = count
-            self._faces = PolygonFaces(self)
+            face_offsets = tack.empty((count + 1,), idt)
+            _counting(face_offsets)
+            cell_offsets = tack.empty((n + 1,), idt)
+            _every_other(cell_offsets)
+            (self._face_offsets, self._face_points, self._cell_offsets, self._cell_faces,
+             self._cell_face_sides) = _sealed(
+                (face_offsets, face_points, cell_offsets, cell_faces, sides))
+            self._num_faces = count
+            self._faces = self._derived(PolygonFaces(self))
         return self._faces
 
     @on_inputs_device

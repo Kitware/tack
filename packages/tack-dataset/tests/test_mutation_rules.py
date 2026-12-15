@@ -1,0 +1,220 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""A topology's structure is read-only once built (#323, the mutation-rules plan,
+``docs/design/plans/mutation-rules.md``, D1 to D3).
+
+What Tack derives from a topology (faces, edges, links, groups, cell points, a
+space's tables) and what it converts is sealed: no array over that memory
+writes. The arrays a caller gives a topology are handed over: read-only to
+whoever holds them, unless the caller gave a read-only view (``a.read_only()``)
+and kept ``a``, as a solver does in situ; the topology then notices the
+owner's writes and derives its structure again. Its structural attributes
+cannot be reassigned.
+"""
+
+import numpy as np
+import pytest
+
+import tack
+import tack.dataset as td
+
+TETRA = 10
+# Two tetrahedra sharing the face (1, 2, 3), then sharing (0, 1, 2) instead.
+FIRST = np.array([0, 1, 2, 3, 1, 2, 3, 4], np.int32)
+SECOND = np.array([0, 1, 2, 3, 0, 2, 1, 4], np.int32)
+POINTS = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], np.float32)
+
+
+@pytest.fixture
+def debug():
+    was = tack.runtime.dispatch.debug_enabled()
+    tack.set_debug(True)
+    yield
+    tack.set_debug(was)
+
+
+@tack.kernel
+def _zero(x):
+    for i in range(x.shape[0]):
+        x[i] = 0
+
+
+def _tets(connectivity, id_dtype=None):
+    return td.UnstructuredTopology(np.full(2, TETRA, np.uint8), np.array([0, 4, 8]),
+                                   connectivity, num_points=5, id_dtype=id_dtype)
+
+
+def _structure(topology):
+    """What a topology derives, on the host: faces, boundary, point links, cell points."""
+    faces = topology.faces()
+    return ([faces.rows.numpy(), faces.sides.numpy(), faces.boundary().numpy()]
+            + [a.numpy() for a in topology.point_links()]
+            + [a.numpy() for a in topology.cell_points()])
+
+
+def _same(a, b):
+    assert len(a) == len(b)
+    for x, y in zip(a, b, strict=True):
+        np.testing.assert_array_equal(x, y)
+
+
+def test_writing_a_given_array_is_refused_with_the_remedy(backend):
+    """The motivating bug: a topology's faces derived from its connectivity, then
+    the connectivity written. The write is refused, naming what to do."""
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity)
+    topology.faces()
+    with pytest.raises(RuntimeError, match=r"given to a topology.*a\.read_only\(\)"):
+        connectivity.fill(0)
+    with pytest.raises(ValueError, match="given to a topology"):
+        _zero(connectivity)
+    assert topology.connectivity is connectivity          # kept as given, no copy
+    np.testing.assert_array_equal(connectivity.numpy(), FIRST)
+
+
+def test_derived_structure_is_sealed(backend):
+    topology = _tets(tack.array(FIRST))
+    faces = topology.faces()
+    derived = [faces.rows, faces.sides, faces.boundary(), *topology.point_links(),
+               *topology.cell_points(), topology.edges().rows,
+               topology.groups()[0].args[1]]               # the group's cell ids
+    for array in derived:
+        with pytest.raises((RuntimeError, ValueError), match="sealed"):
+            _zero(array._scalar_view())
+    # A copy writes; an export is read-only.
+    copy = faces.rows.copy()
+    copy.fill(0)
+    assert not np.from_dlpack(faces.boundary()).flags.writeable
+
+
+def test_what_a_constructor_converts_is_sealed(backend):
+    """Ids given on the host, or in another type, are Tack's own copy: sealed."""
+    from_host = _tets(FIRST)
+    wide = tack.array(FIRST.astype(np.int64))
+    converted = _tets(wide, id_dtype=tack.i32)
+    assert converted.connectivity is not wide
+    for topology in (from_host, converted):
+        with pytest.raises(RuntimeError, match="sealed"):
+            topology.connectivity.fill(0)
+    wide.fill(0)                    # the caller's array, not kept: still theirs
+
+
+def test_handing_over_marks_the_object_not_the_memory(backend):
+    """The limit of handing over: an array over the same memory made before it
+    still writes, and the topology notices that write too."""
+    connectivity = tack.array(FIRST)
+    earlier = connectivity.reshape((2, 4))
+    topology = _tets(connectivity)
+    before = _structure(topology)
+    tack.copyto(earlier, SECOND.reshape(2, 4))
+    _same(_structure(topology), _structure(_tets(SECOND)))
+    assert not all(np.array_equal(a, b) for a, b in zip(before, _structure(topology),
+                                                        strict=True))
+
+
+def test_an_owner_writing_in_place_gets_the_structure_derived_again(backend):
+    """In situ: the solver keeps ``connectivity``, gives the topology a read-only
+    view, and rewrites the mesh in place between steps. Every step's derived
+    structure, and a filter's output, is the new mesh's."""
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    data = td.DataSet(topology, POINTS)
+    for step, ids in enumerate((FIRST, SECOND, FIRST, SECOND)):
+        tack.copyto(connectivity, ids)          # the solver's write, in place
+        expected = _tets(ids.copy())
+        _same(_structure(topology), _structure(expected))
+        surface = td.extract_surface(data)
+        reference = td.extract_surface(td.DataSet(expected, POINTS))
+        assert surface.num_cells == reference.num_cells == 6
+        np.testing.assert_array_equal(
+            np.sort(surface.topology.connectivity.numpy().reshape(-1, 3), axis=1),
+            np.sort(reference.topology.connectivity.numpy().reshape(-1, 3), axis=1))
+    assert topology._structure == 4             # a write a step
+    # Analysis code cannot write the simulation's mesh through what Tack gives out.
+    for array in (topology.connectivity, topology.groups()[0].args[0]):
+        with pytest.raises(RuntimeError, match="read-only"):
+            array.fill(0)
+
+
+def test_nothing_is_derived_again_without_a_write(backend):
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    faces = topology.faces()
+    topology.groups()
+    connectivity.numpy()                                    # a read
+    assert topology.faces() is faces and topology._structure == 0
+
+
+def test_spaces_laid_out_by_the_old_structure_are_refused(backend):
+    """An order-2 field's values are laid out by the old edges; a field on points
+    or cells is not, and goes on, its space the same object."""
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    data = td.DataSet(topology, POINTS)
+    linear, quadratic = td.H1(topology), td.H1(topology, 2)
+    on_cells, on_faces = td.Values(topology, "cells"), td.Values(topology, "faces")
+    p1 = td.Field(linear, tack.array(np.arange(5, dtype=np.float32)))
+    p2 = td.Field(quadratic, tack.zeros((quadratic.size,), tack.f32))
+    data.fields.update(p1=p1, p2=p2)
+    td.integrate(data, ["p1", "p2"])                          # both fields read
+    tack.copyto(connectivity, SECOND)
+    with pytest.raises(ValueError, match="make the space, and its fields, again"):
+        td.integrate(data, ["p2"])
+    with pytest.raises(ValueError, match="make the space"):
+        td.Field(on_faces, tack.zeros((topology.faces().num_faces,), tack.f32))
+    assert td.integrate(data, ["p1"]).values["p1"] > 0         # p1 still reads
+    assert td.H1(topology) is linear and td.Values(topology, "cells") is on_cells
+    again = td.H1(topology, 2)
+    assert again is not quadratic
+    data.fields["p2"] = td.Field(again, tack.zeros((again.size,), tack.f32))
+    assert td.integrate(data, ["p2"]).values["p2"] == 0
+
+
+def test_debug_mode_checks_the_ids_derived_again(backend, debug):
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    topology.faces()
+    tack.copyto(connectivity, np.array([0, 1, 2, 3, 1, 2, 3, 9], np.int32))
+    with pytest.raises(ValueError, match="connectivity are outside"):
+        topology.faces()
+
+
+def test_structural_attributes_cannot_be_reassigned(backend):
+    topology = _tets(tack.array(FIRST))
+    for name, value in (("connectivity", tack.array(SECOND)), ("num_points", 6),
+                        ("id_dtype", tack.i64), ("types", None)):
+        with pytest.raises(AttributeError, match=f"{name} cannot be reassigned"):
+            setattr(topology, name, value)
+    grid = td.uniform_grid((3, 3)).topology
+    with pytest.raises(AttributeError, match="point_dims cannot be reassigned"):
+        grid.point_dims = (4, 4)
+    lines = td.PolylineTopology([0, 2, 4], [0, 1, 1, 2])
+    with pytest.raises(AttributeError, match="line_points cannot be reassigned"):
+        lines.line_points = tack.array(np.array([0, 1, 1, 2], np.int32))
+
+
+def test_polylines_and_polygons_derive_again(backend):
+    points = tack.array(np.array([0, 1, 1, 2], np.int32))
+    lines = td.PolylineTopology([0, 2, 4], points.read_only(), num_points=4)
+    assert lines.faces().num_faces == 3                      # ends 0, 1 (shared), 2
+    tack.copyto(points, np.array([0, 1, 2, 3], np.int32))    # two chains apart
+    assert lines.faces().num_faces == 4
+    with pytest.raises(RuntimeError, match="sealed"):
+        lines.face_points.fill(0)
+    loops = tack.array(np.array([0, 1, 2, 2, 1, 3], np.int32))
+    polygons = td.PolygonalTopology([0, 3, 6], loops.read_only(), num_points=5)
+    assert polygons.faces().num_faces == 5                   # sharing edge (1, 2)
+    tack.copyto(loops, np.array([0, 1, 2, 2, 4, 3], np.int32))
+    assert polygons.faces().num_faces == 6
+
+
+def test_polyhedra_hand_over_and_seal(backend):
+    tets = td.as_polyhedra(td.tetrahedralize(td.uniform_grid((2, 2, 2)))).topology
+    given = [tack.array(a) for a in tets.arrays()]
+    polyhedra = td.PolyhedralTopology(*given)
+    for array in given:
+        with pytest.raises(RuntimeError, match="given to a topology"):
+            array.fill(0)
+    with pytest.raises(RuntimeError, match="sealed"):
+        polyhedra.faces().sides.fill(0)

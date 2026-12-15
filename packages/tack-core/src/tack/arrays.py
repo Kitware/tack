@@ -1100,6 +1100,60 @@ class RandomNormal(_Implicit):
 
 # ── Any array ───────────────────────────────────────────────────────
 
+def _stored(values):
+    """The stored arrays in ``values``, each an `Array` with a buffer: an
+    array itself, an SOA array's components, the stored operands of an implicit
+    array, and those of lists and tuples of them."""
+    if isinstance(values, _DeviceArray):
+        components = getattr(values, "_components", None)
+        if components is not None:
+            yield from components
+        else:
+            yield values
+    elif isinstance(values, _Implicit):
+        for value in vars(values).values():
+            yield from _stored(value)
+    elif isinstance(values, (list, tuple)):
+        for value in values:
+            yield from _stored(value)
+
+
+def _root(array):
+    """The buffer that owns ``array``'s storage: its own, or the one it views."""
+    buffer = array._buffer
+    return getattr(buffer, "_root", buffer)
+
+
+def _seal(values, keep=()):
+    """Seal the storage of every stored array in ``values`` (`DeviceBuffer.sealed`):
+    read-only for good, to every array over it -- a dataset's structure that Tack
+    built. Storage that one of ``keep``'s arrays owns (a caller's arrays, which
+    are handed over, never sealed) is left alone. Returns ``values``."""
+    kept = {id(_root(a)) for a in _stored(keep)}
+    for array in _stored(values):
+        root = _root(array)
+        if id(root) not in kept:
+            root.sealed = True
+    return values
+
+
+def _hand_over(values, why):
+    """Make every stored array object in ``values`` read-only to whoever holds it
+    (`Array._writable`), its memory untouched: other arrays over it write as
+    before. ``why`` is what a refused write says to do (`read_only_remedy`).
+    For arrays given away: to a topology, which keeps them as given."""
+    if isinstance(values, _DeviceArray) and getattr(values, "_components", None) is not None:
+        values._writable = False                # an SOA array: it and its components
+    elif isinstance(values, (list, tuple)):
+        for value in values:
+            _hand_over(value, why)
+        return
+    for array in _stored(values):
+        if array._writable:
+            array._writable = False
+            array._why_read_only = why
+
+
 def _revision(values):
     """A token that changes whenever Tack may have changed ``values``: a stored
     array's buffer and its write count (`DeviceBuffer.version`), and an

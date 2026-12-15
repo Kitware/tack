@@ -1,0 +1,26 @@
+### Added
+
+- `Array.read_only()`: a view of the same memory that cannot write it, nor can
+  any view made from it, while the array it was made from writes as before.
+- A topology notices writes to the arrays it was given (through a writable
+  original kept by their owner, a solver rewriting its mesh in place between
+  steps): it derives its faces, edges, links and groups again when next asked,
+  and checks the new ids in debug mode. A space laid out by the old structure
+  (`H1` above order 1, `L2`, `HDiv`, `HCurl`, values on faces or edges) is
+  refused until made again (#323).
+
+### Changed
+
+- **Breaking:** what a topology derives (faces, edges, point links, cell
+  groups and points, a space's tables, an octree's tree) and the ids its
+  constructor converts are sealed: no array over that memory writes, from the
+  host or in a kernel, and DLPack 1.0 exports of it are flagged read-only. A
+  copy writes (#323).
+- **Breaking:** an array given to a topology's constructor and kept as given is
+  handed over: read-only to whoever holds it, so writing it afterwards is
+  refused, naming the remedy (write a copy, or give the topology
+  `a.read_only()` and keep `a`). Fields' values are not handed over (#323).
+- **Breaking:** a topology's attributes (`types`, `offsets`, `connectivity`,
+  `num_points`, `num_cells`, `id_dtype`, `point_dims`, the polyhedral, polygon
+  and polyline arrays) are read-only properties: reassigning one raises
+  `AttributeError` (#323).

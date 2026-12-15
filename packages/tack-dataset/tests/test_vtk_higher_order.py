@@ -316,21 +316,24 @@ def test_each_higher_order_cell_evaluates_as_vtk(vtk_type):
     _compare(grid, data, np.random.default_rng(vtk_type))
 
 
-def test_linear_pyramids_beside_order_2_cells_evaluate_as_vtk():
+@pytest.mark.parametrize("kind", [29, 25])
+def test_linear_pyramids_beside_order_2_cells_evaluate_as_vtk(kind):
     """Linear pyramids in a grid of order 2 evaluate as VTK's: the reader left the
-    value an order-2 pyramid keeps on a face two pyramids share at zero."""
+    value an order-2 pyramid keeps on a face two pyramids share at zero. Beside a
+    hex20 the grid's space was serendipity, which has no pyramids."""
     from vtkmodules.vtkCommonCore import vtkDoubleArray, vtkPoints, vtkUnsignedCharArray
 
-    hexahedron = vtk.vtkTriQuadraticHexahedron()
-    beside = np.asarray(hexahedron.GetParametricCoords(), np.float64)[:81].reshape(27, 3)
+    hexahedron = getattr(vtk, _CELLS[kind][0])()
+    n = hexahedron.GetNumberOfPoints()
+    beside = np.asarray(hexahedron.GetParametricCoords(), np.float64)[:3 * n].reshape(n, 3)
     # Two pyramids with one apex, on the triangle over the edge from point 1 to 2.
     pyramids = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [.5, .5, 1], [2, 0, 1],
                          [2, 1, 1]], np.float64)
     x = np.vstack([pyramids, beside + np.array([5.0, 0.0, 0.0])])
     grid = vtk.vtkUnstructuredGrid(points=vtkPoints(data=x))
-    grid.cells = (vtkUnsignedCharArray(np.array([14, 14, 29], np.uint8)),
-                  vtk.vtkCellArray(offsets=np.array([0, 5, 10, 37]),
-                                   connectivity=np.r_[[0, 1, 2, 3, 4], [1, 5, 6, 2, 4], 7:34]))
+    grid.cells = (vtkUnsignedCharArray(np.array([14, 14, kind], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 5, 10, 10 + n]),
+                                   connectivity=np.r_[[0, 1, 2, 3, 4], [1, 5, 6, 2, 4], 7:7 + n]))
     rng = np.random.default_rng(14)
     grid.point_data["u"] = vtkDoubleArray(rng.uniform(-1.0, 1.0, len(x)))
     data = vtk_to_dataset(grid, dtype=tack.f64)

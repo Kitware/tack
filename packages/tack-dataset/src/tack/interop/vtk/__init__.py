@@ -1710,10 +1710,13 @@ def _polydata_as_grid(polydata):
     grid.cells = (vtkUnsignedCharArray(np.concatenate(types)),
                   vtkCellArray(offsets=offsets, connectivity=np.concatenate(members)))
     source = np.concatenate(sources)
-    if len(source) == polydata.number_of_cells:  # no strips or poly vertices: the same cells
+    if np.array_equal(source, np.arange(polydata.number_of_cells)):     # the same cells
         grid.GetCellData().ShallowCopy(polydata.GetCellData())
     else:
         _take_cell_data(polydata.GetCellData(), grid.GetCellData(), source)
+        ids = polydata.GetCellData().GetGlobalIds()     # a split cell's would repeat
+        if ids is not None and (np.diff(source) == 0).any():
+            grid.GetCellData().RemoveArray(ids.GetName())
     return grid
 
 

@@ -29,6 +29,13 @@ def _split(request, monkeypatch):
     monkeypatch.setattr(structured, "_SPLIT", request.param)
 
 
+@pytest.fixture(params=[True, False], ids=["keyed", "gathered"], autouse=True)
+def _keyed(request, monkeypatch):
+    """Each test both ways: the slots mode-2 cells use numbered by sorting their keys
+    (few such cells) and by a second gather at every point (many)."""
+    monkeypatch.setattr(one_pass, "_KEYED", request.param)
+
+
 def _both(data, *args, **kwargs):
     """The one pass's isovolume and the two clips', and whether the one pass ran and
     whether its second stage did."""

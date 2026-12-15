@@ -1300,8 +1300,11 @@ def test_a_polydatas_poly_vertices_are_its_vertices():
     polydata.verts = vtk.vtkCellArray(offsets=np.array([0, 3, 4, 5]),
                                       connectivity=np.array([4, 0, 2, 1, 3]))
     polydata.cell_data["c"] = np.array([7.0, 8.0, 9.0])
+    ids = vtk.vtkIdTypeArray(np.array([10, 11, 12]))
+    ids.SetName("ids")
+    polydata.GetCellData().SetGlobalIds(ids)            # each vertex's would repeat
     data = vtk_to_dataset(polydata)
-    assert data.num_cells == 5
+    assert data.num_cells == 5 and data.global_ids is None
     np.testing.assert_array_equal(data.topology.types.numpy(), 1)
     np.testing.assert_array_equal(data.topology.connectivity.numpy(), [4, 0, 2, 1, 3])
     np.testing.assert_array_equal(data.fields["c"].values.numpy(), [7, 7, 7, 8, 9])
@@ -1370,6 +1373,35 @@ def test_a_grids_triangle_strips_are_its_triangles():
     np.testing.assert_array_equal(data.topology.connectivity.numpy(),
                                   [0, 1, 2, 7, 0, 4, 3, 4, 5, 5, 4, 6, 5, 6, 7, 2])
     np.testing.assert_array_equal(data.fields["c"].values.numpy(), [1, 2, 2, 2, 3, 3, 3, 5])
+
+
+@needs_vtk
+@pytest.mark.parametrize("kind", ["grid", "polydata"])
+def test_strips_keep_their_global_ids_where_each_is_one_triangle(kind):
+    """Strips of three points are one triangle each, so their cells' global ids stay;
+    beside a strip of four points, whose two triangles would repeat its id, they are
+    dropped."""
+    points = np.arange(21, dtype=np.float64).reshape(7, 3) ** 2
+
+    def read(sizes):
+        offsets = np.concatenate([[0], np.cumsum(sizes)])
+        strips = vtk.vtkCellArray(offsets=offsets, connectivity=np.arange(offsets[-1]))
+        if kind == "grid":
+            data = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+            data.cells = (6, strips)
+        else:
+            data = vtk.vtkPolyData(points=vtk.vtkPoints(data=points))
+            data.strips = strips
+        ids = vtk.vtkIdTypeArray(np.array([100, 101]))
+        ids.SetName("ids")
+        data.GetCellData().SetGlobalIds(ids)
+        return vtk_to_dataset(data)
+
+    one_each = read([3, 3])
+    assert one_each.num_cells == 2
+    np.testing.assert_array_equal(one_each.global_ids.cells.numpy(), [100, 101])
+    beside = read([3, 4])
+    assert beside.num_cells == 3 and beside.global_ids is None
 
 
 @needs_vtk

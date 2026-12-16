@@ -2856,8 +2856,12 @@ def _octree_to_htg(octree):
     refined = (marks & Ghosts.REFINEDCELL) != 0
     cursor = vtkHyperTreeGridNonOrientedCursor()
     start = 0
-    for t in np.unique(tree):
-        rows = order[tree[order] == t]
+    # Each tree's nodes are a run of ``order``: found once, not by a pass over every
+    # node a tree (32768 trees of 6M nodes took more than ten minutes).
+    sorted_tree = tree[order]
+    bounds = np.flatnonzero(np.diff(sorted_tree)) + 1
+    for rows in np.split(order, bounds) if len(order) else []:
+        t = tree[rows[0]]
         last = level[rows].max()
         bits = refined[rows][level[rows] < last]
         descriptor = _to_bits(bits)

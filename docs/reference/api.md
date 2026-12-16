@@ -75,6 +75,8 @@ address them, otherwise theirs. See [Backends: Devices](../core/choose-a-device.
 
 ::: tack.memory_peak
 
+::: tack.set_memory_budget
+
 ## Arrays
 
 `tack.Array` holds storage on one device (`a.device`), chosen at allocation. Its shape
@@ -125,6 +127,12 @@ A vector or matrix array stored one scalar array per component
 
 ::: tack.SoaArray
 
+### Tables of arrays
+
+Many arrays, allocated apart, read by one kernel as `table[b, k]`.
+
+::: tack.ArrayTable
+
 ### Copying values
 
 ::: tack.copyto
@@ -147,6 +155,8 @@ indexes any of them as it does a stored array (`a[k]`, `len(a)`).
 ::: tack.arrays.Concatenate
 
 ::: tack.arrays.View
+
+::: tack.arrays.Window
 
 ::: tack.arrays.Strided
 

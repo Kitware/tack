@@ -237,6 +237,26 @@ def _used(metal_buffer, queue, command_buffer, generation=0):
         _users[key] = threading.get_ident()
 
 
+def _use_table(encoder, reads, keep, queue, command_buffer, backend):
+    """A launch reads an `ArrayTable`'s arrays (``reads``, their buffers) through
+    GPU addresses Metal cannot see: declared read (resident, and hazards
+    tracked against the launches around it, as an argument's are), kept until
+    it completes, and noted as used, so a host access to one waits for it."""
+    metal_buffers = [r._metal_buffer for r in reads]
+    encoder.useResources_count_usage_(metal_buffers, len(metal_buffers),
+                                      Metal.MTLResourceUsageRead)
+    for r, metal_buffer in zip(reads, metal_buffers):
+        keep.append(metal_buffer if _reusable_while_queued(r, backend) else r)
+    with _uses_lock:
+        noted = _uses_of.setdefault(id(command_buffer), (queue, {}))[1]
+        thread = threading.get_ident()
+        for r, metal_buffer in zip(reads, metal_buffers):
+            key = id(metal_buffer)
+            noted[key] = (metal_buffer, _generation_of(r))
+            _uses.setdefault(key, {})[queue] = command_buffer
+            _users[key] = thread
+
+
 def _waited(command_buffer):
     """``command_buffer`` has finished: the buffers it was the latest use of are
     free, and if it failed, each buffer it used is recorded as failed. Once per
@@ -637,6 +657,12 @@ class MetalBuffer(DeviceBuffer):
         return self._view.ctypes.data
 
     @property
+    def device_address(self) -> int:
+        """The GPU's address of the first element (``gpuAddress`` plus the
+        view's offset), which an `ArrayTable`'s kernels read through."""
+        return int(self._metal_buffer.gpuAddress()) + self._offset
+
+    @property
     def metal_buffer(self):
         return self._metal_buffer
 
@@ -877,6 +903,9 @@ class CompiledMetalKernel:
                     # dies) kept the command buffer for good.
                     if not isinstance(owner, _Uniforms):
                         _used(value, queue, command_buffer, _generation_of(owner))
+                    reads = getattr(owner, "_reads", None)
+                    if reads:
+                        _use_table(encoder, reads, keep, queue, command_buffer, backend)
                 else:
                     # Scalar: copied into the command buffer with the launch
                     encoder.setBytes_length_atIndex_(value, len(value), buf_idx)

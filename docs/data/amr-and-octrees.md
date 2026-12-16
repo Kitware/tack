@@ -249,6 +249,70 @@ order, with the fields and marks joined, so refined cells are masked as they
 are in each box. Positions are implicit, each box's from its image. Any filter
 runs over it as over any dataset, every box in one launch.
 
+A field's join copies nothing. Where the boxes' values are views of one
+buffer, as the readers and `vtk_to_dataset` lay them out, the join is a view of
+it. Where each box holds an array of its own, as a simulation's patches or
+arrays shared box by box do, the box set reads them where they are, through a
+table of their addresses (`tack.ArrayTable`; Warp devices copy). Either way a
+write into a box's values is seen by the next filter.
+
+### A simulation's patches, ghost layers and all
+
+A simulation such as AMReX keeps each box's values in an array of the box grown
+by its ghost layers (a FAB), a vector's components one after another. Give each
+box its own cells and point its fields at the inside of that array with
+`tack.arrays.Window`, a vector's components joined with
+`tack.arrays.Components`. The box set reads them where they are, every step,
+and never reads a ghost cell.
+
+<!-- tack-check: amr-fabs -->
+```python
+import numpy as np
+import tack
+import tack.dataset as td
+from tack.arrays import Components, Window
+
+tack.set_default_device("cpu")
+G = 1                                    # ghost layers
+
+
+def patch(lo, n, h):
+    """A box of n^3 cells, its first cell at ``lo`` in its level, and its FAB:
+    density and a velocity, components slowest, over the box grown by G."""
+    grown = n + 2 * G
+    fab = np.full((4, grown, grown, grown), np.nan)      # ghosts the solver fills
+    k, j, i = np.meshgrid(*(np.arange(n) + lo[a] for a in (2, 1, 0)), indexing="ij")
+    fab[0, G:-G, G:-G, G:-G] = i + j + k
+    fab[1:, G:-G, G:-G, G:-G] = 1.0
+    values = tack.from_dlpack(fab.reshape(-1))           # the FAB's own memory
+    size = grown ** 3
+
+    def window(c):
+        return Window(values[c * size:(c + 1) * size], (grown,) * 3, (G,) * 3, (n,) * 3)
+
+    grid = td.uniform_grid((n + 1,) * 3, origin=tuple(np.multiply(lo, h)), spacing=(h,) * 3)
+    box = td.DataSet(td.StructuredTopology((n + 1,) * 3, offset=lo), grid.geometry.values)
+    box.fields["density"] = td.Field(td.Constant(box), window(0))
+    box.fields["velocity"] = td.Field(td.Constant(box),
+                                      Components(window(1), window(2), window(3)))
+    return box, fab
+
+
+(a, fab_a), (b, fab_b) = patch((0, 0, 0), 4, 1.0), patch((4, 0, 0), 4, 1.0)
+amr = td.AMRDataSet([[a, b]])
+total = td.integrate(amr, ["density"]).values["density"]
+assert total == np.nansum(fab_a[0]) + np.nansum(fab_b[0])     # ghosts never read
+fab_b[0] *= 2                                                 # the solver's next step
+assert td.integrate(amr, ["density"]).values["density"] > total
+speed = td.magnitude(amr, "velocity")
+assert np.allclose(speed.values.numpy(), np.sqrt(3.0))
+```
+
+A box alone reads its window the same way, through the implicit array. Copies
+of the windows' values are never made: a table records the arrays' addresses,
+so a FAB the simulation frees or regrids needs a new hierarchy, as a new step
+gives.
+
 ```python
 data = amr.box_set()                     # image boxes, 2D or 3D
 kept = td.threshold(amr, "density", 0.5, 2.0)   # over the box set, one dataset

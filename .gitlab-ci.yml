@@ -33,49 +33,54 @@ variables:
     - curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
     - export PATH="$HOME/.local/bin:$PATH"
     - uv sync --extra cpu --extra dev ${EXTRA:+--extra $EXTRA}
+    - if [ -n "$PIN" ]; then uv pip install "$PIN"; fi
     - uv run python -c "import tack; tack.set_default_device('$DEVICE'); print(tack.get_default_device())"
     - uv run pytest -m quick -n 4 $PYTEST_ARGS
 
-# AMD GPU (ROCm/HIP). x86_64-amdgpu is any AMD GPU on an x86_64 host; narrow it
-# with amd-mi210, gfx90a, gfx942, ... when a test needs a specific part.
-# hip-python's version follows ROCm's: move the image with the extra's bound.
+# AMD GPU (ROCm/HIP), pinned to an MI210 (gfx90a); gfx942 (MI300) later. A tag
+# like x86_64-amdgpu takes whatever card is free, so results would vary with the
+# node. hip-python's version follows ROCm's: the extra's bound is a lower one and
+# would pull hip-python 10, so PIN holds it to 7.2 beside the 7.2 image, and
+# UV_NO_SYNC keeps `uv run` from syncing it back.
 test:frank-rocm:
   extends: [.gpu-test]
   tags:
-    - x86_64-amdgpu
+    - amd-mi210
   image:
-    name: rocm/dev-ubuntu-24.04:7.0.2
+    name: rocm/dev-ubuntu-24.04:7.2.4
   variables:
     DEVICE: hip
     EXTRA: hip
+    PIN: "hip-python~=7.2.0"
+    UV_NO_SYNC: "1"
     # TODO fix: these expect a "cpu" array device in their report, and read hip:0.
     PYTEST_ARGS: "--deselect packages/tack-core/tests/test_inspect_template.py::test_the_report_tells_constants_from_run_time_values --deselect packages/tack-core/tests/test_inspect_template.py::test_held_objects_are_described_under_their_path --deselect packages/tack-core/tests/test_inspect_template.py::test_arrays_say_their_layout_and_element --deselect packages/tack-core/tests/test_inspect_template.py::test_implicit_arrays_are_described_as_what_they_hold"
   before_script:
     - rocminfo | grep -E "Name:|Marketing"
 
-# NVIDIA GPU (CUDA). nvidia-a100 pins the part; x86_64-nvidiagpu is any NVIDIA
-# GPU on an x86_64 host (it gave a Tesla T4, which failed 238 tests with
-# CUDA_ERROR_UNKNOWN). Others: nvidia-h100, cuda120, ...
+# NVIDIA GPU (CUDA), pinned to an A100 (driver R580, CUDA 13.0, so the image is
+# 13.0: a newer one would outrun the driver). x86_64-nvidiagpu gave a Tesla T4,
+# which failed 238 tests with CUDA_ERROR_UNKNOWN. Others: nvidia-h100, ...
 test:frank-cuda:
   extends: [.gpu-test]
   tags:
     - nvidia-a100
   image:
-    name: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    name: nvidia/cuda:13.0.2-devel-ubuntu24.04
   variables:
     DEVICE: cuda
     EXTRA: cuda
   before_script:
     - nvidia-smi
 
-# Intel GPU (oneAPI Level Zero). x86_64-intelgpu is any Intel GPU on an x86_64
-# host; narrow it with intel-a770 or intel-data-center-max-1100. The backend
+# Intel GPU (oneAPI Level Zero), pinned to an Arc A770; intel-data-center-max-1100
+# is the other part. The backend
 # needs libze_loader (libze1) and libocloc (intel-ocloc) in the image, and the
 # GPU driver from the host; it has no extra, so none is synced.
 test:frank-level-zero:
   extends: [.gpu-test]
   tags:
-    - x86_64-intelgpu
+    - intel-a770
   image:
     name: ubuntu:24.04
   variables:

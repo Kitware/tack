@@ -196,9 +196,7 @@ def _cell_nodes(space, shape):
     from tack.dataset import bases, shapes
 
     if shape is shapes.Pyramid and space.order == 2 and space.basis != bases.SERENDIPITY:
-        from tack.interop.vtk._cellgrid import _pyramid_order2_nodes
-
-        return _pyramid_order2_nodes(), np.arange(18, dtype=np.int32)
+        return bases.l2_nodes(shapes.Pyramid, 2), np.arange(18, dtype=np.int32)
     stored = space.stored_nodes(shape)
     order = bases.view_order(shape, space.order, space._any_order(shape))
     return _parametric_nodes(shape, space.order, stored), np.asarray(order)[stored]

@@ -1063,8 +1063,8 @@ class CPUBackend(Backend):
         self._pool: ThreadPoolExecutor | None = None
         # How a range is fanned out: "jit", the pool in `cpu_pool` reached
         # with one ctypes call, or "python", one ThreadPoolExecutor task per
-        # worker (`TACK_CPU_POOL=python`, Windows, or a pool that could not
-        # be made). A backend that cannot make the pool falls back for good.
+        # worker (`TACK_CPU_POOL=python`, or a pool that could not be
+        # made). A backend that cannot make the pool falls back for good.
         self.pool_kind = "jit" if cpu_pool.enabled() else "python"
         self._cpool = None
         # Cost of a fan-out on this machine, measured on first use.

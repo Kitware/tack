@@ -23,10 +23,7 @@ from tack.runtime import cpu_pool
 from tack.runtime.cpu import CPUBackend
 from tack.runtime.kernel_utils import resolve_variant
 
-pytestmark = [
-    pytest.mark.skipif(platform.system() == "Windows", reason="the pool is pthreads"),
-    pytest.mark.quick,      # the inner-loop set; see CLAUDE.md, Tests
-]
+pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
 
 
 @pytest.fixture(autouse=True)
@@ -470,3 +467,20 @@ def test_a_kernel_compiles_its_chunk_wrapper_with_it(kernel, args, monkeypatch):
                     (np.arange(300)[:, None] * 3 + np.arange(257)).ravel())
         np.testing.assert_array_equal(arguments[0].numpy(), expected)
     assert built == []
+
+
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
+def test_the_pool_program_is_built_for_each_system(system):
+    """The pool program for each system verifies on any host, and calls that
+    system's threads, waits and clock alone: pthreads and a futex or
+    os_sync_wait_on_address on Linux and macOS, CreateThread, WaitOnAddress and
+    the performance counter on Windows (#527)."""
+    import llvmlite.binding as llvm
+
+    text = str(cpu_pool._pool_module(system))
+    llvm.parse_assembly(text).verify()
+    windows = {"CreateThread", "WaitForSingleObject", "CloseHandle", "WaitOnAddress",
+               "WakeByAddressAll", "QueryPerformanceCounter", "QueryPerformanceFrequency"}
+    posix = {"pthread_create", "pthread_join", "pthread_detach", "nanosleep", "clock_gettime"}
+    named = {name for name in windows | posix if f"@{name}(" in text or f'@"{name}"' in text}
+    assert named == (windows if system == "Windows" else posix), named

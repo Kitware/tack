@@ -2251,3 +2251,26 @@ def test_an_octree_slice_and_histogram_in_a_pipeline():
     np.testing.assert_array_equal(np.asarray(table.GetColumnByName("count")), expected.count)
     np.testing.assert_allclose(np.asarray(table.GetColumnByName("weight")), expected.weight)
     np.testing.assert_array_equal(np.asarray(table.GetColumnByName("lower")), edges[:-1])
+
+
+def test_an_octree_contour_and_dual_grid_in_a_pipeline():
+    from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkUnstructuredGrid
+
+    htg = _hyper_tree_grid()
+    name = htg.GetCellData().GetArrayName(0)
+    octree = vtk_to_dataset(htg, dtype=tack.f64)
+    leaves = octree.fields[name].numpy()[octree.is_leaf]
+    value = float(leaves.min() + leaves.max()) / 2 + 0.25
+    contour = ta.Contour(value=value)
+    contour.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, name)
+    contour.SetInputDataObject(htg)
+    contour.Update()
+    out = contour.GetOutputDataObject(0)
+    assert contour.error is None and isinstance(out, vtkPolyData)
+    assert out.GetNumberOfCells() == td.contour(octree, name, value).num_cells > 0
+    dual = ta.DualGrid()
+    dual.SetInputDataObject(htg)
+    dual.Update()
+    grid = dual.GetOutputDataObject(0)
+    assert dual.error is None and isinstance(grid, vtkUnstructuredGrid)
+    assert grid.GetNumberOfCells() == td.dual_grid(octree).num_cells > 0

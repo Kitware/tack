@@ -1522,7 +1522,8 @@ class Contour(_OfAComponent):
     It gives the isosurface (isolines in 2D) of a point field at ``value`` (a
     number or a sequence of them); of a vector field, its ``component`` (the
     first by default, as VTK's ``ArrayComponent``). Its VTK counterpart is
-    ``vtkContourFilter``.
+    ``vtkContourFilter``. Of a ``vtkHyperTreeGrid``, its cell field's contour on
+    the dual grid, as ``vtkHyperTreeGridContour`` makes it.
 
     Parameters
     ----------
@@ -1541,6 +1542,8 @@ class Contour(_OfAComponent):
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "contour"
+    OCTREE_PORTS = (0,)
+    OCTREE_OUTPUT = "vtkPolyData"
     FIELDS = ("field",)
 
     field = Parameter(None, "the point field's name")
@@ -3887,6 +3890,8 @@ class DualGrid(TackAlgorithm):
     corners leaf cells share, collapsed where levels meet. A ``vtkContourFilter``
     of it does not crack between levels, where a contour of the boxes' own cells
     does. ParaView's counterpart is ``vtkAMRDualGridHelper`` (its dual contour).
+    Of a ``vtkHyperTreeGrid``, the dual grid of its leaves, as
+    ``vtkHyperTreeGridToDualGrid`` makes it.
 
     Parameters
     ----------
@@ -3903,14 +3908,16 @@ class DualGrid(TackAlgorithm):
 
     OUTPUT = "vtkUnstructuredGrid"
     AMR_PORTS = (0,)
+    OCTREE_PORTS = (0,)
+    OCTREE_OUTPUT = "vtkUnstructuredGrid"
     FUNCTION = "dual_grid"
 
     def compute(self, data):
-        from tack.dataset import AMRDataSet
+        from tack.dataset import AMRDataSet, OctreeDataSet
 
-        if not isinstance(data, AMRDataSet):
-            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR), not a "
-                            f"{type(data).__name__}")
+        if not isinstance(data, (AMRDataSet, OctreeDataSet)):
+            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR) or an octree "
+                            f"(vtkHyperTreeGrid), not a {type(data).__name__}")
         return super().compute(data)
 
 

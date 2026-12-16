@@ -548,9 +548,16 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     hidden; each box's surface as box by box gives it, no point merged between
     boxes.
 
+    Of an ``OctreeDataSet`` (a cell field by name), the contour is its dual
+    grid's (``dual_grid``: linear between the leaves' centres), made from the
+    dual cells the surface crosses alone, found by descending the trees with
+    each node's neighbourhood: ``vtkHyperTreeGridContour``'s triangles (lines in
+    2D). In 3D each point is a dual edge's, so points are shared by
+    construction; the octree's other scalar fields are carried to them.
+
     Parameters
     ----------
-    data : DataSet or AMRDataSet
+    data : DataSet, AMRDataSet or OctreeDataSet
         The dataset.
     field : Field or str or tuple
         A scalar field with a basis, or its key: ``H1`` of order 1 (point
@@ -592,7 +599,8 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     -------
     DataSet or PartitionedDataSet
         The contour. Of an ``AMRDataSet``, one dataset; over MPI ranks a
-        ``PartitionedDataSet`` of one a rank.
+        ``PartitionedDataSet`` of one a rank. Of an ``OctreeDataSet``, one
+        dataset.
 
     Raises
     ------
@@ -639,7 +647,11 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     """
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        return _octree_contour(data, field, value, fields, dimension, subdivision, tolerance,
+                               exact, level, level_field)
     if isinstance(data, AMRDataSet):
         if not isinstance(field, str):
             raise TypeError("contour of an AMRDataSet takes the field by name")
@@ -1949,3 +1961,41 @@ def _contour_lines(data, field, levels, nlevels, several, fields=None):
                               cells=Pieces(line_cells), geometry=Field(H1(out), out_positions),
                               fields=fields), levels, line_levels, several,
                         field.unit)
+
+
+
+def _octree_contour(octree, field, value, fields, dimension, subdivision, tolerance, exact,
+                    level, level_field):
+    """``contour`` of an ``OctreeDataSet``'s cell field: its dual grid's contour, made
+    from the dual cells the surface crosses alone (``_octree_contour``)."""
+    import numpy as np
+
+    from tack.dataset import units
+    from tack.dataset.algorithms._common import _has_quantity
+    from tack.dataset.algorithms._octree_contour import octree_contour, ranges
+    from tack.dataset.algorithms.octrees import _names
+    from tack.dataset.box_set import appended
+    from tack.dataset.dataset import Field
+    from tack.dataset.spaces import Constant
+
+    if not isinstance(field, str):
+        raise TypeError("contour of an OctreeDataSet takes the field by name")
+    if dimension is not None or subdivision is not None or tolerance is not None or not exact \
+            or level is not None or level_field:
+        raise ValueError("an octree's contour takes the field, its values and fields= alone: "
+                         "it is its dual grid's, linear between the leaves' centres")
+    names = _names(octree, fields)
+    unit = octree.units.get(field)
+    many = not isinstance(value, str) and np.ndim(value) > 0 and not _has_quantity(value)
+    values = [units.magnitude(v, unit, "contour's value") if _has_quantity(v) else float(v)
+              for v in (value if many else [value])]
+    shared = ranges(octree, field)
+    outs = []
+    for v in values:
+        out = octree_contour(octree, field, v, names, shared)
+        if many:
+            with octree.device:
+                level_values = tack.full((out.num_cells,), v, octree.fields[field].dtype)
+            out.fields["contour_value"] = Field(Constant(out.topology), level_values, unit)
+        outs.append(out)
+    return appended(outs) if many else outs[0]

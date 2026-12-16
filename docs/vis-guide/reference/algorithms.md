@@ -58,7 +58,7 @@ topologies, sets, implicit functions, locators -- are in
 - [Point clouds](#point-clouds): Points as vertex cells: neighbours found through a `PointLocator`.
 - [Pieces and ghosts](#pieces-and-ghosts): A `PartitionedDataSet`'s pieces, over MPI ranks or not.
 - [Adaptive mesh refinement](#adaptive-mesh-refinement): Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and the rest above take one too.
-- [Octrees](#octrees): Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `connected_components`, `deposit`, `probe`, `statistics` and `voxelize` above take one too.
+- [Octrees](#octrees): Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `contour`, `dual_grid`, `gradients`, `flow_quantities`, `connected_components`, `deposit`, `probe`, `statistics` and `voxelize` take one too.
 
 ## Cells kept whole
 
@@ -93,7 +93,7 @@ New datasets of pieces of cells, with points made on their edges.
 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
-| [`contour`](#tack.dataset.algorithms.contour.contour) | isosurfaces, isolines or points of a field, one level or several | dataset | vtkContourFilter, vtkFlyingEdges3D | Contour, ContourFlyingEdges |
+| [`contour`](#tack.dataset.algorithms.contour.contour) | isosurfaces, isolines or points of a field, one level or several; of an octree, its dual grid's | dataset, AMR, octree | vtkContourFilter, vtkFlyingEdges3D, vtkHyperTreeGridContour | Contour, ContourFlyingEdges |
 | [`slice`](#tack.dataset.algorithms.slice.slice) | where an implicit function is zero (or a level); of an octree, a plane's polygons of its leaves | dataset, AMR, octree | vtkCutter, vtkHyperTreeGridPlaneCutter | Slice |
 | [`slice_plane`](#tack.dataset.algorithms.slice.slice_plane) | a plane's cut, or parallel planes; of an octree, a polygon a leaf with its values | dataset, AMR, octree | vtkCutter, vtkFlyingEdgesPlaneCutter, vtkHyperTreeGridPlaneCutter | Slice |
 | [`clip`](#tack.dataset.algorithms.clip.clip) | the part above (or below) a field's level or inside an implicit function | dataset | vtkTableBasedClipDataSet | ClipWithField, ClipWithImplicitFunction |
@@ -294,9 +294,9 @@ New fields computed from a dataset's fields.
 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
-| [`gradients`](#tack.dataset.algorithms.gradients.gradients) | the gradient of a scalar or vector field, at cells or points | dataset | vtkGradientFilter | Gradient |
+| [`gradients`](#tack.dataset.algorithms.gradients.gradients) | the gradient of a scalar or vector field, at cells or points; of an octree's cell field, a local linear fit | dataset, AMR, octree | vtkGradientFilter | Gradient |
 | [`finite_differences`](#tack.dataset.algorithms.finite_differences.finite_differences) | the gradient or second derivatives of a field on an image, a rectilinear or a curvilinear grid, by differences of order 2, 4 or 6 | dataset | vtkGradientFilter (structured data) | — |
-| [`flow_quantities`](#tack.dataset.algorithms.flow_quantities.flow_quantities) | divergence, vorticity and Q-criterion from a velocity gradient | dataset | vtkGradientFilter | Gradient |
+| [`flow_quantities`](#tack.dataset.algorithms.flow_quantities.flow_quantities) | divergence, vorticity and Q-criterion from a velocity gradient | dataset, AMR, octree | vtkGradientFilter | Gradient |
 | [`project`](#tack.dataset.algorithms.project.project) | a field moved into another space (cells to points, points to cells, ...) | dataset | vtkCellDataToPointData, vtkPointDataToCellData | PointAverage, CellAverage |
 | [`values_at_centers`](#tack.dataset.algorithms.values_at_centers.values_at_centers) | a field at each cell's parametric center | dataset | — | — |
 | [`interpolate`](#tack.dataset.algorithms.interpolate.interpolate) | a `@tack.func` of position at a space's nodes | dataset | — | — |
@@ -513,7 +513,7 @@ Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
 | [`average_down`](#tack.dataset.algorithms.amr_ghosts.average_down) | finer levels' data averaged into the coarse cells they cover, in place | AMR | — | — |
-| [`dual_grid`](#tack.dataset.algorithms.dual_grid.dual_grid) | the dual mesh: cells' centres joined across boxes and levels, whose contours do not crack | AMR | vtkAMRDualGridHelper (ParaView) | — |
+| [`dual_grid`](#tack.dataset.algorithms.dual_grid.dual_grid) | the dual mesh: cells' centres joined across boxes and levels, whose contours do not crack | AMR, octree | vtkAMRDualGridHelper (ParaView), vtkHyperTreeGridToDualGrid | — |
 
 ::: tack.dataset.algorithms.amr_ghosts.average_down
     options: {show_root_full_path: false}
@@ -523,7 +523,7 @@ Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and 
 
 ## Octrees
 
-Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `connected_components`, `deposit`, `probe`, `statistics` and `voxelize` above take one too. Nothing is interpolated: the output is the leaves' cell data, on an octree or binned.
+Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `contour`, `dual_grid`, `gradients`, `flow_quantities`, `connected_components`, `deposit`, `probe`, `statistics` and `voxelize` take one too. Nothing is interpolated: the output is the leaves' cell data, on an octree or binned.
 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|

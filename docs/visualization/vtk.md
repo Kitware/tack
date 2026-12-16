@@ -459,8 +459,11 @@ A `vtkHyperTreeGrid` of branching factor 2 is one Tack `OctreeDataSet` (see
 `vtkHyperTreeGridThreshold` does rather than making a mesh of the kept ones,
 and `ConnectedComponents`, which adds `region`. `Slice` and `SlicePlane` give a
 polygon a leaf the plane crosses, as `vtkHyperTreeGridPlaneCutter` without its
-dual, and `Histogram` a `vtkTable` of the leaves' bins. The other algorithms
-take no hyper tree grid: their input ports name none, so VTK refuses one.
+dual, `Contour` its cell field's contour on the dual grid (as
+`vtkHyperTreeGridContour`), `DualGrid` the dual grid itself (as
+`vtkHyperTreeGridToDualGrid`), and `Histogram` a `vtkTable` of the leaves'
+bins. The other algorithms take no hyper tree grid: their input ports name
+none, so VTK refuses one.
 
 ### Over time
 

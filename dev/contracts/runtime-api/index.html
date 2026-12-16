@@ -7266,7 +7266,28 @@ working set, the host's memory on the CPU) or <code>None</code>; and <code>integ
 whether the device's memory is the host's. Memory from outside
 (<code>array_from_ptr</code>, imports without a copy), scalar packs and texture images are
 not counted. <code>with tack.memory_peak(device) as peak:</code> gives in <code>peak.bytes</code>
-the most the block's arrays held at once above what was live when it began.</p>
+the most the block's arrays held at once above what was live when it began.
+<code>spilled</code> is the bytes of the device's arrays spilled to host memory (not in
+<code>live</code>); <code>spills</code> and <code>restores</code> count them since the last reset; <code>budget</code> and
+<code>over_budget</code> are the device's budget and the allocations made past it.</p>
+<p><strong>Spilling</strong> (<code>runtime/residency.py</code>, #387). On CUDA, HIP and Level Zero, unless
+the device is integrated or <code>TACK_SPILL=0</code>, an allocation <code>tack.empty</code> makes
+that fails is retried after Tack frees the device memory of arrays it is not
+using, keeping their values in host memory: copies <code>on</code> made first, then arrays
+whose host copy is current, then the rest, least recently used first. With a
+budget (<code>tack.set_memory_budget(limit, device)</code>, bytes or a fraction of the
+driver's free memory), it spills before an allocation would take Tack's arrays
+past it; where nothing more can be spilled, and on devices that do not spill,
+the allocation is made and counted in <code>over_budget</code>. A spilled array's host reads
+and writes (<code>numpy()</code>, <code>a[i]</code>, <code>copyto</code>, <code>fill</code>, a reduction on the CPU) use its
+host memory and leave it spilled; a launch, a device reduction, a texture upload
+or an export restores it, which may spill others, and keeps the host memory as
+a copy until the next write. Never spilled: memory from outside, memory handed
+out (DLPack, <code>share()</code>, which restores a spilled array first), exportable and MPI
+memory, scalar packs and array tables, and the arrays of an operation being
+prepared on any thread. A view follows its array, whose pointer it reads at
+use. One operation's arrays must fit on the device together; if they cannot,
+<code>DeviceMemoryError</code> reaches the caller with nothing lost.</p>
 <h3 id="reductions">Reductions<a class="headerlink" href="#reductions" title="Permanent link">&para;</a></h3>
 <p><code>f.sum()</code>, <code>f.min()</code>, <code>f.max()</code> and <code>f.mean()</code> reduce every element and
 return a Python <code>float</code>. Integer arrays included.</p>
@@ -7803,10 +7824,10 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
   texture extent compiles a new variant. See
   <a href="../../reference/language-contract/#specialization-and-compilation-identity">Specialization and compilation identity</a>.</li>
 <li>One kernel may be dispatched from several threads concurrently. Each
-  thread's dispatch uses its own arguments. On CUDA and HIP, dispatches of
-  the same compiled variant are serialized by a per-variant lock,
-  <code>KernelVariant.dispatch_lock</code>, held from packing the scalars until the
-  launch is queued, so different variants still dispatch concurrently.
+  thread's dispatch uses its own arguments. On CUDA and HIP, dispatches are
+  serialized by the backend's residency lock, held from packing the scalars
+  until the launch is queued, which also keeps their arrays from being
+  spilled meanwhile (<code>runtime/residency.py</code>).
   Metal launches own their argument buffer and scalars and are encoded
   one at a time under the backend's batch lock. Level Zero serializes all
   launches, reductions and copies on one backend lock (<code>_launch_lock</code>).

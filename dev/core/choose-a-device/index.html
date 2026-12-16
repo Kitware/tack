@@ -6442,6 +6442,16 @@ stays on the GPU:</p>
 write, it raises. New arrays inside the block are made on <code>d</code>.
 <code>tack.memory_info(d)</code> reports what Tack's arrays, copies and caches hold there,
 and <code>with tack.memory_peak(d) as peak:</code> measures a block's peak.</p>
+<p>When a CUDA, HIP or Level Zero GPU runs out of memory, Tack moves the arrays it
+used least recently to host memory and frees their device memory, rather than
+failing the allocation; a launch that uses one moves it back.
+<code>tack.set_memory_budget(8 &lt;&lt; 30, d)</code> (or <code>0.5</code>, half the free memory) has it do
+that before its arrays pass 8 GB, leaving the rest of the GPU to other
+libraries. A budget never fails an allocation the device has room for: where
+nothing more can be moved, and on devices that do not spill (the CPU, Apple
+silicon, an integrated GPU), the allocation is made and counted in
+<code>tack.memory_info(d).over_budget</code>. <code>spilled</code>, <code>spills</code> and <code>restores</code> there show
+how much moved. <code>TACK_SPILL=0</code> turns spilling off.</p>
 <h2 id="use-several-gpus">Use several GPUs<a class="headerlink" href="#use-several-gpus" title="Permanent link">&para;</a></h2>
 <p>On a machine with several GPUs of one kind, <code>tack.device_count("cuda")</code> says
 how many there are, and <code>tack.device("cuda:1")</code> is the second one. The same

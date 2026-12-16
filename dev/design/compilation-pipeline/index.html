@@ -6947,7 +6947,7 @@ can receive IR that no dispatch prepared.</p>
 atomic_targets, written_arrays, has_textures)</code> is stored under its key. <code>written_arrays</code>
 lists the index and name of each array argument the kernel may store to
 (all of them when a store can't be traced), and the variant carries its
-own <code>dispatch_lock</code>. If any step raised, nothing is
+own <code>dispatch_lock</code> (for backends without a residency lock). If any step raised, nothing is
 stored. The next call retries the variant (and fails the same way) rather
 than finding it cached in a broken state.</p>
 <h2 id="stage-6-dispatch-every-call">Stage 6: dispatch (every call)<a class="headerlink" href="#stage-6-dispatch-every-call" title="Permanent link">&para;</a></h2>
@@ -6970,8 +6970,8 @@ backend then takes over:</p>
    its hardware image or private array (<code>bind_textures</code>).</li>
 <li>On GPU, it writes the scalar values into the cached pack buffers
    (<code>_update_pack_arrays</code>) and appends those buffers to the argument list.
-   CUDA and HIP do this and the launch under the variant's
-   <code>dispatch_lock</code>, Level Zero under its backend <code>_launch_lock</code>; Metal
+   CUDA and HIP do this and the launch under the backend's residency
+   lock, Level Zero under its <code>_launch_lock</code> (its residency lock); Metal
    copies the values into a buffer the launch owns.</li>
 <li>It launches. The CPU backend chooses between a serial call and its
    thread pool (see <a href="../cpu-threading/">CPU Threading Policy</a>) and returns

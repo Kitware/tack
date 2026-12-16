@@ -41,6 +41,7 @@ __all__ = ["Histogram", "average_up", "axis_slice", "extract_box", "histogram", 
 _REFINED = int(Ghosts.REFINEDCELL)
 _HIDDEN = int(Ghosts.HIDDENCELL)
 _REMOTE = int(Ghosts.REMOTECELL)
+_DUPLICATE = int(Ghosts.DUPLICATECELL)
 
 
 def _octree(data, who):
@@ -114,12 +115,14 @@ def _kept_octree(octree, kept, hidden, fields, remote=None):
         tree, level, key = (_host(gather(a, kept)) for a in (octree.tree, octree.level,
                                                               octree.key))
         values = {name: _host(gather(v, kept)) for name, v in fields.items()}
-        remote = (_host(gather(octree.marks, kept)) & _REMOTE) != 0 if remote is None \
-            else _host(remote) != 0
+        marks = _host(gather(octree.marks, kept))
+        remote = (marks & _REMOTE) != 0 if remote is None else _host(remote) != 0
+        duplicate = (marks & _DUPLICATE) != 0
     return OctreeDataSet(octree.roots, tree, level, key, fields=values, mask=_host(hidden),
                          world=octree.world,
                          units={k: u for k, u in octree.units.items() if k in values},
-                         _ordered=True, _remote=remote if remote.any() else None)
+                         _ordered=True, _remote=remote if remote.any() else None,
+                         _duplicate=duplicate if duplicate.any() else None)
 
 
 # -- average_up --------------------------------------------------------------------
@@ -563,10 +566,12 @@ def axis_slice(octree, axis, position, fields=None):
     roots = rectilinear_grid(axes[u] + origin[u], axes[v] + origin[v], (position,),
                              dtype=octree.roots.dtype, unit=octree.unit)
     remote = (marks & _REMOTE) != 0
+    duplicate = (marks & _DUPLICATE) != 0
     return OctreeDataSet(roots, _host(tree), _host(level), _host(key), fields=values,
                          mask=(marks & _HIDDEN) != 0, world=octree.world,
                          units={k: w for k, w in octree.units.items() if k in values},
-                         _remote=remote if remote.any() else None)
+                         _remote=remote if remote.any() else None,
+                         _duplicate=duplicate if duplicate.any() else None)
 
 
 # -- extract_box -----------------------------------------------------------------------
@@ -797,8 +802,8 @@ def project_along(octree, field, axis, weight=None):
         if n:
             _runs(flags, numbers, st, sl, sk, count, utree, ulevel, ukey, offsets)
             _, size = octree.geometry()
-            _contributions(order, octree.marks, _REFINED | _HIDDEN, values, weights, size, axis,
-                           sums, wsums)
+            _contributions(order, octree.marks, _REFINED | _HIDDEN | _DUPLICATE, values, weights,
+                           size, axis, sums, wsums)
             total = segment_reduce(sums, offsets)
             wtotal = segment_reduce(wsums, offsets)
         else:
@@ -969,7 +974,7 @@ def histogram(octree, by, edges, weight=None, means=()):
             keys = tack.empty((n,), tack.i64)
             weights = tack.empty((n,), dtype)
             _bins(first, second, e1, e2, int(two), size, octree.dimension, w, octree.marks,
-                  _REFINED | _HIDDEN, keys, weights)
+                  _REFINED | _HIDDEN | _DUPLICATE, keys, weights)
             order = argsort(keys, index_dtype=tack.i64)
             sorted_keys = gather(keys, order)
             distinct, counts = unique(sorted_keys)

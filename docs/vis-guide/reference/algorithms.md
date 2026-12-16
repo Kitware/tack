@@ -58,7 +58,7 @@ topologies, sets, implicit functions, locators -- are in
 - [Point clouds](#point-clouds): Points as vertex cells: neighbours found through a `PointLocator`.
 - [Pieces and ghosts](#pieces-and-ghosts): A `PartitionedDataSet`'s pieces, over MPI ranks or not.
 - [Adaptive mesh refinement](#adaptive-mesh-refinement): Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and the rest above take one too.
-- [Octrees](#octrees): Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `contour`, `dual_grid`, `gradients`, `flow_quantities`, `connected_components`, `deposit`, `probe`, `statistics` and `voxelize` take one too.
+- [Octrees](#octrees): Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `contour`, `dual_grid`, `gradients`, `flow_quantities`, `connected_components`, `deposit`, `ghost_cells`, `probe`, `statistics` and `voxelize` take one too.
 
 ## Cells kept whole
 
@@ -478,7 +478,7 @@ A `PartitionedDataSet`'s pieces, over MPI ranks or not.
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
 | [`split`](#tack.dataset.algorithms.split.split) | a structured grid cut into pieces, with ghost layers | structured dataset | — | — |
-| [`ghost_cells`](#tack.dataset.algorithms.ghost_cells.ghost_cells) | pieces with layers of their neighbours' cells | pieces, AMR | vtkGhostCellsGenerator | — |
+| [`ghost_cells`](#tack.dataset.algorithms.ghost_cells.ghost_cells) | pieces with layers of their neighbours' cells; an octree rank's part with a ring of other ranks' leaves | pieces, AMR, octree | vtkGhostCellsGenerator | — |
 | [`ghost_points`](#tack.dataset.algorithms.ghost_points.ghost_points) | point-cloud pieces with copies of their neighbours' points | pieces | — | — |
 | [`update_ghosts`](#tack.dataset.algorithms.ghost_cells.update_ghosts) | ghost values refreshed from their owners, in place | pieces, AMR | — | — |
 | [`remove_ghosts`](#tack.dataset.algorithms.remove_ghosts.remove_ghosts) | a piece without its ghost cells | dataset (a piece) | vtkRemoveGhosts | GhostCellRemove |
@@ -523,7 +523,7 @@ Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and 
 
 ## Octrees
 
-Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `contour`, `dual_grid`, `gradients`, `flow_quantities`, `connected_components`, `deposit`, `probe`, `statistics` and `voxelize` take one too. Nothing is interpolated: the output is the leaves' cell data, on an octree or binned.
+Algorithms only an `OctreeDataSet` takes; `threshold`, `slice`, `contour`, `dual_grid`, `gradients`, `flow_quantities`, `connected_components`, `deposit`, `ghost_cells`, `probe`, `statistics` and `voxelize` take one too. Nothing is interpolated: the output is the leaves' cell data, on an octree or binned.
 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|

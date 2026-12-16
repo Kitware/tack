@@ -105,13 +105,23 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
     marked refined. ``update_ghosts`` refreshes them, ``average_down`` puts
     fine data into coarse cells.
 
+    An ``OctreeDataSet`` (a rank's part of a forest, ``partial=True``, over its
+    ``world``) gains a ring one leaf deep: every leaf of another rank that touches
+    one of its own by a face, an edge or a corner, with its owner's values and
+    marks, as a ``DUPLICATECELL`` leaf, so every dual cell around the rank's leaves
+    (a contour's, a gradient's) is whole on it. Each leaf at the region's edge
+    probes the cells a level finer around it, ``Routing`` takes each to the rank
+    whose leaf holds it, and a cell refined further there is probed again a level
+    finer, so octrees without 2:1 balance get their ring too. Reductions skip the
+    ghosts, which their owners count.
+
     Parameters
     ----------
-    data : PartitionedDataSet or AMRDataSet
+    data : PartitionedDataSet, AMRDataSet or OctreeDataSet
         This rank's pieces, without ghost cells, on any devices: all
         unstructured (``UnstructuredTopology``, polyhedra or polygons beside
         shapes too), all polyhedral (``PolyhedralTopology``) or all
-        structured. Or a hierarchy.
+        structured. Or a hierarchy, or a rank's part of an octree.
     layers : int, optional
         The layers, at least 1 (default 1): the first, every filter's need,
         is the cells that use a point a piece shares; each further layer the
@@ -132,16 +142,20 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
 
     Returns
     -------
-    PartitionedDataSet or AMRDataSet
-        The grown pieces, or the hierarchy of grown boxes.
+    PartitionedDataSet, AMRDataSet or OctreeDataSet
+        The grown pieces, the hierarchy of grown boxes, or the octree with its
+        ring.
 
     Raises
     ------
     ValueError
         If ``layers`` is below 1, ``tolerance`` is negative, there are more
-        pieces than identities can number, or a piece already has ghost cells.
+        pieces than identities can number, or a piece already has ghost cells;
+        of an octree, if ``layers`` is not 1, a ``tolerance`` is given, or
+        ``world`` is not the octree's.
     TypeError
-        If ``data`` is not a ``PartitionedDataSet`` or an ``AMRDataSet``, a
+        If ``data`` is not a ``PartitionedDataSet``, an ``AMRDataSet`` or an
+        ``OctreeDataSet``, a
         piece's topology is not unstructured, polyhedral or structured, its
         pieces are of more than one kind (structured, unstructured,
         polyhedral; or the default reading's polyhedra beside shapes and
@@ -155,6 +169,18 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
     """
     if isinstance(layers, bool) or not isinstance(layers, (int, np.integer)) or layers < 1:
         raise ValueError(f"ghost_cells makes one or more layers, not {layers!r}")
+    from tack.dataset.octree import OctreeDataSet
+
+    if isinstance(data, OctreeDataSet):
+        if layers != 1 or tolerance:
+            raise ValueError("an octree's ghost ring is one leaf deep and matches cells by their "
+                             "keys: layers=1, no tolerance")
+        if world is not None and world is not data.world:
+            raise ValueError("an octree's ranks are its world: give world= to the octree")
+        from tack.dataset.algorithms._octree_ghosts import octree_ghost_cells
+        from tack.dataset.algorithms.octrees import _names
+
+        return octree_ghost_cells(data, _names(data, fields))
     from tack.dataset.amr import AMRDataSet
 
     if isinstance(data, AMRDataSet):

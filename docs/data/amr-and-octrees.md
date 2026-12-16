@@ -540,6 +540,13 @@ Without `partial`, a node whose parent is missing, or a refined node short of
 children, is refused, so data that should be whole is checked. Written to VTK,
 a placeholder is a hidden cell.
 
+A rank's leaves at the edge of its part need the other ranks' leaves beside
+them: a dual cell, and so a contour or a gradient, spans the leaves around a
+corner. `td.ghost_cells(octree)` fetches them, a ring one leaf deep: every leaf
+of another rank that touches one of the rank's own, by a face, an edge or a
+corner, with its owner's values, marked `DUPLICATECELL`. It is collective over
+the octree's `world`. Reductions skip the ghosts, which their owners count.
+
 ## Counting and weighting
 
 Both kinds of data count a region once, but their cells differ in size. An
@@ -559,6 +566,7 @@ shows them.
 | `REFINEDCELL` | coarse AMR cells under a finer box; octree nodes with children | yes, valid data | no |
 | `REFINEDPOINT` | coarse AMR points where a finer level has a point | yes, valid data | no |
 | `DUPLICATEPOINT` | AMR points a lower-numbered sibling also holds | yes | no |
+| `DUPLICATECELL` | an octree's ghost leaves, another rank's (`ghost_cells`) | yes | no |
 | `HIDDENCELL` | masked octree nodes; cells whose data is not valid | yes | no, and filters skip them |
 | `REMOTECELL` | an octree's placeholders for leaves another rank holds (always with `HIDDENCELL`) | yes | no, and filters skip them |
 

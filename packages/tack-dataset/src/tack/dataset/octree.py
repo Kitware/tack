@@ -285,7 +285,7 @@ class OctreeDataSet:
     """
 
     def __init__(self, roots, tree, level, key, fields=None, mask=None, world=None,
-                 units=None, partial=False, _ordered=False, _remote=None):
+                 units=None, partial=False, _ordered=False, _remote=None, _duplicate=None):
         from tack.dataset.topology import StructuredTopology
 
         if not isinstance(roots.topology, StructuredTopology) or \
@@ -320,12 +320,16 @@ class OctreeDataSet:
         remote = None if _remote is None else \
             np.asarray(arrays.to_host(_remote) if isinstance(_remote, tack.Array) else _remote,
                        bool).reshape(-1)
+        # ``_duplicate``: which nodes are ghosts, other ranks' leaves (``ghost_cells``).
+        duplicate = None if _duplicate is None else \
+            np.asarray(arrays.to_host(_duplicate) if isinstance(_duplicate, tack.Array)
+                       else _duplicate, bool).reshape(-1)
         if mask is not None:
             mask = np.asarray(arrays.to_host(mask) if isinstance(mask, tack.Array) else mask
                               ).reshape(-1) != 0
         if partial:
-            tree, level, key, fields, mask, remote = _completed(tree, level, key, fields or {},
-                                                                mask, remote, d)
+            tree, level, key, fields, mask, remote, duplicate = _completed(
+                tree, level, key, fields or {}, mask, remote, duplicate, d)
         if _ordered:
             # A filter's nodes: a subset of an octree's in pre-order that keeps every
             # kept node's parent and all its siblings (`limit_depth`, `extract_box`),
@@ -342,6 +346,8 @@ class OctreeDataSet:
             marks[np.asarray(mask[order])] |= Ghosts.HIDDENCELL
         if remote is not None:
             marks[np.asarray(remote[order])] |= Ghosts.HIDDENCELL | Ghosts.REMOTECELL
+        if duplicate is not None:
+            marks[np.asarray(duplicate[order])] |= Ghosts.DUPLICATECELL
         device = roots.device
         with device:
             self.tree = tack.array(self._tree, tack.i64)
@@ -660,9 +666,10 @@ class OctreeDataSet:
                                                   fields=kept, sets=dict(target.sets))))
         return PartitionedDataSet(out, world=where.world) if many else out[0]
 
-    def _found(self, x):
+    def _found(self, x, skip=Ghosts.HIDDENCELL | Ghosts.DUPLICATECELL):
         """The leaf holding each point of ``x`` (``(n, 3)`` f64 host, relative to
-        ``origin``), or -1: a device array."""
+        ``origin``), or -1 (none, or a leaf with a mark of ``skip``: by default a
+        hidden leaf or a ghost): a device array."""
         from tack.dataset.locator import _TOLERANCE
 
         dtype = _compute_type(self.device, self.roots.dtype)
@@ -675,7 +682,7 @@ class OctreeDataSet:
                 axes, plane = self._axes(dtype)
                 _find_leaves(points, *axes, nx, ny, nz, self.dimension, plane, _TOLERANCE,
                              self.tree, self.level, self._carried(), self.finest, self.marks,
-                             int(Ghosts.HIDDENCELL), 1.0, found)
+                             int(skip), 1.0, found)
         return found
 
     def _probed(self, x, names):
@@ -815,13 +822,13 @@ class OctreeDataSet:
 
     def _selected(self, level):
         """Which nodes a reduction reads: the leaves, or the nodes of ``level``, less
-        the hidden ones."""
+        the hidden ones and the ghosts (another rank's, counted there)."""
         marks = self.marks.numpy()
         if level is None:
             chosen = (marks & Ghosts.REFINEDCELL) == 0
         else:
             chosen = self._level == int(level)
-        return chosen & ((marks & Ghosts.HIDDENCELL) == 0)
+        return chosen & ((marks & (Ghosts.HIDDENCELL | Ghosts.DUPLICATECELL)) == 0)
 
     def _statistics(self, name, weights, level):
         from tack.dataset.algorithms.statistics import _array_moments, _merged, _summary
@@ -1007,11 +1014,11 @@ def _with_ancestors(tree, level, key, fields, d):
     return tree, level, key, filled
 
 
-def _completed(tree, level, key, fields, mask, remote, d):
+def _completed(tree, level, key, fields, mask, remote, duplicate, d):
     """A rank's part of a forest made whole (``partial``): its nodes, their missing
     ancestors (fields NaN, integers 0) and each refined node's missing children as
-    placeholders (fields likewise, hidden and remote); ``mask`` and ``remote``
-    extended to them (``None`` where neither was given and none is made)."""
+    placeholders (fields likewise, hidden and remote); ``mask``, ``remote`` and
+    ``duplicate`` extended to them (``None`` where not given and none is made)."""
     n = len(key)
     tree, level, key, fields = _with_ancestors(tree, level, key, fields, d)
     trees, levels, keys = [tree], [level], [key]
@@ -1046,11 +1053,13 @@ def _completed(tree, level, key, fields, mask, remote, d):
     total = len(key)
     if mask is not None:
         mask = np.concatenate([mask, np.zeros(total - n, bool)])
+    if duplicate is not None:
+        duplicate = np.concatenate([duplicate, np.zeros(total - n, bool)])
     if made or remote is not None:
         given = remote if remote is not None else np.zeros(n, bool)
         remote = np.concatenate([given, np.zeros(with_ancestors - n, bool),
                                  np.ones(made, bool)])
-    return tree, level, key, fields, mask, remote
+    return tree, level, key, fields, mask, remote, duplicate
 
 
 def _reordered(values, order, device, n, name):

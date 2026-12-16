@@ -94,7 +94,10 @@ def clone_ir(root):
             result = {}
             memo[identity] = result
             keep_alive.append(value)
-            for key, item in value.items():
+            # A snapshot of the items: another thread may memoize onto a template
+            # node (``ir_shape_deps``, ``written_array_params``, ...) while this one
+            # clones it, and a dict cannot change size while it is iterated.
+            for key, item in list(value.items()):
                 result[clone(key)] = clone(item)
         else:
             result = copy.deepcopy(value, memo)

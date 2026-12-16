@@ -2607,6 +2607,12 @@ def _htg_to_octree(htg, dtype):
         raise ValueError(f"an octree's root grid spans x and y (and z), not points {dims}")
     axes = [np.asarray(c, np.float64) for c in (htg.GetXCoordinates(), htg.GetYCoordinates(),
                                                 htg.GetZCoordinates())][:d]
+    if dtype is None:                           # VTK's own types: the coordinates'
+        import tack
+        dtype = tack.f64 if np.asarray(htg.GetXCoordinates()).dtype == np.float64 else tack.f32
+        keep = True
+    else:
+        keep = False
     roots = rectilinear_grid(*axes, dtype=dtype, unit=_units_label(htg.GetXCoordinates()))
     cells = [n - 1 for n in dims[:d]] + [1] * (3 - d)
     children = np.arange(2 ** d, dtype=np.uint64)
@@ -2647,7 +2653,7 @@ def _htg_to_octree(htg, dtype):
         values = _bits(array) if isinstance(array, vtkBitArray) else np.asarray(array)
         if values.ndim == 2 and values.shape[1] == 1:
             values = values[:, 0]
-        if values.dtype.kind == "f":
+        if values.dtype.kind == "f" and not keep:
             values = values.astype(dtype.numpy_dtype)
         fields[array.GetName()] = values[order]
         unit = _units_label(array)

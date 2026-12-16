@@ -13,9 +13,17 @@
 
   Floating-point fields, scalar or vector, are averaged; integer fields come
   along as they are. Each takes `fields=`, and lengths may be quantities.
+- VTK algorithms for them, `AverageUp`, `LimitDepth`, `AxisSlice` and
+  `ExtractBox` in `tack.interop.vtk.algorithms`: a `vtkHyperTreeGrid` in, one out.
 
 ### Changed
 
 - `td.threshold` takes an `OctreeDataSet`: it hides the leaves whose value is
   not in the range, NaN included, and keeps the trees, as VTK's
   `vtkHyperTreeGridThreshold` masks them.
+- The `Threshold` VTK algorithm takes a `vtkHyperTreeGrid` and gives one.
+
+### Fixed
+
+- `vtk_to_dataset(hyper_tree_grid, dtype=None)` failed; it now keeps VTK's types,
+  the roots in the coordinates' and the fields in their own.

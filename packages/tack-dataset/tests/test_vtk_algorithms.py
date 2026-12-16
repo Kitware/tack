@@ -2161,3 +2161,63 @@ def test_trees_with_empty_entries_reach_filters_over_pieces():
     empty = vtk.vtkPartitionedDataSet()
     alone = ta.GenerateGlobalIds()
     assert isinstance(alone(empty), vtk.vtkPartitionedDataSet) and alone.error is None
+
+
+# ── Octrees ─────────────────────────────────────────────────────────
+
+
+def _hyper_tree_grid():
+    from vtkmodules.vtkFiltersSources import vtkRandomHyperTreeGridSource
+
+    source = vtkRandomHyperTreeGridSource(dimensions=(4, 3, 3), max_depth=4, seed=7,
+                                          split_fraction=0.45)
+    source.Update()
+    return source.GetOutput()
+
+
+def _by_node(octree, name):
+    values = np.asarray(octree.fields[name].numpy())
+    return {(int(t), int(lv), int(k)): v
+            for t, lv, k, v in zip(octree._tree, octree._level, octree._key, values)}
+
+
+@pytest.mark.parametrize("make,direct", [
+    (lambda: ta.AverageUp(), lambda o, f: td.average_up(o)),
+    (lambda: ta.LimitDepth(depth=2), lambda o, f: td.limit_depth(o, 2)),
+    (lambda: ta.Threshold(lower=0.5, upper=2.5), lambda o, f: td.threshold(o, f, 0.5, 2.5)),
+    (lambda: ta.ExtractBox(lower=(0.2, 0.2, 0.2), upper=(0.7, 0.6, 0.5)),
+     lambda o, f: td.extract_box(o, (0.2, 0.2, 0.2), (0.7, 0.6, 0.5))),
+    (lambda: ta.AxisSlice(axis=2, position=0.4), lambda o, f: td.axis_slice(o, 2, 0.4)),
+], ids=["AverageUp", "LimitDepth", "Threshold", "ExtractBox", "AxisSlice"])
+def test_an_octree_filter_takes_and_gives_a_hyper_tree_grid(make, direct):
+    from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid
+
+    htg = _hyper_tree_grid()
+    name = htg.GetCellData().GetArrayName(0)
+    algorithm = make()
+    if isinstance(algorithm, ta.Threshold):
+        algorithm.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, name)
+    algorithm.SetInputDataObject(htg)
+    algorithm.Update()
+    assert algorithm.error is None
+    out = algorithm.GetOutputDataObject(0)
+    assert isinstance(out, vtkHyperTreeGrid)
+    ours = vtk_to_dataset(out, dtype=tack.f64)
+    expected = direct(vtk_to_dataset(htg, dtype=tack.f64), name)
+    a, b = _by_node(ours, name), _by_node(expected, name)
+    assert a.keys() == b.keys() and len(a)
+    np.testing.assert_array_equal([a[k] for k in a], [b[k] for k in a])
+    np.testing.assert_array_equal(ours.marks.numpy(), expected.marks.numpy())
+
+
+def test_a_mesh_filter_refuses_a_hyper_tree_grid():
+    # Its input port names no vtkHyperTreeGrid, so VTK's executive refuses the input
+    # (an error message) and never runs the filter.
+    algorithm = ta.Contour(value=0.5)
+    algorithm.SetInputDataObject(_hyper_tree_grid())
+    shown = vtk.vtkObject.GetGlobalWarningDisplay()
+    vtk.vtkObject.GlobalWarningDisplayOff()
+    try:
+        assert algorithm.GetExecutive().Update() == 0
+    finally:
+        vtk.vtkObject.SetGlobalWarningDisplay(shown)

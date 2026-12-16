@@ -58,7 +58,7 @@ def test_sealed_storage_reads_and_its_copy_writes():
     copy = a.copy()
     _add_one(copy)
     np.testing.assert_array_equal(copy.numpy(), np.arange(4) + 1)
-    assert a.to_device("cpu") is a
+    assert a.to_device(a.device) is a
 
 
 def test_a_seal_keeps_what_it_is_told_to():

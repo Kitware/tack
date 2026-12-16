@@ -177,7 +177,8 @@ def _crossed_leaves(octree, n, w):
             count = len(frontier)
             packed = tack.empty((count,), tack.i64)
             _straddling(frontier, lo, size, octree.marks, int(Ghosts.REFINEDCELL),
-                        int(Ghosts.HIDDENCELL), *map(float, n), w, big, packed)
+                        int(Ghosts.HIDDENCELL | Ghosts.DUPLICATECELL), *map(float, n), w, big,
+                        packed)
             numbers = tack.empty((count,), tack.i64)
             total = int(inclusive_scan(packed, numbers, count))
             kept_leaves, kept_refined = total & ((1 << 32) - 1), total >> 32
@@ -237,7 +238,7 @@ def octree_slice(octree, origin, normal, value, names):
     v = np.cross(n, u)
     dtype = _compute_type(octree.device, tack.f32)
     out_dtype = octree.roots.dtype
-    hidden = int(Ghosts.HIDDENCELL)
+    hidden = int(Ghosts.HIDDENCELL | Ghosts.DUPLICATECELL)       # a ghost's polygon is its owner's
     leaf, count = _crossed_leaves(octree, n, w)
     with octree.device:
         lo, size = octree.geometry()

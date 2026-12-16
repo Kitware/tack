@@ -342,12 +342,13 @@ def _slot_offset(v, s, dimension):
 
 
 @tack.kernel
-def _owned_cells(active, span, dimension, level, marks, refined, hidden, values, value, cells,
-                 keep):
+def _owned_cells(active, span, dimension, level, marks, refined, hidden, ghost, values, value,
+                 cells, keep):
     # Corner e (leaf e // corners, corner e % corners): its cell's leaves in a
     # hexahedron's order, kept when its leaf owns it (the finest leaf around:
     # none refined, none as fine in a lower slot), every leaf around is inside
-    # and visible, and their values hold ``value``.
+    # and visible, and their values hold ``value`` -- and the leaf is this rank's (a
+    # ghost's cells are its owner's to make).
     for e in range(keep.shape[0]):
         corners = 1 << dimension
         base = (e // corners) * span
@@ -355,6 +356,8 @@ def _owned_cells(active, span, dimension, level, marks, refined, hidden, values,
         n = active[base + span // 2]
         lv = level[n]
         ok = 1
+        if (marks[n] & ghost) != 0:
+            ok = 0
         seen = 0
         a_min = values[n]
         a_max = values[n]
@@ -434,7 +437,8 @@ def crossing_cells(octree, r, value, names=()):
         kept = 0
         if entries:
             _owned_cells(active, 3 ** d, d, octree.level, octree.marks, int(Ghosts.REFINEDCELL),
-                         int(Ghosts.HIDDENCELL), r.values, float(value), cells, keep)
+                         int(Ghosts.HIDDENCELL), int(Ghosts.DUPLICATECELL), r.values,
+                         float(value), cells, keep)
             numbers = tack.empty((entries,), tack.i64)
             kept = int(inclusive_scan(keep, numbers, entries))
         rows = tack.empty((kept * corners,), tack.i64)
@@ -523,8 +527,8 @@ def _triangle_slots(active, base, v, case, t, level, number):
 
 
 @tack.kernel
-def _triangle_counts(active, span, level, marks, refined, hidden, number, values, value, cases,
-                     counts):
+def _triangle_counts(active, span, level, marks, refined, hidden, ghost, number, values, value,
+                     cases, counts):
     # Corner e (leaf e // 8, corner e % 8): its cell's marching-cubes case (a bit
     # a corner at or above ``value``) when its leaf owns the cell and every leaf
     # around is inside, visible and valued (as _owned_cells keeps it), and the
@@ -536,6 +540,8 @@ def _triangle_counts(active, span, level, marks, refined, hidden, number, values
         n = active[base + span // 2]
         lv = level[n]
         ok = 1
+        if (marks[n] & ghost) != 0:             # a ghost's cells are its owner's
+            ok = 0
         seen = 0
         case = 0
         for s in range(8):
@@ -653,8 +659,8 @@ def _surface(octree, r, value, names):
         if entries:
             _active_numbers(active, span, n_active, number)
             _triangle_counts(active, span, octree.level, octree.marks, int(Ghosts.REFINEDCELL),
-                             int(Ghosts.HIDDENCELL), number, r.values, float(value), cases,
-                             counts)
+                             int(Ghosts.HIDDENCELL), int(Ghosts.DUPLICATECELL), number,
+                             r.values, float(value), cases, counts)
             n_triangles = int(exclusive_scan(counts, starts, entries))
         if n_triangles:
             _mark_edges(active, span, cases, counts, octree.level, number, used)

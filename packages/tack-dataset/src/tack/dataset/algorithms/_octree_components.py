@@ -66,6 +66,9 @@ def octree_components(octree):
     """``octree`` with a field ``region``: each visible leaf's component, through the
     faces between visible leaves, numbered from 0 in the order of each component's
     lowest node; -1 at refined and hidden nodes."""
+    if octree.world.size > 1:
+        raise NotImplementedError("connected_components of an octree over ranks joins each rank's "
+                                  "regions across the seams: not made yet")
     from tack.algorithms import inclusive_scan
     from tack.dataset.algorithms.octrees import _with
 

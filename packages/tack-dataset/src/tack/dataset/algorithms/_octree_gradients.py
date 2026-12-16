@@ -27,6 +27,7 @@ from tack.dataset.ghosts import Ghosts
 
 _REFINED = int(Ghosts.REFINEDCELL)
 _HIDDEN = int(Ghosts.HIDDENCELL)
+_DUPLICATE = int(Ghosts.DUPLICATECELL)
 
 
 @tack.kernel
@@ -163,8 +164,10 @@ def octree_gradients(octree, name):
         lo, size = octree.geometry() if n else (None, None)
         for c, component in enumerate(components):
             if len(leaf):
-                _fit(leaf, numbers, counts, across, lo, size, octree.marks, _HIDDEN,
-                     octree.dimension, arrays.Cast(component, dtype), float("nan"), fitted)
+                # A ghost's gradient is its owner's: NaN here.
+                _fit(leaf, numbers, counts, across, lo, size, octree.marks,
+                     _HIDDEN | _DUPLICATE, octree.dimension, arrays.Cast(component, dtype),
+                     float("nan"), fitted)
             if width and n:
                 _place(fitted, c, out)
     return out

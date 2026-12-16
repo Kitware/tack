@@ -44,11 +44,12 @@ def _leaf_centres(leaf, lo, size, out):
 
 
 @tack.kernel
-def _dual_cells(leaf, rows, span, dimension, level, marks, refined, hidden, cells, keep):
+def _dual_cells(leaf, rows, span, dimension, level, marks, refined, hidden, ghost, cells, keep):
     # Corner e (leaf e // corners, corner e % corners): its cell's leaves in a
     # hexahedron's order from the leaf's row (as the contour's _owned_cells),
     # kept when the leaf owns the corner (the finest leaf around: none refined,
-    # none as fine in a lower slot) and every leaf around is inside and visible.
+    # none as fine in a lower slot) and every leaf around is inside and visible --
+    # and the leaf is this rank's: a ghost's corners are its owner's to make.
     for e in range(keep.shape[0]):
         corners = 1 << dimension
         n = leaf[e // corners]
@@ -56,6 +57,8 @@ def _dual_cells(leaf, rows, span, dimension, level, marks, refined, hidden, cell
         v = e % corners
         lv = level[n]
         ok = 1
+        if (marks[n] & ghost) != 0:
+            ok = 0
         seen = 0
         for s in range(corners):
             q = rows[base + _slot_offset(v, s, dimension)]
@@ -101,7 +104,7 @@ def octree_dual_grid(octree, names):
         if entries:
             rows = neighbourhoods(octree)
             _dual_cells(leaf, rows, span, d, octree.level, octree.marks, int(Ghosts.REFINEDCELL),
-                        int(Ghosts.HIDDENCELL), cells, keep)
+                        int(Ghosts.HIDDENCELL), int(Ghosts.DUPLICATECELL), cells, keep)
             del rows
             numbers = tack.empty((entries,), tack.i64)
             kept = int(inclusive_scan(keep, numbers, entries))

@@ -547,6 +547,20 @@ of another rank that touches one of the rank's own, by a face, an edge or a
 corner, with its owner's values, marked `DUPLICATECELL`. It is collective over
 the octree's `world`. Reductions skip the ghosts, which their owners count.
 
+With its ring, each rank's part gives the whole forest's answers, split by
+ownership. A filter makes a dual cell, a contour's triangle, a slice's polygon or
+a gradient only where its *owner* leaf is the rank's own: for a dual cell the
+finest leaf around its corner (the lowest place around it on a tie), for a
+polygon or a gradient the leaf. Ownership is a fact of geometry every rank sees
+alike, so the ranks' outputs together are the whole forest's, cell for cell and
+bit for bit, however the ranks are cut. `average_up` and `limit_depth` over a tree
+several ranks share add every rank's leaves in the order one rank adds them, so
+they too are the whole's to the bit; a node `limit_depth` makes a leaf belongs to
+the rank holding its first leaf. Sums across trees (`histogram`, `project_along`,
+`statistics`) are added rank by rank, so they agree with one rank's to rounding,
+and counts exactly. `connected_components` and `deposit` refuse an octree over
+several ranks for now.
+
 ## Counting and weighting
 
 Both kinds of data count a region once, but their cells differ in size. An

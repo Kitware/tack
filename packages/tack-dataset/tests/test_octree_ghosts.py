@@ -207,30 +207,6 @@ def test_the_ring_is_every_leaf_touching_the_ranks_own(name, make, cut, backend)
         assert n == td.statistics(whole, "s").n
 
 
-@pytest.mark.parametrize("name,make", BALANCED + CASES[:2], ids=["balanced 2D", "balanced 3D",
-                                                                 *IDS[:2]])
-def test_every_dual_cell_around_the_ranks_leaves_is_whole(name, make, backend):
-    # The ring's purpose: a dual cell, and so a contour or a gradient, at a seam
-    # sees every leaf it needs on each rank whose leaf it touches.
-    whole = make()
-    if "balanced" not in name:
-        whole = _with_field(whole)
-    corners = 1 << whole.dimension
-
-    def cells(octree):
-        leaf = np.flatnonzero(octree.is_leaf)
-        rows = leaf[np.asarray(td.dual_grid(octree).topology.connectivity.numpy())
-                    .reshape(-1, corners)]
-        return {tuple(sorted((int(octree._tree[n]), int(octree._level[n]), int(octree._key[n]))
-                             for n in row)) for row in rows}
-
-    every = cells(whole)
-    for part, grown, _ in _grown(whole, "along the curve", 3):
-        own = _keys(whole, part)
-        around = {cell for cell in every if set(cell) & own}
-        assert around and around <= cells(grown)
-
-
 def test_the_ring_is_made_once_and_one_leaf_deep():
     whole = _balanced(2)
 

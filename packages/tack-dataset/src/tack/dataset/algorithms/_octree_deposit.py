@@ -78,6 +78,9 @@ def _up(octree, values, op):
 def octree_deposit(data, octree, field, reduce, per_volume):
     """``data``'s points deposited onto ``octree``'s visible leaves: the octree with
     a field ``deposit``, one value a node."""
+    if octree.world.size > 1:
+        raise NotImplementedError("deposit onto an octree over ranks sends each point to the rank "
+                                  "whose leaf holds it: not made yet")
     from tack.algorithms import argsort, gather, reduce_by_key, unique
     from tack.dataset import units
     from tack.dataset.algorithms.deposit import _check_piece

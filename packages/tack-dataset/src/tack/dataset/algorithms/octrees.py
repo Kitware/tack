@@ -101,7 +101,7 @@ def _flagged(flags):
     return out
 
 
-def _kept_octree(octree, kept, hidden, fields, remote=None):
+def _kept_octree(octree, kept, hidden, fields, remote=None, duplicate=None):
     """A new octree of ``octree``'s nodes ``kept`` (device indices, in pre-order,
     closed under parents and taking every kept refined node's children), each
     ``hidden`` (a device u8 array, one a kept node) or not, with ``fields`` (device
@@ -117,7 +117,7 @@ def _kept_octree(octree, kept, hidden, fields, remote=None):
         values = {name: _host(gather(v, kept)) for name, v in fields.items()}
         marks = _host(gather(octree.marks, kept))
         remote = (marks & _REMOTE) != 0 if remote is None else _host(remote) != 0
-        duplicate = (marks & _DUPLICATE) != 0
+        duplicate = (marks & _DUPLICATE) != 0 if duplicate is None else _host(duplicate) != 0
     return OctreeDataSet(octree.roots, tree, level, key, fields=values, mask=_host(hidden),
                          world=octree.world,
                          units={k: u for k, u in octree.units.items() if k in values},
@@ -211,22 +211,26 @@ def _measures(octree, skip=_REFINED | _HIDDEN):
     return leaf, total
 
 
-def _averaged(octree, values, leaf_measure, measure):
+def _averaged(octree, values, leaf_measure, measure, split=None):
     """``values`` (a floating field, scalar or vector) with every refined node its
-    visible leaves' mean by measure."""
+    visible leaves' mean by measure; ``split`` (``_SplitSums``, over ranks) gives
+    the nodes other ranks hold parts of their sums (collective)."""
     dtype = arrays.dtype_of(measure)
     width = arrays.width_of(values)
     n = octree.num_nodes
     with octree.device:
         out = tack.empty_like(values)
-        if not n:
-            return out
         sums = tack.empty((n,), dtype)
         components = [values] if not width else \
             [arrays.ExtractComponent(values, c) for c in range(width)]
         for c, component in enumerate(components):
-            _weighted(arrays.Cast(component, dtype), leaf_measure, sums)
-            _sum_up(octree, sums)
+            if n:
+                _weighted(arrays.Cast(component, dtype), leaf_measure, sums)
+                _sum_up(octree, sums)
+            if split is not None:
+                sums = split(sums)                      # every rank, nodes or none
+            if not n:
+                continue
             if width:
                 _component_means(component, sums, measure, octree.marks, _REFINED,
                                  float("nan"), c, out)
@@ -237,14 +241,112 @@ def _averaged(octree, values, leaf_measure, measure):
 
 def _averaged_fields(octree, names):
     """The fields ``names``, the floating ones averaged up, and each node's visible
-    leaves' measure."""
-    leaf_measure, measure = _measures(octree)
+    leaves' measure. Over ranks (collective), a ghost leaf is its owner's to count,
+    and a node other ranks hold parts of gets every rank's sums (``_SplitSums``)."""
+    over_ranks = octree.world.size > 1
+    leaf_measure, measure = _measures(octree, _REFINED | _HIDDEN |
+                                      (_DUPLICATE if over_ranks else 0))
+    split = _SplitSums(octree) if over_ranks else None
+    if split is not None:
+        measure = split(measure)
     fields = {}
     for name in names:
         values = octree.fields[name]
-        fields[name] = _averaged(octree, values, leaf_measure, measure) \
+        fields[name] = _averaged(octree, values, leaf_measure, measure, split) \
             if _floating(values) else values
     return fields, measure
+
+
+@tack.kernel
+def _own_leaves(marks, refined, foreign, out):
+    # 1 at a leaf this rank owns (hidden or not), 0 elsewhere.
+    for n in range(out.shape[0]):
+        out[n] = 1.0 if (marks[n] & refined) == 0 and (marks[n] & foreign) == 0 else 0.0
+
+
+@tack.kernel
+def _foreign_leaves(marks, refined, foreign, out):
+    # 1 at a leaf another rank owns (a placeholder or a ghost), 0 elsewhere.
+    for n in range(out.shape[0]):
+        out[n] = 1.0 if (marks[n] & refined) == 0 and (marks[n] & foreign) != 0 else 0.0
+
+
+class _SplitSums:
+    """The sums of the nodes of a split tree, every rank's added (plan D10).
+
+    A node is split when another rank holds part of its subtree (a placeholder or
+    a ghost below it). Each rank sums the subtrees it holds whole, in child order
+    (``_sum_up``); for each split node it records its whole children's sums, by
+    ``(tree, level, key)``, and every rank gets every record. A split node's sum is
+    then its children's in child order, a child's being its record or, split too,
+    its own children's: the additions one rank makes, so the same bits. Made once
+    an averaging (gathers the records' keys); called on each array of sums
+    (gathers their values); both collective."""
+
+    def __init__(self, octree):
+        from tack.dataset.octree import _compute_type
+
+        self.octree = octree
+        self.d = octree.dimension
+        n = octree.num_nodes
+        dtype = _compute_type(octree.device, octree.roots.dtype)
+        with octree.device:
+            foreign = tack.empty((n,), dtype)
+            own = tack.empty((n,), dtype)
+            if n:
+                _foreign_leaves(octree.marks, _REFINED, _REMOTE | _DUPLICATE, foreign)
+                _sum_up(octree, foreign)
+                _own_leaves(octree.marks, _REFINED, _REMOTE | _DUPLICATE, own)
+                _sum_up(octree, own)
+        split = _host(foreign) > 0 if n else np.zeros(0, bool)
+        # A split node with none of this rank's leaves below (an ancestor made for
+        # ghosts alone) is not its to sum: the ranks whose leaves fill it hold it.
+        held = _host(own) > 0 if n else np.zeros(0, bool)
+        refined = ~octree.is_leaf
+        # Records: the whole (not split) children of split nodes that are this rank's.
+        marks = octree.marks.numpy()
+        mine = (marks & (_REMOTE | _DUPLICATE)) == 0
+        parent = _host(octree.parents()) if n else np.zeros(0, np.int64)
+        has_parent = parent >= 0
+        record = np.zeros(n, bool)
+        record[has_parent] = split[parent[has_parent]] & ~split[has_parent] & mine[has_parent]
+        self.record = np.flatnonzero(record)
+        local = np.flatnonzero(split & refined & held)
+        self.local = local[np.argsort(-octree._level[local], kind="stable")]  # finest first
+        keys = self._keys(self.record)
+        self.keys = [k for part in octree.world._allgather(keys) for k in part]
+
+    def _keys(self, nodes):
+        o = self.octree
+        return [(int(t), int(lv), int(k)) for t, lv, k in
+                zip(o._tree[nodes], o._level[nodes], o._key[nodes])]
+
+    def __call__(self, sums):
+        o = self.octree
+        host = np.array(_host(sums)) if o.num_nodes else np.zeros(0)
+        dtype = host.dtype.type if host.size else np.float64
+        gathered = o.world._allgather(host[self.record])
+        values = dict(zip(self.keys, (v for part in gathered for v in part)))
+        found = {}
+
+        def total(key):
+            if key in values:
+                return values[key]
+            if key in found:
+                return found[key]
+            t, lv, k = key
+            acc = dtype(0.0)
+            for j in range(1 << self.d):
+                acc = acc + total((t, lv + 1, (k << self.d) | j))
+            found[key] = acc
+            return acc
+
+        for n, key in zip(self.local, self._keys(self.local)):
+            host[n] = total(key)
+        if not o.num_nodes:
+            return sums
+        with o.device:
+            return tack.array(host.astype(_host(sums).dtype), arrays.dtype_of(sums))
 
 
 def average_up(octree, fields=None):
@@ -256,7 +358,9 @@ def average_up(octree, fields=None):
     no visible leaf gets NaN. Leaves keep their own values. Other fields (integer
     ones) come along as they are. Each refined node sums its children's sums in
     child order, finest level first, so the result is the same bits however the
-    launches run.
+    launches run. Over ranks (collective), a node whose subtree several ranks hold
+    gets every rank's leaves, added in child order as one rank adds them: the same
+    bits, however the ranks are cut; a ghost leaf is counted by its owner.
 
     Parameters
     ----------
@@ -293,7 +397,10 @@ def limit_depth(octree, depth, fields=None):
     (the measure-weighted sums over the leaves) are the octree's; a new leaf over
     some hidden ones takes the visible ones' mean over its whole measure.
     ``vtkHyperTreeGridDepthLimiter`` after ``vtkHyperTreeGridEvaluateCoarse`` gives
-    the same. Integer fields keep each node's own value.
+    the same. Integer fields keep each node's own value. Over ranks
+    (collective), the averages are the whole forest's, and a new leaf whose
+    leaves several ranks hold is the rank's whose first leaf it holds, a ghost
+    on the others with leaves under it.
 
     Parameters
     ----------
@@ -325,8 +432,9 @@ def limit_depth(octree, depth, fields=None):
     names = _names(octree, fields)
     averaged, measure = _averaged_fields(octree, names)
     # This rank's leaves' measure (a local forest's): a new leaf with none of it is
-    # another rank's placeholder.
-    _, here = _measures(octree, _REFINED | _REMOTE)
+    # another rank's placeholder; with some, its own if its first leaf (in pre-order)
+    # is, else a ghost of the rank whose it is.
+    _, here = _measures(octree, _REFINED | _REMOTE | _DUPLICATE)
     with octree.device:
         flags = tack.empty((octree.num_nodes,), tack.i32)
         if octree.num_nodes:
@@ -334,10 +442,11 @@ def limit_depth(octree, depth, fields=None):
         kept = _flagged(flags)
         hidden = tack.empty((len(kept),), tack.u8)
         remote = tack.empty((len(kept),), tack.u8)
+        duplicate = tack.empty((len(kept),), tack.u8)
         if len(kept):
             _limited_hidden(kept, octree.level, octree.marks, measure, here, _REFINED, _HIDDEN,
-                            _REMOTE, depth, hidden, remote)
-    return _kept_octree(octree, kept, hidden, averaged, remote)
+                            _REMOTE, _DUPLICATE, depth, hidden, remote, duplicate)
+    return _kept_octree(octree, kept, hidden, averaged, remote, duplicate)
 
 
 @tack.kernel
@@ -347,20 +456,28 @@ def _at_most(level, depth, flags):
 
 
 @tack.kernel
-def _limited_hidden(kept, level, marks, measure, here, refined, hidden, remote, depth, out,
-                    out_remote):
-    # A mark hides a leaf: a node refined below ``depth`` becomes a leaf hidden
-    # exactly when nothing under it was visible, whatever its own mark, and another
-    # rank's placeholder when none of its leaves is this rank's.
+def _limited_hidden(kept, level, marks, measure, here, refined, hidden, remote, ghost, depth,
+                    out, out_remote, out_ghost):
+    # A node kept as it was keeps its marks. A node refined below ``depth`` becomes a
+    # leaf hidden exactly when nothing under it was visible, whatever its own mark;
+    # over ranks, another rank's placeholder when none of its leaves is this rank's,
+    # and with some, this rank's when its first leaf in pre-order is (down the first
+    # children, each the next node), else a ghost: one rank owns it, by place.
     for k in range(kept.shape[0]):
         n = kept[k]
         h = (marks[n] & hidden) != 0
         r = (marks[n] & remote) != 0
+        g = (marks[n] & ghost) != 0
         if level[n] == depth and (marks[n] & refined) != 0:
             h = measure[n] == 0.0
             r = here[n] == 0.0
+            first = n + 1
+            while (marks[first] & refined) != 0:
+                first = first + 1
+            g = (not r) and (marks[first] & (remote | ghost)) != 0
         out[k] = 1 if h else 0
         out_remote[k] = 1 if r else 0
+        out_ghost[k] = 1 if g else 0
 
 
 def _host(values):
@@ -750,7 +867,9 @@ def project_along(octree, field, axis, weight=None):
         A 2D octree over the other two axes in order, its roots' plane at the
         roots' lower side along ``axis``, with the field ``field``: the
         integral's unit is the field's times length, the weighted mean's the
-        field's.
+        field's. Over ranks (collective), the whole projection on every rank,
+        each column's partial sums added in rank order: it agrees with one
+        rank's to rounding.
 
     Raises
     ------
@@ -813,9 +932,12 @@ def project_along(octree, field, axis, weight=None):
     roots = rectilinear_grid(axes[u] + origin[u], axes[v] + origin[v],
                              (float(axes[axis][0] + origin[axis]),),
                              dtype=octree.roots.dtype, unit=octree.unit)
-    out = OctreeDataSet(roots, _host(utree), _host(ulevel), _host(ukey),
-                        fields={"sum": _host(total), "weight": _host(wtotal)},
-                        world=octree.world)
+    columns = (_host(utree), _host(ulevel), _host(ukey), _host(total), _host(wtotal))
+    if octree.world.size > 1:
+        # Every rank's columns, each node's partial sums added in rank order: the
+        # whole 2D octree on every rank, agreeing with one rank's to rounding.
+        columns = _joined_columns(octree.world._allgather(columns))
+    out = OctreeDataSet(roots, *columns[:3], fields={"sum": columns[3], "weight": columns[4]})
     # Each 2D node's column down to it: its own plus its ancestors', a level at a
     # time from the roots, through the children table.
     number, table = ot.children(out)
@@ -833,6 +955,32 @@ def project_along(octree, field, axis, weight=None):
     out.fields = {field: column}
     out.units = {field: unit} if unit is not None else {}
     return average_up(out, field)
+
+
+def _joined_columns(parts):
+    """``project_along``'s 2D nodes and partial sums from every rank (``parts``, in
+    rank order), each node once, its sums added in rank order."""
+    tree = np.concatenate([p[0] for p in parts])
+    level = np.concatenate([p[1] for p in parts])
+    key = np.concatenate([p[2] for p in parts])
+    total = np.concatenate([p[3] for p in parts])
+    weight = np.concatenate([p[4] for p in parts])
+    order = np.lexsort((key, level, tree))           # stable: rank order kept in a group
+    rows = np.stack([tree[order], level[order], key[order].astype(np.int64)], axis=1)
+    starts = np.flatnonzero(np.r_[True, (rows[1:] != rows[:-1]).any(axis=1)])
+    t, s = total[order], weight[order]
+    summed_t = np.array([_in_order(t[a:b]) for a, b in zip(starts, np.r_[starts[1:], len(t)])],
+                        t.dtype)
+    summed_w = np.array([_in_order(s[a:b]) for a, b in zip(starts, np.r_[starts[1:], len(s)])],
+                        s.dtype)
+    return (tree[order][starts], level[order][starts], key[order][starts], summed_t, summed_w)
+
+
+def _in_order(values):
+    acc = values[0]
+    for v in values[1:]:
+        acc = acc + v
+    return acc
 
 
 # -- histogram ---------------------------------------------------------------------------
@@ -910,7 +1058,9 @@ def histogram(octree, by, edges, weight=None, means=()):
     ``weight``, as yt's profiles weight cells by mass. A profile is one field's
     means over bins of radius, say; a phase plot is two fields' bins of a
     weight. The leaves are sorted by bin and each bin's sums taken in that order
-    (``reduce_by_key``), so the bits do not depend on the launch.
+    (``reduce_by_key``), so the bits do not depend on the launch. Over ranks
+    (collective), every rank gets the whole's bins, the ranks' added in rank
+    order: counts exactly, sums to rounding.
 
     Parameters
     ----------
@@ -987,6 +1137,17 @@ def histogram(octree, by, edges, weight=None, means=()):
                 product = tack.empty((n,), dtype)
                 _weighted_in_order(order, values, weights, product)
                 sums[name][distinct[inside]] = _host(reduce_by_key(sorted_keys, product)[1])[inside]
+    if octree.world.size > 1:
+        # Every rank's bins, added in rank order: counts exactly, sums to rounding.
+        parts = octree.world._allgather((count, total, sums))
+        count = sum((p[0] for p in parts[1:]), parts[0][0].copy())
+        total = parts[0][1].copy()
+        for p in parts[1:]:
+            total = total + p[1]
+        sums = {name: parts[0][2][name].copy() for name in means}
+        for p in parts[1:]:
+            for name in means:
+                sums[name] = sums[name] + p[2][name]
     out = {name: np.divide(sums[name], total, out=np.full(bins, np.nan),
                            where=total != 0).reshape(shape) for name in means}
     return Histogram(count.reshape(shape), total.reshape(shape), out)

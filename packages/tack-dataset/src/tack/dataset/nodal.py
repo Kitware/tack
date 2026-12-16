@@ -120,13 +120,41 @@ def _triangle_modes(order, x, y):
 
 
 def nodal_modes(shape, order, pc):
-    """An orthogonal basis of the order-``order`` space of ``shape`` (the space a nodal
-    basis of that order spans there) at parametric points ``pc`` (``(n, d)``): an
-    ``(n, modes)`` f64 array. ``Q_p`` by tensor Legendre polynomials on segments, quads,
-    pixels, hexahedra and voxels; ``P_p`` by Dubiner's modes on triangles and
-    tetrahedra; a triangle's times Legendre's on wedges; Bergot's on pyramids,
-    ``P_i(2x - 1) P_j(2y - 1) (1 - t)^m P_k^(2m+2, 0)(2t - 1)`` with ``m = max(i, j)``,
-    ``k <= order - m``, in collapsed coordinates."""
+    """Evaluates an orthogonal basis of a shape's nodal space of an order at points.
+
+    The space is the one a nodal basis of that order spans on the shape. ``Q_p`` is
+    spanned by tensor Legendre polynomials on segments, quads, pixels, hexahedra and
+    voxels, and ``P_p`` by Dubiner's modes on triangles and tetrahedra. Wedges take a
+    triangle's modes times Legendre's. Pyramids take Bergot's,
+    ``P_i(2x - 1) P_j(2y - 1) (1 - t)^m P_k^(2m+2, 0)(2t - 1)`` with ``m = max(i, j)``
+    and ``k <= order - m``, in collapsed coordinates. `from_nodal` and `to_nodal`
+    build their matrices from these modes.
+
+    Parameters
+    ----------
+    shape : type or int or str
+        The shape: its class, its VTK cell type id or its name (``"hexahedron"``,
+        ``"tetrahedron"``, ``"wedge"``, ``"pyramid"``, ``"triangle"``, ``"quad"``,
+        ``"pixel"``, ``"voxel"``, ``"line"``).
+    order : int
+        The space's order, at least 0.
+    pc : array_like
+        ``(n, d)`` parametric points on Tack's reference cell (see the module).
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(n, modes)``, f64: each mode's value at each point.
+
+    Raises
+    ------
+    ValueError
+        If ``shape`` is an unknown name, ``order`` is negative, or ``pc`` has
+        other than the shape's dimension of coordinates.
+    NotImplementedError
+        If ``shape`` is a shape without nodal bases (a vertex, polygon or
+        polyhedron, say).
+    """
     shape = _shape_of(shape)
     order = int(order)
     if order < 0:
@@ -393,26 +421,65 @@ def _host_values(values):
 
 
 def from_nodal(data, values, *, order, nodes, basis=None, unit=None):
-    """An `L2` field from values at a producer's own nodes: each cell's values in one
-    block, cell after cell, in the producer's node order (``nodes``), read into Tack's
-    `L2` space of the same polynomials, exactly.
+    """Makes an `L2` field from values at a producer's own nodes, such as a DG solver's.
 
-    ``data`` is a dataset or topology; ``order`` one order or one per cell (0 to
-    15); ``nodes`` a mapping ``{shape: {order: (n, d) array}}`` (a shape as its class,
-    its VTK type id or its name: ``"hexahedron"``, ``"tetrahedron"``, ``"wedge"``,
-    ``"pyramid"``, ``"triangle"``, ``"quad"``, ``"line"``), parametric coordinates on
-    Tack's reference cells (the module's docstring), for every (shape, order) the
-    mesh has above order 0 (order 0 is one value a cell). ``values`` is a host array,
-    ``(n,)`` or ``(n, components)``, or a Tack array of scalars or vectors.
+    The values hold each cell's block, cell after cell, in the producer's node
+    order. Each block is read into Tack's `L2` space of the same polynomials,
+    exactly. Each (shape, order) takes one matrix, built from orthogonal modes
+    (`nodal_modes`), or a reordering where the nodes are Tack's in another order.
 
-    The field's basis is ``basis``, or by default the tensor family the nodes
-    already are on a mesh of segments, quads and hexahedra alone (Gauss-Legendre
-    points, say: their values are taken as they are, and a Tack array is the
-    field's values without a copy), else ``"equispaced"``: on triangles,
-    tetrahedra, wedges and pyramids Tack's L2 is equispaced, and on pyramids of
-    order 2 VTK's 18-node space, which holds the producer's 14 functions. Each
-    (shape, order) is one matrix built from orthogonal modes (`nodal_modes`), or a
-    reordering where the nodes are Tack's in another order."""
+    Parameters
+    ----------
+    data : DataSet or Topology
+        The cells the values are on.
+    values : array_like or tack.Array
+        The values, ``(n,)`` or ``(n, components)`` on the host, or a Tack array
+        of scalars or vectors.
+    order : int or array_like
+        One order for every cell, or one per cell, 0 to 15. Order 0 is one value
+        per cell.
+    nodes : mapping
+        ``{shape: {order: (n, d) array}}``: the producer's nodes for every (shape,
+        order) the mesh has above order 0, as parametric coordinates on Tack's
+        reference cells (see the module), in the producer's order. A shape is its
+        class, its VTK cell type id or its name (``"hexahedron"``,
+        ``"tetrahedron"``, ``"wedge"``, ``"pyramid"``, ``"triangle"``, ``"quad"``,
+        ``"line"``).
+    basis : str, optional
+        The field's node family: ``"equispaced"``, ``"gauss_lobatto"`` or
+        ``"gauss_legendre"``. The default is the tensor family the nodes already
+        are, on a mesh of segments, quads and hexahedra alone, and otherwise
+        ``"equispaced"``.
+    unit : optional
+        The field's unit, as `Field` takes it.
+
+    Returns
+    -------
+    Field
+        The `L2` field, in blocks (``layout="blocks"``).
+
+    Raises
+    ------
+    ValueError
+        If ``values`` does not hold as many values as the cells' nodal bases, a
+        (shape, order) of the mesh has no nodes, a node set has the wrong shape or
+        does not determine its space, ``basis`` is not one of the three or is a
+        tensor family on a mesh with other shapes, or ``order`` gives other than
+        one order per cell.
+    TypeError
+        If ``nodes`` or one of its entries is not a mapping.
+    NotImplementedError
+        If the mesh has a shape without nodal bases, or several shapes and no
+        types array.
+
+    Notes
+    -----
+    On pyramids of order 2 the producer's space is Bergot's, 14 functions, and
+    Tack's is VTK's 18-node space, which holds it. Where the nodes already are
+    Tack's in Tack's order (Gauss-Legendre hexahedra, say), a Tack array becomes
+    the field's values without a copy. Otherwise the conversion runs on the host
+    with NumPy.
+    """
     topology = getattr(data, "topology", data)
     n = topology.num_cells
     types, orders, pairs = _cells_and_orders(topology, order)
@@ -456,10 +523,34 @@ def from_nodal(data, values, *, order, nodes, basis=None, unit=None):
 
 
 def to_nodal(field, nodes):
-    """An `L2` field's values at a producer's nodes: a host array laid out as
-    `from_nodal` reads it (each cell's values in one block, cell after cell, in the
-    order of ``nodes``), ``(n,)`` or ``(n, components)``. ``nodes`` as `from_nodal`'s,
-    for every (shape, order) the field has above order 0."""
+    """Gives an `L2` field's values at a producer's nodes, as `from_nodal` reads them.
+
+    Parameters
+    ----------
+    field : Field
+        An `L2` field in a Lagrange basis, of one order or an order per cell.
+    nodes : mapping
+        ``{shape: {order: (n, d) array}}`` as `from_nodal` takes it, for every
+        (shape, order) the field has above order 0.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(n,)`` or ``(n, components)`` on the host: each cell's values in one
+        block, cell after cell, in the order of ``nodes``.
+
+    Raises
+    ------
+    TypeError
+        If ``field`` is not an `L2` field, or ``nodes`` or one of its entries is not
+        a mapping.
+    NotImplementedError
+        If the field is in a Bernstein basis, or its mesh has a shape without
+        nodal bases.
+    ValueError
+        If a (shape, order) of the field has no nodes, or a node set has the wrong
+        shape or does not determine its space.
+    """
     space = field.space
     if not isinstance(space, L2):
         raise TypeError(f"to_nodal reads an L2 field, not one of {space!r}")

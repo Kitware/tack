@@ -1107,13 +1107,37 @@ _PYRAMID_FACE_CENTROIDS = np.array([(0.5, 0.0, 1 / 3), (1.0, 0.5, 1 / 3), (0.5, 
 
 @functools.cache
 def l2_nodes(shape, order, family="equispaced"):
-    """Where an ``L2`` space's values of ``order`` (1 and up) are on a ``shape`` cell, in
-    the order it stores them: ``(n, d)`` parametric coordinates, f64. Order 1 in a
-    closed family is the corners, in corner order; a tensor family (``nodes``) from
-    order 2, or Gauss-Legendre's from 1, is its lattice, the first axis fastest. On
-    triangles, tetrahedra and wedges the family is equispaced only (their lattices),
-    and on pyramids order 2 is VTK's 18 nodes (``Pyramid.quadratic_node``) and from 3
-    ``pyramid_nodes``, in Tack's collapsed coordinates."""
+    """Gives where an ``L2`` space holds a cell's values, in the order it stores them.
+
+    Order 1 in a closed family is the corners, in corner order. A tensor family
+    (`nodes`) from order 2, or Gauss-Legendre's from order 1, is its lattice, the
+    first axis fastest. Triangles, tetrahedra and wedges have their equispaced
+    lattices. On pyramids, order 2 is VTK's 18 nodes (``Pyramid.quadratic_node``) and
+    order 3 and up `pyramid_nodes`, in Tack's collapsed coordinates.
+
+    Parameters
+    ----------
+    shape : type
+        The cell's shape class, such as ``tack.dataset.shapes.Hexahedron``.
+    order : int
+        The space's order, at least 1.
+    family : str, optional
+        The node family: ``"equispaced"`` (the default), ``"gauss_lobatto"``,
+        ``"gauss_legendre"`` or ``"bernstein"`` (its Greville points, the
+        equispaced ones).
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``(n, d)`` parametric coordinates, f64, read-only.
+
+    Raises
+    ------
+    ValueError
+        If ``order`` is below 1, ``family`` is not an ``L2`` family, or a family
+        other than equispaced is asked for on triangles, tetrahedra, wedges or
+        pyramids above order 1 (or Gauss-Legendre at order 1).
+    """
     order = int(order)
     if order < 1:
         raise ValueError(f"l2_nodes is for orders 1 and up, not {order}")

@@ -96,7 +96,7 @@ algorithms that work on them are in [Algorithms](algorithms.md).
 ::: tack.dataset.L2
 
 ::: tack.dataset.nodal
-    options: {members: false}
+    options: {members: [nodal_modes]}
 
 ::: tack.dataset.from_nodal
 

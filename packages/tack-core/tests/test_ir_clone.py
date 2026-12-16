@@ -36,6 +36,7 @@ def _nodes():
         ir.IRPrint([leaf], [('expr', 0)]), ir.IRDimSize('a', 0),
         ir.IRTextureSample('texture', [leaf, leaf, leaf], (2, 3, 4)),
         ir.IRTableLoad((3, 1, 4), i32, leaf),
+        ir.IRIndirectLoad(ir.IRArrayLoad(ir.IRName('t'), leaf), leaf, f32),
         ir.IRArrayExtent('a', ir.IRArrayExtent.LEADING),
         ir.IRBoundsCheck([leaf], [leaf], leaf, 0, ir.IRName('__tack_errors__')),
     ]

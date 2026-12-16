@@ -34,18 +34,22 @@ class BoundsChecks:
         self._sources: dict = {}       # Python function -> its source, for _source_text
 
     def _checked(self, node, name, indices, flat, kind=ir.IRArrayExtent.ELEMENTS,
-                 source=None):
+                 source=None, extents=None):
         """``flat``, the index of an access to ``name``, as debug mode checks it.
 
         Several ``indices`` are checked against one dimension of the array
         each; one is a flat index, checked against the ``kind`` of extent.
-        An array is checked against its size. Out of debug mode, or for an
-        array this function cannot size, ``flat`` is returned unchecked.
+        An array is checked against its size. ``extents``, if given, are
+        the bounds, one per index (an array table's: its entries, then the
+        array's length). Out of debug mode, or for an array this function
+        cannot size, ``flat`` is returned unchecked.
         """
         if not self._debug or name is None:
             return flat
         name = self._shape_name(name)
-        if name in self._shared_vars:
+        if extents is not None:
+            pass
+        elif name in self._shared_vars:
             size = self._array_sizes.get(name)
             if size is None or len(indices) != 1:
                 return flat

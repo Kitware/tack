@@ -106,6 +106,11 @@ class Backend:
     #: supported atomic types/scopes, or safe partial-workgroup execution.
     supports_workgroups: bool = False
 
+    #: Whether kernels read `ArrayTable` arguments (``table[b, k]``): the
+    #: generator emits `IRIndirectLoad`, and a launch makes the table's
+    #: arrays reachable through their addresses (`DeviceBuffer.device_address`).
+    reads_array_tables: bool = False
+
     #: Whether `tack.inspect` shows this backend's kernels. The Warp backend
     #: says no: its generated code is Warp's Python, which Warp compiles
     #: further out of Tack's sight; inspect the kernel on another device.
@@ -311,6 +316,11 @@ class Backend:
     #: GPU): `tack.memory_info` reports it, and spilling to host memory would
     #: only copy within one RAM (the device-memory plan's D4).
     integrated = False
+
+    #: Whether the device spills arrays to host memory when it runs out or
+    #: passes a budget (`tack.runtime.residency`): CUDA, HIP and Level Zero,
+    #: unless integrated.
+    spills = False
 
     def memory_cached(self) -> int:
         """Bytes this backend keeps for reuse beyond its live arrays (a cache of

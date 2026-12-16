@@ -33,6 +33,10 @@ class CFamilyCodeGen:
     #: Whether a double-precision constant is spelled without the ``f``
     #: suffix; false for Metal, which has no f64.
     _HAS_F64 = True
+    #: How an `ArrayTable`'s entries are read as pointers to its arrays'
+    #: elements (``{t}`` the element type): the address an entry starts with
+    #: is a device pointer, the same size as the u64 it is stored as.
+    _INDIRECT_POINTER = "const {t}* const*"
 
     @staticmethod
     def _first_assignments(stmts: list, found: dict | None = None) -> dict:
@@ -162,6 +166,18 @@ class CFamilyCodeGen:
         if idx_type in ("float", "double"):
             index = f"(({self._INDEX_TYPE})({index}))"
         return f"{array}[{index}]"
+
+    def _expr_indirect_load(self, node: ir.IRIndirectLoad) -> str:
+        """``table[b, k]``: the table's entry read as a pointer, then indexed. The
+        address is the u64 at the start of entry ``b`` (`_table_load`); reading
+        it as a pointer needs no integer-to-pointer cast, which MSL lacks."""
+        address = node.address
+        if not isinstance(address, ir.IRArrayLoad):
+            raise NotImplementedError(
+                f"{self._LABEL}: an indirect load's address must be an array table's entry")
+        pointer = self._INDIRECT_POINTER.format(t=self._integer_type_map[node.dtype])
+        return (f"(({pointer})({self._expr(address.array)}))"
+                f"[{self._expr(address.index)}][{self._expr(node.index)}]")
 
     def _expr_attribute(self, node: ir.IRAttribute) -> str:
         raise NotImplementedError(

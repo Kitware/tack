@@ -272,6 +272,7 @@ nav:
           - Device memory: design/plans/device-memory.md
           - Finite-difference data: design/plans/finite-difference-data.md
           - Public quadrature: design/plans/public-quadrature.md
+          - Variable-order H1: design/plans/variable-order-h1.md
           - VTK wrappers of one's own filters: design/plans/vtk-wrappers-of-ones-own.md
           - Mixed cells: design/plans/mixed-cells.md
           - Crack-free AMR isosurfaces: design/plans/amr-crack-free-isosurfaces.md

@@ -739,6 +739,7 @@ class CellLocator:
         #: cell's fan (a polyline's segment), which ``find`` says (``tets``). True
         #: of a mixed mesh too, whose shapes beside them are located by their
         #: coordinates (``tets`` -1 there).
+        self._structure = data.topology._current()._structure
         self.polyhedral = not getattr(data.topology, "reference_cells", True)
         #: An image's or a rectilinear grid's layout (``_Structured``), whose cells
         #: are found by arithmetic (``by_id._GridSearch``), with no boxes or bins;
@@ -877,6 +878,7 @@ class CellLocator:
             made from, with nothing written to them by Tack since.
         """
         return (data.topology is self.data.topology
+                and data.topology._current()._structure == self._structure
                 and data.geometry.values is self._geometry
                 and arrays._revision(self._geometry) == self._revision)
 
@@ -898,6 +900,7 @@ class CellLocator:
         """
         mine, theirs = self._geometry, data.geometry.values
         return (data.topology is self.data.topology
+                and data.topology._current()._structure == self._structure
                 and np.array_equal(np.asarray(data.origin), np.asarray(self.data.origin))
                 and arrays._revision(mine) == self._revision
                 and _same_values(mine, theirs, data))
@@ -1088,6 +1091,8 @@ class CellLocator:
 
     def _find(self, points, want_held=False, hidden=None):
         data = self.data
+        if data.topology._current()._structure != self._structure:
+            raise ValueError("the topology changed after the locator was built: make a new locator")
         dtype = data.dtype
         if not hasattr(points, "numpy"):
             host = np.ascontiguousarray(np.asarray(points, dtype.numpy_dtype).reshape(-1, 3))

@@ -181,8 +181,28 @@ def test_debug_mode_checks_the_ids_derived_again(backend, debug):
     topology = _tets(connectivity.read_only())
     topology.faces()
     tack.copyto(connectivity, np.array([0, 1, 2, 3, 1, 2, 3, 9], np.int64))
-    with pytest.raises(ValueError, match="connectivity are outside"):
-        topology.faces()
+    for _ in range(2):
+        with pytest.raises(ValueError, match="connectivity are outside"):
+            topology.faces()
+    tack.copyto(connectivity, SECOND)
+    _same(_structure(topology), _structure(_tets(SECOND)))
+
+
+def test_locator_rejects_changed_connectivity(backend):
+    from tack.dataset.locator import cached_locator
+
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    data = td.DataSet(topology, POINTS)
+    locator = cached_locator(data)
+    tack.copyto(connectivity, SECOND)
+    assert not locator.serves(data)
+    assert not locator.holds_positions_of(data)
+    with pytest.raises(ValueError, match="locator"):
+        td.probe(data, POINTS, locator=locator)
+    with pytest.raises(ValueError, match="locator"):
+        locator.find(POINTS)
+    assert cached_locator(data).serves(data)
 
 
 def test_structural_attributes_cannot_be_reassigned(backend):

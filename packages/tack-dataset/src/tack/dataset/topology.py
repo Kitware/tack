@@ -583,21 +583,21 @@ class _Topology:
         return self
 
     def _rebuild(self):
+        if _checks_ids():
+            _refuse(f"{type(self).__name__} rebuilt", self._id_problems())
         own = self._own | {"_own", "_watched", "_structure"}
         spaces = self.__dict__.get("_spaces")
         for name in [k for k in self.__dict__ if k not in own]:
             del self.__dict__[name]
-        self._structure += 1
         if spaces:
             # Spaces on points and cells do not follow the derived structure: they
             # stay the topology's, the same objects; the others are made again.
             self._spaces = {key: ref for key, ref in spaces.items()
                             if (space := ref()) is not None
                             and not space._follows_structure}
-        self._watch()
         self._rebuilt()
-        if _checks_ids():
-            _refuse(f"{type(self).__name__} rebuilt", self._id_problems())
+        self._structure += 1
+        self._watch()
 
     def _rebuilt(self):
         """What a topology derives in its constructor, derived again (`_rebuild`)."""

@@ -30,9 +30,10 @@ def _constant(p):
 
 
 def octree(field=_blobs, balanced=True, levels=3, seed=None, shift=(0.0, 0.0, 0.0),
-           hide=None, chain=False):
+           hide=None, chain=False, toward=0.3):
     """Two roots a side over [0, 1]^3 (plus ``shift``), refined toward a point
-    (``seed``: at random instead; ``chain``: only the leaf holding it) and made 2:1
+    (``seed``: at random instead; ``chain``: only the leaf holding ``toward`` along
+    each axis) and made 2:1
     balanced across faces, edges and corners when ``balanced``; values ``field`` at
     the leaves' centres; the leaves whose centres ``hide`` gives true hidden."""
     rng = np.random.default_rng(seed)
@@ -49,7 +50,7 @@ def octree(field=_blobs, balanced=True, levels=3, seed=None, shift=(0.0, 0.0, 0.
     for lv in range(levels):
         if chain:
             near = {leaf for leaf in leaves if leaf[0] == lv and
-                    (box(leaf)[0] <= 0.3).all() and (box(leaf)[1] > 0.3).all()}
+                    (box(leaf)[0] <= toward).all() and (box(leaf)[1] > toward).all()}
         elif seed is None:
             near = {leaf for leaf in leaves if leaf[0] == lv and np.linalg.norm(
                 np.mean(box(leaf), axis=0) - (0.6, 0.45, 0.55)) < 0.6 / (lv + 1)}
@@ -272,9 +273,10 @@ def _flat_table(alpha, colour=(1.0, 0.5, 0.25)):
     return np.tile(np.array([*colour, alpha], np.float32), (8, 1))
 
 
-def _ramp_table():
+def _ramp_table(start=0.5):
+    """Clear below ``start`` of the range, then rising opacity."""
     x = np.linspace(0, 1, 64)
-    alpha = np.clip((x - 0.5) * 0.6, 0, None)
+    alpha = np.clip((x - start) * 0.6, 0, None)
     return np.stack([x, 1 - x, 0.5 + 0 * x, alpha], axis=1).astype(np.float32)
 
 
@@ -303,7 +305,7 @@ def test_skipping_empty_space_keeps_the_picture(name, mode, backend):
     alike, and so does one macrocell a root at a fine step (a macrocell restarts the
     steps, so where they fall differs); a table showing nothing draws nothing."""
     made = OCTREES[name]()
-    table = _ramp_table()
+    table = _ramp_table(0.25)
     renderer = tr.OctreeRenderer(made, "f", mode)
     lo, hi = renderer.range
     pictures = [renderer.render(VIEW, SIZE, table, lo, hi, divide=divide)
@@ -311,9 +313,10 @@ def test_skipping_empty_space_keeps_the_picture(name, mode, backend):
     assert pictures[0][..., 3].max() > 0.05
     for other in pictures[1:]:
         assert np.abs(other - pictures[0]).max() < 1e-5
-    fine = renderer.render(VIEW, SIZE, table, lo, hi, sample_distance=0.05)
+    step = 0.02 if mode == "leaf" else 0.05          # leaf values jump: steps matter more
+    fine = renderer.render(VIEW, SIZE, table, lo, hi, sample_distance=step)
     coarse = tr.OctreeRenderer(made, "f", mode, macrocells=1).render(
-        VIEW, SIZE, table, lo, hi, sample_distance=0.05)
+        VIEW, SIZE, table, lo, hi, sample_distance=step)
     assert np.abs(fine - coarse).max() < 0.02
     assert not renderer.render(VIEW, SIZE, _flat_table(0.0), lo, hi).any()
 

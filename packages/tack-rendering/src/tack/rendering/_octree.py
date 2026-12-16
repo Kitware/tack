@@ -23,6 +23,7 @@ corners, made once; and ``OctreeRenderer``, a ``VolumeRenderer`` of them.
 """
 
 import copy
+import time
 from math import floor
 
 import numpy as np
@@ -35,7 +36,7 @@ from tack.dataset.algorithms.octrees import _flagged
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.octree import _root_axes, _root_cells, _unkey
 from tack.rendering._march import DIVIDED, LEVELS
-from tack.rendering._renderer import VolumeRenderer
+from tack.rendering._renderer import VolumeRenderer, _frame_shape
 
 #: A refined node's value (descend), a hidden leaf's (nothing), and what a visible
 #: leaf's value is above.
@@ -45,6 +46,8 @@ ACTIVE = tack.constant(-1.0e38)
 
 _REFINED = int(Ghosts.REFINEDCELL)
 _HIDDEN = int(Ghosts.HIDDENCELL)
+#: Another rank's leaves in a rank's local forest: placeholders and the ghost ring.
+_FOREIGN = int(Ghosts.REMOTECELL | Ghosts.DUPLICATECELL)
 _MODES = {"tents": 0, "corners": 1, "leaf": 2}
 
 
@@ -64,9 +67,6 @@ def _checked(octree):
     take."""
     if octree.dimension != 3:
         raise ValueError("the volume renderer takes a 3D octree")
-    if octree.world.size > 1:
-        raise NotImplementedError("rendering an octree over several ranks composites "
-                                  "the ranks' pictures: not made yet")
     if not octree.num_nodes:
         raise ValueError("the octree has no nodes")
     axes = _root_axes(octree.roots)
@@ -106,8 +106,6 @@ class OctreeTents:
     ValueError
         If the octree is not 3D, is empty, has roots of several sizes, or
         ``reconstruction`` is not one of the three.
-    NotImplementedError
-        If the octree is over several ranks.
 
     Notes
     -----
@@ -434,8 +432,8 @@ def _uniform_corners(tents, values_b, level, marks, refined, rows, nodes, top, s
 
 
 @tack.kernel
-def _corner_leaves(tents, values_b, tree, level, key, marks, refined, nx, ny, rows, nodes, top,
-                   items, first, fields, out_a, out_b, unbalanced):
+def _corner_leaves(tents, values_b, tree, level, key, marks, refined, foreign, nx, ny, rows,
+                   nodes, top, items, first, fields, out_a, out_b, unbalanced):
     # Each leaf's eight corners in a 2:1 balanced octree, where the tents reaching a
     # corner are the leaves touching it: among the eight cells of the leaf's level
     # around the corner (in its 27 neighbours, each found once by a descent, its
@@ -473,7 +471,9 @@ def _corner_leaves(tents, values_b, tree, level, key, marks, refined, nx, ny, ro
                         far = 1
                 value[o] = u
                 value_b[o] = ub
-            if far == 1:
+            # Another rank's leaf (a ghost, a placeholder) is its to make: the ring's
+            # edge borders placeholders a level or more coarser.
+            if far == 1 and (marks[n] & foreign) == 0:
                 tack.atomic_add(unbalanced, 0, 1)
             f = tack.f32(1 << lv)
             hx = tents.sx / f
@@ -670,8 +670,9 @@ def corner_values(octree, *fields, chunk=None):
                     others = _flagged(rest)
                     if len(others):
                         _corner_leaves(local, tents[-1].values, octree.tree, octree.level,
-                                       octree.key, octree.marks, _REFINED, nx, ny, rows, nodes,
-                                       top, others, start, two, made[0], made[-1], unbalanced)
+                                       octree.key, octree.marks, _REFINED, _FOREIGN, nx, ny,
+                                       rows, nodes, top, others, start, two, made[0], made[-1],
+                                       unbalanced)
                     if chunk is not None:
                         tack.sync()
                 balanced = int(unbalanced[0]) == 0                   # waits for the level
@@ -820,19 +821,70 @@ class OctreeRenderer(VolumeRenderer):
     Raises
     ------
     ValueError
-        If ``OctreeTents`` refuses the octree, or tents are asked of an octree
-        deeper than the march's words hold (15 levels).
-    NotImplementedError
-        If the octree is over several ranks.
+        If ``OctreeTents`` refuses the octree, tents are asked of an octree deeper
+        than the march's words hold (15 levels), or over ranks parts without
+        their ghost ring.
 
     Notes
     -----
     The opacity is per the finest leaf's smallest side (``unit_distance`` of
     them), and the default range of a table the field's over the visible leaves.
+
+    Over MPI ranks (an octree whose ``world`` has more than one), every rank makes
+    it from its part of the forest and calls ``render`` together (plan D12). Each
+    part needs its ghost ring (``tack.dataset.ghost_cells``): corners and tents
+    near its edge read the leaves across it, and a sample on a face it shares
+    with another rank's leaves is in theirs, as in one process. A rank renders a fragment for each of its boxes: the largest nodes of
+    the domain's hierarchy (the root grid bisected, then each tree's nodes) whose
+    leaves are all its own, so the ranks' boxes tile the domain and the
+    hierarchy orders them for any view. Each fragment is marched over its own
+    pixels alone, and the fragments composite by direct send
+    (``tack.rendering._ranks.composite_fragments``): no data moves between frames.
+    The opacity unit and the value range are the whole forest's. ``render`` gives
+    the picture on rank 0 and ``None`` on the others; it agrees with one
+    process's up to where the steps fall (a fragment starts its own), for 2:1
+    balanced octrees with corners and tents.
     """
 
     def __init__(self, octree, field, reconstruction="corners", macrocells=64, corners=None,
                  chunk=None):
+        self.world = octree.world
+        if self.world.size == 1:
+            self._made(octree, field, reconstruction, macrocells, corners, chunk,
+                       octree.finest)
+            self.region = None
+            return
+        from tack.dataset.partitioned import _agreed, _attempt
+
+        # Every rank's facts first, so a refusal on one is raised on all.
+        def facts():
+            _checked(octree)
+            return (octree.finest if octree.num_nodes else 0, _field_span(octree, field),
+                    bool(((octree.marks.numpy() & Ghosts.DUPLICATECELL) != 0).any()))
+
+        mine, error, said = _attempt(facts)
+        gathered = self.world._allgather((mine, said))
+        _agreed([s for _, s in gathered], error)
+        finest = max(f[0] for f, _ in gathered)
+        spans = [f[1] for f, _ in gathered if f[1] is not None]
+        if not any(f[2] for f, _ in gathered):
+            raise ValueError("over ranks, samples near a part's edge read the leaves across "
+                             "it: grow each part by tack.dataset.ghost_cells first")
+        if reconstruction == "tents" and finest + 1 > LEVELS:
+            raise ValueError(f"the march's words hold {LEVELS} levels; this octree has "
+                             f"{finest + 1}: render its corners")
+        _, error, said = _attempt(self._made, octree, field, reconstruction, macrocells,
+                                  corners, chunk, finest)
+        _agreed(self.world._allgather(said), error)
+        if spans:
+            self.range = (min(a for a, _ in spans), max(b for _, b in spans))
+        self._mine = _fragments(octree)
+        self._paths = self.world._allgather([path for _, path in self._mine])
+        self.region = "ranks"
+
+    def _made(self, octree, field, reconstruction, macrocells, corners, chunk, finest):
+        """The renderer of this process's octree (a rank's part), the opacity per
+        the finest leaf of level ``finest``."""
         tents = OctreeTents(octree, field, reconstruction, corners, chunk)
         exact = int(reconstruction == "tents")
         if exact and octree.finest + 1 > LEVELS:
@@ -851,9 +903,7 @@ class OctreeRenderer(VolumeRenderer):
             firsts, lasts = tack.empty((count,), tack.i32), tack.empty((count,), tack.i32)
             _macro_cells(marched, *node, depth, dims[0], dims[1], exact, lows, highs, firsts,
                          lasts)
-            lo, hi = node[0].numpy(), node[1].numpy()
-        held = lo <= hi
-        value_range = (float(lo[held].min()), float(hi[held].max())) if held.any() else None
+        value_range = _field_span(octree, field)
         if not exact:
             # The words' levels are for the tents alone; the macrocells' finest
             # leaves decide which are divided.
@@ -868,15 +918,15 @@ class OctreeRenderer(VolumeRenderer):
                        (corner[a], corner[a] + side[a] * (nx, ny, nz)[a]))
         grid = {"origin": (0.0, 0.0, 0.0), "size": tuple(s / (1 << depth) for s in side),
                 "dims": dims}
-        VolumeRenderer.__init__(self, marched, bounds, tents.coarse / (1 << octree.finest),
+        world = self.world
+        VolumeRenderer.__init__(self, marched, bounds, tents.coarse / (1 << finest),
                                 grid, lows, highs, firsts, lasts, value_range, octree.device,
                                 corner, bounds)
         #: The sampler, in the octree's coordinates, for queries; the march's copy is
         #: measured from the roots' lower corner.
         self.sampler = tents
         self.octree = octree
-        self.world = octree.world
-        self.region = None
+        self.world = world
         self._node = node
         self._depth = depth
         self._exact = exact
@@ -903,3 +953,192 @@ class OctreeRenderer(VolumeRenderer):
             self._divided[shift] = {"index": index, "lows": lows, "highs": highs,
                                     "shift": int(shift), "count": len(divided)}
         return self._divided[shift]
+
+    def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
+               unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None):
+        """Renders the volume seen through a view (``VolumeRenderer.render``).
+
+        Over MPI ranks every rank calls it together; each renders its fragments
+        (see the class's notes), and rank 0 gets the composited picture, the
+        others ``None``. ``jitter`` hashes a fragment's own pixels.
+        """
+        if self.world.size == 1:
+            return VolumeRenderer.render(self, view, size, table, lo, hi, depth,
+                                         sample_distance, unit_distance, min_step, jitter,
+                                         divide, region)
+        from tack.dataset.partitioned import _agreed, _attempt
+        from tack.rendering._ranks import composite_fragments, screen_rect
+
+        w, h = (int(v) for v in size)
+        started = time.perf_counter()
+
+        def fragments():
+            if depth is not None:
+                _frame_shape("depth", depth, (w, h))
+            made, marching = [], 0.0
+            for index, (box, _) in enumerate(self._mine):
+                if region is not None:
+                    box = tuple(max(a, b) if i % 2 == 0 else min(a, b)
+                                for i, (a, b) in enumerate(zip(box, region)))
+                    if any(box[2 * a] >= box[2 * a + 1] for a in range(3)):
+                        continue
+                r0, r1, c0, c1 = screen_rect(view, (w, h), box)
+                if r1 <= r0 or c1 <= c0:
+                    continue
+                out = self._march(_cropped(view, (w, h), (r0, r1, c0, c1)), (c1 - c0, r1 - r0),
+                                  table, lo, hi,
+                                  None if depth is None else
+                                  np.ascontiguousarray(np.asarray(depth)[r0:r1, c0:c1]),
+                                  sample_distance, unit_distance, min_step, jitter, divide, box)
+                marching += self.timings.get("march_ms", 0.0)
+                with self.device:
+                    made.append((index, out.numpy().reshape(r1 - r0, c1 - c0, 4),
+                                 (r0, r1, c0, c1)))
+            return made, marching
+
+        result, error, said = _attempt(fragments)
+        outcomes = self.world._allgather(((w, h), said))
+        _agreed([s for _, s in outcomes], error)
+        if any(other != (w, h) for other, _ in outcomes):
+            raise ValueError("all ranks must render the same picture size")
+        made, marching = result
+        places = _places(self._paths, view)
+        t = time.perf_counter()
+        out = composite_fragments(self.world,
+                                  [(places[(self.world.rank, index)], picture, rect)
+                                   for index, picture, rect in made], (w, h), self.device)
+        self.timings = {"fragments": len(made), "march_ms": marching,
+                        "composite_ms": 1000 * (time.perf_counter() - t),
+                        "total_ms": 1000 * (time.perf_counter() - started)}
+        return out
+
+
+def _field_span(octree, field):
+    """The least and greatest value of ``field`` over the visible leaves this process
+    owns (``None`` where it has none): a table's default range."""
+    marks = octree.marks.numpy()
+    own = octree.is_leaf & ((marks & (_FOREIGN | _HIDDEN)) == 0)
+    values = np.asarray(octree._field(field).numpy())[own]
+    values = values[np.isfinite(values)]
+    return (float(values.min()), float(values.max())) if len(values) else None
+
+
+def _cropped(view, size, rect):
+    """``view`` cropped to the pixels ``rect`` (``(row0, row1, col0, col1)``) of a
+    ``size`` picture: the view whose picture of ``rect``'s size is those pixels."""
+    w, h = size
+    r0, r1, c0, c1 = rect
+    sx, sy = w / (c1 - c0), h / (r1 - r0)
+    crop = np.eye(4)
+    crop[0, 0], crop[0, 3] = sx, -(-1.0 + (c0 + c1) / w) * sx
+    crop[1, 1], crop[1, 3] = sy, -(1.0 - (r0 + r1) / h) * sy
+    return crop @ np.asarray(view, np.float64)
+
+
+def _fragments(octree):
+    """This rank's boxes: the largest nodes of the domain's hierarchy whose leaves are
+    all its own (neither placeholders nor ghosts). The hierarchy bisects the root
+    grid (the longest side of a block of roots, at its middle) down to single roots,
+    then splits each tree's nodes at their centres, along x, then y, then z. Each as
+    ``(box, path)``: its world box ``(x0, x1, y0, y1, z0, z1)`` and the splits down
+    to it, ``(axis, plane, side)``, side 0 below the plane."""
+    nx, ny, nz = (int(m) - 1 for m in octree.roots.topology.point_dims)
+    axes = _root_axes(octree.roots)
+    origin = np.asarray(octree.origin, np.float64)
+    o = [float(axes[a][0] + origin[a]) for a in range(3)]
+    s = [float(axes[a][1] - axes[a][0]) for a in range(3)]
+    leaf = octree.is_leaf
+    marks = octree.marks.numpy()
+    level = octree._level
+    whole = leaf & ((marks & _FOREIGN) == 0)            # all its leaves this rank's
+    some = whole.copy()
+    number, table = topology.children(octree)
+    number = number.numpy()
+    table = table.numpy().reshape(-1, 8)
+    for lv in range(octree.finest - 1, -1, -1):
+        nodes = np.flatnonzero(~leaf & (level == lv))
+        if len(nodes):
+            kids = table[number[nodes] - 1]
+            whole[nodes] = whole[kids].all(axis=1)
+            some[nodes] = some[kids].any(axis=1)
+    root = np.full(nx * ny * nz, -1, np.int64)
+    level0 = np.flatnonzero(level == 0)
+    root[octree._tree[level0]] = level0
+    grid_whole = np.zeros(nx * ny * nz, bool)
+    grid_some = np.zeros(nx * ny * nz, bool)
+    present = root >= 0
+    grid_whole[present] = whole[root[present]]
+    grid_some[present] = some[root[present]]
+
+    def summed(flags):
+        # Prefix sums over the root grid (z, y, x), a zero layer before each axis.
+        out = np.zeros((nz + 1, ny + 1, nx + 1), np.int64)
+        out[1:, 1:, 1:] = flags.reshape(nz, ny, nx).cumsum(0).cumsum(1).cumsum(2)
+        return out
+
+    sum_whole, sum_some = summed(grid_whole), summed(grid_some)
+
+    def count(table_, lo, hi):
+        (i0, j0, k0), (i1, j1, k1) = lo, hi
+        return int(table_[k1, j1, i1] - table_[k0, j1, i1] - table_[k1, j0, i1]
+                   - table_[k1, j1, i0] + table_[k0, j0, i1] + table_[k0, j1, i0]
+                   + table_[k1, j0, i0] - table_[k0, j0, i0])
+
+    out = []
+
+    def node(n, lo, side, path):
+        if whole[n]:
+            out.append((tuple(v for a in range(3) for v in (lo[a], lo[a] + side[a])), path))
+            return
+        if leaf[n] or not some[n]:
+            return
+        half = [v / 2 for v in side]
+        centre = [lo[a] + half[a] for a in range(3)]
+        kids = table[number[n] - 1]
+        for j in range(8):
+            bits = (j & 1, (j >> 1) & 1, (j >> 2) & 1)
+            node(int(kids[j]), [lo[a] + bits[a] * half[a] for a in range(3)], half,
+                 path + [(a, centre[a], bits[a]) for a in range(3)])
+
+    def block(lo, hi, path):
+        cells = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+        if not count(sum_some, lo, hi):
+            return
+        if count(sum_whole, lo, hi) == cells:
+            out.append((tuple(v for a in range(3) for v in (o[a] + lo[a] * s[a],
+                                                            o[a] + hi[a] * s[a])), path))
+            return
+        if cells == 1:
+            t = lo[0] + nx * (lo[1] + ny * lo[2])
+            node(int(root[t]), [o[a] + lo[a] * s[a] for a in range(3)], s, path)
+            return
+        a = int(np.argmax([hi[b] - lo[b] for b in range(3)]))
+        mid = lo[a] + (hi[a] - lo[a]) // 2
+        below, above = list(hi), list(lo)
+        below[a], above[a] = mid, mid
+        plane = o[a] + mid * s[a]
+        block(lo, below, [*path, (a, plane, 0)])
+        block(above, hi, [*path, (a, plane, 1)])
+
+    block([0, 0, 0], [nx, ny, nz], [])
+    return out
+
+
+def _places(paths, view):
+    """Every rank's fragments' places in one order, nearest first, for ``view``: by
+    their paths (``_fragments``), each split's side holding the camera first.
+    ``{(rank, index): place}``."""
+    from tack.rendering._ranks import _eye
+
+    eye, direction = _eye(view)
+
+    def key(path):
+        digits = []
+        for axis, plane, side in path:
+            lower_near = (eye[axis] < plane) if eye is not None else (direction[axis] > 0)
+            digits.append(0 if (side == 0) == lower_near else 1)
+        return tuple(digits)
+
+    every = [(key(path), rank, index) for rank, mine in enumerate(paths)
+             for index, path in enumerate(mine)]
+    return {(rank, index): place for place, (_, rank, index) in enumerate(sorted(every))}

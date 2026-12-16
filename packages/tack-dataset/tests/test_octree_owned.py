@@ -179,6 +179,7 @@ def test_a_depth_limit_over_ranks_is_the_wholes_each_node_once(name, make, cut, 
 @pytest.mark.parametrize("name,make", [c for c in OCTREES if "3D" in c[0]],
                          ids=[c[0] for c in OCTREES if "3D" in c[0]])
 def test_sums_across_trees_are_the_wholes_to_rounding(name, make, backend):
+    """Counts exactly; sums to rounding, f32's on a device without f64 (Metal)."""
     whole = _field(make())
     s = whole.fields["s"].numpy()
     edges = np.linspace(np.nanmin(s), np.nanmax(s), 7)
@@ -191,13 +192,13 @@ def test_sums_across_trees_are_the_wholes_to_rounding(name, make, backend):
 
     for got, projected in _over_ranks(whole, "along the curve", body):
         np.testing.assert_array_equal(got.count, h.count)
-        np.testing.assert_allclose(got.weight, h.weight, rtol=1e-5)
-        np.testing.assert_allclose(got.means["s"], h.means["s"], rtol=1e-5)
+        np.testing.assert_allclose(got.weight, h.weight, rtol=1e-4)
+        np.testing.assert_allclose(got.means["s"], h.means["s"], rtol=1e-4)
         mine = dict(zip(_named(projected, range(projected.num_nodes)),
                         projected.fields["s"].numpy()))
         assert mine.keys() == columns.keys()
         np.testing.assert_allclose([mine[k] for k in columns], list(columns.values()),
-                                   rtol=1e-5, atol=1e-6)
+                                   rtol=1e-4, atol=1e-6)
 
 
 def test_what_needs_more_than_a_ring_is_refused_over_ranks():

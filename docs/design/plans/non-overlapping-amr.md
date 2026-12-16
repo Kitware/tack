@@ -17,8 +17,7 @@ hierarchy into an overlapping one:
 
 - Each leaf gets its ancestors as boxes on the coarser levels.
 - Their cells are marked refined (`REFINEDCELL`), as every covered cell is.
-- Their fields are implicit constants, averaged down only when something reads
-  them.
+- Their values are the finer data averaged down.
 
 The result is an ordinary, properly nested `AMRDataSet`, so every algorithm that
 takes a hierarchy takes it unchanged:
@@ -80,11 +79,10 @@ The alternatives:
 
 Completing adds cells: for an octree of blocks at ratio r in d dimensions, at most
 1/(r^d − 1) more, 1/7 in 3D and 1/3 in 2D at ratio 2, and fewer where little is
-refined. Memory for them stays small:
-
-- Their geometry is an image's, which is implicit.
-- Their fields are constants until averaged (D4).
-- Their marks take a byte a cell.
+refined. Every overlapping hierarchy, AMReX's included, carries that overhead.
+The ancestors' values are also what keeps ghost cells right (D4): a ghost cell
+beside a finer region reads the averaged-down parent, as it would in an AMReX
+hierarchy.
 
 ### D2. Which boxes are added
 
@@ -124,49 +122,47 @@ whole face, as AMReX's `BoxList::simplify` does.**
 
 ### D4. The added boxes' values
 
-**Recommendation: each field of an added box is a `ConstantArray` (NaN for
-floating-point fields, 0 for integers), so completing allocates no field memory.
-The hierarchy records which fields are not averaged yet. The few things that read
-refined values average them down first, into explicit arrays.**
+**Recommendation: the added boxes get rows of their own in the hierarchy's one
+array per device, and every field is averaged into them once, when the hierarchy
+is completed, finest level first.**
 
-Most algorithms never read a refined value:
+- **Rows in the one array.** The hierarchy keeps each field in one array per
+  device, level by level, each box a view of its rows
+  (`docs/vis-guide/design/amr.md`, "One array per device"). The box set's join,
+  the reductions by level and the in-place fills rely on a level being one stretch
+  of it. Added boxes placed in that layout like any other box keep it so. The
+  added boxes depend only on the box lists (D2, D3), so they are computed before
+  any data is read, and the reader or `vtk_to_dataset` allocates the array with
+  their rows: no second copy of the leaves.
+- **Averaged when completed**, by `average_down`'s rules:
+  - floating-point cells take the volume-weighted mean;
+  - extensive cell fields (any type) are summed;
+  - points take the fine point's value at their location.
 
-- filters that make cells (contour, clip, threshold, slice, surfaces) leave refined
-  cells out;
-- reductions (`statistics`, `integrate`, entropy) skip them;
-- the box set masks them;
-- the dual contour and `connected_components` take leaves only (`_NOT_LEAF`);
-- probe and advection take the finest level holding a point.
+  Integer fields that are not extensive (labels, material ids), which
+  `average_down` refuses, take the value of the fine cell at the coarse cell's
+  lowest corner.
 
-What does read them:
+Most algorithms never read a refined value: filters that make cells leave them
+out, reductions skip them, the box set masks them, the dual contour and
+`connected_components` take leaves only, and probe and advection take the finest
+level holding a point. What does read them:
 
-- **Ghost cells.** A ghost cell that a sibling box holds takes the sibling's value,
-  as in AMReX's `FillBoundary`, even if that cell is refined. A leaf beside a finer
-  region has an added parent as that sibling. So `ghost_cells`, the grown box set
-  (`box_set(layers=n)`), the finite differences over it, and #580's fluxes across
-  box faces all read parents' values, and need the averages. `ghost_cells` makes
-  new boxes, so it averages into its grown copies and leaves the completed
-  hierarchy as it was.
-- **A coarse level taken on its own.** Its refined cells are then visible:
-  `box_set(level=k, refined=True)`, a level extracted, and `dataset_to_vtk` of the
-  whole hierarchy as a `vtkOverlappingAMR`, whose coarse levels ParaView can show.
-  Each averages first.
-- **`average_down(amr, field)` called directly.** It writes in place, which a
-  constant can't hold. It replaces the added boxes' arrays with explicit ones,
-  then averages, and the field no longer counts as unaveraged.
+- **Ghost cells.** A ghost cell a sibling holds takes the sibling's value, as in
+  AMReX's `FillBoundary`, and a leaf beside a finer region has an added parent as
+  that sibling. So `ghost_cells`, the grown box set, the finite differences over
+  it and #580's fluxes across box faces read the parents.
+- **A coarse level taken on its own:** `box_set(level=k, refined=True)`, a level
+  extracted, and `dataset_to_vtk` as a `vtkOverlappingAMR`, whose coarse levels
+  ParaView can show.
 
-Averaging follows `average_down`'s rules:
-
-- floating-point cells take the volume-weighted mean;
-- extensive cell fields (any type) are summed;
-- points take the fine point's value at their location.
-
-Integer fields that are not extensive (labels, material ids), which
-`average_down` refuses, take the value of the fine cell at the coarse cell's
-lowest corner.
-
-NaN rather than 0 for floating-point fields makes a reader this list missed show
-up in the output. The tests check for it (see Validation).
+**Considered and not done: constant parents, averaged when read.** Each added
+box's fields would be a `ConstantArray` (NaN), averaged into explicit arrays only
+by the readers above. It would save the parents' memory, but a level would no
+longer be one stretch: the box set would copy every field on every call, and
+`statistics` and `entropy` would fall back to their box-by-box path. Teaching
+every fast path to read a level of views and constants is not worth at most 1/7
+of the memory, and one averaging pass costs about as much as one cheap filter.
 
 ### D5. The added boxes' geometry
 
@@ -207,8 +203,8 @@ are.
 ### D7. Over MPI ranks
 
 **Recommendation: an added box lives on the rank of its first child in global
-order. When it is averaged (D4), `average_down`'s plan brings the other children's
-values.**
+order. `average_down`'s plan brings the other children's values when the
+hierarchy is completed.**
 
 - The readers deal boxes by space (`_kd.deal`), so a parent's children are usually
   on one rank, and the exchange is small.
@@ -273,16 +269,11 @@ logical locations (the Athena++ one) gives `from_leaves` the offsets itself.
   into boxes. Complete the result again. Compared cell by cell, by level and
   index:
   - the leaves' values are bit for bit the original;
-  - the added boxes' fields are constants until averaged;
-  - once averaged, the refined cells equal `average_down` of the original.
+  - the refined cells equal `average_down` of the original;
+  - each level's fields are one stretch of one array per device (D4).
 
   Report box counts per level, original against completed (D3's joining), and the
   completion's time and memory.
-- **Lazy averages (D4).** On a completed hierarchy whose parents are still NaN,
-  every filter in `box_set.FILTERS` and the VTK wrappers' AMR filters gives
-  output with no NaN from a parent. The readers D4 lists average first:
-  - `ghost_cells` of a leaf beside a finer region holds the averaged values;
-  - a coarse level taken alone and `dataset_to_vtk` hold them too.
 - **Octrees of blocks (D3).** Random 2:1-balanced block octrees in 2D and 3D, ratio
   2, n = 8 and 16. The added boxes are exactly the octree's internal nodes, one n³
   block each, and the added cells are within the 1/7 (3D) or 1/3 (2D) bound.
@@ -292,6 +283,7 @@ logical locations (the Athena++ one) gives `from_leaves` the offsets itself.
   - `connected_components` gives the labels of the leaves' cells extracted into
     one unstructured mesh, with the coarse-fine contacts made explicit, as #580's
     validation does.
+  - Ghost cells of a leaf beside a finer region hold the averaged-down values.
 - **Over MPI ranks (D7).** On 2 and 3 ranks, the added boxes, their values and the
   marks are equal to one process.
 - **VTK (D8, D9).**

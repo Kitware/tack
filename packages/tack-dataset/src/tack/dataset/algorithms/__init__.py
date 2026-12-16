@@ -56,6 +56,7 @@ from tack.dataset.algorithms.mask_points import mask_points
 from tack.dataset.algorithms.merge_pieces import merge_pieces
 from tack.dataset.algorithms.merge_points import merge_points
 from tack.dataset.algorithms.net_flux import net_flux
+from tack.dataset.algorithms.octrees import average_up, axis_slice, extract_box, limit_depth
 from tack.dataset.algorithms.outliers import outliers
 from tack.dataset.algorithms.perot import perot
 from tack.dataset.algorithms.point_elevation import point_elevation
@@ -97,6 +98,8 @@ __all__ = [
     "as_polygons",
     "as_polyhedra",
     "average_down",
+    "average_up",
+    "axis_slice",
     "boundary_faces",
     "cell_centers",
     "cell_geometry",
@@ -116,6 +119,7 @@ __all__ = [
     "dual_grid",
     "edge_lengths",
     "entropy",
+    "extract_box",
     "extract_cells",
     "extract_edges",
     "extract_extent",
@@ -138,6 +142,7 @@ __all__ = [
     "interpolate",
     "isovolume",
     "jump",
+    "limit_depth",
     "log_values",
     "magnitude",
     "mask",

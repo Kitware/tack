@@ -88,6 +88,8 @@ __all__ = [
     "AsPolygons",
     "AsPolyhedra",
     "AverageDown",
+    "AverageUp",
+    "AxisSlice",
     "BoundaryFaces",
     "Calculator",
     "CellCenters",
@@ -108,6 +110,7 @@ __all__ = [
     "EdgeLengths",
     "Elevation",
     "Entropy",
+    "ExtractBox",
     "ExtractCells",
     "ExtractEdges",
     "ExtractExtent",
@@ -130,6 +133,7 @@ __all__ = [
     "Interpolate",
     "Isovolume",
     "Jump",
+    "LimitDepth",
     "LogValues",
     "Magnitude",
     "Mask",
@@ -796,13 +800,16 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     ``AMR_PORTS`` are the ports that take an AMR hierarchy
     (``vtkOverlappingAMR``), the Tack function given the ``AMRDataSet``
     whole; on port 0 of any other filter it runs box by box unless ``BY_BOX``
-    is false, and anywhere else one is refused.
+    is false, and anywhere else one is refused. ``OCTREE_PORTS`` are the ports
+    that take a ``vtkHyperTreeGrid``, the Tack function given the
+    ``OctreeDataSet``; an octree in gives an octree out.
     """
 
     OUTPUT = "vtkUnstructuredGrid"
     INPUTS = 1
     REQUIRED_INPUTS = None
     AMR_PORTS = ()
+    OCTREE_PORTS = ()
     BY_BOX = True
     FUNCTION = None
     FIELDS = ()
@@ -958,6 +965,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if port in self.AMR_PORTS:
             # A partitioned collection already, in VTK's model: named for what it is.
             info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkOverlappingAMR")
+        if port in self.OCTREE_PORTS:
+            info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkHyperTreeGrid")
         required = self.INPUTS if self.REQUIRED_INPUTS is None else self.REQUIRED_INPUTS
         if port >= required:
             info.Set(vtkAlgorithm.INPUT_IS_OPTIONAL(), 1)
@@ -994,6 +1003,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if isinstance(input, vtkOverlappingAMR):
             # A hierarchy, unless the filter makes a type of its own.
             return vtkOverlappingAMR if self.OUTPUT is None else getattr(dm, self.OUTPUT)
+        if isinstance(input, dm.vtkHyperTreeGrid):
+            return dm.vtkHyperTreeGrid                  # an octree in, an octree out
         if isinstance(input, vtkPartitionedDataSet):
             return vtkPartitionedDataSet
         if self._gives_polydata(input):
@@ -1486,8 +1497,18 @@ class _OfAComponent(TackAlgorithm):
                                 "'magnitude'")
 
     def compute(self, data):
+        from tack.dataset import OctreeDataSet
+
         arguments = self.arguments()
-        arguments["field"] = _component_of(data, arguments["field"], self.component)
+        if isinstance(data, OctreeDataSet):
+            # An octree's fields are by name, on its nodes, and scalar.
+            key = arguments["field"]
+            arguments["field"] = key[0] if isinstance(key, tuple) else key
+            if self.component not in (None, 0):
+                raise ValueError(f"{type(self).__name__} of an octree takes a scalar field, "
+                                 f"not a component {self.component!r}")
+        else:
+            arguments["field"] = _component_of(data, arguments["field"], self.component)
         return self._function()(data, **arguments)
 
 
@@ -1616,7 +1637,9 @@ class Threshold(_OfAComponent):
     at all of a cell's points, or any with ``all_points=False``); of a vector
     field, its ``component`` (the first by default) or its magnitude
     (``component="magnitude"``), as VTK's selected-component mode. Its VTK
-    counterpart is ``vtkThreshold``.
+    counterpart is ``vtkThreshold``. Of a ``vtkHyperTreeGrid``, it gives the grid
+    with the leaves outside the range masked, as ``vtkHyperTreeGridThreshold``
+    does.
 
     Parameters
     ----------
@@ -1635,6 +1658,7 @@ class Threshold(_OfAComponent):
 
     FUNCTION = "threshold"
     FIELDS = ("field",)
+    OCTREE_PORTS = (0,)
 
     field = Parameter(None, "the field")
     lower = Parameter(float("-inf"), "the lowest value kept")
@@ -4947,3 +4971,110 @@ class Streaklines(_Particles):
 
 
 del tack
+
+# ── Octrees ─────────────────────────────────────────────────────────
+
+
+class _Octree(TackAlgorithm):
+    """A filter only an octree (``vtkHyperTreeGrid``) takes, giving one."""
+
+    OUTPUT = None
+    OCTREE_PORTS = (0,)
+
+    def compute(self, data):
+        from tack.dataset import OctreeDataSet
+
+        if not isinstance(data, OctreeDataSet):
+            raise TypeError(f"{type(self).__name__} takes an octree (vtkHyperTreeGrid), not a "
+                            f"{type(data).__name__}")
+        return self._function()(data, **self.arguments())
+
+
+class AverageUp(_Octree):
+    """Runs ``td.average_up`` in a VTK pipeline.
+
+    It gives the octree with each refined node the mean of its visible leaves,
+    weighted by measure. Its VTK counterpart is ``vtkHyperTreeGridEvaluateCoarse``
+    with ``OPERATOR_AVERAGE``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.average_up``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "average_up"
+
+
+class LimitDepth(_Octree):
+    """Runs ``td.limit_depth`` in a VTK pipeline.
+
+    It gives the octree's nodes down to ``depth``, those refined below it leaves
+    of their leaves' mean. Its VTK counterpart is ``vtkHyperTreeGridDepthLimiter``
+    after ``vtkHyperTreeGridEvaluateCoarse``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.limit_depth``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "limit_depth"
+
+
+class AxisSlice(_Octree):
+    """Runs ``td.axis_slice`` in a VTK pipeline.
+
+    It gives the plane at ``position`` along ``axis`` of a 3D octree, as a 2D
+    octree. Its VTK counterpart is ``vtkHyperTreeGridAxisCut``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.axis_slice``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "axis_slice"
+
+
+class ExtractBox(_Octree):
+    """Runs ``td.extract_box`` in a VTK pipeline.
+
+    It gives the octree's subtrees that meet the box from ``lower`` to ``upper``.
+    VTK has no counterpart for a hyper tree grid.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_box``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "extract_box"

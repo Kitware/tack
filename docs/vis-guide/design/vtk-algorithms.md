@@ -87,6 +87,12 @@ hierarchy back with its fields. A filter that makes a dataset gives a
 `vtkPartitionedDataSetCollection`, a partitioned dataset per level, named
 `level0`, `level1`, and so on.
 
+**Octrees.** A `vtkHyperTreeGrid` is one Tack `OctreeDataSet`. A wrapper
+takes one on the ports in `OCTREE_PORTS`, which add `vtkHyperTreeGrid` to the
+port's required types (`AverageUp`, `LimitDepth`, `AxisSlice`, `ExtractBox`
+and `Threshold`); the output is a `vtkHyperTreeGrid` (`_output_type`). Every
+other port names none, so VTK's executive refuses one before the filter runs.
+
 **The world.** `tack.interop.vtk.world()` gives the `World` of VTK's
 processes. An MPI controller of more than one process gives `World(comm)`, its
 communicator made mpi4py's by VTK's

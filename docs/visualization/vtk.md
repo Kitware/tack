@@ -189,7 +189,7 @@ new values their cell data.
 
 | Group | Algorithm | VTK's | Output |
 |---|---|---|---|
-| Cells kept whole | `Threshold` | `vtkThreshold` | `vtkUnstructuredGrid` |
+| Cells kept whole | `Threshold` | `vtkThreshold`, `vtkHyperTreeGridThreshold` | `vtkUnstructuredGrid`; of a `vtkHyperTreeGrid`, one |
 |  | `ExtractCells` | `vtkExtractCells` | `vtkUnstructuredGrid` |
 |  | `ExtractGeometry` | `vtkExtractGeometry` | `vtkUnstructuredGrid` |
 |  | `Mask` | — | `vtkUnstructuredGrid` |
@@ -268,6 +268,10 @@ new values their cell data.
 |  | `Split` | — | a `vtkPartitionedDataSet` |
 |  | `RemoveGhosts` | `vtkRemoveGhosts` | the input's structure |
 | AMR hierarchies | `AverageDown` | — | `vtkOverlappingAMR` |
+| Octrees | `AverageUp` | `vtkHyperTreeGridEvaluateCoarse` | `vtkHyperTreeGrid` |
+|  | `LimitDepth` | `vtkHyperTreeGridDepthLimiter` | `vtkHyperTreeGrid` |
+|  | `AxisSlice` | `vtkHyperTreeGridAxisCut` | `vtkHyperTreeGrid` (2D) |
+|  | `ExtractBox` | — | `vtkHyperTreeGrid` |
 | Over time | `RunningStatistics` | `vtkTemporalStatistics` | fields, over the steps |
 |  | `TimeDerivative` | — | fields, over the steps |
 |  | `Advection` | `vtkParticleTracer` | `vtkPolyData` (seeds on port 1, or `seeds=`) |
@@ -443,6 +447,15 @@ averaged = AverageDown(field="Gaussian-Pulse")(pulse)  # fine values in the coar
 kept = Threshold(field=("Gaussian-Pulse", "cells"), lower=0.0, upper=1.0)(pulse)
 assert kept.GetNumberOfPartitionedDataSets() == 2       # a level each, box by box
 ```
+
+### Octrees
+
+A `vtkHyperTreeGrid` of branching factor 2 is one Tack `OctreeDataSet` (see
+[AMR and octrees](../data/amr-and-octrees.md)). `AverageUp`, `LimitDepth`,
+`AxisSlice` and `ExtractBox` take one and give one, and so does `Threshold`,
+which masks the leaves outside its range as `vtkHyperTreeGridThreshold` does
+rather than making a mesh of the kept ones. The other algorithms take no
+hyper tree grid: their input ports name none, so VTK refuses one.
 
 ### Over time
 

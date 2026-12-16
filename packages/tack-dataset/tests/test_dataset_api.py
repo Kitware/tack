@@ -1241,7 +1241,7 @@ def test_vtk_bit_arrays_come_across_as_u8(copy):
 @needs_vtk
 def test_vtk_cells_tack_has_no_shape_for_are_refused_when_read():
     """VTK's cells Tack reads neither as shapes nor as higher-order spaces are refused
-    by VTK's names when the grid is read (a poly-vertex), or as the higher-order
+    by VTK's names when the grid is read (an empty cell), or as the higher-order
     cells Tack lacks (a quadratic pyramid). They came across as cells no algorithm
     took, every one failing ('are not linear shapes'). A biquadratic quad, once
     among them, reads as an order-2 quad."""
@@ -1253,8 +1253,9 @@ def test_vtk_cells_tack_has_no_shape_for_are_refused_when_read():
     assert quad.geometry.space == td.H1(quad, order=2)
     nodes = quad.geometry.values.numpy() + np.asarray(quad.origin)       # all nine
     np.testing.assert_allclose(nodes[np.lexsort(nodes.T)], points[np.lexsort(points.T)])
-    grid.cells = (2, vtk.vtkCellArray(offsets=np.array([0, 9]), connectivity=np.arange(9)))
-    with pytest.raises(ValueError, match=r"VTK cell types \[2\] \(vtkPolyVertex\) are not "
+    grid.cells = (0, vtk.vtkCellArray(offsets=np.array([0, 0]),
+                                      connectivity=np.zeros(0, np.int64)))
+    with pytest.raises(ValueError, match=r"VTK cell types \[0\] \(vtkEmptyCell\) are not "
                                          "shapes Tack has"):
         vtk_to_dataset(grid)
     pyramid = np.vstack([points[:4], [[.5, .5, 1]], points[4:8],
@@ -1304,8 +1305,11 @@ def test_a_polydatas_poly_vertices_are_its_vertices():
     polydata.verts = vtk.vtkCellArray(offsets=np.array([0, 3, 4, 5]),
                                       connectivity=np.array([4, 0, 2, 1, 3]))
     polydata.cell_data["c"] = np.array([7.0, 8.0, 9.0])
+    ids = vtk.vtkIdTypeArray(np.array([10, 11, 12]))
+    ids.SetName("ids")
+    polydata.GetCellData().SetGlobalIds(ids)            # each vertex's would repeat
     data = vtk_to_dataset(polydata)
-    assert data.num_cells == 5
+    assert data.num_cells == 5 and data.global_ids is None
     np.testing.assert_array_equal(data.topology.types.numpy(), 1)
     np.testing.assert_array_equal(data.topology.connectivity.numpy(), [4, 0, 2, 1, 3])
     np.testing.assert_array_equal(data.fields["c"].values.numpy(), [7, 7, 7, 8, 9])
@@ -1314,6 +1318,232 @@ def test_a_polydatas_poly_vertices_are_its_vertices():
     polydata.cell_data["c"] = np.array([7.0, 8.0, 9.0, 10.0])
     mixed = vtk_to_dataset(polydata)
     np.testing.assert_array_equal(mixed.fields["c"].values.numpy(), [7, 7, 7, 8, 9, 10])
+
+
+@pytest.mark.parametrize("cell_type", ["vtkDGTet", "vtkDGWdg", "vtkDGPyr"])
+def test_a_cell_grid_shape_in_the_f_basis_is_refused(cell_type):
+    """A curved cell grid shape in VTK's F2 basis (the complete order 2 and bubbles) is
+    refused, not resampled onto Tack's complete order 2 without its bubbles; C2 and
+    serendipity's I2 are read."""
+    from tack.interop.vtk._cellgrid import _refuse_shape_basis
+
+    with pytest.raises(NotImplementedError, match="F2 basis"):
+        _refuse_shape_basis(cell_type, "F", 2)
+    _refuse_shape_basis(cell_type, "C", 2)
+    if cell_type == "vtkDGWdg":
+        _refuse_shape_basis(cell_type, "I", 2)
+
+
+@needs_vtk
+def test_a_grids_poly_vertices_are_its_vertices():
+    """In a vtkUnstructuredGrid too, a poly vertex is one vertex per point, each taking
+    its cell data, beside cells that stay as they are; a polyhedron beside one
+    keeps its faces (#346)."""
+    points = np.arange(24, dtype=np.float64).reshape(8, 3) ** 2
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+    grid.cells = (vtk.vtkUnsignedCharArray(np.array([5, 2, 1], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 3, 6, 7]),
+                                   connectivity=np.array([0, 1, 2, 7, 0, 4, 2])))
+    grid.cell_data["c"] = np.array([1.0, 2.0, 4.0])
+    data = vtk_to_dataset(grid)
+    np.testing.assert_array_equal(data.topology.types.numpy(), [5, 1, 1, 1, 1])
+    np.testing.assert_array_equal(data.topology.connectivity.numpy(), [0, 1, 2, 7, 0, 4, 2])
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [1, 2, 2, 2, 4])
+    # A grid of poly vertices alone, its type a number.
+    grid.cells = (2, vtk.vtkCellArray(offsets=np.array([0, 3, 8]), connectivity=np.arange(8)))
+    grid.cell_data["c"] = np.array([1.0, 2.0])
+    ids = vtk.vtkIdTypeArray(np.array([10, 11]))
+    ids.SetName("ids")
+    grid.GetCellData().SetGlobalIds(ids)                # each vertex's would repeat
+    alone = vtk_to_dataset(grid)
+    assert alone.num_cells == 8 and alone.global_ids is None
+    np.testing.assert_array_equal(np.asarray(alone.topology.types), 1)
+    np.testing.assert_array_equal(alone.fields["c"].values.numpy(), [1, 1, 1, 2, 2, 2, 2, 2])
+    # Before a tetrahedron given as a polyhedron, whose four faces stay its own.
+    corners = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [2, 2, 2], [3, 3, 3]],
+                       np.float64)
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=corners))
+    grid.SetPolyhedralCells(
+        vtk.vtkUnsignedCharArray(np.array([2, 42], np.uint8)),
+        vtk.vtkCellArray(offsets=np.array([0, 2, 6]), connectivity=np.array([4, 5, 0, 1, 2, 3])),
+        vtk.vtkCellArray(offsets=np.array([0, 0, 4]), connectivity=np.arange(4)),
+        vtk.vtkCellArray(offsets=np.array([0, 3, 6, 9, 12]),
+                         connectivity=np.array([0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2])))
+    beside = vtk_to_dataset(grid)
+    np.testing.assert_array_equal(beside.topology.types.numpy(), [1, 1, 42])
+    np.testing.assert_array_equal(beside.topology.connectivity.numpy(), [4, 5, 0, 1, 2, 3])
+    assert beside.topology.num_polyhedral_faces == 4
+
+
+@needs_vtk
+def test_a_grids_triangle_strips_are_its_triangles():
+    """In a vtkUnstructuredGrid too, a triangle strip is its triangles, every other one
+    turned to wind as the first, each taking its cell data, beside poly vertices
+    and cells that stay as they are; a strip of two points is no cell (#346)."""
+    points = np.arange(24, dtype=np.float64).reshape(8, 3) ** 2
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+    grid.cells = (vtk.vtkUnsignedCharArray(np.array([5, 2, 6, 6, 1], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 3, 6, 11, 13, 14]),
+                                   connectivity=np.array([0, 1, 2, 7, 0, 4, 3, 4, 5, 6, 7,
+                                                          0, 1, 2])))
+    grid.cell_data["c"] = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    data = vtk_to_dataset(grid)
+    np.testing.assert_array_equal(data.topology.types.numpy(), [5, 1, 1, 1, 5, 5, 5, 1])
+    np.testing.assert_array_equal(data.topology.connectivity.numpy(),
+                                  [0, 1, 2, 7, 0, 4, 3, 4, 5, 5, 4, 6, 5, 6, 7, 2])
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [1, 2, 2, 2, 3, 3, 3, 5])
+
+
+@needs_vtk
+@pytest.mark.parametrize("kind", ["grid", "polydata"])
+def test_strips_keep_their_global_ids_where_each_is_one_triangle(kind):
+    """Strips of three points are one triangle each, so their cells' global ids stay;
+    beside a strip of four points, whose two triangles would repeat its id, they are
+    dropped."""
+    points = np.arange(21, dtype=np.float64).reshape(7, 3) ** 2
+
+    def read(sizes):
+        offsets = np.concatenate([[0], np.cumsum(sizes)])
+        strips = vtk.vtkCellArray(offsets=offsets, connectivity=np.arange(offsets[-1]))
+        if kind == "grid":
+            data = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+            data.cells = (6, strips)
+        else:
+            data = vtk.vtkPolyData(points=vtk.vtkPoints(data=points))
+            data.strips = strips
+        ids = vtk.vtkIdTypeArray(np.array([100, 101]))
+        ids.SetName("ids")
+        data.GetCellData().SetGlobalIds(ids)
+        return vtk_to_dataset(data)
+
+    one_each = read([3, 3])
+    assert one_each.num_cells == 2
+    np.testing.assert_array_equal(one_each.global_ids.cells.numpy(), [100, 101])
+    beside = read([3, 4])
+    assert beside.num_cells == 3 and beside.global_ids is None
+
+
+@needs_vtk
+@pytest.mark.parametrize("kind", ["grid", "polydata"])
+def test_split_cells_take_their_cells_bits(kind):
+    """A bit array of cell data is taken bit by bit where cells split: two poly
+    vertices of two and three points flagged 1 and 0 give five vertices flagged
+    1, 1, 0, 0, 0."""
+    from tack.interop.vtk import _as_cells_tack_has, _polydata_as_grid
+
+    cells = vtk.vtkCellArray(offsets=np.array([0, 2, 5]), connectivity=np.arange(5))
+    points = vtk.vtkPoints(data=np.arange(15, dtype=np.float64).reshape(5, 3))
+    if kind == "grid":
+        data = vtk.vtkUnstructuredGrid(points=points)
+        data.cells = (2, cells)
+    else:
+        data = vtk.vtkPolyData(points=points)
+        data.verts = cells
+    flags = vtk.vtkBitArray()
+    flags.SetName("flags")
+    flags.SetNumberOfTuples(2)
+    flags.SetValue(0, 1)
+    flags.SetValue(1, 0)
+    data.GetCellData().AddArray(flags)
+    split = (_as_cells_tack_has if kind == "grid" else _polydata_as_grid)(data)
+    taken = split.GetCellData().GetArray("flags")
+    assert isinstance(taken, vtk.vtkBitArray)
+    assert [taken.GetValue(i) for i in range(taken.GetNumberOfTuples())] == [1, 1, 0, 0, 0]
+
+
+@needs_vtk
+def test_a_convex_point_set_is_vtks_tetrahedra_of_it(f64_backend):
+    """A convex point set is the tetrahedra VTK triangulates it into and interpolates
+    it on, each taking its cell data: a point inside it keeps its value, and a
+    probe gives VTK's values, a cube's centre included. Points in one plane hold
+    no cell (#346)."""
+    import warnings
+
+    def convex(points, values=None):
+        grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+        n = grid.number_of_points
+        grid.cells = (41, vtk.vtkCellArray(offsets=np.array([0, n]), connectivity=np.arange(n)))
+        if values is not None:
+            grid.point_data["s"] = values
+        return grid
+
+    def vtk_probe(grid, where):
+        cloud = vtk.vtkPolyData(points=vtk.vtkPoints(data=where))
+        return np.asarray(vtk.vtkProbeFilter(source_data=grid)(cloud).point_data["s"])
+
+    # A tetrahedron's corners at 0 and a point inside it at 1.
+    points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.25, 0.25, 0.25]])
+    grid = convex(points, np.array([0.0, 0, 0, 0, 1]))
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    np.testing.assert_array_equal(np.asarray(data.topology.types), 10)
+    inside = points[4:]
+    np.testing.assert_allclose(td.probe(data, inside).fields["s"].values.numpy(), [1])
+    np.testing.assert_allclose(vtk_probe(grid, inside), [1])
+    # A cube's corners, in no order, beside a hexahedron.
+    cube = np.array([[i, j, k] for k in range(2) for j in range(2) for i in range(2)], float)
+    corners = [7, 1, 4, 2, 0, 6, 3, 5]
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=np.concatenate([cube, cube + 2])))
+    grid.cells = (vtk.vtkUnsignedCharArray(np.array([12, 41], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 8, 16]),
+                                   connectivity=np.array([8, 9, 11, 10, 12, 13, 15, 14,
+                                                          *corners])))
+    grid.cell_data["c"] = np.array([5.0, 6.0])
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    types = data.topology.types.numpy()
+    assert types[0] == 12 and (types[1:] == 10).all()
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [5] + [6] * (len(types) - 1))
+    measures = td.cell_geometry(data).measure.values.numpy()
+    assert (measures[1:] > 0).all()
+    np.testing.assert_allclose(measures[1:].sum(), 1, rtol=1e-12)
+    # VTK's probe on a cube whose point ids are its cell's own order: with others,
+    # vtkConvexPointSet::EvaluatePosition (9.7.1) puts a tetrahedron's weights at its
+    # points' ids rather than at their places in the cell.
+    grid = convex(cube, cube[:, 0] * cube[:, 1] * cube[:, 2] + cube[:, 0] ** 2)
+    where = np.concatenate([[[0.5, 0.5, 0.5]],
+                            np.random.default_rng(5).uniform(0.05, 0.95, (50, 3))])
+    np.testing.assert_allclose(
+        td.probe(vtk_to_dataset(grid, dtype=tack.f64), where).fields["s"].values.numpy(),
+        vtk_probe(grid, where), rtol=1e-12, atol=1e-12)
+    # Wound out of it whatever the points' type: a cube of int16 coordinates whose
+    # products overflow 16 bits, and one of f32 near 1e8.
+    for points, side in ((vtk.vtkShortArray((200 * cube).astype(np.int16)), 200),
+                         (vtk.vtkFloatArray((1e8 + 1024 * cube).astype(np.float32)), 1024)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")              # no cell is inside out
+            data = vtk_to_dataset(convex(points), dtype=tack.f64)
+        measures = td.cell_geometry(data).measure.values.numpy()
+        assert (measures > 0).all()
+        np.testing.assert_allclose(measures.sum(), side ** 3, rtol=1e-12)
+    flat = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.3, 0.3, 0]], np.float64)
+    with pytest.raises(ValueError, match="VTK finds no tetrahedra for a convex point set"):
+        vtk_to_dataset(convex(flat), dtype=tack.f64)
+
+
+@needs_vtk
+@pytest.mark.parametrize("kind", [15, 16])
+def test_prisms_are_polyhedra_of_vtks_faces(f64_backend, kind):
+    """A pentagonal or hexagonal prism is a polyhedron of VTK's faces of it: two
+    stacked share their polygon, each has its base's area times its height as
+    volume (outward, so positive), and the cell data stays (#346)."""
+    cell = {15: vtk.vtkPentagonalPrism, 16: vtk.vtkHexagonalPrism}[kind]()
+    m = cell.GetNumberOfPoints() // 2
+    base = np.asarray(cell.GetParametricCoords())[:3 * m].reshape(m, 3)
+    points = np.vstack([base + np.array([0, 0, z]) for z in (0.0, 1.0, 3.0)])
+    grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
+    grid.cells = (kind, vtk.vtkCellArray(offsets=np.array([0, 2 * m, 4 * m]),
+                                         connectivity=np.r_[0:2 * m, m:3 * m]))
+    grid.cell_data["c"] = np.array([5.0, 6.0])
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    np.testing.assert_array_equal(np.asarray(data.topology.types), 42)
+    np.testing.assert_array_equal(np.asarray(data.topology.connectivity), np.r_[0:2 * m, m:3 * m])
+    faces = data.topology.faces()
+    assert faces.num_faces == 2 * (m + 2) - 1
+    assert len(faces.boundary().numpy()) == faces.num_faces - 1
+    x, y = base[:, 0], base[:, 1]
+    area = abs(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)) / 2
+    np.testing.assert_allclose(td.cell_geometry(data).measure.values.numpy(),
+                               [area, 2 * area], rtol=1e-12)
+    np.testing.assert_array_equal(data.fields["c"].values.numpy(), [5, 6])
 
 
 @needs_vtk

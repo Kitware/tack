@@ -40,6 +40,7 @@ __all__ = ["Histogram", "average_up", "axis_slice", "extract_box", "histogram", 
 
 _REFINED = int(Ghosts.REFINEDCELL)
 _HIDDEN = int(Ghosts.HIDDENCELL)
+_REMOTE = int(Ghosts.REMOTECELL)
 
 
 def _octree(data, who):
@@ -99,12 +100,13 @@ def _flagged(flags):
     return out
 
 
-def _kept_octree(octree, kept, hidden, fields):
+def _kept_octree(octree, kept, hidden, fields, remote=None):
     """A new octree of ``octree``'s nodes ``kept`` (device indices, in pre-order,
     closed under parents and taking every kept refined node's children), each
     ``hidden`` (a device u8 array, one a kept node) or not, with ``fields`` (device
-    arrays, one value a node of ``octree``) gathered to them. Only the kept nodes
-    come to the host."""
+    arrays, one value a node of ``octree``) gathered to them; ``remote`` (likewise)
+    marks other ranks' placeholders, by default the kept nodes' own. Only the kept
+    nodes come to the host."""
     from tack.algorithms import gather
     from tack.dataset.octree import OctreeDataSet
 
@@ -112,10 +114,12 @@ def _kept_octree(octree, kept, hidden, fields):
         tree, level, key = (_host(gather(a, kept)) for a in (octree.tree, octree.level,
                                                               octree.key))
         values = {name: _host(gather(v, kept)) for name, v in fields.items()}
+        remote = (_host(gather(octree.marks, kept)) & _REMOTE) != 0 if remote is None \
+            else _host(remote) != 0
     return OctreeDataSet(octree.roots, tree, level, key, fields=values, mask=_host(hidden),
                          world=octree.world,
                          units={k: u for k, u in octree.units.items() if k in values},
-                         _ordered=True)
+                         _ordered=True, _remote=remote if remote.any() else None)
 
 
 # -- average_up --------------------------------------------------------------------
@@ -185,9 +189,10 @@ def _sum_up(octree, sums):
         _child_sums(nodes, number, table, octree.dimension, sums)
 
 
-def _measures(octree):
-    """Each visible leaf's measure (0 elsewhere), and each node's visible leaves'
-    measure summed: device arrays in the type ``geometry`` is made in."""
+def _measures(octree, skip=_REFINED | _HIDDEN):
+    """Each leaf's measure (0 where ``skip``'s marks are: by default each visible
+    leaf's), and each node's such leaves' measure summed: device arrays in the type
+    ``geometry`` is made in."""
     from tack.dataset.octree import _compute_type
 
     dtype = _compute_type(octree.device, octree.roots.dtype)
@@ -197,7 +202,7 @@ def _measures(octree):
         total = tack.empty((n,), dtype)
         if n:
             _, size = octree.geometry()
-            _leaf_measures(size, octree.dimension, octree.marks, _REFINED | _HIDDEN, leaf)
+            _leaf_measures(size, octree.dimension, octree.marks, skip, leaf)
             tack.copyto(total, leaf)
             _sum_up(octree, total)
     return leaf, total
@@ -316,16 +321,20 @@ def limit_depth(octree, depth, fields=None):
         raise ValueError(f"limit_depth's depth is a level, 0 or more, not {depth}")
     names = _names(octree, fields)
     averaged, measure = _averaged_fields(octree, names)
+    # This rank's leaves' measure (a local forest's): a new leaf with none of it is
+    # another rank's placeholder.
+    _, here = _measures(octree, _REFINED | _REMOTE)
     with octree.device:
         flags = tack.empty((octree.num_nodes,), tack.i32)
         if octree.num_nodes:
             _at_most(octree.level, depth, flags)
         kept = _flagged(flags)
         hidden = tack.empty((len(kept),), tack.u8)
+        remote = tack.empty((len(kept),), tack.u8)
         if len(kept):
-            _limited_hidden(kept, octree.level, octree.marks, measure, _REFINED, _HIDDEN, depth,
-                            hidden)
-    return _kept_octree(octree, kept, hidden, averaged)
+            _limited_hidden(kept, octree.level, octree.marks, measure, here, _REFINED, _HIDDEN,
+                            _REMOTE, depth, hidden, remote)
+    return _kept_octree(octree, kept, hidden, averaged, remote)
 
 
 @tack.kernel
@@ -335,15 +344,20 @@ def _at_most(level, depth, flags):
 
 
 @tack.kernel
-def _limited_hidden(kept, level, marks, measure, refined, hidden, depth, out):
+def _limited_hidden(kept, level, marks, measure, here, refined, hidden, remote, depth, out,
+                    out_remote):
     # A mark hides a leaf: a node refined below ``depth`` becomes a leaf hidden
-    # exactly when nothing under it was visible, whatever its own mark.
+    # exactly when nothing under it was visible, whatever its own mark, and another
+    # rank's placeholder when none of its leaves is this rank's.
     for k in range(kept.shape[0]):
         n = kept[k]
         h = (marks[n] & hidden) != 0
+        r = (marks[n] & remote) != 0
         if level[n] == depth and (marks[n] & refined) != 0:
             h = measure[n] == 0.0
+            r = here[n] == 0.0
         out[k] = 1 if h else 0
+        out_remote[k] = 1 if r else 0
 
 
 def _host(values):
@@ -545,12 +559,14 @@ def axis_slice(octree, axis, position, fields=None):
             _dropped(held, octree.tree, octree.level, octree.key, nx, ny, axis, tree, level,
                      key)
         values = {name: _host(gather(octree.fields[name], held)) for name in names}
-        hidden = (_host(gather(octree.marks, held)) & _HIDDEN) != 0
+        marks = _host(gather(octree.marks, held))
     roots = rectilinear_grid(axes[u] + origin[u], axes[v] + origin[v], (position,),
                              dtype=octree.roots.dtype, unit=octree.unit)
+    remote = (marks & _REMOTE) != 0
     return OctreeDataSet(roots, _host(tree), _host(level), _host(key), fields=values,
-                         mask=hidden, world=octree.world,
-                         units={k: w for k, w in octree.units.items() if k in values})
+                         mask=(marks & _HIDDEN) != 0, world=octree.world,
+                         units={k: w for k, w in octree.units.items() if k in values},
+                         _remote=remote if remote.any() else None)
 
 
 # -- extract_box -----------------------------------------------------------------------

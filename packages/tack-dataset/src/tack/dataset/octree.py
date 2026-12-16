@@ -251,16 +251,24 @@ class OctreeDataSet:
     key : array_like of int
         Each node's Morton key at its level: integer coordinates in the tree
         interleaved, x lowest. Every node's ancestors must be among the
-        nodes.
+        nodes, unless ``partial``.
     fields : dict of str to array_like, optional
         Names to one value per node (cell data), in the order the nodes are
         given.
     mask : array_like, optional
         One per node, nonzero hides it (``HIDDENCELL``).
     world : tack.communication.World, optional
-        Where other ranks' trees are, for reductions; this process by default.
+        Where the other ranks' parts of the forest are, for reductions; this
+        process by default.
     units : dict, optional
         Each field's shared unit or ordered component units, by name.
+    partial : bool, optional
+        Whether the nodes are this rank's part of a forest whose other parts
+        other ranks hold, as a simulation cuts its leaves (default false). The
+        missing ancestors are made, their fields NaN (integers 0), and a
+        refined node's missing children become placeholder leaves marked
+        ``REMOTECELL`` (and ``HIDDENCELL``): no value, never counted, never in
+        any filter's output. Every filter then sees whole octs.
 
     Raises
     ------
@@ -277,7 +285,7 @@ class OctreeDataSet:
     """
 
     def __init__(self, roots, tree, level, key, fields=None, mask=None, world=None,
-                 units=None, _ordered=False):
+                 units=None, partial=False, _ordered=False, _remote=None):
         from tack.dataset.topology import StructuredTopology
 
         if not isinstance(roots.topology, StructuredTopology) or \
@@ -307,6 +315,17 @@ class OctreeDataSet:
         if len(key) and (key >> (d * level).astype(np.uint64)).any():
             raise ValueError("a key holds dimension bits a level: one is too large for its "
                              "level")
+        # ``_remote``: which nodes are other ranks' placeholders (a filter keeping a
+        # local forest's); ``partial`` makes them.
+        remote = None if _remote is None else \
+            np.asarray(arrays.to_host(_remote) if isinstance(_remote, tack.Array) else _remote,
+                       bool).reshape(-1)
+        if mask is not None:
+            mask = np.asarray(arrays.to_host(mask) if isinstance(mask, tack.Array) else mask
+                              ).reshape(-1) != 0
+        if partial:
+            tree, level, key, fields, mask, remote = _completed(tree, level, key, fields or {},
+                                                                mask, remote, d)
         if _ordered:
             # A filter's nodes: a subset of an octree's in pre-order that keeps every
             # kept node's parent and all its siblings (`limit_depth`, `extract_box`),
@@ -320,9 +339,9 @@ class OctreeDataSet:
         leaf = _leaves(self._tree, self._level, self._key, d)
         marks = np.where(leaf, 0, Ghosts.REFINEDCELL).astype(np.uint8)
         if mask is not None:
-            mask = np.asarray(arrays.to_host(mask) if isinstance(mask, tack.Array) else mask
-                              ).reshape(-1)
-            marks[np.asarray(mask[order] != 0)] |= Ghosts.HIDDENCELL
+            marks[np.asarray(mask[order])] |= Ghosts.HIDDENCELL
+        if remote is not None:
+            marks[np.asarray(remote[order])] |= Ghosts.HIDDENCELL | Ghosts.REMOTECELL
         device = roots.device
         with device:
             self.tree = tack.array(self._tree, tack.i64)
@@ -732,7 +751,8 @@ class OctreeDataSet:
     # -- construction from cells ----------------------------------------
 
     @classmethod
-    def from_cells(cls, roots, level, position, fields=None, world=None, units=None):
+    def from_cells(cls, roots, level, position, fields=None, world=None, units=None,
+                   partial=False):
         """Makes an octree of cells given by level and position, as RAMSES readers give them.
 
         The cells are whole octs: every refined cell's children. Each cell's tree
@@ -754,6 +774,10 @@ class OctreeDataSet:
             Where other ranks' trees are.
         units : dict, optional
             Each field's shared unit or ordered component units, by name.
+        partial : bool, optional
+            Whether the cells are this rank's part of a forest other ranks hold
+            the rest of: their octs' missing cells become ``REMOTECELL``
+            placeholders, as the constructor makes them.
 
         Returns
         -------
@@ -763,8 +787,8 @@ class OctreeDataSet:
         Raises
         ------
         ValueError
-            If the cells do not make whole octs within the roots, as the
-            constructor checks them.
+            If the cells do not make whole octs within the roots (unless
+            ``partial``), as the constructor checks them.
         """
         level = np.asarray(level, np.int64).reshape(-1)
         position = np.asarray(position, np.float64).reshape(-1, 3) - np.asarray(roots.origin)
@@ -784,7 +808,8 @@ class OctreeDataSet:
                                   (1 << level) - 1).astype(np.int64)
         key = _interleave(index, d)
         tree, level, key, fields = _with_ancestors(tree, level, key, fields or {}, d)
-        return cls(roots, tree, level, key, fields=fields, world=world, units=units)
+        return cls(roots, tree, level, key, fields=fields, world=world, units=units,
+                   partial=partial)
 
     # -- reductions ------------------------------------------------------
 
@@ -980,6 +1005,52 @@ def _with_ancestors(tree, level, key, fields, d):
                       host.dtype)
         filled[name] = np.concatenate([host, pad])
     return tree, level, key, filled
+
+
+def _completed(tree, level, key, fields, mask, remote, d):
+    """A rank's part of a forest made whole (``partial``): its nodes, their missing
+    ancestors (fields NaN, integers 0) and each refined node's missing children as
+    placeholders (fields likewise, hidden and remote); ``mask`` and ``remote``
+    extended to them (``None`` where neither was given and none is made)."""
+    n = len(key)
+    tree, level, key, fields = _with_ancestors(tree, level, key, fields, d)
+    trees, levels, keys = [tree], [level], [key]
+    top = int(level.max()) if len(level) else 0
+    children = np.arange(2 ** d, dtype=np.uint64)
+    for lv in range(1, top + 1):
+        here = level == lv
+        parents = np.unique(np.stack([tree[here], (key[here] >> np.uint64(d)).astype(np.int64)],
+                                     axis=1), axis=0)
+        if not len(parents):
+            continue
+        every = np.stack([np.repeat(parents[:, 0], 2 ** d),
+                          ((parents[:, 1].astype(np.uint64)[:, None] << np.uint64(d)) | children)
+                          .reshape(-1).astype(np.int64)], axis=1)
+        present = np.stack([tree[here], key[here].astype(np.int64)], axis=1)
+        new = _rows_absent(every, present)
+        if len(new):
+            trees.append(new[:, 0].astype(np.int64))
+            levels.append(np.full(len(new), lv, np.int64))
+            keys.append(new[:, 1].astype(np.uint64))
+    made = sum(len(t) for t in trees[1:])
+    with_ancestors = len(key)
+    if made:
+        tree, level, key = (np.concatenate(a) for a in (trees, levels, keys))
+        filled = {}
+        for name, values in fields.items():
+            host = np.asarray(arrays.to_host(values) if isinstance(values, tack.Array) else values)
+            pad = np.full((made, *host.shape[1:]), np.nan if host.dtype.kind == "f" else 0,
+                          host.dtype)
+            filled[name] = np.concatenate([host, pad])
+        fields = filled
+    total = len(key)
+    if mask is not None:
+        mask = np.concatenate([mask, np.zeros(total - n, bool)])
+    if made or remote is not None:
+        given = remote if remote is not None else np.zeros(n, bool)
+        remote = np.concatenate([given, np.zeros(with_ancestors - n, bool),
+                                 np.ones(made, bool)])
+    return tree, level, key, fields, mask, remote
 
 
 def _reordered(values, order, device, n, name):

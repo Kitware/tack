@@ -5211,6 +5211,56 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tack.dataset.nodal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        nodal
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="nodal">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.nodal.nodal_modes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        nodal_modes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.from_nodal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        from_nodal
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.to_nodal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        to_nodal
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tack.dataset.Constant" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5348,6 +5398,17 @@
     <span class="md-ellipsis">
       
         tensor_shape
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.bases.l2_nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        l2_nodes
       
     </span>
   </a>
@@ -11402,6 +11463,56 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tack.dataset.nodal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        nodal
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="nodal">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.nodal.nodal_modes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        nodal_modes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.from_nodal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        from_nodal
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.to_nodal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        to_nodal
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tack.dataset.Constant" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -11539,6 +11650,17 @@
     <span class="md-ellipsis">
       
         tensor_shape
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.bases.l2_nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        l2_nodes
       
     </span>
   </a>
@@ -27541,11 +27663,7 @@ value <code>n</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/spaces.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1188</span>
-<span class="normal">1189</span>
-<span class="normal">1190</span>
-<span class="normal">1191</span>
-<span class="normal">1192</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1192</span>
 <span class="normal">1193</span>
 <span class="normal">1194</span>
 <span class="normal">1195</span>
@@ -27560,7 +27678,11 @@ value <code>n</code>.</p>
 <span class="normal">1204</span>
 <span class="normal">1205</span>
 <span class="normal">1206</span>
-<span class="normal">1207</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">indices</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="normal">1207</span>
+<span class="normal">1208</span>
+<span class="normal">1209</span>
+<span class="normal">1210</span>
+<span class="normal">1211</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">indices</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives where each cell&#39;s values are in this space&#39;s values.</span>
 
 <span class="sd">    Returns</span>
@@ -27664,11 +27786,7 @@ on a mixed mesh read <code>offsets</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/spaces.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1209</span>
-<span class="normal">1210</span>
-<span class="normal">1211</span>
-<span class="normal">1212</span>
-<span class="normal">1213</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1213</span>
 <span class="normal">1214</span>
 <span class="normal">1215</span>
 <span class="normal">1216</span>
@@ -27687,7 +27805,11 @@ on a mixed mesh read <code>offsets</code>.</p>
 <span class="normal">1229</span>
 <span class="normal">1230</span>
 <span class="normal">1231</span>
-<span class="normal">1232</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">blocks</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="p">):</span>
+<span class="normal">1232</span>
+<span class="normal">1233</span>
+<span class="normal">1234</span>
+<span class="normal">1235</span>
+<span class="normal">1236</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">blocks</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives a field&#39;s values cell by cell, in node order, whatever the layout.</span>
 
 <span class="sd">    Parameters</span>
@@ -27791,11 +27913,7 @@ on a mixed mesh read <code>offsets</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/spaces.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1251</span>
-<span class="normal">1252</span>
-<span class="normal">1253</span>
-<span class="normal">1254</span>
-<span class="normal">1255</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1255</span>
 <span class="normal">1256</span>
 <span class="normal">1257</span>
 <span class="normal">1258</span>
@@ -27808,7 +27926,11 @@ on a mixed mesh read <code>offsets</code>.</p>
 <span class="normal">1265</span>
 <span class="normal">1266</span>
 <span class="normal">1267</span>
-<span class="normal">1268</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">at_order</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">order</span><span class="p">):</span>
+<span class="normal">1268</span>
+<span class="normal">1269</span>
+<span class="normal">1270</span>
+<span class="normal">1271</span>
+<span class="normal">1272</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">at_order</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">order</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives the space this one, with an order per cell, reads its cells of one order as.</span>
 
 <span class="sd">    Its views and tables read those cells; their values are at this space&#39;s</span>
@@ -27873,11 +27995,7 @@ on a mixed mesh read <code>offsets</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/spaces.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1270</span>
-<span class="normal">1271</span>
-<span class="normal">1272</span>
-<span class="normal">1273</span>
-<span class="normal">1274</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1274</span>
 <span class="normal">1275</span>
 <span class="normal">1276</span>
 <span class="normal">1277</span>
@@ -27886,7 +28004,11 @@ on a mixed mesh read <code>offsets</code>.</p>
 <span class="normal">1280</span>
 <span class="normal">1281</span>
 <span class="normal">1282</span>
-<span class="normal">1283</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">orders</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="normal">1283</span>
+<span class="normal">1284</span>
+<span class="normal">1285</span>
+<span class="normal">1286</span>
+<span class="normal">1287</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">orders</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives the orders its cells have.</span>
 
 <span class="sd">    Returns</span>
@@ -27947,11 +28069,7 @@ on a mixed mesh read <code>offsets</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/spaces.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1310</span>
-<span class="normal">1311</span>
-<span class="normal">1312</span>
-<span class="normal">1313</span>
-<span class="normal">1314</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1314</span>
 <span class="normal">1315</span>
 <span class="normal">1316</span>
 <span class="normal">1317</span>
@@ -27978,7 +28096,11 @@ on a mixed mesh read <code>offsets</code>.</p>
 <span class="normal">1338</span>
 <span class="normal">1339</span>
 <span class="normal">1340</span>
-<span class="normal">1341</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">1341</span>
+<span class="normal">1342</span>
+<span class="normal">1343</span>
+<span class="normal">1344</span>
+<span class="normal">1345</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">cell_keys</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives each cell&#39;s order, for a space with an order per cell.</span>
 
@@ -28020,6 +28142,1094 @@ on a mixed mesh read <code>offsets</code>.</p>
 
   </div>
 
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-module">
+
+
+
+<h3 id="tack.dataset.nodal" class="doc doc-heading">
+            <span class="doc doc-object-name doc-module-name">tack.dataset.nodal</span>
+
+
+<a href="#tack.dataset.nodal" class="headerlink" title="Permanent link">&para;</a></h3>
+
+    <div class="doc doc-contents first">
+
+        <p><code>L2</code> fields given at a producer's own nodes: a DG solver's solution points.</p>
+<p>A solver that stores each cell's values at nodes of its own choosing (Gauss
+points, a quadrature rule on simplices, a layered set on pyramids) holds a nodal
+Lagrange basis of a space Tack has: <code>Q_p</code> on segments, quads and hexahedra,
+<code>P_p</code> on triangles and tetrahedra, <code>P_p(triangle) x P_p(segment)</code> on wedges,
+and Bergot, Cohen and Duruflé's space on pyramids. <code>from_nodal</code> reads such values
+into an ordinary <code>L2</code> field, one matrix per (shape, order) taking each cell's
+values at the producer's nodes to Tack's: exact, since the spaces are the same,
+and with an order per cell. <code>to_nodal</code> gives a field's values back at the
+producer's nodes. On pyramids of order 2 the producer's space is Bergot's (14
+functions) and Tack's is VTK's 18-node one, which holds it: the field is the
+same, and <code>to_nodal</code> gives the 14 values back.</p>
+<p>Nodes are given per shape and order as <code>(n, d)</code> parametric coordinates on
+Tack's reference cells, corners in VTK order: <code>[0, 1]^d</code> for segments, quads and
+hexahedra, the unit simplex, the wedge as the unit triangle in <code>(x, y)</code> times
+<code>[0, 1]</code> in <code>t</code>, the pyramid in its collapsed coordinates <code>(x, y, t)</code> with the
+apex at <code>t = 1</code>. Their order is the producer's: a cell's values are in that
+order, so a producer copies each cell's block as it is.</p>
+<p>The matrices are built from orthogonal modes (Legendre on tensor shapes,
+Dubiner's on simplices, Bergot's on pyramids), not monomials, so they stay well
+conditioned through order 5 and beyond for any reasonable node set.</p>
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.nodal.nodal_modes" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">nodal_modes</span>
+
+
+<a href="#tack.dataset.nodal.nodal_modes" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">nodal_modes</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">pc</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Evaluates an orthogonal basis of a shape's nodal space of an order at points.</p>
+<p>The space is the one a nodal basis of that order spans on the shape. <code>Q_p</code> is
+spanned by tensor Legendre polynomials on segments, quads, pixels, hexahedra and
+voxels, and <code>P_p</code> by Dubiner's modes on triangles and tetrahedra. Wedges take a
+triangle's modes times Legendre's. Pyramids take Bergot's,
+<code>P_i(2x - 1) P_j(2y - 1) (1 - t)^m P_k^(2m+2, 0)(2t - 1)</code> with <code>m = max(i, j)</code>
+and <code>k &lt;= order - m</code>, in collapsed coordinates. <code>from_nodal</code> and <code>to_nodal</code>
+build their matrices from these modes.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>shape</code>
+            </td>
+            <td>
+                  <code><span title="type">type</span> or <span title="int">int</span> or <span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The shape: its class, its VTK cell type id or its name (<code>"hexahedron"</code>,
+<code>"tetrahedron"</code>, <code>"wedge"</code>, <code>"pyramid"</code>, <code>"triangle"</code>, <code>"quad"</code>,
+<code>"pixel"</code>, <code>"voxel"</code>, <code>"line"</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>order</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The space's order, at least 0.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>pc</code>
+            </td>
+            <td>
+                  <code><span title="array_like">array_like</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>(n, d)</code> parametric points on Tack's reference cell (see the module).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>(n, modes)</code>, f64: each mode's value at each point.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>shape</code> is an unknown name, <code>order</code> is negative, or <code>pc</code> has
+other than the shape's dimension of coordinates.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>shape</code> is a shape without nodal bases (a vertex, polygon or
+polyhedron, say).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/nodal.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">122</span>
+<span class="normal">123</span>
+<span class="normal">124</span>
+<span class="normal">125</span>
+<span class="normal">126</span>
+<span class="normal">127</span>
+<span class="normal">128</span>
+<span class="normal">129</span>
+<span class="normal">130</span>
+<span class="normal">131</span>
+<span class="normal">132</span>
+<span class="normal">133</span>
+<span class="normal">134</span>
+<span class="normal">135</span>
+<span class="normal">136</span>
+<span class="normal">137</span>
+<span class="normal">138</span>
+<span class="normal">139</span>
+<span class="normal">140</span>
+<span class="normal">141</span>
+<span class="normal">142</span>
+<span class="normal">143</span>
+<span class="normal">144</span>
+<span class="normal">145</span>
+<span class="normal">146</span>
+<span class="normal">147</span>
+<span class="normal">148</span>
+<span class="normal">149</span>
+<span class="normal">150</span>
+<span class="normal">151</span>
+<span class="normal">152</span>
+<span class="normal">153</span>
+<span class="normal">154</span>
+<span class="normal">155</span>
+<span class="normal">156</span>
+<span class="normal">157</span>
+<span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span>
+<span class="normal">161</span>
+<span class="normal">162</span>
+<span class="normal">163</span>
+<span class="normal">164</span>
+<span class="normal">165</span>
+<span class="normal">166</span>
+<span class="normal">167</span>
+<span class="normal">168</span>
+<span class="normal">169</span>
+<span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span>
+<span class="normal">174</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span>
+<span class="normal">178</span>
+<span class="normal">179</span>
+<span class="normal">180</span>
+<span class="normal">181</span>
+<span class="normal">182</span>
+<span class="normal">183</span>
+<span class="normal">184</span>
+<span class="normal">185</span>
+<span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span>
+<span class="normal">189</span>
+<span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span>
+<span class="normal">193</span>
+<span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span>
+<span class="normal">198</span>
+<span class="normal">199</span>
+<span class="normal">200</span>
+<span class="normal">201</span>
+<span class="normal">202</span>
+<span class="normal">203</span>
+<span class="normal">204</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">nodal_modes</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">pc</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Evaluates an orthogonal basis of a shape&#39;s nodal space of an order at points.</span>
+
+<span class="sd">    The space is the one a nodal basis of that order spans on the shape. ``Q_p`` is</span>
+<span class="sd">    spanned by tensor Legendre polynomials on segments, quads, pixels, hexahedra and</span>
+<span class="sd">    voxels, and ``P_p`` by Dubiner&#39;s modes on triangles and tetrahedra. Wedges take a</span>
+<span class="sd">    triangle&#39;s modes times Legendre&#39;s. Pyramids take Bergot&#39;s,</span>
+<span class="sd">    ``P_i(2x - 1) P_j(2y - 1) (1 - t)^m P_k^(2m+2, 0)(2t - 1)`` with ``m = max(i, j)``</span>
+<span class="sd">    and ``k &lt;= order - m``, in collapsed coordinates. `from_nodal` and `to_nodal`</span>
+<span class="sd">    build their matrices from these modes.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    shape : type or int or str</span>
+<span class="sd">        The shape: its class, its VTK cell type id or its name (``&quot;hexahedron&quot;``,</span>
+<span class="sd">        ``&quot;tetrahedron&quot;``, ``&quot;wedge&quot;``, ``&quot;pyramid&quot;``, ``&quot;triangle&quot;``, ``&quot;quad&quot;``,</span>
+<span class="sd">        ``&quot;pixel&quot;``, ``&quot;voxel&quot;``, ``&quot;line&quot;``).</span>
+<span class="sd">    order : int</span>
+<span class="sd">        The space&#39;s order, at least 0.</span>
+<span class="sd">    pc : array_like</span>
+<span class="sd">        ``(n, d)`` parametric points on Tack&#39;s reference cell (see the module).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        ``(n, modes)``, f64: each mode&#39;s value at each point.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``shape`` is an unknown name, ``order`` is negative, or ``pc`` has</span>
+<span class="sd">        other than the shape&#39;s dimension of coordinates.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If ``shape`` is a shape without nodal bases (a vertex, polygon or</span>
+<span class="sd">        polyhedron, say).</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="n">_shape_of</span><span class="p">(</span><span class="n">shape</span><span class="p">)</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">order</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">order</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;an order is at least 0, not </span><span class="si">{</span><span class="n">order</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="n">pc</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">atleast_2d</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">pc</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">pc</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;a </span><span class="si">{</span><span class="n">shape</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2">&#39;s parametric points have </span><span class="si">{</span><span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span><span class="si">}</span><span class="s2"> &quot;</span>
+                         <span class="sa">f</span><span class="s2">&quot;coordinates, not </span><span class="si">{</span><span class="n">pc</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">bases</span><span class="o">.</span><span class="n">tensor_shape</span><span class="p">(</span><span class="n">shape</span><span class="p">):</span>
+        <span class="n">per_axis</span> <span class="o">=</span> <span class="p">[</span><span class="n">_legendre</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">pc</span><span class="p">[:,</span> <span class="n">a</span><span class="p">]</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span><span class="p">)]</span>
+        <span class="n">q</span> <span class="o">=</span> <span class="n">order</span> <span class="o">+</span> <span class="mi">1</span>
+        <span class="n">cols</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">q</span> <span class="o">**</span> <span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span><span class="p">):</span>
+            <span class="n">col</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">pc</span><span class="p">))</span>
+            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span><span class="p">):</span>
+                <span class="n">col</span> <span class="o">=</span> <span class="n">col</span> <span class="o">*</span> <span class="n">per_axis</span><span class="p">[</span><span class="n">a</span><span class="p">][(</span><span class="n">n</span> <span class="o">//</span> <span class="n">q</span> <span class="o">**</span> <span class="n">a</span><span class="p">)</span> <span class="o">%</span> <span class="n">q</span><span class="p">]</span>
+            <span class="n">cols</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">col</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">shape</span> <span class="ow">is</span> <span class="n">shapes</span><span class="o">.</span><span class="n">Triangle</span><span class="p">:</span>
+        <span class="n">cols</span> <span class="o">=</span> <span class="n">_triangle_modes</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="n">pc</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">pc</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">])</span>
+    <span class="k">elif</span> <span class="n">shape</span> <span class="ow">is</span> <span class="n">shapes</span><span class="o">.</span><span class="n">Tetra</span><span class="p">:</span>
+        <span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">z</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">T</span>
+        <span class="n">d1</span><span class="p">,</span> <span class="n">d2</span> <span class="o">=</span> <span class="mf">1.0</span> <span class="o">-</span> <span class="n">y</span> <span class="o">-</span> <span class="n">z</span><span class="p">,</span> <span class="mf">1.0</span> <span class="o">-</span> <span class="n">z</span>
+        <span class="n">a</span> <span class="o">=</span> <span class="n">_legendre</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">_ratio</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">d1</span><span class="p">)</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">v</span> <span class="o">=</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">_ratio</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">d2</span><span class="p">)</span> <span class="o">-</span> <span class="mf">1.0</span>
+        <span class="n">cols</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+            <span class="n">b</span> <span class="o">=</span> <span class="n">_jacobi</span><span class="p">(</span><span class="n">order</span> <span class="o">-</span> <span class="n">i</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">i</span> <span class="o">+</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">-</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+                <span class="n">c</span> <span class="o">=</span> <span class="n">_jacobi</span><span class="p">(</span><span class="n">order</span> <span class="o">-</span> <span class="n">i</span> <span class="o">-</span> <span class="n">j</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="p">(</span><span class="n">i</span> <span class="o">+</span> <span class="n">j</span><span class="p">)</span> <span class="o">+</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">z</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">-</span> <span class="n">i</span> <span class="o">-</span> <span class="n">j</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+                    <span class="n">cols</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">a</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">*</span> <span class="n">d1</span> <span class="o">**</span> <span class="n">i</span> <span class="o">*</span> <span class="n">b</span><span class="p">[</span><span class="n">j</span><span class="p">]</span> <span class="o">*</span> <span class="n">d2</span> <span class="o">**</span> <span class="n">j</span> <span class="o">*</span> <span class="n">c</span><span class="p">[</span><span class="n">k</span><span class="p">])</span>
+    <span class="k">elif</span> <span class="n">shape</span> <span class="ow">is</span> <span class="n">shapes</span><span class="o">.</span><span class="n">Wedge</span><span class="p">:</span>
+        <span class="n">tri</span> <span class="o">=</span> <span class="n">_triangle_modes</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="n">pc</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">pc</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">])</span>
+        <span class="n">layer</span> <span class="o">=</span> <span class="n">_legendre</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">pc</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">t</span> <span class="o">*</span> <span class="n">layer</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">tri</span><span class="p">]</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">t</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">T</span>
+        <span class="n">px</span> <span class="o">=</span> <span class="n">_legendre</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">x</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">py</span> <span class="o">=</span> <span class="n">_legendre</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">y</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">cols</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+            <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+                <span class="n">m</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">)</span>
+                <span class="n">q</span> <span class="o">=</span> <span class="n">_jacobi</span><span class="p">(</span><span class="n">order</span> <span class="o">-</span> <span class="n">m</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">m</span> <span class="o">+</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">t</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">order</span> <span class="o">-</span> <span class="n">m</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+                    <span class="n">cols</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">px</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">*</span> <span class="n">py</span><span class="p">[</span><span class="n">j</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">t</span><span class="p">)</span> <span class="o">**</span> <span class="n">m</span> <span class="o">*</span> <span class="n">q</span><span class="p">[</span><span class="n">k</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">cols</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="tack.dataset.from_nodal" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">tack.dataset.from_nodal</span>
+
+
+<a href="#tack.dataset.from_nodal" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">from_nodal</span><span class="p">(</span>
+    <span class="n">data</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">nodes</span><span class="p">,</span> <span class="n">basis</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">unit</span><span class="o">=</span><span class="kc">None</span>
+<span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents first">
+
+        <p>Makes an <code>L2</code> field from values at a producer's own nodes, such as a DG solver's.</p>
+<p>The values hold each cell's block, cell after cell, in the producer's node
+order. Each block is read into Tack's <code>L2</code> space of the same polynomials,
+exactly. Each (shape, order) takes one matrix, built from orthogonal modes
+(<code>nodal_modes</code>), or a reordering where the nodes are Tack's in another order.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>data</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="#tack.dataset.DataSet">DataSet</a> or <span title="Topology">Topology</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cells the values are on.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>values</code>
+            </td>
+            <td>
+                  <code><span title="array_like">array_like</span> or <a class="autorefs autorefs-internal" title="tack.Array" href="../../../reference/api/#tack.Array">Array</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The values, <code>(n,)</code> or <code>(n, components)</code> on the host, or a Tack array
+of scalars or vectors.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>order</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span> or <span title="array_like">array_like</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>One order for every cell, or one per cell, 0 to 15. Order 0 is one value
+per cell.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>nodes</code>
+            </td>
+            <td>
+                  <code><span title="mapping">mapping</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>{shape: {order: (n, d) array}}</code>: the producer's nodes for every (shape,
+order) the mesh has above order 0, as parametric coordinates on Tack's
+reference cells (see the module), in the producer's order. A shape is its
+class, its VTK cell type id or its name (<code>"hexahedron"</code>,
+<code>"tetrahedron"</code>, <code>"wedge"</code>, <code>"pyramid"</code>, <code>"triangle"</code>, <code>"quad"</code>,
+<code>"line"</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>basis</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The field's node family: <code>"equispaced"</code>, <code>"gauss_lobatto"</code> or
+<code>"gauss_legendre"</code>. The default is the tensor family the nodes already
+are, on a mesh of segments, quads and hexahedra alone, and otherwise
+<code>"equispaced"</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>unit</code>
+            </td>
+            <td>
+                  <code><span title="optional">optional</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The field's unit, as <code>Field</code> takes it.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.Field (tack.dataset.dataset.Field)" href="#tack.dataset.Field">Field</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>L2</code> field, in blocks (<code>layout="blocks"</code>).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>values</code> does not hold as many values as the cells' nodal bases, a
+(shape, order) of the mesh has no nodes, a node set has the wrong shape or
+does not determine its space, <code>basis</code> is not one of the three or is a
+tensor family on a mesh with other shapes, or <code>order</code> gives other than
+one order per cell.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>nodes</code> or one of its entries is not a mapping.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the mesh has a shape without nodal bases, or several shapes and no
+types array.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<details class="note" open>
+  <summary>Notes</summary>
+  <p>On pyramids of order 2 the producer's space is Bergot's, 14 functions, and
+Tack's is VTK's 18-node space, which holds it. Where the nodes already are
+Tack's in Tack's order (Gauss-Legendre hexahedra, say), a Tack array becomes
+the field's values without a copy. Otherwise the conversion runs on the host
+with NumPy.</p>
+</details>
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/nodal.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">438</span>
+<span class="normal">439</span>
+<span class="normal">440</span>
+<span class="normal">441</span>
+<span class="normal">442</span>
+<span class="normal">443</span>
+<span class="normal">444</span>
+<span class="normal">445</span>
+<span class="normal">446</span>
+<span class="normal">447</span>
+<span class="normal">448</span>
+<span class="normal">449</span>
+<span class="normal">450</span>
+<span class="normal">451</span>
+<span class="normal">452</span>
+<span class="normal">453</span>
+<span class="normal">454</span>
+<span class="normal">455</span>
+<span class="normal">456</span>
+<span class="normal">457</span>
+<span class="normal">458</span>
+<span class="normal">459</span>
+<span class="normal">460</span>
+<span class="normal">461</span>
+<span class="normal">462</span>
+<span class="normal">463</span>
+<span class="normal">464</span>
+<span class="normal">465</span>
+<span class="normal">466</span>
+<span class="normal">467</span>
+<span class="normal">468</span>
+<span class="normal">469</span>
+<span class="normal">470</span>
+<span class="normal">471</span>
+<span class="normal">472</span>
+<span class="normal">473</span>
+<span class="normal">474</span>
+<span class="normal">475</span>
+<span class="normal">476</span>
+<span class="normal">477</span>
+<span class="normal">478</span>
+<span class="normal">479</span>
+<span class="normal">480</span>
+<span class="normal">481</span>
+<span class="normal">482</span>
+<span class="normal">483</span>
+<span class="normal">484</span>
+<span class="normal">485</span>
+<span class="normal">486</span>
+<span class="normal">487</span>
+<span class="normal">488</span>
+<span class="normal">489</span>
+<span class="normal">490</span>
+<span class="normal">491</span>
+<span class="normal">492</span>
+<span class="normal">493</span>
+<span class="normal">494</span>
+<span class="normal">495</span>
+<span class="normal">496</span>
+<span class="normal">497</span>
+<span class="normal">498</span>
+<span class="normal">499</span>
+<span class="normal">500</span>
+<span class="normal">501</span>
+<span class="normal">502</span>
+<span class="normal">503</span>
+<span class="normal">504</span>
+<span class="normal">505</span>
+<span class="normal">506</span>
+<span class="normal">507</span>
+<span class="normal">508</span>
+<span class="normal">509</span>
+<span class="normal">510</span>
+<span class="normal">511</span>
+<span class="normal">512</span>
+<span class="normal">513</span>
+<span class="normal">514</span>
+<span class="normal">515</span>
+<span class="normal">516</span>
+<span class="normal">517</span>
+<span class="normal">518</span>
+<span class="normal">519</span>
+<span class="normal">520</span>
+<span class="normal">521</span>
+<span class="normal">522</span>
+<span class="normal">523</span>
+<span class="normal">524</span>
+<span class="normal">525</span>
+<span class="normal">526</span>
+<span class="normal">527</span>
+<span class="normal">528</span>
+<span class="normal">529</span>
+<span class="normal">530</span>
+<span class="normal">531</span>
+<span class="normal">532</span>
+<span class="normal">533</span>
+<span class="normal">534</span>
+<span class="normal">535</span>
+<span class="normal">536</span>
+<span class="normal">537</span>
+<span class="normal">538</span>
+<span class="normal">539</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">from_nodal</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">nodes</span><span class="p">,</span> <span class="n">basis</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">unit</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Makes an `L2` field from values at a producer&#39;s own nodes, such as a DG solver&#39;s.</span>
+
+<span class="sd">    The values hold each cell&#39;s block, cell after cell, in the producer&#39;s node</span>
+<span class="sd">    order. Each block is read into Tack&#39;s `L2` space of the same polynomials,</span>
+<span class="sd">    exactly. Each (shape, order) takes one matrix, built from orthogonal modes</span>
+<span class="sd">    (`nodal_modes`), or a reordering where the nodes are Tack&#39;s in another order.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    data : DataSet or Topology</span>
+<span class="sd">        The cells the values are on.</span>
+<span class="sd">    values : array_like or tack.Array</span>
+<span class="sd">        The values, ``(n,)`` or ``(n, components)`` on the host, or a Tack array</span>
+<span class="sd">        of scalars or vectors.</span>
+<span class="sd">    order : int or array_like</span>
+<span class="sd">        One order for every cell, or one per cell, 0 to 15. Order 0 is one value</span>
+<span class="sd">        per cell.</span>
+<span class="sd">    nodes : mapping</span>
+<span class="sd">        ``{shape: {order: (n, d) array}}``: the producer&#39;s nodes for every (shape,</span>
+<span class="sd">        order) the mesh has above order 0, as parametric coordinates on Tack&#39;s</span>
+<span class="sd">        reference cells (see the module), in the producer&#39;s order. A shape is its</span>
+<span class="sd">        class, its VTK cell type id or its name (``&quot;hexahedron&quot;``,</span>
+<span class="sd">        ``&quot;tetrahedron&quot;``, ``&quot;wedge&quot;``, ``&quot;pyramid&quot;``, ``&quot;triangle&quot;``, ``&quot;quad&quot;``,</span>
+<span class="sd">        ``&quot;line&quot;``).</span>
+<span class="sd">    basis : str, optional</span>
+<span class="sd">        The field&#39;s node family: ``&quot;equispaced&quot;``, ``&quot;gauss_lobatto&quot;`` or</span>
+<span class="sd">        ``&quot;gauss_legendre&quot;``. The default is the tensor family the nodes already</span>
+<span class="sd">        are, on a mesh of segments, quads and hexahedra alone, and otherwise</span>
+<span class="sd">        ``&quot;equispaced&quot;``.</span>
+<span class="sd">    unit : optional</span>
+<span class="sd">        The field&#39;s unit, as `Field` takes it.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    Field</span>
+<span class="sd">        The `L2` field, in blocks (``layout=&quot;blocks&quot;``).</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``values`` does not hold as many values as the cells&#39; nodal bases, a</span>
+<span class="sd">        (shape, order) of the mesh has no nodes, a node set has the wrong shape or</span>
+<span class="sd">        does not determine its space, ``basis`` is not one of the three or is a</span>
+<span class="sd">        tensor family on a mesh with other shapes, or ``order`` gives other than</span>
+<span class="sd">        one order per cell.</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If ``nodes`` or one of its entries is not a mapping.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If the mesh has a shape without nodal bases, or several shapes and no</span>
+<span class="sd">        types array.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    On pyramids of order 2 the producer&#39;s space is Bergot&#39;s, 14 functions, and</span>
+<span class="sd">    Tack&#39;s is VTK&#39;s 18-node space, which holds it. Where the nodes already are</span>
+<span class="sd">    Tack&#39;s in Tack&#39;s order (Gauss-Legendre hexahedra, say), a Tack array becomes</span>
+<span class="sd">    the field&#39;s values without a copy. Otherwise the conversion runs on the host</span>
+<span class="sd">    with NumPy.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="n">topology</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;topology&quot;</span><span class="p">,</span> <span class="n">data</span><span class="p">)</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="n">topology</span><span class="o">.</span><span class="n">num_cells</span>
+    <span class="n">types</span><span class="p">,</span> <span class="n">orders</span><span class="p">,</span> <span class="n">pairs</span> <span class="o">=</span> <span class="n">_cells_and_orders</span><span class="p">(</span><span class="n">topology</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span>
+    <span class="n">sets</span> <span class="o">=</span> <span class="n">_node_sets</span><span class="p">(</span><span class="n">nodes</span><span class="p">)</span>
+    <span class="n">_complete</span><span class="p">(</span><span class="n">sets</span><span class="p">,</span> <span class="n">pairs</span><span class="p">)</span>
+    <span class="n">family</span> <span class="o">=</span> <span class="n">_family</span><span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">sets</span><span class="p">,</span> <span class="n">basis</span><span class="p">)</span>
+    <span class="c1"># In blocks, as the producer&#39;s values are, on every device (a tensor basis of</span>
+    <span class="c1"># order 3 and up is cell-fastest on a GPU by default).</span>
+    <span class="n">space</span> <span class="o">=</span> <span class="n">L2</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="n">orders</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ndim</span><span class="p">(</span><span class="n">order</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="s2">&quot;numpy&quot;</span><span class="p">)</span> <span class="k">else</span> <span class="nb">int</span><span class="p">(</span><span class="n">order</span><span class="p">),</span>
+               <span class="n">basis</span><span class="o">=</span><span class="n">family</span><span class="p">,</span> <span class="n">layout</span><span class="o">=</span><span class="s2">&quot;blocks&quot;</span><span class="p">)</span>
+    <span class="n">counts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">shape</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">pairs</span><span class="p">:</span>
+        <span class="n">counts</span><span class="p">[(</span><span class="n">types</span> <span class="o">==</span> <span class="nb">int</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">ID</span><span class="p">))</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">orders</span> <span class="o">==</span> <span class="n">p</span><span class="p">)]</span> <span class="o">=</span> <span class="n">_count</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>
+    <span class="n">given</span> <span class="o">=</span> <span class="n">_blocks</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;a Tack array of nodal values must have one scalar or vector per node&quot;</span><span class="p">)</span>
+    <span class="n">size</span> <span class="o">=</span> <span class="n">values</span><span class="o">.</span><span class="n">size</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span> <span class="k">else</span> <span class="nb">len</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">size</span> <span class="o">!=</span> <span class="n">given</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;these cells&#39; nodal bases hold </span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="n">given</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span><span class="si">}</span><span class="s2"> values, not </span><span class="si">{</span><span class="n">size</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="n">plans</span> <span class="o">=</span> <span class="p">{</span><span class="n">pair</span><span class="p">:</span> <span class="n">_to_tack</span><span class="p">(</span><span class="n">pair</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">pair</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">family</span><span class="p">,</span> <span class="n">_key</span><span class="p">(</span><span class="n">sets</span><span class="p">[</span><span class="n">pair</span><span class="p">]))</span> <span class="k">for</span> <span class="n">pair</span> <span class="ow">in</span> <span class="n">pairs</span><span class="p">}</span>
+    <span class="n">unchanged</span> <span class="o">=</span> <span class="nb">all</span><span class="p">(</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">&quot;take&quot;</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">how</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">how</span><span class="p">)))</span>
+                    <span class="ow">and</span> <span class="n">_count</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">how</span><span class="p">)</span> <span class="k">for</span> <span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">p</span><span class="p">),</span> <span class="p">(</span><span class="n">kind</span><span class="p">,</span> <span class="n">how</span><span class="p">)</span> <span class="ow">in</span> <span class="n">plans</span><span class="o">.</span><span class="n">items</span><span class="p">())</span>
+    <span class="k">if</span> <span class="n">unchanged</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">tack</span><span class="o">.</span><span class="n">Array</span><span class="p">)</span> <span class="ow">and</span> <span class="n">values</span><span class="o">.</span><span class="n">size</span> <span class="o">==</span> <span class="n">space</span><span class="o">.</span><span class="n">size</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">values</span><span class="o">.</span><span class="n">to_device</span><span class="p">(</span><span class="n">topology</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="n">unit</span><span class="o">=</span><span class="n">unit</span><span class="p">)</span>
+    <span class="n">host</span><span class="p">,</span> <span class="n">element</span> <span class="o">=</span> <span class="n">_host_values</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+    <span class="n">offsets</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">arrays</span><span class="o">.</span><span class="n">to_host</span><span class="p">(</span><span class="n">space</span><span class="o">.</span><span class="n">offsets</span><span class="p">))</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">host</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">host</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">floating</span><span class="p">)</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">space</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="o">*</span><span class="n">host</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:]),</span> <span class="n">dtype</span><span class="p">)</span>
+    <span class="k">for</span> <span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">),</span> <span class="p">(</span><span class="n">kind</span><span class="p">,</span> <span class="n">how</span><span class="p">)</span> <span class="ow">in</span> <span class="n">plans</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="n">cells</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">((</span><span class="n">types</span> <span class="o">==</span> <span class="nb">int</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">ID</span><span class="p">))</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">orders</span> <span class="o">==</span> <span class="n">p</span><span class="p">))</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="n">given</span><span class="p">[</span><span class="n">cells</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">_count</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">))[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]</span>
+        <span class="n">block</span> <span class="o">=</span> <span class="n">host</span><span class="p">[</span><span class="n">rows</span><span class="p">]</span>                                       <span class="c1"># (cells, given, ...)</span>
+        <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">&quot;take&quot;</span><span class="p">:</span>
+            <span class="n">converted</span> <span class="o">=</span> <span class="n">block</span><span class="p">[:,</span> <span class="n">how</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">converted</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">&quot;tg,cg...-&gt;ct...&quot;</span><span class="p">,</span> <span class="n">how</span><span class="p">,</span> <span class="n">block</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">))</span>
+        <span class="n">width</span> <span class="o">=</span> <span class="n">converted</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="n">out</span><span class="p">[</span><span class="n">offsets</span><span class="p">[</span><span class="n">cells</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">width</span><span class="p">)[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]]</span> <span class="o">=</span> <span class="n">converted</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">topology</span><span class="o">.</span><span class="n">device</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="p">(</span><span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="k">if</span> <span class="n">element</span> <span class="ow">is</span> <span class="kc">None</span>
+              <span class="k">else</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">element</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">result</span><span class="p">,</span> <span class="n">unit</span><span class="o">=</span><span class="n">unit</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="tack.dataset.to_nodal" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">tack.dataset.to_nodal</span>
+
+
+<a href="#tack.dataset.to_nodal" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">to_nodal</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">nodes</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents first">
+
+        <p>Gives an <code>L2</code> field's values at a producer's nodes, as <code>from_nodal</code> reads them.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>field</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.Field (tack.dataset.dataset.Field)" href="#tack.dataset.Field">Field</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>An <code>L2</code> field in a Lagrange basis, of one order or an order per cell.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>nodes</code>
+            </td>
+            <td>
+                  <code><span title="mapping">mapping</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>{shape: {order: (n, d) array}}</code> as <code>from_nodal</code> takes it, for every
+(shape, order) the field has above order 0.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>(n,)</code> or <code>(n, components)</code> on the host: each cell's values in one
+block, cell after cell, in the order of <code>nodes</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>field</code> is not an <code>L2</code> field, or <code>nodes</code> or one of its entries is not
+a mapping.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the field is in a Bernstein basis, or its mesh has a shape without
+nodal bases.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If a (shape, order) of the field has no nodes, or a node set has the wrong
+shape or does not determine its space.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/nodal.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">542</span>
+<span class="normal">543</span>
+<span class="normal">544</span>
+<span class="normal">545</span>
+<span class="normal">546</span>
+<span class="normal">547</span>
+<span class="normal">548</span>
+<span class="normal">549</span>
+<span class="normal">550</span>
+<span class="normal">551</span>
+<span class="normal">552</span>
+<span class="normal">553</span>
+<span class="normal">554</span>
+<span class="normal">555</span>
+<span class="normal">556</span>
+<span class="normal">557</span>
+<span class="normal">558</span>
+<span class="normal">559</span>
+<span class="normal">560</span>
+<span class="normal">561</span>
+<span class="normal">562</span>
+<span class="normal">563</span>
+<span class="normal">564</span>
+<span class="normal">565</span>
+<span class="normal">566</span>
+<span class="normal">567</span>
+<span class="normal">568</span>
+<span class="normal">569</span>
+<span class="normal">570</span>
+<span class="normal">571</span>
+<span class="normal">572</span>
+<span class="normal">573</span>
+<span class="normal">574</span>
+<span class="normal">575</span>
+<span class="normal">576</span>
+<span class="normal">577</span>
+<span class="normal">578</span>
+<span class="normal">579</span>
+<span class="normal">580</span>
+<span class="normal">581</span>
+<span class="normal">582</span>
+<span class="normal">583</span>
+<span class="normal">584</span>
+<span class="normal">585</span>
+<span class="normal">586</span>
+<span class="normal">587</span>
+<span class="normal">588</span>
+<span class="normal">589</span>
+<span class="normal">590</span>
+<span class="normal">591</span>
+<span class="normal">592</span>
+<span class="normal">593</span>
+<span class="normal">594</span>
+<span class="normal">595</span>
+<span class="normal">596</span>
+<span class="normal">597</span>
+<span class="normal">598</span>
+<span class="normal">599</span>
+<span class="normal">600</span>
+<span class="normal">601</span>
+<span class="normal">602</span>
+<span class="normal">603</span>
+<span class="normal">604</span>
+<span class="normal">605</span>
+<span class="normal">606</span>
+<span class="normal">607</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">to_nodal</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">nodes</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives an `L2` field&#39;s values at a producer&#39;s nodes, as `from_nodal` reads them.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    field : Field</span>
+<span class="sd">        An `L2` field in a Lagrange basis, of one order or an order per cell.</span>
+<span class="sd">    nodes : mapping</span>
+<span class="sd">        ``{shape: {order: (n, d) array}}`` as `from_nodal` takes it, for every</span>
+<span class="sd">        (shape, order) the field has above order 0.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        ``(n,)`` or ``(n, components)`` on the host: each cell&#39;s values in one</span>
+<span class="sd">        block, cell after cell, in the order of ``nodes``.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If ``field`` is not an `L2` field, or ``nodes`` or one of its entries is not</span>
+<span class="sd">        a mapping.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If the field is in a Bernstein basis, or its mesh has a shape without</span>
+<span class="sd">        nodal bases.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If a (shape, order) of the field has no nodes, or a node set has the wrong</span>
+<span class="sd">        shape or does not determine its space.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="n">space</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">space</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">space</span><span class="p">,</span> <span class="n">L2</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;to_nodal reads an L2 field, not one of </span><span class="si">{</span><span class="n">space</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="n">family</span> <span class="o">=</span> <span class="n">space</span><span class="o">.</span><span class="n">basis</span> <span class="ow">or</span> <span class="s2">&quot;gauss_lobatto&quot;</span>
+    <span class="k">if</span> <span class="n">family</span> <span class="o">==</span> <span class="n">bases</span><span class="o">.</span><span class="n">BERNSTEIN</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="s2">&quot;to_nodal reads Lagrange bases; convert a Bernstein field &quot;</span>
+                                  <span class="s2">&quot;to its Lagrange companion first&quot;</span><span class="p">)</span>
+    <span class="n">topology</span> <span class="o">=</span> <span class="n">space</span><span class="o">.</span><span class="n">topology</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="n">topology</span><span class="o">.</span><span class="n">num_cells</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="n">space</span><span class="o">.</span><span class="n">cell_keys</span><span class="p">()</span> <span class="k">if</span> <span class="n">space</span><span class="o">.</span><span class="n">varies</span> <span class="k">else</span> <span class="n">space</span><span class="o">.</span><span class="n">order</span>
+    <span class="n">types</span><span class="p">,</span> <span class="n">orders</span><span class="p">,</span> <span class="n">pairs</span> <span class="o">=</span> <span class="n">_cells_and_orders</span><span class="p">(</span><span class="n">topology</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span>
+    <span class="n">sets</span> <span class="o">=</span> <span class="n">_node_sets</span><span class="p">(</span><span class="n">nodes</span><span class="p">)</span>
+    <span class="n">_complete</span><span class="p">(</span><span class="n">sets</span><span class="p">,</span> <span class="n">pairs</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">space</span><span class="o">.</span><span class="n">layout</span> <span class="o">==</span> <span class="s2">&quot;cells&quot;</span><span class="p">:</span>
+        <span class="n">stored</span> <span class="o">=</span> <span class="n">space</span><span class="o">.</span><span class="n">blocks</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">arrays</span><span class="o">.</span><span class="n">to_host</span><span class="p">(</span><span class="n">field</span><span class="o">.</span><span class="n">values</span><span class="p">)))</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="n">stored</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">*</span><span class="n">stored</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">:]))</span>
+        <span class="n">offsets</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="n">space</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="nb">max</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">host</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">arrays</span><span class="o">.</span><span class="n">to_host</span><span class="p">(</span><span class="n">field</span><span class="o">.</span><span class="n">values</span><span class="p">))</span>
+        <span class="n">offsets</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">arrays</span><span class="o">.</span><span class="n">to_host</span><span class="p">(</span><span class="n">space</span><span class="o">.</span><span class="n">offsets</span><span class="p">))</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="n">counts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">shape</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">pairs</span><span class="p">:</span>
+        <span class="n">counts</span><span class="p">[(</span><span class="n">types</span> <span class="o">==</span> <span class="nb">int</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">ID</span><span class="p">))</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">orders</span> <span class="o">==</span> <span class="n">p</span><span class="p">)]</span> <span class="o">=</span> <span class="n">_count</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>
+    <span class="n">given</span> <span class="o">=</span> <span class="n">_blocks</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">host</span><span class="o">.</span><span class="n">dtype</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">host</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">floating</span><span class="p">)</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="nb">int</span><span class="p">(</span><span class="n">given</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span> <span class="o">*</span><span class="n">host</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:]),</span> <span class="n">dtype</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">shape</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">pairs</span><span class="p">:</span>
+        <span class="n">kind</span><span class="p">,</span> <span class="n">how</span> <span class="o">=</span> <span class="n">_from_tack</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">family</span><span class="p">,</span> <span class="n">_key</span><span class="p">(</span><span class="n">sets</span><span class="p">[(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">)]))</span>
+        <span class="n">cells</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">((</span><span class="n">types</span> <span class="o">==</span> <span class="nb">int</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">ID</span><span class="p">))</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">orders</span> <span class="o">==</span> <span class="n">p</span><span class="p">))</span>
+        <span class="n">width</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">offsets</span><span class="p">[</span><span class="n">cells</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">offsets</span><span class="p">[</span><span class="n">cells</span><span class="p">[</span><span class="mi">0</span><span class="p">]])</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">cells</span><span class="p">)</span> <span class="k">else</span> <span class="mi">0</span>
+        <span class="n">block</span> <span class="o">=</span> <span class="n">host</span><span class="p">[</span><span class="n">offsets</span><span class="p">[</span><span class="n">cells</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">width</span><span class="p">)[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]]</span>
+        <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">&quot;take&quot;</span><span class="p">:</span>
+            <span class="n">converted</span> <span class="o">=</span> <span class="n">block</span><span class="p">[:,</span> <span class="n">how</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">converted</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">&quot;gt,ct...-&gt;cg...&quot;</span><span class="p">,</span> <span class="n">how</span><span class="p">,</span> <span class="n">block</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">))</span>
+        <span class="n">out</span><span class="p">[</span><span class="n">given</span><span class="p">[</span><span class="n">cells</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">_count</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">p</span><span class="p">))[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]]</span> <span class="o">=</span> <span class="n">converted</span>
+    <span class="k">return</span> <span class="n">out</span>
+</code></pre></div></td></tr></table></div>
+            </details>
     </div>
 
 </div>
@@ -30104,6 +31314,275 @@ a corner.</p>
 <span class="sd">        Whether it has them.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="k">return</span> <span class="n">shape</span> <span class="ow">in</span> <span class="n">_SHAPES</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.bases.l2_nodes" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">l2_nodes</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-cached"><code>cached</code></small>
+  </span>
+
+<a href="#tack.dataset.bases.l2_nodes" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">l2_nodes</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">family</span><span class="o">=</span><span class="s1">&#39;equispaced&#39;</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Gives where an <code>L2</code> space holds a cell's values, in the order it stores them.</p>
+<p>Order 1 in a closed family is the corners, in corner order. A tensor family
+(<code>nodes</code>) from order 2, or Gauss-Legendre's from order 1, is its lattice, the
+first axis fastest. Triangles, tetrahedra and wedges have their equispaced
+lattices. On pyramids, order 2 is VTK's 18 nodes (<code>Pyramid.quadratic_node</code>) and
+order 3 and up <code>pyramid_nodes</code>, in Tack's collapsed coordinates.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>shape</code>
+            </td>
+            <td>
+                  <code><span title="type">type</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The cell's shape class, such as <code>tack.dataset.shapes.Hexahedron</code>.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>order</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The space's order, at least 1.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>family</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The node family: <code>"equispaced"</code> (the default), <code>"gauss_lobatto"</code>,
+<code>"gauss_legendre"</code> or <code>"bernstein"</code> (its Greville points, the
+equispaced ones).</p>
+              </div>
+            </td>
+            <td>
+                  <code>&#39;equispaced&#39;</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="numpy.ndarray">ndarray</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>(n, d)</code> parametric coordinates, f64, read-only.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>order</code> is below 1, <code>family</code> is not an <code>L2</code> family, or a family
+other than equispaced is asked for on triangles, tetrahedra, wedges or
+pyramids above order 1 (or Gauss-Legendre at order 1).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/bases.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1108</span>
+<span class="normal">1109</span>
+<span class="normal">1110</span>
+<span class="normal">1111</span>
+<span class="normal">1112</span>
+<span class="normal">1113</span>
+<span class="normal">1114</span>
+<span class="normal">1115</span>
+<span class="normal">1116</span>
+<span class="normal">1117</span>
+<span class="normal">1118</span>
+<span class="normal">1119</span>
+<span class="normal">1120</span>
+<span class="normal">1121</span>
+<span class="normal">1122</span>
+<span class="normal">1123</span>
+<span class="normal">1124</span>
+<span class="normal">1125</span>
+<span class="normal">1126</span>
+<span class="normal">1127</span>
+<span class="normal">1128</span>
+<span class="normal">1129</span>
+<span class="normal">1130</span>
+<span class="normal">1131</span>
+<span class="normal">1132</span>
+<span class="normal">1133</span>
+<span class="normal">1134</span>
+<span class="normal">1135</span>
+<span class="normal">1136</span>
+<span class="normal">1137</span>
+<span class="normal">1138</span>
+<span class="normal">1139</span>
+<span class="normal">1140</span>
+<span class="normal">1141</span>
+<span class="normal">1142</span>
+<span class="normal">1143</span>
+<span class="normal">1144</span>
+<span class="normal">1145</span>
+<span class="normal">1146</span>
+<span class="normal">1147</span>
+<span class="normal">1148</span>
+<span class="normal">1149</span>
+<span class="normal">1150</span>
+<span class="normal">1151</span>
+<span class="normal">1152</span>
+<span class="normal">1153</span>
+<span class="normal">1154</span>
+<span class="normal">1155</span>
+<span class="normal">1156</span>
+<span class="normal">1157</span>
+<span class="normal">1158</span>
+<span class="normal">1159</span>
+<span class="normal">1160</span>
+<span class="normal">1161</span>
+<span class="normal">1162</span>
+<span class="normal">1163</span>
+<span class="normal">1164</span>
+<span class="normal">1165</span>
+<span class="normal">1166</span>
+<span class="normal">1167</span>
+<span class="normal">1168</span>
+<span class="normal">1169</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@functools</span><span class="o">.</span><span class="n">cache</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">l2_nodes</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">family</span><span class="o">=</span><span class="s2">&quot;equispaced&quot;</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives where an ``L2`` space holds a cell&#39;s values, in the order it stores them.</span>
+
+<span class="sd">    Order 1 in a closed family is the corners, in corner order. A tensor family</span>
+<span class="sd">    (`nodes`) from order 2, or Gauss-Legendre&#39;s from order 1, is its lattice, the</span>
+<span class="sd">    first axis fastest. Triangles, tetrahedra and wedges have their equispaced</span>
+<span class="sd">    lattices. On pyramids, order 2 is VTK&#39;s 18 nodes (``Pyramid.quadratic_node``) and</span>
+<span class="sd">    order 3 and up `pyramid_nodes`, in Tack&#39;s collapsed coordinates.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    shape : type</span>
+<span class="sd">        The cell&#39;s shape class, such as ``tack.dataset.shapes.Hexahedron``.</span>
+<span class="sd">    order : int</span>
+<span class="sd">        The space&#39;s order, at least 1.</span>
+<span class="sd">    family : str, optional</span>
+<span class="sd">        The node family: ``&quot;equispaced&quot;`` (the default), ``&quot;gauss_lobatto&quot;``,</span>
+<span class="sd">        ``&quot;gauss_legendre&quot;`` or ``&quot;bernstein&quot;`` (its Greville points, the</span>
+<span class="sd">        equispaced ones).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        The ``(n, d)`` parametric coordinates, f64, read-only.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``order`` is below 1, ``family`` is not an ``L2`` family, or a family</span>
+<span class="sd">        other than equispaced is asked for on triangles, tetrahedra, wedges or</span>
+<span class="sd">        pyramids above order 1 (or Gauss-Legendre at order 1).</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">order</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">order</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;l2_nodes is for orders 1 and up, not </span><span class="si">{</span><span class="n">order</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">family</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">FAMILIES</span> <span class="ow">or</span> <span class="n">family</span> <span class="o">==</span> <span class="n">SERENDIPITY</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;an L2 family is gauss_lobatto, equispaced, gauss_legendre or &quot;</span>
+                         <span class="sa">f</span><span class="s2">&quot;bernstein, not </span><span class="si">{</span><span class="n">family</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">family</span> <span class="o">==</span> <span class="n">BERNSTEIN</span><span class="p">:</span>
+        <span class="n">family</span> <span class="o">=</span> <span class="s2">&quot;equispaced&quot;</span>                   <span class="c1"># its Greville points</span>
+    <span class="n">tensor</span> <span class="o">=</span> <span class="n">tensor_shape</span><span class="p">(</span><span class="n">shape</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">tensor</span> <span class="ow">and</span> <span class="n">family</span> <span class="o">!=</span> <span class="s2">&quot;equispaced&quot;</span> <span class="ow">and</span> <span class="p">(</span><span class="n">order</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="ow">or</span> <span class="n">family</span> <span class="o">==</span> <span class="s2">&quot;gauss_legendre&quot;</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;L2 on </span><span class="si">{</span><span class="n">shape</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2"> cells is equispaced, not </span><span class="si">{</span><span class="n">family</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">shape</span> <span class="ow">is</span> <span class="n">shapes</span><span class="o">.</span><span class="n">Pyramid</span> <span class="ow">and</span> <span class="n">order</span> <span class="o">&gt;=</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">order</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
+            <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">pyramid_points</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span> <span class="n">_PYRAMID_FACE_CENTROIDS</span><span class="p">])</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">pyramid_nodes</span><span class="p">(</span><span class="n">order</span><span class="p">)[</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">elif</span> <span class="n">tensor</span> <span class="ow">and</span> <span class="p">(</span><span class="n">order</span> <span class="o">&gt;=</span> <span class="mi">2</span> <span class="ow">or</span> <span class="n">family</span> <span class="o">==</span> <span class="s2">&quot;gauss_legendre&quot;</span><span class="p">):</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="n">nodes</span><span class="p">(</span><span class="n">family</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span>
+        <span class="n">out</span> <span class="o">=</span> <span class="n">x</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lattice_ijk</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="p">))]</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lattice_ijk</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span> <span class="o">/</span> <span class="n">order</span>
+        <span class="k">if</span> <span class="n">order</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="n">kind</span><span class="p">,</span> <span class="n">entity</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">dof_tables</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+            <span class="n">corner_node</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">shape</span><span class="o">.</span><span class="n">NUM_POINTS</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+            <span class="n">corner_node</span><span class="p">[</span><span class="n">entity</span><span class="p">[</span><span class="n">kind</span> <span class="o">==</span> <span class="n">CORNER</span><span class="p">]]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">kind</span> <span class="o">==</span> <span class="n">CORNER</span><span class="p">)</span>
+            <span class="n">out</span> <span class="o">=</span> <span class="n">out</span><span class="p">[</span><span class="n">corner_node</span><span class="p">]</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ascontiguousarray</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+    <span class="n">out</span><span class="o">.</span><span class="n">setflags</span><span class="p">(</span><span class="n">write</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">out</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

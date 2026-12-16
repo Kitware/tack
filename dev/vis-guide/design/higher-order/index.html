@@ -6426,6 +6426,21 @@ Bezier cells read into Bernstein spaces. VTK's quadratic cells map to
 serendipity.</p>
 <p><strong>VTK's cell grids</strong> (<code>interop/vtk/_cellgrid.py</code>) copy order-1 attributes and
 resample other bases through VTK's own evaluator at Tack's nodes.</p>
+<p><strong>Values at a producer's own nodes</strong> (<code>dataset/nodal.py</code>). A DG solver keeps each
+cell's values at nodes of its choosing, such as Gauss points or a quadrature rule
+on simplices. Those values form a nodal basis of a space Tack already has: <code>Q_p</code>
+on tensor shapes, <code>P_p</code> on simplices, their product on wedges, Bergot's space on
+pyramids. <code>from_nodal</code> therefore converts exactly, with one matrix per (shape,
+order) mapping the producer's nodes to Tack's (<code>bases.l2_nodes</code>), and <code>to_nodal</code>
+inverts it. The matrices come from orthogonal modes (<code>nodal_modes</code>: Legendre,
+Dubiner, Bergot with its Jacobi weights), with the Vandermonde's columns scaled
+before the solve. Monomials reached a condition number of 3e5 on an order-5
+tetrahedron, against 113 for the worst mode set (equispaced hexahedra of order
+5). Where the producer's nodes are Tack's in another order, the conversion is a
+reordering. Gauss-Legendre hexahedra in Tack's order keep the producer's array.
+An order-2 pyramid is the exception: the producer's space has 14 functions, and
+Tack stores the field in VTK's 18-node space, which contains them. The
+conversion runs on the host when the data is read, about 0.3 s for 17M values.</p>
 <h2 id="measurements">Measurements<a class="headerlink" href="#measurements" title="Permanent link">&para;</a></h2>
 <p><strong>Accuracy of the level.</strong> A sphere's order-3 contour, with crossings on the
 straight line, closes at every level, and its error falls about as <code>1/s^2</code>:</p>
@@ -6497,6 +6512,11 @@ type.</p>
   pyramids, modal bases and an order per axis are left out; data in them is
   resampled or refused. <code>HDiv</code> and <code>HCurl</code> are separate spaces
   (<code>vector_spaces.py</code>) and do not go through these cuts.</li>
+<li><strong>A native nodal basis.</strong> An <code>L2</code> space that kept a producer's nodes would
+  read the solver's array without <code>from_nodal</code>'s conversion. It would need
+  views evaluating an arbitrary nodal basis on the device, and every filter
+  that reads node tables to take it. The host conversion costs one pass at
+  read time; it stays until that pass matters.</li>
 <li><strong>A closed surface smaller than a sub-cell</strong> can be missed, as in VTK and
   ParaView. A sub-cell's own bound could flag it; nothing does yet.</li>
 </ul>

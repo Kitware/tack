@@ -1971,10 +1971,11 @@ def _take_cell_data(source, target, rows):
     """``target`` (empty) given ``source``'s arrays at ``rows``, each its own class,
     name, component names and information (``UNITS_LABEL``), and active where
     ``source``'s was: a gather per array (``_host_take``), where ``CopyData`` takes a
-    ``vtkIdList`` filled one id at a time. An array that is not numeric (strings) is
-    copied by ``InsertTuples`` through such a list."""
+    ``vtkIdList`` filled one id at a time. An array that is not numeric (strings),
+    or a ``vtkBitArray`` (NumPy reads its packed bytes), is copied by
+    ``InsertTuples`` through such a list."""
     import numpy as np
-    from vtkmodules.vtkCommonCore import vtkIdList
+    from vtkmodules.vtkCommonCore import vtkBitArray, vtkIdList
 
     listed = None
     for i in range(source.GetNumberOfArrays()):
@@ -1987,7 +1988,7 @@ def _take_cell_data(source, target, rows):
                 out.SetComponentName(k, array.GetComponentName(k))
         out.SetNumberOfTuples(len(rows))
         out.CopyInformation(array.GetInformation(), 1)
-        if array.IsNumeric():
+        if array.IsNumeric() and not isinstance(array, vtkBitArray):
             values, taken = np.asarray(array), np.asarray(out)
             if values.dtype.kind == "S":            # a vtkCharArray, read as bytes
                 values, taken = values.view(np.int8), taken.view(np.int8)

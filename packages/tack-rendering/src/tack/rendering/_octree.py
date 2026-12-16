@@ -30,6 +30,7 @@ import numpy as np
 import tack
 from tack.dataset import _octree_topology as topology
 from tack.dataset.algorithms._octree_contour import _child_ranges, _leaf_ranges
+from tack.dataset.algorithms.octrees import _flagged
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.octree import _root_axes, _root_cells, _unkey
 from tack.rendering._march import DIVIDED, LEVELS
@@ -323,25 +324,118 @@ def _unbalanced(tents, tree, level, key, marks, refined, nx, ny, count):
                 tack.atomic_add(count, 0, 1)
 
 
+@tack.device_class
+class _OneField:
+    """How many fields a corner pass makes, as a class constant, so the kernels
+    compile for one field without the second's registers."""
+    TWO = 0
+
+
+@tack.device_class
+class _TwoFields:
+    TWO = 1
+
+
 @tack.kernel
-def _corner_leaves(tents, values_b, tree, level, key, marks, refined, nx, ny, first, count, two,
-                   out_a, out_b):
-    # Each leaf's eight corners in a 2:1 balanced octree, where the tents reaching a
-    # corner are the leaves touching it: among the eight cells of the leaf's level
-    # around the corner (in its 27 neighbours, each found once by a descent), a
-    # coarser leaf holding a cell, counted once, with its own box; or a refined
-    # node's leaf touching the corner, down the octants facing it, weighing an
-    # eighth. For the field of ``tents`` and, with ``two``, ``values_b``; the nodes
-    # first .. first + count.
+def _uniform_corners(tents, values_b, tree, level, key, marks, refined, nx, ny, first, count,
+                     fields, out_a, out_b, rest):
+    # The corners of the leaves first .. first + count whose 27 neighbours are all
+    # leaves of their level (or nothing): each the plain mean of its eight cells'
+    # visible values, whose weights are all an eighth (a power of two: the bits
+    # ``_corner_leaves`` gives). The other leaves are flagged in ``rest`` for it. A
+    # kernel of its own: in one with the general case, its registers slowed these
+    # leaves too (480 ms against 200 for 22M leaves on an M1 Max).
     for k in range(count):
         n = first + k
+        rest[k] = 0
+        if (marks[n] & refined) == 0:
+            lv, ci, cj, ck = _lattice(tree, level, key, n, nx, ny)
+            value = tack.local_array(tack.f32, 27)
+            value_b = tack.local_array(tack.f32, 27)
+            uniform = 1
+            for o in range(27):
+                h, d = tents.holder_at(lv, ci + o % 3 - 1, cj + (o // 3) % 3 - 1,
+                                       ck + o // 9 - 1)
+                u = HIDDEN
+                ub = HIDDEN
+                if h >= 0:
+                    u = tents.values[h]
+                    ub = u
+                    if fields.TWO == 1:
+                        ub = values_b[h]
+                    if u == REFINED or d != lv:
+                        uniform = 0
+                value[o] = u
+                value_b[o] = ub
+            rest[k] = 1 - uniform
+            if uniform == 1:
+                for c in range(8):
+                    num = 0.0
+                    den = 0.0
+                    num_b = 0.0
+                    den_b = 0.0
+                    for s in range(8):
+                        o = (c & 1) + (s & 1) + 3 * (((c >> 1) & 1) + ((s >> 1) & 1)) + \
+                            9 * (((c >> 2) & 1) + ((s >> 2) & 1))
+                        u = value[o]
+                        if u > ACTIVE:
+                            num += 0.125 * u
+                            den += 0.125
+                        if fields.TWO == 1:
+                            ub = value_b[o]
+                            if ub > ACTIVE:
+                                num_b += 0.125 * ub
+                                den_b += 0.125
+                    result = 0.0
+                    if den > 0.0:
+                        result = num / den
+                    out_a[n * 8 + c] = result
+                    if fields.TWO == 1:
+                        result_b = 0.0
+                        if den_b > 0.0:
+                            result_b = num_b / den_b
+                        out_b[n * 8 + c] = result_b
+
+
+@tack.kernel
+def _corner_leaves(tents, values_b, nodes, first, tree, level, key, marks, refined, nx, ny,
+                   fields, out_a, out_b, unbalanced):
+    # Each leaf's eight corners in a 2:1 balanced octree, where the tents reaching a
+    # corner are the leaves touching it: among the eight cells of the leaf's level
+    # around the corner (in its 27 neighbours, each found once by a descent, its
+    # values and level read once), a leaf of that level weighing an eighth, a
+    # coarser leaf holding a cell, counted once, by its own box, or a refined
+    # node's leaf touching the corner, down the octants facing it, an eighth. For
+    # the field of ``tents`` and, with ``two``, ``values_b``; the leaves first +
+    # ``nodes``. Counts in ``unbalanced`` the leaves with a leaf more than a level
+    # coarser among their neighbours, where this is not the tents.
+    for k in range(nodes.shape[0]):
+        n = first + nodes[k]
         if (marks[n] & refined) == 0:
             lv, ci, cj, ck = _lattice(tree, level, key, n, nx, ny)
             near = tack.local_array(tack.i32, 27)
+            depth = tack.local_array(tack.i32, 27)
+            value = tack.local_array(tack.f32, 27)
+            value_b = tack.local_array(tack.f32, 27)
+            far = 0
             for o in range(27):
-                h, _ = tents.holder_at(lv, ci + o % 3 - 1, cj + (o // 3) % 3 - 1,
+                h, d = tents.holder_at(lv, ci + o % 3 - 1, cj + (o // 3) % 3 - 1,
                                        ck + o // 9 - 1)
                 near[o] = h
+                depth[o] = d
+                u = HIDDEN
+                ub = HIDDEN
+                if h >= 0:
+                    u = tents.values[h]
+                    ub = u
+                    if fields.TWO == 1:
+                        ub = values_b[h]
+                    if u != REFINED and d < lv - 1:
+                        far = 1
+                value[o] = u
+                value_b[o] = ub
+            if far == 1:
+                tack.atomic_add(unbalanced, 0, 1)
             f = tack.f32(1 << lv)
             hx = tents.sx / f
             hy = tents.sy / f
@@ -350,9 +444,6 @@ def _corner_leaves(tents, values_b, tree, level, key, marks, refined, nx, ny, fi
                 cx = c & 1
                 cy = (c >> 1) & 1
                 cz = (c >> 2) & 1
-                vx = tents.ox + tack.f32(ci + cx) * hx
-                vy = tents.oy + tack.f32(cj + cy) * hy
-                vz = tents.oz + tack.f32(ck + cz) * hz
                 num = 0.0
                 den = 0.0
                 num_b = 0.0
@@ -361,63 +452,64 @@ def _corner_leaves(tents, values_b, tree, level, key, marks, refined, nx, ny, fi
                     sx = s & 1
                     sy = (s >> 1) & 1
                     sz = (s >> 2) & 1
-                    q = near[cx + sx + 3 * (cy + sy) + 9 * (cz + sz)]
+                    o = cx + sx + 3 * (cy + sy) + 9 * (cz + sz)
+                    q = near[o]
                     if q >= 0:
-                        new = 1
-                        for e in range(s):
-                            if near[cx + (e & 1) + 3 * (cy + ((e >> 1) & 1)) +
-                                    9 * (cz + ((e >> 2) & 1))] == q:
-                                new = 0
-                        if new == 1:
-                            u = tents.values[q]
-                            if u == REFINED:
-                                d = q
-                                while d >= 0 and tents.values[d] == REFINED:
-                                    d = tents.table[(tents.number[d] - 1) * 8 + (7 - s)]
-                                if d >= 0:
-                                    u = tents.values[d]
-                                    if u > ACTIVE:
-                                        num += 0.125 * u
-                                        den += 0.125
-                                    if two == 1:
-                                        ub = values_b[d]
-                                        if ub > ACTIVE:
-                                            num_b += 0.125 * ub
-                                            den_b += 0.125
-                            else:
+                        u = value[o]
+                        ub = value_b[o]
+                        w = 0.125
+                        if u == REFINED:
+                            # Its leaf touching the corner: the child facing it, 7 - s.
+                            d = q
+                            while d >= 0 and tents.values[d] == REFINED:
+                                d = tents.table[(tents.number[d] - 1) * 8 + (7 - s)]
+                            u = HIDDEN
+                            ub = HIDDEN
+                            if d >= 0:
+                                u = tents.values[d]
                                 ub = u
-                                if two == 1:
-                                    ub = values_b[q]
-                                if u > ACTIVE or ub > ACTIVE:
-                                    g = tack.f32(1 << level[q])
-                                    ax = tents.sx / g
-                                    ay = tents.sy / g
-                                    az = tents.sz / g
-                                    # q's box, from the centre of the cell it holds.
-                                    px = tents.ox + (tack.f32(ci + cx - 1 + sx) + 0.5) * hx
-                                    py = tents.oy + (tack.f32(cj + cy - 1 + sy) + 0.5) * hy
-                                    pz = tents.oz + (tack.f32(ck + cz - 1 + sz) + 0.5) * hz
-                                    lx = tents.ox + floor((px - tents.ox) / ax) * ax
-                                    ly = tents.oy + floor((py - tents.oy) / ay) * ay
-                                    lz = tents.oz + floor((pz - tents.oz) / az) * az
-                                    w = max(1.0 - abs(vx - lx - 0.5 * ax) / ax, 0.0) * \
-                                        max(1.0 - abs(vy - ly - 0.5 * ay) / ay, 0.0) * \
-                                        max(1.0 - abs(vz - lz - 0.5 * az) / az, 0.0)
-                                    if u > ACTIVE:
-                                        num += w * u
-                                        den += w
-                                    if two == 1 and ub > ACTIVE:
-                                        num_b += w * ub
-                                        den_b += w
-                value = 0.0
+                                if fields.TWO == 1:
+                                    ub = values_b[d]
+                        elif depth[o] != lv:
+                            # A coarser leaf: once, however many of the cells it holds,
+                            # weighed by its own box (from the centre of a cell it holds).
+                            for e in range(s):
+                                if near[cx + (e & 1) + 3 * (cy + ((e >> 1) & 1)) +
+                                        9 * (cz + ((e >> 2) & 1))] == q:
+                                    w = 0.0
+                            if w > 0.0:
+                                g = tack.f32(1 << depth[o])
+                                ax = tents.sx / g
+                                ay = tents.sy / g
+                                az = tents.sz / g
+                                px = (tack.f32(ci + cx - 1 + sx) + 0.5) * hx
+                                py = (tack.f32(cj + cy - 1 + sy) + 0.5) * hy
+                                pz = (tack.f32(ck + cz - 1 + sz) + 0.5) * hz
+                                vx = tack.f32(ci + cx) * hx
+                                vy = tack.f32(cj + cy) * hy
+                                vz = tack.f32(ck + cz) * hz
+                                lx = floor(px / ax) * ax
+                                ly = floor(py / ay) * ay
+                                lz = floor(pz / az) * az
+                                w = max(1.0 - abs(vx - lx - 0.5 * ax) / ax, 0.0) * \
+                                    max(1.0 - abs(vy - ly - 0.5 * ay) / ay, 0.0) * \
+                                    max(1.0 - abs(vz - lz - 0.5 * az) / az, 0.0)
+                        if w > 0.0:
+                            if u > ACTIVE:
+                                num += w * u
+                                den += w
+                            if fields.TWO == 1 and ub > ACTIVE:
+                                num_b += w * ub
+                                den_b += w
+                result = 0.0
                 if den > 0.0:
-                    value = num / den
-                out_a[n * 8 + c] = value
-                if two == 1:
-                    value_b = 0.0
+                    result = num / den
+                out_a[n * 8 + c] = result
+                if fields.TWO == 1:
+                    result_b = 0.0
                     if den_b > 0.0:
-                        value_b = num_b / den_b
-                    out_b[n * 8 + c] = value_b
+                        result_b = num_b / den_b
+                    out_b[n * 8 + c] = result_b
 
 
 @tack.kernel
@@ -475,40 +567,53 @@ def corner_values(octree, *fields, chunk=None):
     -----
     In a 2:1 balanced octree (no leaf touching one more than a level coarser,
     across faces, edges or corners) the tents reaching a corner are the leaves
-    touching it: each leaf's 26 neighbours are found once and every corner made
-    from them, both fields' with two. In any other the tents of every level are
-    evaluated at each corner, a pass a field, which costs a descent per level
-    and per cell around the corner.
+    touching it: each leaf's 26 neighbours are found once and its corners made
+    from them, both fields' with two. A leaf whose neighbours are all leaves of
+    its level (most) takes a kernel of its own, each corner the mean of eight
+    values; the others a second. The pass counts the leaves beside one more than
+    a level coarser, and where there are any (an octree not balanced) the tents
+    of every level are evaluated at each corner instead, a pass a field, which
+    costs a descent per level and per cell around the corner. On an M1 Max a
+    balanced octree of 25M nodes takes 0.45 s on the GPU.
     """
     if not fields:
         raise TypeError("corner_values needs a field")
     nx, ny, _ = _checked(octree)
     n = octree.num_nodes
-    first = OctreeTents(octree, fields[0], "tents")
-    balanced = _balanced(octree, _local(first))
     step = n if chunk is None else max(int(chunk), 1)
     out = []
+    balanced = True
     with octree.device:
         for a in range(0, len(fields), 2):
             pair = fields[a:a + 2]
-            tents = [first if a == 0 else OctreeTents(octree, pair[0], "tents")]
-            if len(pair) == 2:
-                tents.append(OctreeTents(octree, pair[1], "tents"))
+            tents = [OctreeTents(octree, name, "tents") for name in pair]
             made = [tack.zeros((n * 8,), tack.f32) for _ in pair]   # 0 at refined nodes
-            for start in range(0, n, step):
+            unbalanced = tack.zeros((1,), tack.i32)
+            start = 0
+            # The leaves touching each corner, while no leaf has one more than a
+            # level coarser beside it; else the tents of every level at each corner.
+            two = _TwoFields() if len(pair) == 2 else _OneField()
+            while balanced and start < n:
                 count = min(step, n - start)
-                if balanced:
-                    two = len(pair) == 2
-                    _corner_leaves(_local(tents[0]), tents[-1].values, octree.tree, octree.level,
-                                   octree.key, octree.marks, _REFINED, nx, ny, start, count,
-                                   int(two), made[0], made[-1])
-                else:
+                rest = tack.empty((count,), tack.i32)
+                _uniform_corners(_local(tents[0]), tents[-1].values, octree.tree, octree.level,
+                                 octree.key, octree.marks, _REFINED, nx, ny, start, count, two,
+                                 made[0], made[-1], rest)
+                others = _flagged(rest)
+                if len(others):
+                    _corner_leaves(_local(tents[0]), tents[-1].values, others, start,
+                                   octree.tree, octree.level, octree.key, octree.marks,
+                                   _REFINED, nx, ny, two, made[0], made[-1], unbalanced)
+                balanced = int(unbalanced[0]) == 0                   # waits for the launch
+                start += count
+            if not balanced:
+                for start in range(0, n, step):
                     for t, values in zip(tents, made):
                         _exact_corners(_local(t), octree.tree, octree.level, octree.key,
                                        octree.marks, _REFINED, nx, ny, octree.finest + 1,
-                                       start, count, values)
-                if chunk is not None:
-                    tack.sync()
+                                       start, min(step, n - start), values)
+                    if chunk is not None:
+                        tack.sync()
             out += made
     return out[0] if len(out) == 1 else tuple(out)
 

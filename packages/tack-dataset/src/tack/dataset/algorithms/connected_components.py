@@ -376,9 +376,14 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     itself with copies of the other pieces' points within ``radius``
     (``ghost_points``), and a copy joins its region to its owner's.
 
+    Of an ``OctreeDataSet``, the regions are its visible leaves joined through
+    the faces between them, as a clump finder joins them (a ``threshold`` first
+    picks a range): the octree with ``region`` on its nodes, -1 at refined and
+    hidden ones, numbered in order of each region's lowest node.
+
     Parameters
     ----------
-    data : DataSet or PartitionedDataSet
+    data : DataSet, PartitionedDataSet or OctreeDataSet
         The dataset.
     radius : float or quantity, optional
         A distance within which (inclusive) points are connected too: on a
@@ -402,9 +407,10 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
 
     Returns
     -------
-    DataSet or PartitionedDataSet
+    DataSet, PartitionedDataSet or OctreeDataSet
         ``data`` with ``region`` on its cells and ``point_region`` on its
         points, the regions numbered from 0 in order of their lowest cell id.
+        Of an octree, the octree with ``region`` on its nodes.
 
     Raises
     ------
@@ -412,7 +418,9 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
         If ``feature_angle`` is out of range, or given with ``radius`` or on a
         3D mesh (take its surface with ``extract_surface`` first); if
         ``radius`` is negative; or if ``locator`` is given over pieces, or
-        ``periodic`` without ``radius`` over pieces.
+        ``periodic`` without ``radius`` over pieces; or any of ``radius``,
+        ``min_size``, ``periodic``, ``locator`` and ``feature_angle`` is given
+        with an octree.
     NotImplementedError
         If the device lacks the atomics the ids need; ``feature_angle`` is
         given over pieces or on polygons with hidden cells; or pieces of
@@ -433,6 +441,16 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     20, 20, 15, 15, 12 and 12 points); a point whose lowest cell's region is
     dropped takes its lowest kept cell's.
     """
+    from tack.dataset.octree import OctreeDataSet
+
+    if isinstance(data, OctreeDataSet):
+        if any(v is not None for v in (radius, min_size, periodic, locator, feature_angle)):
+            raise ValueError("an octree's components are its visible leaves joined through "
+                             "their faces: it takes none of radius, min_size, periodic, "
+                             "locator and feature_angle")
+        from tack.dataset.algorithms._octree_components import octree_components
+
+        return octree_components(data)
     if feature_angle is not None:
         if not 0.0 <= feature_angle <= 180.0:
             raise ValueError(f"the feature angle is in degrees, 0 to 180, not "

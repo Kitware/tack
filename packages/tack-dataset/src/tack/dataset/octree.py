@@ -277,7 +277,7 @@ class OctreeDataSet:
     """
 
     def __init__(self, roots, tree, level, key, fields=None, mask=None, world=None,
-                 units=None):
+                 units=None, _ordered=False):
         from tack.dataset.topology import StructuredTopology
 
         if not isinstance(roots.topology, StructuredTopology) or \
@@ -307,9 +307,16 @@ class OctreeDataSet:
         if len(key) and (key >> (d * level).astype(np.uint64)).any():
             raise ValueError("a key holds dimension bits a level: one is too large for its "
                              "level")
-        order = _preorder(tree, level, key, d)
-        self._tree, self._level, self._key = tree[order], level[order], key[order]
-        _check_ancestors(self._tree, self._level, self._key, d)
+        if _ordered:
+            # A filter's nodes: a subset of an octree's in pre-order that keeps every
+            # kept node's parent and all its siblings (`limit_depth`, `extract_box`),
+            # so in pre-order and whole already.
+            order = np.arange(len(tree))
+            self._tree, self._level, self._key = tree, level, key
+        else:
+            order = _preorder(tree, level, key, d)
+            self._tree, self._level, self._key = tree[order], level[order], key[order]
+            _check_ancestors(self._tree, self._level, self._key, d)
         leaf = _leaves(self._tree, self._level, self._key, d)
         marks = np.where(leaf, 0, Ghosts.REFINEDCELL).astype(np.uint8)
         if mask is not None:
@@ -332,6 +339,37 @@ class OctreeDataSet:
                       for name, unit in (units or {}).items()}
         self._geometry = None
         self._carried_keys = None
+        self._topology = {}          # what `_octree_topology` derives, made once
+
+    def with_fields(self, names):
+        """Gives this octree with the fields ``names`` alone, sharing its structure.
+
+        The view's fields and their units are its own; everything else is the
+        octree's. What is derived from the structure (``geometry``, ``children``,
+        ``face_neighbours``, ...) is made once for the octree and all its views,
+        on whichever is asked first.
+
+        Parameters
+        ----------
+        names : iterable of str
+            The fields to keep.
+
+        Returns
+        -------
+        OctreeDataSet
+            A view of this octree.
+
+        Raises
+        ------
+        KeyError
+            If a name is not one of the octree's fields.
+        """
+        names = list(names)
+        missing = [n for n in names if n not in self.fields]
+        if missing:
+            raise KeyError(f"no such fields: {', '.join(map(repr, missing))}")
+        return _FieldView(self, {n: self.fields[n] for n in names},
+                          {n: u for n, u in self.units.items() if n in names})
 
     # -- what it holds ---------------------------------------------------
 
@@ -383,6 +421,59 @@ class OctreeDataSet:
     def __repr__(self):
         return (f"OctreeDataSet({self.num_trees} trees, {self.num_nodes} nodes, "
                 f"{int(self.is_leaf.sum())} leaves, {self.dimension}D)")
+
+    # -- topology ----------------------------------------------------------
+
+    def parents(self):
+        """Gives each node's parent, made once.
+
+        Returns
+        -------
+        tack.Array
+            An i64 array, one entry a node: the parent's index in the nodes'
+            order, -1 at a root.
+        """
+        from tack.dataset import _octree_topology
+
+        return _octree_topology.parents(self)
+
+    def children(self):
+        """Gives each refined node's children, made once.
+
+        Returns
+        -------
+        OctreeChildren
+            ``(number, children)``: ``number`` (i32, one a node) numbers the
+            refined nodes from 1, meaningless at a leaf; ``children`` (i32, shape
+            ``(refined nodes, 2^d)``) holds each refined node's children in key
+            order, so node ``n``'s child at octant ``j`` (its bits x lowest) is
+            ``children[number[n] - 1, j]``. A node's first child is always the
+            next node, ``n + 1``.
+        """
+        from tack.dataset import _octree_topology
+
+        number, table = _octree_topology.children(self)
+        return _octree_topology.OctreeChildren(
+            number, table.reshape((len(table) >> self.dimension, 1 << self.dimension)))
+
+    def face_neighbours(self):
+        """Gives each node's neighbour across each of its faces, made once.
+
+        Face ``f`` is on axis ``f // 2``, its upper side when ``f`` is odd. The
+        neighbour is the node of the same level there, or the coarser leaf that
+        holds the place, or -1 beyond the roots. A node's neighbours are never
+        finer than itself: a refined neighbour's children are its children's
+        neighbours.
+
+        Returns
+        -------
+        tack.Array
+            An i32 array of shape ``(num_nodes, 2 * dimension)``.
+        """
+        from tack.dataset import _octree_topology
+
+        return _octree_topology.face_neighbours(self).reshape(
+            (self.num_nodes, 2 * self.dimension))
 
     def geometry(self):
         """Gives each node's lower corner and sides, relative to ``origin``, made once.
@@ -947,3 +1038,38 @@ def _root_cells(roots):
     lo = np.stack([m.reshape(-1) for m in mesh_lo[::-1]], axis=1)
     size = np.stack([m.reshape(-1) for m in mesh_size[::-1]], axis=1)
     return lo, size
+
+
+class _FieldView(OctreeDataSet):
+    """An octree's view with fields of its own (``OctreeDataSet.with_fields``).
+
+    Its ``fields`` and ``units`` are its own; every other attribute is its octree's,
+    read there and set there, so what is derived from the structure and kept on the
+    octree (``_geometry``, ``_topology``, ...) is made once for the octree and its
+    views. A copy of a view is a plain octree (``__copy__``), so what a filter sets
+    on its copy stays its own.
+    """
+
+    def __init__(self, base, fields, units):
+        base = base.__dict__.get("_base", base)     # a view of a view: of the octree
+        self.__dict__.update(_base=base, fields=fields, units=units)
+
+    def __getattr__(self, name):
+        base = self.__dict__.get("_base")
+        if base is None:                             # being made (copy, pickle)
+            raise AttributeError(name)
+        return getattr(base, name)
+
+    def __setattr__(self, name, value):
+        if name in ("fields", "units"):
+            self.__dict__[name] = value
+        else:
+            setattr(self.__dict__["_base"], name, value)
+
+    def __copy__(self):
+        # A plain octree: the octree's attributes as they are (its nodes, what it
+        # has derived so far), the view's fields.
+        out = object.__new__(OctreeDataSet)
+        out.__dict__.update(self.__dict__["_base"].__dict__)
+        out.fields, out.units = dict(self.fields), dict(self.units)
+        return out

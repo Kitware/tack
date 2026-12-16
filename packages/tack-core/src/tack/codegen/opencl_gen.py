@@ -75,6 +75,7 @@ class OpenCLCodeGen(CUDACodeGen):
     """
 
     _table_dialect = 'opencl'
+    _INDIRECT_POINTER = "__global const {t}* const __global*"
     _BOUNDS_DIALECT = 'opencl'
     _FLOAT_BITS = ("as_float({bits}u)", "as_double({bits}UL)")
 

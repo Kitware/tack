@@ -29,6 +29,7 @@ import numpy as np
 from tack.codegen.reductions import array_reduction_source
 from tack.lang import ir
 from tack.lang.array import DeviceBuffer, pointer_view_fields
+from tack.lang.array_table import reads_through_tables
 from tack.lang.ir_array_table import launch_params
 from tack.lang.parallel_dims import launch_geometry
 from tack.lang.types import ScalarType, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64
@@ -46,6 +47,7 @@ from tack.runtime.kernel_utils import (
     new_kernel_cache,
 )
 from tack.runtime.reductions import REDUCTION_IDENTITIES, empty_reduction, reduce_numpy
+from tack.runtime.residency import Resident, holding, init_residency, resident
 
 _L0_SUPPORTED_DTYPES = frozenset({i8, u8, i16, u16, i32, u32, i64, u64, f32, f64})
 from tack.codegen.identifiers import kernel_entry_name
@@ -853,8 +855,9 @@ def _load_kernel(backend, spirv: bytes, kernel_name: str, param_types, param_is_
     refuses -- another stepping, another IGC -- falls back to the SPIR-V.
 
     ``indirect``: the kernel reads its arrays through an array table
-    (`ir_array_table`), so they are not its arguments, and the driver must
-    make memory of every kind resident for it (`zeKernelSetIndirectAccess`).
+    (`ir_array_table`), or an `ArrayTable`'s, so they are not its arguments,
+    and the driver must make memory of every kind resident for it
+    (`zeKernelSetIndirectAccess`).
     """
     ze = _get_ze()
     module = None
@@ -971,8 +974,9 @@ class _HostStaging:
         _get_ze().zeMemFree(self._context, block.ptr)
 
 
-class L0Buffer(DeviceBuffer):
-    """Device-resident buffer backed by a Level Zero device allocation.
+class _L0Storage(DeviceBuffer):
+    """Device-resident buffer backed by a Level Zero device allocation
+    (`L0Buffer`, which adds spilling to host memory).
 
     Data lives on the GPU. Everything that touches it goes through the
     backend's queue, in order with the launches: ``from_numpy`` and ``fill``
@@ -995,23 +999,30 @@ class L0Buffer(DeviceBuffer):
         self._shape = shape
         self._nbytes = int(math.prod(shape)) * self._numpy_dtype.itemsize
 
-        ze = _get_ze()
-        alloc_size = max(self._nbytes, 1)
+        # Not cleared: a new array's contents are unspecified (`tack.empty`);
+        # TACK_FILL_NEW or debug mode fills it (`array._filled_new`).
+        self._device_ptr = self._new_memory()
 
-        # Allocate device memory
+    def _new_memory(self):
+        """Device memory for this buffer's bytes: its pointer, a ``c_void_p``."""
+        ze = _get_ze()
+        backend = self._backend
+        alloc_size = max(self._nbytes, 1)
         alloc_desc = ze_device_mem_alloc_desc_t(
             stype=ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC,
             pNext=None, flags=0, ordinal=0)
-        self._device_ptr = ctypes.c_void_p()
+        ptr = ctypes.c_void_p()
         result = ze.zeMemAllocDevice(backend._context, ctypes.byref(alloc_desc),
-                                     alloc_size, 0, backend._device,
-                                     ctypes.byref(self._device_ptr))
+                                     alloc_size, 0, backend._device, ctypes.byref(ptr))
         if result in (ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY, ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY):
             raise DeviceMemoryError(f"Level Zero is out of memory for {alloc_size} bytes "
                                     f"(ze_result_t 0x{result:08x})")
         _check_ze(result, "zeMemAllocDevice")
-        # Not cleared: a new array's contents are unspecified (`tack.empty`);
-        # TACK_FILL_NEW or debug mode fills it (`array._filled_new`).
+        return ptr
+
+    def _free_memory(self, ptr):
+        """Free ``ptr`` after the work queued so far (the driver defers it)."""
+        self._backend._free(ptr)
 
     @property
     def address(self) -> int:
@@ -1185,12 +1196,25 @@ class L0Buffer(DeviceBuffer):
         return self._nbytes
 
     def __del__(self):
-        if hasattr(self, '_device_ptr') and self._device_ptr and getattr(self, '_owned', True):
+        ptr = self._owned_pointer()         # None while spilled: nothing to free
+        if ptr and getattr(self, '_owned', True):
             try:
                 # After every launch queued so far, which may still use it.
-                self._backend._free(self._device_ptr)
+                self._free_memory(ptr)
             except Exception:
                 pass
+
+
+class L0Buffer(Resident, _L0Storage):
+    """Device-resident buffer backed by a Level Zero device allocation, which
+    Tack may spill to host memory when the device runs out
+    (`tack.runtime.residency`).
+
+    Data lives on the GPU. Everything that touches it goes through the
+    backend's queue, in order with the launches (`_L0Storage`).
+    """
+
+    _view_pointer = ctypes.c_void_p     # what the driver's calls take
 
 
 class _ListMarker:
@@ -1301,8 +1325,9 @@ class L0TextureImage:
 
         # Device → host staging buffer → image, then wait for both before
         # freeing the staging memory they use. Uploads are rare; launches
-        # are not. The queue is shared, so the appends hold its lock.
-        with backend._launch_lock:
+        # are not. The queue is shared, so the appends hold its lock (which
+        # is also the residency lock, `holding`).
+        with backend._launch_lock, resident((array._buffer,)):
             backend._ordered(ze.zeCommandListAppendMemoryCopy(
                 backend._queue, host_ptr,
                 array._buffer.device_ptr, nbytes,
@@ -1634,6 +1659,9 @@ class LevelZeroBackend(GPUBackend):
         # dispatch, reduction and copy on this backend. Reentrant because a
         # dispatch copies its scalar pack into place while holding it.
         self._launch_lock = threading.RLock()
+        # It is the residency lock too: a spill is excluded while a launch,
+        # reduction or copy reads pointers and appends (`residency`).
+        init_residency(self, self._launch_lock)
 
         # The backend's queue: one asynchronous immediate command list. Every
         # launch, fill and copy is appended to it, followed by a barrier, and
@@ -1731,6 +1759,12 @@ class LevelZeroBackend(GPUBackend):
         memory."""
         props = getattr(self, "_dev_props", None)
         return bool(props is not None and props.flags & 1)
+
+    @property
+    def spills(self) -> bool:
+        """Arrays are spilled to host memory when the device runs out, or past a
+        budget: not on an integrated GPU, whose memory is the host's."""
+        return not self.integrated
 
     def synchronize(self):
         """Wait for every launch, fill and copy queued on this backend. A
@@ -1854,7 +1888,9 @@ class LevelZeroBackend(GPUBackend):
         param_types = [p.type_annotation for p in params]
         param_is_array = [p._is_array for p in params]
         param_is_texture = [p._is_texture for p in params]
-        indirect = any(p._is_array_table for p in params)
+        # Arrays a kernel reaches through an address (#480's table of its own
+        # arrays, an ArrayTable's) need memory made resident for it.
+        indirect = any(p._is_array_table for p in params) or reads_through_tables(ir_func)
         return _load_kernel(self, spirv_bytes, kernel_name, param_types, param_is_array,
                             param_is_texture, workgroup_size, full_groups,
                             opencl_source=opencl_source, indirect=indirect)
@@ -1913,7 +1949,8 @@ class LevelZeroBackend(GPUBackend):
                                 artifact["param_types"], artifact["param_is_array"],
                                 artifact["param_is_texture"], artifact["workgroup_size"],
                                 artifact["full_workgroups"], native=artifact["native"],
-                                indirect=bool(artifact["array_table"]))
+                                indirect=(bool(artifact["array_table"])
+                                          or reads_through_tables(ir_func)))
         pack_info = artifact["pack_info"]
         # The scalar pack buffers are device memory of this process, made
         # from this call's scalars as _build_variant makes them.
@@ -1950,8 +1987,9 @@ class LevelZeroBackend(GPUBackend):
         kernel = compiled_kernel._kernel
         block_dim = compiled_kernel._workgroup_size
 
-        # The reduction kernel's arguments and the command list are shared.
-        with self._launch_lock:
+        # The reduction kernel's arguments and the command list are shared;
+        # the input is pinned and resident (the lock is the residency lock).
+        with self._launch_lock, holding(self, (array._buffer,)):
             # Set arguments: input, output, __n__
             in_ptr = array._buffer.device_ptr
             out_ptr = out_buf.device_ptr

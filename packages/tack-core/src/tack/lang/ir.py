@@ -416,6 +416,23 @@ class IRTableLoad(IRNode):
         self.index = index
 
 
+class IRIndirectLoad(IRNode):
+    """``address[index]``: a load through an address computed in the kernel.
+
+    ``address`` is a u64 expression holding the start of an array of
+    ``dtype`` elements; ``index`` counts elements (scalar components) from
+    it. Lowering emits it for ``table[b, k]`` on an ``ArrayTable``, the
+    address read from the table's entry ``b`` (`tack.lang.array_table`):
+    one launch reads arrays allocated apart. Read only; debug mode checks
+    ``index`` as it does an array's (``IRBoundsCheck``).
+    """
+
+    def __init__(self, address, index, dtype):
+        self.address = address
+        self.index = index
+        self.dtype = dtype
+
+
 class IRTextureSample(IRNode):
     """Sample a 3D texture at normalized coordinates (u, v, w) in [0, 1].
 
@@ -531,6 +548,8 @@ def dump(node, indent=0) -> str:
     if isinstance(node, IRTableLoad):
         values = ", ".join(str(v) for v in node.values)
         return f"{prefix}Table[{node.dtype.name}]({values})[{dump(node.index)}]"
+    if isinstance(node, IRIndirectLoad):
+        return f"{prefix}Indirect[{node.dtype.name}]({dump(node.address)})[{dump(node.index)}]"
     if isinstance(node, IRTextureSample):
         coords = ", ".join(dump(c) for c in node.coords)
         return f"{prefix}TexSample({node.array_name}, [{coords}], shape={node.shape})"

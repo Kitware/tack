@@ -18,7 +18,12 @@ D1 and D2).
   table of buckets of points (as many as the smallest box has, rounded down to a power
   of two), each holding the first box that starts in it.
 - **Fields are the hierarchy's joined arrays, the marks its joined marks**, so refined
-  and hidden cells are masked as they are in each box.
+  and hidden cells are masked as they are in each box. A field's join is a view where
+  the boxes' values are views of one buffer; where each box holds its own array, a
+  table of their addresses (``_BoxTable``, ``docs/design/plans/box-set-tables.md``):
+  the views read a cell's value, or a corner's, in its box by its index there
+  (``cell_box_index``, ``point_box_index``), with no copy; only on a device whose
+  kernels read no tables (Warp), or for implicit values, a copy.
 
 Image boxes of 2 or 3 dimensions on one device. Over MPI ranks a rank's box set
 holds its own boxes (D9). ``AMRDataSet.box_set`` makes one; the filters that take a
@@ -91,6 +96,24 @@ class _BoxSetQuads:
         a, b = self._corner(j)
         return [c[0] + a, c[1] % self.cy + b, 0]
 
+    @tack.func
+    def cell_box_index(self, c):
+        """Cell ``c``'s index in its box, where a box's own array of cell values
+        holds its value (`_BoxTable.get_box`)."""
+        return c[0] + self.cx * (c[1] % self.cy)
+
+    @tack.func
+    def cell_box_ijk(self, c):
+        """Cell ``c``'s (i, j, k) in its box (`_BoxGridTable.get_box_at`)."""
+        return [c[0], c[1] % self.cy, 0]
+
+    @tack.func
+    def point_box_index(self, c, j):
+        """Corner ``j``'s index in its cell's box, where a box's own array of point
+        values holds its value."""
+        a, b = self._corner(j)
+        return (c[0] + a) + (c[1] % self.cy + b) * self.nx
+
 
 class _BoxSetHexahedra:
     """The cells of a group of same-shaped 3D boxes, by ``c = (i, j, k)``, ``k`` running
@@ -138,6 +161,24 @@ class _BoxSetHexahedra:
         """Corner ``j``'s (i, j, k) in its cell's box."""
         a, b, d = self._corner(j)
         return [c[0] + a, c[1] + b, c[2] % self.cz + d]
+
+    @tack.func
+    def cell_box_index(self, c):
+        """Cell ``c``'s index in its box, where a box's own array of cell values
+        holds its value (`_BoxTable.get_box`)."""
+        return c[0] + self.cx * (c[1] + self.cy * (c[2] % self.cz))
+
+    @tack.func
+    def cell_box_ijk(self, c):
+        """Cell ``c``'s (i, j, k) in its box (`_BoxGridTable.get_box_at`)."""
+        return [c[0], c[1], c[2] % self.cz]
+
+    @tack.func
+    def point_box_index(self, c, j):
+        """Corner ``j``'s index in its cell's box, where a box's own array of point
+        values holds its value."""
+        a, b, d = self._corner(j)
+        return (c[0] + a) + ((c[1] + b) + (c[2] % self.cz + d) * self.ny) * self.nx
 
 
 #: log2 of the fewest points in a bucket of ``_BoxSetPoints``' table: a box set of
@@ -228,6 +269,120 @@ class _BoxValues(_Implicit):
         while self.starts[b + 1] <= e:
             b += 1
         return self.values[b]
+
+
+@tack.device_class
+class _BoxTable(_Implicit):
+    """Each box's own array of a field, read where it is through an ``ArrayTable``
+    (``docs/design/plans/box-set-tables.md``, D3 and D6): what the box set holds where
+    the boxes' values are separate arrays, rather than joining them by a copy.
+
+    By the box and the entity's index in it (``get_box``), as the box set's views read
+    a cell's value or a corner's (``_BoxCellValue``, ``_BoxTablePointAddress``), it is
+    one load through the table. By a global id (``get``), the box is found first by
+    the table of buckets ``_BoxSetPoints`` uses. ``STORED_READ``: it reads as cheaply
+    as a stored array, so ``arrays.materialize`` passes it through, uncopied."""
+
+    STORED_READ = True
+
+    def __init__(self, table, starts, first, shift, size):
+        self.table = table
+        self.starts = starts
+        self.first = first
+        self.shift = shift
+        element = table.element_dtype
+        width = element.shape[0] if getattr(element, "shape", ()) else None
+        _metadata(self, size, width, element.scalar_dtype if width else element)
+
+    @tack.func
+    def box_of(self, e):
+        b = self.first[e >> self.shift]
+        while self.starts[b + 1] <= e:
+            b += 1
+        return b
+
+    @tack.func
+    def get(self, e):
+        b = self.box_of(e)
+        return self.table[b, e - self.starts[b]]
+
+    @tack.func
+    def get_box(self, b, k):
+        """Value ``k`` of box ``b``'s own array."""
+        return self.table[b, k]
+
+    @tack.func
+    def get_cell(self, b, i, j, k, nx, ny):
+        """Value ``(i, j, k)`` of box ``b``, a grid of ``nx * ny`` a layer (`by_box`)."""
+        return self.table[b, i + nx * (j + ny * k)]
+
+
+@tack.device_class
+class _BoxGridTable(_BoxTable):
+    """A `_BoxTable` of windows of the boxes' grown arrays (``tack.arrays.Window``, an
+    AMReX FAB's own cells inside its ghost layers): also read by the entity's (i, j,
+    k) in its box (``get_box_at``), as the box set's views know it, with no division
+    (``docs/design/plans/box-set-tables.md``, D4)."""
+
+    @tack.func
+    def get_box_at(self, b, at):
+        return self.table[b, at[0], at[1], at[2]]
+
+    @tack.func
+    def get_cell(self, b, i, j, k, nx, ny):
+        return self.table[b, i, j, k]          # the window's own (i, j, k): no division
+
+
+def _box_table(values, starts):
+    """``values`` (each box's, in the box set's order) read in place through a table
+    (`_BoxTable`, or `_BoxGridTable` for windows of grown arrays), with ``starts``
+    each box's first entity then the total; or None where a table cannot read them
+    (other implicit arrays, components not evenly spaced, a device whose kernels read
+    no tables), and the box set joins them. Each box's values may be a stored array,
+    a ``tack.arrays.Window`` of one (a FAB: the box's own cells inside its grown
+    array) or ``tack.arrays.Components`` of such (a FAB's components, slowest)."""
+    starts = np.asarray(starts, np.int64)
+    if not values or not all(arrays.size_of(v) == n
+                             for v, n in zip(values, np.diff(starts))):
+        return None
+    try:
+        table = tack.ArrayTable(values)
+    except (TypeError, ValueError, NotImplementedError):
+        return None
+    shift = _bucket_shift(starts)
+    kind = _BoxGridTable if table._table_element[2] else _BoxTable
+    with table.device:
+        return kind(table, tack.array(starts, tack.i64),
+                    tack.array(_buckets(starts, shift), tack.i64), shift, int(starts[-1]))
+
+
+@tack.device_class
+class _ByStart:
+    """A box set's values in one array, the boxes end to end, read as a table of them
+    is (``get_box``): value ``k`` of box ``b`` at ``starts[b] + k``. So one kernel
+    reads by box whether the boxes' values are joined or each its own (`by_box`)."""
+
+    def __init__(self, values, starts):
+        self.values = values
+        self.starts = starts
+
+    @tack.func
+    def get_box(self, b, k):
+        return self.values[self.starts[b] + k]
+
+    @tack.func
+    def get_cell(self, b, i, j, k, nx, ny):
+        return self.values[self.starts[b] + i + nx * (j + ny * k)]
+
+
+def by_box(values, starts):
+    """``values`` read by box and index (``get_box``) or by box and (i, j, k)
+    (``get_cell``, given the box's layer of ``nx * ny``): a table of the boxes' own
+    arrays as it is (a table of windows reading ``(i, j, k)`` with no division), else
+    the array (materialized) with ``starts``, each box's first id."""
+    if isinstance(values, _BoxTable):
+        return values
+    return _ByStart(arrays.materialize(values), starts)
 
 
 @tack.kernel
@@ -493,13 +648,34 @@ def _cleared(marks, bits):
     return out
 
 
-def _joined_and_stamp(values, given=None):
-    """Join stored arrays and remember the revisions of a copy and its sources."""
+def _joined_and_stamp(values, given=None, starts=None):
+    """Join stored arrays and remember the revisions of a copy and its sources: a view
+    where they are views of one buffer, a table where they are separate arrays a table
+    reads (``starts``, each box's first entity then the total; `_box_table`), else a
+    copy. A view and a table see writes into the boxes' values (stamp None)."""
     view = arrays._joined_view(values)
     if view is not None:
         return view, None
+    if starts is not None:
+        table = _box_table(values, starts)
+        if table is not None:
+            return table, None
+    values = [arrays.materialize(v) for v in values]
     joined = tack.concat(values)
     return joined, arrays._revision((joined, given or values))
+
+
+def _entity_starts(topology, kind):
+    """Each box's first cell (``kind`` "cells") or point, then the total (i64, host),
+    in the box set's order; made once a topology."""
+    kept = topology.__dict__.setdefault("_entity_starts", {})
+    if kind not in kept:
+        cells = topology.box_cells
+        live = np.arange(3) < topology.dimension
+        counts = (np.prod(cells, axis=1) if kind == "cells"
+                  else np.prod(np.where(live, cells + 1, 1), axis=1))
+        kept[kind] = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    return kept[kind]
 
 
 def _unwritten(stamp, joined, sources):
@@ -637,7 +813,7 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                 raise NotImplementedError(
                     f"a box set carries fields with values on cells or points; {name!r} "
                     f"is in {type(parts[0].space).__name__}")
-            values = [arrays.materialize(f.values) for f in parts]
+            values = [f.values for f in parts]       # a table may read them as they are
             space = parts[0].space
             if any(_kind(f) != kind or isinstance(f.space, Values) != isinstance(space, Values)
                    or f.unit != parts[0].unit
@@ -650,8 +826,14 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                 target = Values(data, space.on)
             else:
                 target = Constant(data) if kind == "cells" else H1(data)
-            together, stamp = _joined_and_stamp(values, [f.values for f in parts])
+            together, stamp = _joined_and_stamp(values, [f.values for f in parts],
+                                                _entity_starts(topology, kind))
             data.fields[_stored_key(name, target)] = Field(target, together, parts[0].unit)
+            if isinstance(together, _BoxTable) and arrays._outside(values):
+                # A table over memory Tack did not allocate (a simulation's) holds
+                # addresses the simulation may free or move after the step: made
+                # again each call, never kept (D1).
+                continue
             joined[(level, name)] = (tuple(parts), tuple(f.values for f in parts), kind,
                                      together, stamp)
         marks = [box.ghosts for box in boxes]

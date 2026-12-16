@@ -156,23 +156,33 @@ def _boundary_points(topology):
     ids a face, padded with -1), or a polyhedral topology's faces, of any size; a
     mixed one's stored polyhedral faces (its first face ids) from their points,
     since one of more than four has no row."""
+    from tack.dataset import _matching
+    from tack.dataset.carry import _take
     from tack.dataset.polyhedra import _ranges
 
     faces = topology.faces()
-    boundary = arrays.to_host(faces.boundary()).astype(np.int64)
+    on_device = faces.boundary()
+    boundary = arrays.to_host(on_device).astype(np.int64)
     stored = None
     if not hasattr(faces, "rows"):
         stored = boundary
         chosen = np.zeros(0, np.int64)
     else:
-        chosen = arrays.to_host(faces.rows).reshape(-1, 4)[boundary].reshape(-1)
+        # The boundary faces' rows alone, taken on the device, not every face's
+        # rows copied to the host (12M of them for 4M hexahedra) to pick from.
+        if not len(boundary):
+            chosen = np.zeros(0, np.int64)
+        elif isinstance(faces.rows, tack.Array):
+            chosen = arrays.to_host(_take(faces.rows, on_device)).reshape(-1)
+        else:
+            chosen = arrays.to_host(faces.rows).reshape(-1, 4)[boundary].reshape(-1)
         if getattr(topology, "has_polyhedra", False):
             stored = boundary[boundary < topology.num_polyhedral_faces]
     if stored is not None and len(stored):
         offsets = arrays.to_host(topology.face_offsets).astype(np.int64)
         chosen = np.concatenate([chosen, arrays.to_host(topology.face_points)[
             _ranges(offsets[stored], offsets[stored + 1] - offsets[stored])]])
-    chosen = np.unique(chosen)
+    chosen = _matching.unique(chosen)
     return chosen[chosen >= 0].astype(np.int64)
 
 

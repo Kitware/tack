@@ -202,6 +202,12 @@ def parents(octree):
     return _derived(octree, "parents", make)
 
 
+def roots(octree):
+    """The nodes of level 0, the trees' roots, in their order: a host i64 array, made
+    once an octree."""
+    return _derived(octree, "roots", lambda o: np.flatnonzero(o._level == 0).astype(np.int64))
+
+
 def nodes_per_level(octree):
     """How many nodes each level has: a host array of ``finest + 2`` counts (the
     last 0), made once an octree."""
@@ -287,11 +293,11 @@ def root_rows(octree):
         d = octree.dimension
         span = 3 ** d
         nx, ny, nz = ([n - 1 for n in octree.roots.topology.point_dims] + [1])[:3]
-        roots = np.flatnonzero(octree._level == 0).astype(np.int64)
+        level0 = roots(octree)
         with octree.device:
-            rows = tack.empty((len(roots) * span,), tack.i32)
-            if len(roots):
-                roots_d = tack.array(roots, tack.i64)
+            rows = tack.empty((len(level0) * span,), tack.i32)
+            if len(level0):
+                roots_d = tack.array(level0, tack.i64)
                 root_of = tack.full((nx * ny * nz,), -1, tack.i32)
                 _root_map(roots_d, octree.tree, root_of)
                 _grid_rows(roots_d, octree.tree, root_of, nx, ny, nz, d, span, rows)

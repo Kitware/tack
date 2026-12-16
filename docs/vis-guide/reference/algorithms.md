@@ -58,6 +58,7 @@ topologies, sets, implicit functions, locators -- are in
 - [Point clouds](#point-clouds): Points as vertex cells: neighbours found through a `PointLocator`.
 - [Pieces and ghosts](#pieces-and-ghosts): A `PartitionedDataSet`'s pieces, over MPI ranks or not.
 - [Adaptive mesh refinement](#adaptive-mesh-refinement): Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and the rest above take one too.
+- [Octrees](#octrees): Algorithms only an `OctreeDataSet` takes, octree in and octree out; `threshold`, `probe`, `statistics` and `voxelize` above take one too.
 
 ## Cells kept whole
 
@@ -65,7 +66,7 @@ New datasets of some of the input's cells, unchanged, with only the points they 
 
 | Algorithm | Gives | Takes | VTK | Viskores |
 |---|---|---|---|---|
-| [`threshold`](#tack.dataset.algorithms.threshold.threshold) | cells whose field lies in a range | dataset | vtkThreshold | Threshold |
+| [`threshold`](#tack.dataset.algorithms.threshold.threshold) | cells whose field lies in a range; of an octree, the leaves outside it hidden | dataset, AMR, octree | vtkThreshold, vtkHyperTreeGridThreshold | Threshold |
 | [`extract_cells`](#tack.dataset.algorithms.extract_cells.extract_cells) | cells by id, array or cell set | dataset | vtkExtractCells | — |
 | [`extract_geometry`](#tack.dataset.algorithms.extract_geometry.extract_geometry) | cells inside (or outside, or cut by) an implicit function | dataset | vtkExtractGeometry | ExtractGeometry |
 | [`extract_extent`](#tack.dataset.algorithms.extract_extent.extract_extent) | a box of a structured grid, every n-th point | dataset | vtkExtractGrid | ExtractStructured |
@@ -518,4 +519,27 @@ Algorithms only an `AMRDataSet` takes; `ghost_cells`, `probe`, `statistics` and 
     options: {show_root_full_path: false}
 
 ::: tack.dataset.algorithms.dual_grid.dual_grid
+    options: {show_root_full_path: false}
+
+## Octrees
+
+Algorithms only an `OctreeDataSet` takes, octree in and octree out; `threshold`, `probe`, `statistics` and `voxelize` above take one too. Nothing is interpolated: the output is cell data on an octree.
+
+| Algorithm | Gives | Takes | VTK | Viskores |
+|---|---|---|---|---|
+| [`average_up`](#tack.dataset.algorithms.octrees.average_up) | each refined node the mean of its visible leaves, weighted by measure | octree | vtkHyperTreeGridEvaluateCoarse | — |
+| [`limit_depth`](#tack.dataset.algorithms.octrees.limit_depth) | the nodes down to a level, those refined below it leaves of their leaves' mean | octree | vtkHyperTreeGridDepthLimiter | — |
+| [`axis_slice`](#tack.dataset.algorithms.octrees.axis_slice) | the plane at a coordinate along an axis, as a 2D octree | octree | vtkHyperTreeGridAxisCut | — |
+| [`extract_box`](#tack.dataset.algorithms.octrees.extract_box) | the subtrees that meet a box | octree | — | — |
+
+::: tack.dataset.algorithms.octrees.average_up
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.octrees.limit_depth
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.octrees.axis_slice
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.octrees.extract_box
     options: {show_root_full_path: false}

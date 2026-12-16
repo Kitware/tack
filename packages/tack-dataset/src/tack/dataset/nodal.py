@@ -231,7 +231,11 @@ def _lagrange_at(shape, order, nodes, pc):
     changes nothing but the conditioning). Refuses nodes that do not determine the
     space."""
     vandermonde = nodal_modes(shape, order, nodes)
-    scale = 1.0 / np.linalg.norm(vandermonde, axis=0)
+    norms = np.linalg.norm(vandermonde, axis=0)
+    if not np.all(np.isfinite(norms)) or np.any(norms == 0):
+        raise ValueError(f"these nodes do not determine the order-{order} space of a "
+                         f"{shape.__name__}")
+    scale = 1.0 / norms
     vandermonde = vandermonde * scale
     condition = np.linalg.cond(vandermonde)
     if not np.isfinite(condition) or condition > _SINGULAR:
@@ -266,11 +270,18 @@ def _permutation(given, target):
     in another order (to 1e-12), else ``None``."""
     if given.shape != target.shape:
         return None
-    gap = np.abs(target[:, None, :] - given[None, :, :]).max(axis=2)
-    match = gap < 1e-12
-    if not (match.sum(axis=1) == 1).all():
-        return None
-    out = match.argmax(axis=1)
+    if np.array_equal(given, target):
+        return np.arange(len(target))
+    # An order-15 hex has 4096 nodes. Bound temporary storage while
+    # matching shuffled lattices, retaining the coordinate-wise tolerance.
+    out = np.empty(len(target), np.int64)
+    for first in range(0, len(target), 64):
+        chunk = target[first:first + 64]
+        gap = np.abs(chunk[:, None, :] - given[None, :, :]).max(axis=2)
+        match = gap < 1e-12
+        if not (match.sum(axis=1) == 1).all():
+            return None
+        out[first:first + len(chunk)] = match.argmax(axis=1)
     return out if len(set(out.tolist())) == len(out) else None
 
 
@@ -302,6 +313,9 @@ def _from_tack(shape, order, family, key):
     found = _permutation(target, nodes)
     if found is not None:
         return ("take", found)
+    # The output nodes must themselves define a basis. A round trip reuses
+    # the import plan from the cache.
+    _to_tack(shape, order, family, key)
     if shape is shapes.Pyramid and order == 2:
         return ("matrix", _pyramid_quadratic_at(nodes))
     return ("matrix", _lagrange_at(shape, order, target, nodes))
@@ -368,13 +382,14 @@ def _cells_and_orders(topology, order):
     present, sorted."""
     n = topology.num_cells
     types = _cell_types(topology)
-    if np.ndim(order) == 0 and not hasattr(order, "numpy"):
-        orders = np.full(n, int(order), np.int64)
-    else:
-        host = order.numpy() if hasattr(order, "numpy") else order
-        orders = np.asarray(host).reshape(-1).astype(np.int64)
-        if orders.shape[0] != n:
-            raise ValueError(f"an order per cell: {n} orders, not {orders.shape[0]}")
+    host = np.asarray(order.numpy() if hasattr(order, "numpy") else order)
+    if (host.dtype.kind not in "iuf" or not np.all((host >= 0) & (host <= 15))
+            or np.any(host != np.trunc(host))):
+        raise ValueError("a nodal order must be a whole number from 0 to 15")
+    orders = (np.full(n, int(host), np.int64) if host.ndim == 0
+              else host.reshape(-1).astype(np.int64))
+    if orders.size != n:
+        raise ValueError(f"an order per cell: {n} orders, not {orders.size}")
     present = np.unique(types * 16 + orders) if n else np.zeros(0, np.int64)
     return types, orders, [(shapes.shape_class(int(k) // 16), int(k) % 16) for k in present]
 
@@ -409,9 +424,9 @@ def _blocks(counts):
 def _host_values(values):
     """``values`` on the host, ``(n,)`` or ``(n, k)``, and the element type to give them
     back in."""
-    if isinstance(values, tack.Array):
-        return np.asarray(values.numpy()), values.dtype
-    host = np.asarray(values)
+    host = np.asarray(values.numpy() if isinstance(values, tack.Array) else values)
+    if host.dtype.kind not in "fiu":
+        raise TypeError("nodal values must be real numbers")
     if host.ndim == 1:
         return host, None
     if host.ndim != 2:
@@ -488,12 +503,14 @@ def from_nodal(data, values, *, order, nodes, basis=None, unit=None):
     family = _family(pairs, sets, basis)
     # In blocks, as the producer's values are, on every device (a tensor basis of
     # order 3 and up is cell-fastest on a GPU by default).
-    space = L2(data, order=order if np.ndim(order) or hasattr(order, "numpy") else int(order),
+    space = L2(data, order=orders if np.ndim(order) or hasattr(order, "numpy") else int(order),
                basis=family, layout="blocks")
     counts = np.empty(n, np.int64)
     for shape, p in pairs:
         counts[(types == int(shape.ID)) & (orders == p)] = _count(shape, p)
     given = _blocks(counts)
+    if isinstance(values, tack.Array) and len(values.shape) != 1:
+        raise ValueError("a Tack array of nodal values must have one scalar or vector per node")
     size = values.size if isinstance(values, tack.Array) else len(values)
     if size != given[-1]:
         raise ValueError(f"these cells' nodal bases hold {int(given[-1])} values, not {size}")
@@ -501,7 +518,7 @@ def from_nodal(data, values, *, order, nodes, basis=None, unit=None):
     unchanged = all(kind == "take" and np.array_equal(how, np.arange(len(how)))
                     and _count(s, p) == len(how) for (s, p), (kind, how) in plans.items())
     if unchanged and isinstance(values, tack.Array) and values.size == space.size:
-        return Field(space, values, unit=unit)          # the producer's array, as it is
+        return Field(space, values.to_device(topology.device), unit=unit)
     host, element = _host_values(values)
     offsets = np.asarray(arrays.to_host(space.offsets)).reshape(-1).astype(np.int64)
     dtype = host.dtype if np.issubdtype(host.dtype, np.floating) else np.float64
@@ -560,7 +577,7 @@ def to_nodal(field, nodes):
                                   "to its Lagrange companion first")
     topology = space.topology
     n = topology.num_cells
-    order = space.order
+    order = space.cell_keys() if space.varies else space.order
     types, orders, pairs = _cells_and_orders(topology, order)
     sets = _node_sets(nodes)
     _complete(sets, pairs)
@@ -575,7 +592,8 @@ def to_nodal(field, nodes):
     for shape, p in pairs:
         counts[(types == int(shape.ID)) & (orders == p)] = _count(shape, p)
     given = _blocks(counts)
-    out = np.empty((int(given[-1]), *host.shape[1:]), host.dtype)
+    dtype = host.dtype if np.issubdtype(host.dtype, np.floating) else np.float64
+    out = np.empty((int(given[-1]), *host.shape[1:]), dtype)
     for shape, p in pairs:
         kind, how = _from_tack(shape, p, family, _key(sets[(shape, p)]))
         cells = np.flatnonzero((types == int(shape.ID)) & (orders == p))

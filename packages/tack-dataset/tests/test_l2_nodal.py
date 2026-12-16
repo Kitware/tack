@@ -281,3 +281,21 @@ def test_refusals():
                          basis="gauss_legendre")
     with pytest.raises(ValueError, match="a shape is one of"):
         nodal.from_nodal(data, np.zeros(4), order=1, nodes={"tet": {1: good}})
+
+
+def test_integer_interpolation_and_list_orders():
+    data = td.uniform_grid((2,))
+    nodes = {"line": {1: [[0.25], [0.75]]}}
+    field = nodal.from_nodal(data, tack.array(np.array([0, 1], np.int32)),
+                             order=[1], nodes=nodes, basis="equispaced")
+    np.testing.assert_allclose(field.values.numpy(), [-0.5, 1.5])
+    np.testing.assert_allclose(nodal.to_nodal(field, nodes), [0, 1])
+    corners = {"line": {1: [[0], [1]]}}
+    ints = nodal.from_nodal(data, tack.array(np.array([0, 1], np.int32)),
+                            order=1, nodes=corners)
+    np.testing.assert_allclose(nodal.to_nodal(ints, nodes), [0.25, 0.75])
+    with pytest.raises(ValueError, match="do not determine"):
+        nodal.to_nodal(ints, {"line": {1: [[0.5], [0.5]]}})
+    for invalid in (-1, 16, 1.5):
+        with pytest.raises(ValueError, match="whole number"):
+            nodal.from_nodal(data, [0, 1], order=invalid, nodes=nodes)

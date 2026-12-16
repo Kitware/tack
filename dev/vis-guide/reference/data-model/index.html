@@ -48387,7 +48387,8 @@ taken).</p>
             <td>
               <div class="doc-md-description">
                 <p>If <code>polyhedral</code> is none of its values; polylines or polygons stand
-beside other cells; a cell type is not a shape Tack has; a structured
+beside other cells; a cell type is not a shape Tack has; VTK finds
+no tetrahedra for a convex point set; a structured
 grid's dimensions do not match its coordinates; an AMR block has
 ghost layers or does not fit its box; a hyper tree grid's branching
 factor is not 2; polyhedra are inconsistently wound without
@@ -48421,7 +48422,13 @@ corners cannot be read.</p>
 VTK Lagrange curves, quadrilaterals or hexahedra of one order <code>p</code>, which
 become linear cells on their corner points, with the geometry and point
 data in <code>H1(order=p, basis="equispaced")</code> (VTK's Lagrange nodes).
-Polyhedra stand beside the shapes, their faces matched once. A grid of
+Polyhedra stand beside the shapes, their faces matched once. Pentagonal and
+hexagonal prisms (<code>VTK_PENTAGONAL_PRISM</code>, <code>VTK_HEXAGONAL_PRISM</code>) are read
+as polyhedra of VTK's faces of them. A poly vertex (<code>VTK_POLY_VERTEX</code>) is
+read as its vertices, a triangle strip (<code>VTK_TRIANGLE_STRIP</code>) as its
+triangles, and a convex point set (<code>VTK_CONVEX_POINT_SET</code>) as the
+tetrahedra VTK interpolates it on, which take its cell data; the cell
+global ids are dropped where a cell becomes several. A grid of
 polylines becomes a <code>PolylineTopology</code> (its lines two-point polylines,
 and no other cells allowed). Polygons (<code>VTK_POLYGON</code>) stand beside
 triangles and quads, as polyhedra beside solids (no other cells allowed
@@ -48466,12 +48473,12 @@ kind (verts, lines or polygons). Floating-point arrays are shared at
 their own precision with <code>dtype=None</code>. The shared arrays are read-only
 to Tack and hold VTK's arrays alive; what VTK changes in them afterwards,
 Tack sees. What cannot be shared -- an origin to subtract, a type to
-convert, triangle strips, collapsed hexahedra, polyhedra -- is copied as
-before. With Metal the default device, <code>copy=False</code> gives Metal arrays
-instead, as Apple silicon's unified memory allows with any VTK: the
-buffers a Metal dataset handed VTK (<code>dataset_to_vtk(copy=False)</code>) come
-back as themselves, memory on whole pages is wrapped in place, and
-anything else is copied to Metal.</p>
+convert, triangle strips, poly vertices, prisms and convex point sets,
+collapsed hexahedra, polyhedra -- is copied as before. With Metal the
+default device, <code>copy=False</code> gives Metal arrays instead, as Apple
+silicon's unified memory allows with any VTK: the buffers a Metal dataset
+handed VTK (<code>dataset_to_vtk(copy=False)</code>) come back as themselves, memory
+on whole pages is wrapped in place, and anything else is copied to Metal.</p>
 <p><strong>Devices.</strong> With a discrete GPU (CUDA, HIP, Level Zero) the default
 device, an unstructured grid of linear shapes and polyhedra is converted
 there: VTK's arrays are copied to the device once (ids narrowed to the
@@ -48692,7 +48699,14 @@ kinds is refused.</p>
 <span class="normal">1487</span>
 <span class="normal">1488</span>
 <span class="normal">1489</span>
-<span class="normal">1490</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">vtk_to_dataset</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_DEFAULT_FLOAT</span><span class="p">,</span> <span class="n">polyhedral</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">orient</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">id_dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="normal">1490</span>
+<span class="normal">1491</span>
+<span class="normal">1492</span>
+<span class="normal">1493</span>
+<span class="normal">1494</span>
+<span class="normal">1495</span>
+<span class="normal">1496</span>
+<span class="normal">1497</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">vtk_to_dataset</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_DEFAULT_FLOAT</span><span class="p">,</span> <span class="n">polyhedral</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">orient</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">id_dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
                    <span class="n">origin</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">merge_points</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">world</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Converts a VTK dataset into a Tack dataset.</span>
 
@@ -48778,7 +48792,8 @@ kinds is refused.</p>
 <span class="sd">        If ``grid`` is none of the types above.</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        If ``polyhedral`` is none of its values; polylines or polygons stand</span>
-<span class="sd">        beside other cells; a cell type is not a shape Tack has; a structured</span>
+<span class="sd">        beside other cells; a cell type is not a shape Tack has; VTK finds</span>
+<span class="sd">        no tetrahedra for a convex point set; a structured</span>
 <span class="sd">        grid&#39;s dimensions do not match its coordinates; an AMR block has</span>
 <span class="sd">        ghost layers or does not fit its box; a hyper tree grid&#39;s branching</span>
 <span class="sd">        factor is not 2; polyhedra are inconsistently wound without</span>
@@ -48798,7 +48813,13 @@ kinds is refused.</p>
 <span class="sd">    VTK Lagrange curves, quadrilaterals or hexahedra of one order ``p``, which</span>
 <span class="sd">    become linear cells on their corner points, with the geometry and point</span>
 <span class="sd">    data in ``H1(order=p, basis=&quot;equispaced&quot;)`` (VTK&#39;s Lagrange nodes).</span>
-<span class="sd">    Polyhedra stand beside the shapes, their faces matched once. A grid of</span>
+<span class="sd">    Polyhedra stand beside the shapes, their faces matched once. Pentagonal and</span>
+<span class="sd">    hexagonal prisms (``VTK_PENTAGONAL_PRISM``, ``VTK_HEXAGONAL_PRISM``) are read</span>
+<span class="sd">    as polyhedra of VTK&#39;s faces of them. A poly vertex (``VTK_POLY_VERTEX``) is</span>
+<span class="sd">    read as its vertices, a triangle strip (``VTK_TRIANGLE_STRIP``) as its</span>
+<span class="sd">    triangles, and a convex point set (``VTK_CONVEX_POINT_SET``) as the</span>
+<span class="sd">    tetrahedra VTK interpolates it on, which take its cell data; the cell</span>
+<span class="sd">    global ids are dropped where a cell becomes several. A grid of</span>
 <span class="sd">    polylines becomes a ``PolylineTopology`` (its lines two-point polylines,</span>
 <span class="sd">    and no other cells allowed). Polygons (``VTK_POLYGON``) stand beside</span>
 <span class="sd">    triangles and quads, as polyhedra beside solids (no other cells allowed</span>
@@ -48848,12 +48869,12 @@ kinds is refused.</p>
 <span class="sd">    their own precision with ``dtype=None``. The shared arrays are read-only</span>
 <span class="sd">    to Tack and hold VTK&#39;s arrays alive; what VTK changes in them afterwards,</span>
 <span class="sd">    Tack sees. What cannot be shared -- an origin to subtract, a type to</span>
-<span class="sd">    convert, triangle strips, collapsed hexahedra, polyhedra -- is copied as</span>
-<span class="sd">    before. With Metal the default device, ``copy=False`` gives Metal arrays</span>
-<span class="sd">    instead, as Apple silicon&#39;s unified memory allows with any VTK: the</span>
-<span class="sd">    buffers a Metal dataset handed VTK (``dataset_to_vtk(copy=False)``) come</span>
-<span class="sd">    back as themselves, memory on whole pages is wrapped in place, and</span>
-<span class="sd">    anything else is copied to Metal.</span>
+<span class="sd">    convert, triangle strips, poly vertices, prisms and convex point sets,</span>
+<span class="sd">    collapsed hexahedra, polyhedra -- is copied as before. With Metal the</span>
+<span class="sd">    default device, ``copy=False`` gives Metal arrays instead, as Apple</span>
+<span class="sd">    silicon&#39;s unified memory allows with any VTK: the buffers a Metal dataset</span>
+<span class="sd">    handed VTK (``dataset_to_vtk(copy=False)``) come back as themselves, memory</span>
+<span class="sd">    on whole pages is wrapped in place, and anything else is copied to Metal.</span>
 
 <span class="sd">    **Devices.** With a discrete GPU (CUDA, HIP, Level Zero) the default</span>
 <span class="sd">    device, an unstructured grid of linear shapes and polyhedra is converted</span>
@@ -49130,139 +49151,139 @@ as themselves through <code>vtk_to_dataset</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/interop/vtk/__init__.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3008</span>
-<span class="normal">3009</span>
-<span class="normal">3010</span>
-<span class="normal">3011</span>
-<span class="normal">3012</span>
-<span class="normal">3013</span>
-<span class="normal">3014</span>
-<span class="normal">3015</span>
-<span class="normal">3016</span>
-<span class="normal">3017</span>
-<span class="normal">3018</span>
-<span class="normal">3019</span>
-<span class="normal">3020</span>
-<span class="normal">3021</span>
-<span class="normal">3022</span>
-<span class="normal">3023</span>
-<span class="normal">3024</span>
-<span class="normal">3025</span>
-<span class="normal">3026</span>
-<span class="normal">3027</span>
-<span class="normal">3028</span>
-<span class="normal">3029</span>
-<span class="normal">3030</span>
-<span class="normal">3031</span>
-<span class="normal">3032</span>
-<span class="normal">3033</span>
-<span class="normal">3034</span>
-<span class="normal">3035</span>
-<span class="normal">3036</span>
-<span class="normal">3037</span>
-<span class="normal">3038</span>
-<span class="normal">3039</span>
-<span class="normal">3040</span>
-<span class="normal">3041</span>
-<span class="normal">3042</span>
-<span class="normal">3043</span>
-<span class="normal">3044</span>
-<span class="normal">3045</span>
-<span class="normal">3046</span>
-<span class="normal">3047</span>
-<span class="normal">3048</span>
-<span class="normal">3049</span>
-<span class="normal">3050</span>
-<span class="normal">3051</span>
-<span class="normal">3052</span>
-<span class="normal">3053</span>
-<span class="normal">3054</span>
-<span class="normal">3055</span>
-<span class="normal">3056</span>
-<span class="normal">3057</span>
-<span class="normal">3058</span>
-<span class="normal">3059</span>
-<span class="normal">3060</span>
-<span class="normal">3061</span>
-<span class="normal">3062</span>
-<span class="normal">3063</span>
-<span class="normal">3064</span>
-<span class="normal">3065</span>
-<span class="normal">3066</span>
-<span class="normal">3067</span>
-<span class="normal">3068</span>
-<span class="normal">3069</span>
-<span class="normal">3070</span>
-<span class="normal">3071</span>
-<span class="normal">3072</span>
-<span class="normal">3073</span>
-<span class="normal">3074</span>
-<span class="normal">3075</span>
-<span class="normal">3076</span>
-<span class="normal">3077</span>
-<span class="normal">3078</span>
-<span class="normal">3079</span>
-<span class="normal">3080</span>
-<span class="normal">3081</span>
-<span class="normal">3082</span>
-<span class="normal">3083</span>
-<span class="normal">3084</span>
-<span class="normal">3085</span>
-<span class="normal">3086</span>
-<span class="normal">3087</span>
-<span class="normal">3088</span>
-<span class="normal">3089</span>
-<span class="normal">3090</span>
-<span class="normal">3091</span>
-<span class="normal">3092</span>
-<span class="normal">3093</span>
-<span class="normal">3094</span>
-<span class="normal">3095</span>
-<span class="normal">3096</span>
-<span class="normal">3097</span>
-<span class="normal">3098</span>
-<span class="normal">3099</span>
-<span class="normal">3100</span>
-<span class="normal">3101</span>
-<span class="normal">3102</span>
-<span class="normal">3103</span>
-<span class="normal">3104</span>
-<span class="normal">3105</span>
-<span class="normal">3106</span>
-<span class="normal">3107</span>
-<span class="normal">3108</span>
-<span class="normal">3109</span>
-<span class="normal">3110</span>
-<span class="normal">3111</span>
-<span class="normal">3112</span>
-<span class="normal">3113</span>
-<span class="normal">3114</span>
-<span class="normal">3115</span>
-<span class="normal">3116</span>
-<span class="normal">3117</span>
-<span class="normal">3118</span>
-<span class="normal">3119</span>
-<span class="normal">3120</span>
-<span class="normal">3121</span>
-<span class="normal">3122</span>
-<span class="normal">3123</span>
-<span class="normal">3124</span>
-<span class="normal">3125</span>
-<span class="normal">3126</span>
-<span class="normal">3127</span>
-<span class="normal">3128</span>
-<span class="normal">3129</span>
-<span class="normal">3130</span>
-<span class="normal">3131</span>
-<span class="normal">3132</span>
-<span class="normal">3133</span>
-<span class="normal">3134</span>
-<span class="normal">3135</span>
-<span class="normal">3136</span>
-<span class="normal">3137</span>
-<span class="normal">3138</span>
-<span class="normal">3139</span>
-<span class="normal">3140</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dataset_to_vtk</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">higher_order</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">cell_grid</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3173</span>
+<span class="normal">3174</span>
+<span class="normal">3175</span>
+<span class="normal">3176</span>
+<span class="normal">3177</span>
+<span class="normal">3178</span>
+<span class="normal">3179</span>
+<span class="normal">3180</span>
+<span class="normal">3181</span>
+<span class="normal">3182</span>
+<span class="normal">3183</span>
+<span class="normal">3184</span>
+<span class="normal">3185</span>
+<span class="normal">3186</span>
+<span class="normal">3187</span>
+<span class="normal">3188</span>
+<span class="normal">3189</span>
+<span class="normal">3190</span>
+<span class="normal">3191</span>
+<span class="normal">3192</span>
+<span class="normal">3193</span>
+<span class="normal">3194</span>
+<span class="normal">3195</span>
+<span class="normal">3196</span>
+<span class="normal">3197</span>
+<span class="normal">3198</span>
+<span class="normal">3199</span>
+<span class="normal">3200</span>
+<span class="normal">3201</span>
+<span class="normal">3202</span>
+<span class="normal">3203</span>
+<span class="normal">3204</span>
+<span class="normal">3205</span>
+<span class="normal">3206</span>
+<span class="normal">3207</span>
+<span class="normal">3208</span>
+<span class="normal">3209</span>
+<span class="normal">3210</span>
+<span class="normal">3211</span>
+<span class="normal">3212</span>
+<span class="normal">3213</span>
+<span class="normal">3214</span>
+<span class="normal">3215</span>
+<span class="normal">3216</span>
+<span class="normal">3217</span>
+<span class="normal">3218</span>
+<span class="normal">3219</span>
+<span class="normal">3220</span>
+<span class="normal">3221</span>
+<span class="normal">3222</span>
+<span class="normal">3223</span>
+<span class="normal">3224</span>
+<span class="normal">3225</span>
+<span class="normal">3226</span>
+<span class="normal">3227</span>
+<span class="normal">3228</span>
+<span class="normal">3229</span>
+<span class="normal">3230</span>
+<span class="normal">3231</span>
+<span class="normal">3232</span>
+<span class="normal">3233</span>
+<span class="normal">3234</span>
+<span class="normal">3235</span>
+<span class="normal">3236</span>
+<span class="normal">3237</span>
+<span class="normal">3238</span>
+<span class="normal">3239</span>
+<span class="normal">3240</span>
+<span class="normal">3241</span>
+<span class="normal">3242</span>
+<span class="normal">3243</span>
+<span class="normal">3244</span>
+<span class="normal">3245</span>
+<span class="normal">3246</span>
+<span class="normal">3247</span>
+<span class="normal">3248</span>
+<span class="normal">3249</span>
+<span class="normal">3250</span>
+<span class="normal">3251</span>
+<span class="normal">3252</span>
+<span class="normal">3253</span>
+<span class="normal">3254</span>
+<span class="normal">3255</span>
+<span class="normal">3256</span>
+<span class="normal">3257</span>
+<span class="normal">3258</span>
+<span class="normal">3259</span>
+<span class="normal">3260</span>
+<span class="normal">3261</span>
+<span class="normal">3262</span>
+<span class="normal">3263</span>
+<span class="normal">3264</span>
+<span class="normal">3265</span>
+<span class="normal">3266</span>
+<span class="normal">3267</span>
+<span class="normal">3268</span>
+<span class="normal">3269</span>
+<span class="normal">3270</span>
+<span class="normal">3271</span>
+<span class="normal">3272</span>
+<span class="normal">3273</span>
+<span class="normal">3274</span>
+<span class="normal">3275</span>
+<span class="normal">3276</span>
+<span class="normal">3277</span>
+<span class="normal">3278</span>
+<span class="normal">3279</span>
+<span class="normal">3280</span>
+<span class="normal">3281</span>
+<span class="normal">3282</span>
+<span class="normal">3283</span>
+<span class="normal">3284</span>
+<span class="normal">3285</span>
+<span class="normal">3286</span>
+<span class="normal">3287</span>
+<span class="normal">3288</span>
+<span class="normal">3289</span>
+<span class="normal">3290</span>
+<span class="normal">3291</span>
+<span class="normal">3292</span>
+<span class="normal">3293</span>
+<span class="normal">3294</span>
+<span class="normal">3295</span>
+<span class="normal">3296</span>
+<span class="normal">3297</span>
+<span class="normal">3298</span>
+<span class="normal">3299</span>
+<span class="normal">3300</span>
+<span class="normal">3301</span>
+<span class="normal">3302</span>
+<span class="normal">3303</span>
+<span class="normal">3304</span>
+<span class="normal">3305</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dataset_to_vtk</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">higher_order</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">cell_grid</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Converts a Tack dataset into a new VTK dataset.</span>
 
 <span class="sd">    A structured topology over uniform coordinates gives a ``vtkImageData``</span>

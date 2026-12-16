@@ -6495,9 +6495,8 @@ lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
 <li>
 <p><strong>More higher-order pyramids:</strong> order 2 is VTK's 18-node pyramid (cell
   grids' <code>C2</code>) and from order 3 Bergot's space (cell grids' <code>G</code>). Curved
-  pyramids above order 2, and VTK's quadratic (13 nodes), triquadratic (19),
-  Lagrange and Bezier pyramids and cell grids' <code>pyramid19</code> remain. Their bases
-  are rational, so they come with:</p>
+  pyramids above order 2, and VTK's Lagrange and Bezier pyramids remain. Their
+  bases are rational, so they come with:</p>
 </li>
 <li><strong>Rational Bezier cells:</strong> VTK's Bezier cells with weights other than 1.</li>
 <li><strong><code>H(curl)</code> and <code>H(div)</code></strong> on every shape but the pyramid: <code>HCurl</code> and
@@ -6508,7 +6507,9 @@ lists VTK, cell-grid and MFEM mappings, including nonconforming interfaces.
 <li>the Gauss-point bases on triangles, tetrahedra and wedges (now resampled
     into equispaced ones);</li>
 <li>serendipity per cell (<code>L2</code>);</li>
-<li>the enriched <code>F2</code> cells (15-node tetrahedron, 21-node wedge);</li>
+<li>the enriched <code>F2</code> cells (15-node tetrahedron, 21-node wedge, 19-node
+    pyramid, which holds VTK's quadratic and triquadratic pyramids): the
+    complete order 2 and bubbles, refused when read;</li>
 <li>modal bases;</li>
 <li>an order per axis, as VTK's quadratic-linear cells have (now embedded in
     the full order).</li>

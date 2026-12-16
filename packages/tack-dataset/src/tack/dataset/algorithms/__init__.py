@@ -56,7 +56,15 @@ from tack.dataset.algorithms.mask_points import mask_points
 from tack.dataset.algorithms.merge_pieces import merge_pieces
 from tack.dataset.algorithms.merge_points import merge_points
 from tack.dataset.algorithms.net_flux import net_flux
-from tack.dataset.algorithms.octrees import average_up, axis_slice, extract_box, limit_depth
+from tack.dataset.algorithms.octrees import (
+    Histogram,
+    average_up,
+    axis_slice,
+    extract_box,
+    histogram,
+    limit_depth,
+    project_along,
+)
 from tack.dataset.algorithms.outliers import outliers
 from tack.dataset.algorithms.perot import perot
 from tack.dataset.algorithms.point_elevation import point_elevation
@@ -91,6 +99,7 @@ __all__ = [
     "EdgeKind",
     "FaceGeometry",
     "FlowQuantities",
+    "Histogram",
     "Integrals",
     "ParticleStatus",
     "Statistics",
@@ -137,6 +146,7 @@ __all__ = [
     "glyphs",
     "gradients",
     "halo_catalog",
+    "histogram",
     "implicit_values",
     "integrate",
     "interpolate",
@@ -157,6 +167,7 @@ __all__ = [
     "point_normals",
     "probe",
     "project",
+    "project_along",
     "remove_ghosts",
     "shrink",
     "slice",

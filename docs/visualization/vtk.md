@@ -272,6 +272,8 @@ new values their cell data.
 |  | `LimitDepth` | `vtkHyperTreeGridDepthLimiter` | `vtkHyperTreeGrid` |
 |  | `AxisSlice` | `vtkHyperTreeGridAxisCut` | `vtkHyperTreeGrid` (2D) |
 |  | `ExtractBox` | — | `vtkHyperTreeGrid` |
+|  | `ProjectAlong` | — | `vtkHyperTreeGrid` (2D) |
+|  | `Histogram` | — | `vtkTable` |
 | Over time | `RunningStatistics` | `vtkTemporalStatistics` | fields, over the steps |
 |  | `TimeDerivative` | — | fields, over the steps |
 |  | `Advection` | `vtkParticleTracer` | `vtkPolyData` (seeds on port 1, or `seeds=`) |
@@ -452,10 +454,13 @@ assert kept.GetNumberOfPartitionedDataSets() == 2       # a level each, box by b
 
 A `vtkHyperTreeGrid` of branching factor 2 is one Tack `OctreeDataSet` (see
 [AMR and octrees](../data/amr-and-octrees.md)). `AverageUp`, `LimitDepth`,
-`AxisSlice` and `ExtractBox` take one and give one, and so does `Threshold`,
-which masks the leaves outside its range as `vtkHyperTreeGridThreshold` does
-rather than making a mesh of the kept ones. The other algorithms take no
-hyper tree grid: their input ports name none, so VTK refuses one.
+`AxisSlice`, `ExtractBox` and `ProjectAlong` take one and give one, and so do
+`Threshold`, which masks the leaves outside its range as
+`vtkHyperTreeGridThreshold` does rather than making a mesh of the kept ones,
+and `ConnectedComponents`, which adds `region`. `Slice` and `SlicePlane` give a
+polygon a leaf the plane crosses, as `vtkHyperTreeGridPlaneCutter` without its
+dual, and `Histogram` a `vtkTable` of the leaves' bins. The other algorithms
+take no hyper tree grid: their input ports name none, so VTK refuses one.
 
 ### Over time
 

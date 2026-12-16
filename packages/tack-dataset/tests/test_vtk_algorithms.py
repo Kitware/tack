@@ -2188,7 +2188,10 @@ def _by_node(octree, name):
     (lambda: ta.ExtractBox(lower=(0.2, 0.2, 0.2), upper=(0.7, 0.6, 0.5)),
      lambda o, f: td.extract_box(o, (0.2, 0.2, 0.2), (0.7, 0.6, 0.5))),
     (lambda: ta.AxisSlice(axis=2, position=0.4), lambda o, f: td.axis_slice(o, 2, 0.4)),
-], ids=["AverageUp", "LimitDepth", "Threshold", "ExtractBox", "AxisSlice"])
+    (lambda: ta.ProjectAlong(field="Depth", axis=1), lambda o, f: td.project_along(o, f, 1)),
+    (lambda: ta.ConnectedComponents(), lambda o, f: td.connected_components(o)),
+], ids=["AverageUp", "LimitDepth", "Threshold", "ExtractBox", "AxisSlice", "ProjectAlong",
+        "ConnectedComponents"])
 def test_an_octree_filter_takes_and_gives_a_hyper_tree_grid(make, direct):
     from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid
 
@@ -2221,3 +2224,30 @@ def test_a_mesh_filter_refuses_a_hyper_tree_grid():
         assert algorithm.GetExecutive().Update() == 0
     finally:
         vtk.vtkObject.SetGlobalWarningDisplay(shown)
+
+
+def test_an_octree_slice_and_histogram_in_a_pipeline():
+    from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkTable
+
+    htg = _hyper_tree_grid()
+    name = htg.GetCellData().GetArrayName(0)
+    octree = vtk_to_dataset(htg, dtype=tack.f64)
+    plane = ta.SlicePlane(origin=(0.41, 0.3, 0.2), normal=(1.0, 0.2, 0.1), merge_points=False)
+    plane.SetInputDataObject(htg)
+    plane.Update()
+    out = plane.GetOutputDataObject(0)
+    assert plane.error is None and isinstance(out, vtkPolyData)
+    direct = td.slice_plane(octree, (0.41, 0.3, 0.2), (1.0, 0.2, 0.1), merge_points=False)
+    assert out.GetNumberOfCells() == direct.num_cells > 0
+    np.testing.assert_array_equal(np.asarray(out.GetCellData().GetArray(name)),
+                                  direct.fields[name].values.numpy())
+    edges = np.linspace(0.0, 4.0, 5)
+    histogram = ta.Histogram(by=name, edges=edges)
+    histogram.SetInputDataObject(htg)
+    histogram.Update()
+    table = histogram.GetOutputDataObject(0)
+    assert histogram.error is None and isinstance(table, vtkTable)
+    expected = td.histogram(octree, name, edges)
+    np.testing.assert_array_equal(np.asarray(table.GetColumnByName("count")), expected.count)
+    np.testing.assert_allclose(np.asarray(table.GetColumnByName("weight")), expected.weight)
+    np.testing.assert_array_equal(np.asarray(table.GetColumnByName("lower")), edges[:-1])

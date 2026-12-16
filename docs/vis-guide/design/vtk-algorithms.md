@@ -89,9 +89,11 @@ hierarchy back with its fields. A filter that makes a dataset gives a
 
 **Octrees.** A `vtkHyperTreeGrid` is one Tack `OctreeDataSet`. A wrapper
 takes one on the ports in `OCTREE_PORTS`, which add `vtkHyperTreeGrid` to the
-port's required types (`AverageUp`, `LimitDepth`, `AxisSlice`, `ExtractBox`
-and `Threshold`); the output is a `vtkHyperTreeGrid` (`_output_type`). Every
-other port names none, so VTK's executive refuses one before the filter runs.
+port's required types (`AverageUp`, `LimitDepth`, `AxisSlice`, `ExtractBox`,
+`ProjectAlong`, `Threshold`, `ConnectedComponents`, `Slice`, `SlicePlane`,
+`Histogram`); the output is `OCTREE_OUTPUT`'s type (`_output_type`), a
+`vtkHyperTreeGrid` but for the slices' polydata. Every other port names none, so
+VTK's executive refuses one before the filter runs.
 
 **The world.** `tack.interop.vtk.world()` gives the `World` of VTK's
 processes. An MPI controller of more than one process gives `World(comm)`, its

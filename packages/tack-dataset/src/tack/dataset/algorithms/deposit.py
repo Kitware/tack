@@ -133,6 +133,12 @@ def deposit(data, grid, field=None, reduce=None, method="nearest", per_volume=Fa
     A LiDAR surface model is the ``"max"`` of the heights on a 2D image, a
     terrain model the ``"min"`` of the ground's.
 
+    Onto an ``OctreeDataSet``, each point goes in the visible leaf holding it,
+    as ``probe`` finds it, and a refined node takes its subtree's count, sum,
+    mean or extrema; the result is the octree with a field ``deposit`` (with its
+    unit), one value a node. A leaf nothing reaches holds 0 for counts and
+    sums, NaN for the rest.
+
     Over a ``PartitionedDataSet``, each piece deposits its owned points (not
     the copies ``ghost_points`` adds) and the pieces' grids combine over every
     rank, in order of piece: sums and counts add, means divide the sums by
@@ -143,8 +149,8 @@ def deposit(data, grid, field=None, reduce=None, method="nearest", per_volume=Fa
     ----------
     data : DataSet or PartitionedDataSet
         The points, with an ``H1`` geometry.
-    grid : DataSet
-        An axis-aligned image (``uniform_grid``).
+    grid : DataSet or OctreeDataSet
+        An axis-aligned image (``uniform_grid``), or an octree.
     field : Field or str or tuple, optional
         A scalar point field of ``data`` to reduce, or its key (a name over
         pieces).
@@ -159,9 +165,10 @@ def deposit(data, grid, field=None, reduce=None, method="nearest", per_volume=Fa
 
     Returns
     -------
-    Field
+    Field or OctreeDataSet
         A field on the image's cells (``"nearest"``) or points (``"cic"``). A
         cell nothing reaches holds 0 for counts and sums, NaN for the rest.
+        Onto an octree, the octree with the field ``deposit``.
 
     Raises
     ------
@@ -173,6 +180,8 @@ def deposit(data, grid, field=None, reduce=None, method="nearest", per_volume=Fa
         If ``grid`` is not an axis-aligned image, ``data``'s geometry is not
         ``H1``, the field is not a scalar point field of ``data``, or a
         ``Field`` is given over pieces.
+    NotImplementedError
+        Onto an octree, if ``method`` is ``"cic"`` or ``data`` is pieces.
 
     Notes
     -----
@@ -191,6 +200,18 @@ def deposit(data, grid, field=None, reduce=None, method="nearest", per_volume=Fa
         raise ValueError(f"reduce={reduce!r} needs a field to reduce")
     if method == "cic" and reduce in ("min", "max"):
         raise ValueError("cloud in cell weighs each point: it sums, counts or averages")
+    from tack.dataset.octree import OctreeDataSet
+
+    if isinstance(grid, OctreeDataSet):
+        if method != "nearest":
+            raise NotImplementedError("onto an octree, deposit puts each point in the leaf "
+                                      "holding it (method='nearest')")
+        if isinstance(data, PartitionedDataSet):
+            raise NotImplementedError("deposit of pieces onto an octree: merge them first "
+                                      "(merge_pieces)")
+        from tack.dataset.algorithms._octree_deposit import octree_deposit
+
+        return octree_deposit(data, grid, field, reduce, per_volume)
     coordinates = grid.geometry.values
     if not isinstance(coordinates, UniformCoordinates) or coordinates.ORIENTED == 1:
         raise TypeError("deposit goes onto an axis-aligned image (uniform_grid)")

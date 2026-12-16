@@ -25,6 +25,7 @@ here too, reached through ``td.threshold``.
 
 import copy
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import numpy as np
 
@@ -34,7 +35,8 @@ from tack.dataset import _octree_topology as ot
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.octree import _unkey
 
-__all__ = ["average_up", "axis_slice", "extract_box", "limit_depth"]
+__all__ = ["Histogram", "average_up", "axis_slice", "extract_box", "histogram", "limit_depth",
+           "project_along"]
 
 _REFINED = int(Ghosts.REFINEDCELL)
 _HIDDEN = int(Ghosts.HIDDENCELL)
@@ -642,3 +644,328 @@ def _box_hidden(kept, marks, meets, hidden, out):
     for k in range(kept.shape[0]):
         n = kept[k]
         out[k] = 1 if (marks[n] & hidden) != 0 or meets[n] == 0 else 0
+
+
+# -- project_along ---------------------------------------------------------------------
+
+
+@tack.kernel
+def _contributions(order, marks, refined_or_hidden, values, weights, size, axis, sums, wsums):
+    # Sorted entry s: its node's value times weight times length along the axis, and
+    # weight times length, for a visible leaf; 0 otherwise.
+    for s in range(order.shape[0]):
+        n = order[s]
+        sums[s] = 0.0
+        wsums[s] = 0.0
+        if (marks[n] & refined_or_hidden) == 0:
+            length = size[n][axis]
+            sums[s] = values[n] * weights[n] * length
+            wsums[s] = weights[n] * length
+
+
+@tack.kernel
+def _runs(flags, numbers, st, sl, sk, count, out_tree, out_level, out_key, offsets):
+    # Each run's first entry: its 2D node, and where it starts.
+    for s in range(flags.shape[0]):
+        if flags[s] == 1:
+            k = numbers[s] - 1
+            out_tree[k] = st[s]
+            out_level[k] = sl[s]
+            out_key[k] = sk[s]
+            offsets[k] = s
+        if s == 0:
+            offsets[count] = flags.shape[0]
+
+
+@tack.kernel
+def _down_to_children(nodes, number, table, dimension, total, wtotal):
+    # A refined node's column so far added to its children's.
+    for k in range(nodes.shape[0]):
+        n = nodes[k]
+        r = (number[n] - 1) * (1 << dimension)
+        for j in range(1 << dimension):
+            c = table[r + j]
+            total[c] = total[c] + total[n]
+            wtotal[c] = wtotal[c] + wtotal[n]
+
+
+@tack.kernel
+def _column_values(total, wtotal, marks, refined, weighted, nan, out):
+    for n in range(out.shape[0]):
+        out[n] = nan
+        if (marks[n] & refined) == 0:
+            if weighted == 0:
+                out[n] = total[n]
+            elif wtotal[n] > 0:
+                out[n] = total[n] / wtotal[n]
+
+
+def project_along(octree, field, axis, weight=None):
+    """Integrates a cell field along an axis of a 3D octree, as a 2D octree.
+
+    Each 3D node dropped onto the plane of the other two axes is a node of a
+    quadtree (its key less that axis's bits), so the projection is exact and as
+    adaptive as the columns: on each 2D leaf, the integral of ``field`` over its
+    column, each visible 3D leaf adding its value times its length along the
+    axis; a column density, as yt projects RAMSES data. With ``weight``, the
+    column's mean of ``field`` weighted by it along the line of sight,
+    ``sum(value * weight * length) / sum(weight * length)``. Refined 2D nodes get
+    their leaves' mean (``average_up``). Hidden leaves add nothing.
+
+    Parameters
+    ----------
+    octree : OctreeDataSet
+        A 3D octree.
+    field : str
+        The scalar field to integrate.
+    axis : int
+        0, 1 or 2: the line of sight.
+    weight : str, optional
+        A scalar field to weight the mean by.
+
+    Returns
+    -------
+    OctreeDataSet
+        A 2D octree over the other two axes in order, its roots' plane at the
+        roots' lower side along ``axis``, with the field ``field``: the
+        integral's unit is the field's times length, the weighted mean's the
+        field's.
+
+    Raises
+    ------
+    TypeError
+        If ``octree`` is not an ``OctreeDataSet``, or a field is not scalar.
+    ValueError
+        If the octree is not 3D, or ``axis`` is not 0, 1 or 2.
+    KeyError
+        If a field is not the octree's.
+    """
+    from tack.algorithms import argsort, gather, inclusive_scan, segment_reduce
+    from tack.dataset import units as _units
+    from tack.dataset.dataset import rectilinear_grid
+    from tack.dataset.octree import OctreeDataSet, _compute_type, _root_axes, _run_starts
+
+    _octree(octree, "project_along")
+    if octree.dimension != 3:
+        raise ValueError("project_along takes a 3D octree")
+    axis = int(axis)
+    if axis not in (0, 1, 2):
+        raise ValueError(f"project_along's axis is 0, 1 or 2, not {axis}")
+    u, v = [a for a in range(3) if a != axis]
+    n = octree.num_nodes
+    nx, ny, _ = [m - 1 for m in octree.roots.topology.point_dims]
+    dtype = _compute_type(octree.device, tack.f32)
+    with octree.device:
+        values = octree._field(field).astype(dtype)
+        weights = tack.ones((n,), dtype) if weight is None else \
+            octree._field(weight).astype(dtype)
+        every = tack.arange(n, dtype=tack.i64)
+        tree2, level2, key2 = (tack.empty((n,), t) for t in (tack.i64, tack.i64, tack.u64))
+        if n:
+            _dropped(every, octree.tree, octree.level, octree.key, nx, ny, axis, tree2, level2,
+                     key2)
+        # Grouped by (column, level, key): stable sorts, least significant first.
+        order = argsort(key2, index_dtype=tack.i64)
+        order = gather(order, argsort(gather(level2, order), index_dtype=tack.i64))
+        order = gather(order, argsort(gather(tree2, order), index_dtype=tack.i64))
+        st, sl, sk = (gather(c, order) for c in (tree2, level2, key2))
+        flags = tack.empty((n,), tack.i32)
+        numbers = tack.empty((n,), tack.i64)
+        count = 0
+        if n:
+            _run_starts(st, sl, sk, flags)
+            count = int(inclusive_scan(flags, numbers, n))
+        utree, ulevel, ukey = (tack.empty((count,), t) for t in (tack.i64, tack.i64, tack.u64))
+        offsets = tack.empty((count + 1,), tack.i64)
+        sums, wsums = tack.empty((n,), dtype), tack.empty((n,), dtype)
+        if n:
+            _runs(flags, numbers, st, sl, sk, count, utree, ulevel, ukey, offsets)
+            _, size = octree.geometry()
+            _contributions(order, octree.marks, _REFINED | _HIDDEN, values, weights, size, axis,
+                           sums, wsums)
+            total = segment_reduce(sums, offsets)
+            wtotal = segment_reduce(wsums, offsets)
+        else:
+            total, wtotal = tack.empty((0,), dtype), tack.empty((0,), dtype)
+    axes = _root_axes(octree.roots)
+    origin = np.asarray(octree.origin, np.float64)
+    roots = rectilinear_grid(axes[u] + origin[u], axes[v] + origin[v],
+                             (float(axes[axis][0] + origin[axis]),),
+                             dtype=octree.roots.dtype, unit=octree.unit)
+    out = OctreeDataSet(roots, _host(utree), _host(ulevel), _host(ukey),
+                        fields={"sum": _host(total), "weight": _host(wtotal)},
+                        world=octree.world)
+    # Each 2D node's column down to it: its own plus its ancestors', a level at a
+    # time from the roots, through the children table.
+    number, table = ot.children(out)
+    with out.device:
+        total, wtotal = out.fields["sum"], out.fields["weight"]
+        for nodes in reversed(ot.refined_by_level(out)):
+            _down_to_children(nodes, number, table, 2, total, wtotal)
+        column = tack.empty((out.num_nodes,), dtype)
+        if out.num_nodes:
+            _column_values(total, wtotal, out.marks, _REFINED, 0 if weight is None else 1,
+                           float("nan"), column)
+    unit = octree.units.get(field)
+    if weight is None and unit is not None:
+        unit = _units.derived(unit, octree.unit) if octree.unit else unit
+    out.fields = {field: column}
+    out.units = {field: unit} if unit is not None else {}
+    return average_up(out, field)
+
+
+# -- histogram ---------------------------------------------------------------------------
+
+
+class Histogram(NamedTuple):
+    """An octree's leaves binned (``histogram``): host arrays, one entry a bin.
+
+    Attributes
+    ----------
+    count : numpy.ndarray
+        The visible leaves in each bin.
+    weight : numpy.ndarray
+        Their weights' sum: measure times the weight field.
+    means : dict
+        Each field's weighted mean in each bin, by name; NaN in an empty bin.
+    """
+
+    count: np.ndarray
+    weight: np.ndarray
+    means: dict
+
+
+@tack.func
+def _bin(edges, v):
+    # The bin of v among the edges, -1 outside; the last edge's value is in the
+    # last bin, as NumPy's histogram has it.
+    n = edges.shape[0]
+    b = -1
+    if v >= edges[0] and v <= edges[n - 1]:
+        lo = 0
+        hi = n - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if v < edges[mid]:
+                hi = mid
+            else:
+                lo = mid
+        b = lo
+    return b
+
+
+@tack.kernel
+def _bins(first, second, edges1, edges2, two, size, dimension, weight, marks, refined_or_hidden,
+          keys, weights):
+    # Each visible leaf's bin (-1 elsewhere, or outside the edges), and its weight:
+    # its measure times the weight field.
+    for n in range(keys.shape[0]):
+        keys[n] = tack.i64(-1)
+        weights[n] = 0.0 * weight[n]
+        if (marks[n] & refined_or_hidden) == 0:
+            b = _bin(edges1, first[n])
+            if two == 1 and b >= 0:
+                c = _bin(edges2, second[n])
+                b = b * (edges2.shape[0] - 1) + c if c >= 0 else -1
+            if b >= 0:
+                measure = size[n][0] * size[n][1]
+                if dimension == 3:
+                    measure = measure * size[n][2]
+                keys[n] = tack.i64(b)
+                weights[n] = measure * weight[n]
+
+
+@tack.kernel
+def _weighted_in_order(order, values, weights, out):
+    for s in range(out.shape[0]):
+        n = order[s]
+        out[s] = values[n] * weights[n]
+
+
+def histogram(octree, by, edges, weight=None, means=()):
+    """Bins an octree's visible leaves by one field or two: profiles and phase plots.
+
+    Each visible leaf is weighted by its measure (volume, or area in 2D) times
+    ``weight``, as yt's profiles weight cells by mass. A profile is one field's
+    means over bins of radius, say; a phase plot is two fields' bins of a
+    weight. The leaves are sorted by bin and each bin's sums taken in that order
+    (``reduce_by_key``), so the bits do not depend on the launch.
+
+    Parameters
+    ----------
+    octree : OctreeDataSet
+        The octree.
+    by : str or pair of str
+        The field to bin by, or two for a two-dimensional histogram.
+    edges : sequence of float, or a pair of them
+        The bins' edges, ascending (with two fields, one sequence each); a value
+        on the last edge is in the last bin, as in NumPy's ``histogram``.
+    weight : str, optional
+        A scalar field each leaf's measure is multiplied by; by default 1.
+    means : sequence of str, optional
+        Fields whose weighted mean to take in each bin.
+
+    Returns
+    -------
+    Histogram
+        ``count``, ``weight`` and ``means``, each of shape ``(bins,)`` or, for two
+        fields, ``(bins of the first, bins of the second)``.
+
+    Raises
+    ------
+    TypeError
+        If ``octree`` is not an ``OctreeDataSet``, or a field is not scalar.
+    ValueError
+        If ``by`` is not one name or two, or edges are not ascending, two or
+        more.
+    KeyError
+        If a field is not the octree's.
+    """
+    from tack.algorithms import argsort, gather, reduce_by_key, unique
+    from tack.dataset.octree import _compute_type
+
+    _octree(octree, "histogram")
+    two = isinstance(by, (tuple, list))
+    names = list(by) if two else [by]
+    if two and len(names) != 2:
+        raise ValueError("histogram's by is one field's name or two")
+    edge_arrays = [np.asarray(e, np.float64) for e in (edges if two else (edges,))]
+    for e in edge_arrays:
+        if e.ndim != 1 or len(e) < 2 or (np.diff(e) <= 0).any():
+            raise ValueError("histogram's edges are ascending, two or more")
+    shape = tuple(len(e) - 1 for e in edge_arrays)
+    bins = int(np.prod(shape))
+    means = [means] if isinstance(means, str) else list(means)
+    n = octree.num_nodes
+    dtype = _compute_type(octree.device, tack.f32)
+    count = np.zeros(bins, np.int64)
+    total = np.zeros(bins, np.float64)
+    sums = {name: np.zeros(bins, np.float64) for name in means}
+    with octree.device:
+        first = octree._field(names[0]).astype(dtype)
+        second = octree._field(names[1]).astype(dtype) if two else first
+        mean_values = {name: octree._field(name).astype(dtype) for name in means}
+        e1 = tack.array(edge_arrays[0].astype(dtype.numpy_dtype), dtype)
+        e2 = tack.array(edge_arrays[1].astype(dtype.numpy_dtype), dtype) if two else e1
+        w = tack.ones((n,), dtype) if weight is None else octree._field(weight).astype(dtype)
+        if n:
+            _, size = octree.geometry()
+            keys = tack.empty((n,), tack.i64)
+            weights = tack.empty((n,), dtype)
+            _bins(first, second, e1, e2, int(two), size, octree.dimension, w, octree.marks,
+                  _REFINED | _HIDDEN, keys, weights)
+            order = argsort(keys, index_dtype=tack.i64)
+            sorted_keys = gather(keys, order)
+            distinct, counts = unique(sorted_keys)
+            distinct, counts = _host(distinct), _host(counts)
+            inside = distinct >= 0
+            count[distinct[inside]] = counts[inside]
+            total[distinct[inside]] = _host(
+                reduce_by_key(sorted_keys, gather(weights, order))[1])[inside]
+            for name, values in mean_values.items():
+                product = tack.empty((n,), dtype)
+                _weighted_in_order(order, values, weights, product)
+                sums[name][distinct[inside]] = _host(reduce_by_key(sorted_keys, product)[1])[inside]
+    out = {name: np.divide(sums[name], total, out=np.full(bins, np.nan),
+                           where=total != 0).reshape(shape) for name in means}
+    return Histogram(count.reshape(shape), total.reshape(shape), out)

@@ -1419,6 +1419,34 @@ def test_strips_keep_their_global_ids_where_each_is_one_triangle(kind):
 
 
 @needs_vtk
+@pytest.mark.parametrize("kind", ["grid", "polydata"])
+def test_split_cells_take_their_cells_bits(kind):
+    """A bit array of cell data is taken bit by bit where cells split: two poly
+    vertices of two and three points flagged 1 and 0 give five vertices flagged
+    1, 1, 0, 0, 0."""
+    from tack.interop.vtk import _as_cells_tack_has, _polydata_as_grid
+
+    cells = vtk.vtkCellArray(offsets=np.array([0, 2, 5]), connectivity=np.arange(5))
+    points = vtk.vtkPoints(data=np.arange(15, dtype=np.float64).reshape(5, 3))
+    if kind == "grid":
+        data = vtk.vtkUnstructuredGrid(points=points)
+        data.cells = (2, cells)
+    else:
+        data = vtk.vtkPolyData(points=points)
+        data.verts = cells
+    flags = vtk.vtkBitArray()
+    flags.SetName("flags")
+    flags.SetNumberOfTuples(2)
+    flags.SetValue(0, 1)
+    flags.SetValue(1, 0)
+    data.GetCellData().AddArray(flags)
+    split = (_as_cells_tack_has if kind == "grid" else _polydata_as_grid)(data)
+    taken = split.GetCellData().GetArray("flags")
+    assert isinstance(taken, vtk.vtkBitArray)
+    assert [taken.GetValue(i) for i in range(taken.GetNumberOfTuples())] == [1, 1, 0, 0, 0]
+
+
+@needs_vtk
 def test_a_convex_point_set_is_vtks_tetrahedra_of_it(f64_backend):
     """A convex point set is the tetrahedra VTK triangulates it into and interpolates
     it on, each taking its cell data: a point inside it keeps its value, and a

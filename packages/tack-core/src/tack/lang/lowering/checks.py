@@ -84,6 +84,12 @@ class LoweringChecks:
                 raise self._source_error(
                     stmt, "statement", f"uses {_describe_value(node)} where a single "
                     f"value is required")
+            if (isinstance(node, (ir.IRArrayStore, ir.IRAtomicOp))
+                    and isinstance(node.array, ir.IRName)
+                    and node.array.name in self._table_arrays):
+                raise self._source_error(
+                    stmt, _effect_name(node), "writes through an array table; kernels "
+                    "read tables (table[array, index]) and never write through them")
             for name, role in child_fields(node):
                 value = getattr(node, name)
                 if role in LIST_ROLES:

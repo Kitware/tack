@@ -582,6 +582,8 @@ class CUDACodeGen(CFamilyCodeGen):
             return self._expr_atomic(node)
         if isinstance(node, ir.IRTableLoad):
             return self._tables.load(node, self._expr(node.index))
+        if isinstance(node, ir.IRIndirectLoad):
+            return self._expr_indirect_load(node)
         if isinstance(node, ir.IRBoundsCheck):
             self._needs_bounds = True
             return bounds_check_expr(self._BOUNDS_DIALECT, node, self._expr)

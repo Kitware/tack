@@ -232,6 +232,8 @@ class Inlining:
                         self._soa_arrays[renamed] = self._soa_arrays[arg_name]
                     if arg_name in self._matrix_arrays:
                         self._matrix_arrays[renamed] = self._matrix_arrays[arg_name]
+                    if arg_name in self._table_arrays:
+                        self._table_arrays[renamed] = self._table_arrays[arg_name]
                 if arg_name in self._texture_arrays:
                     self._texture_arrays[renamed] = self._texture_arrays[arg_name]
                     self._texture_origin[renamed] = self._texture_origin.get(arg_name, arg_name)

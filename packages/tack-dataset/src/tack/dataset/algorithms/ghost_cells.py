@@ -39,7 +39,7 @@ from tack import communication as tc
 from tack.dataset import _matching
 from tack.dataset._matching import INDEX_BITS, INDEX_MASK
 from tack.dataset.algorithms._cell_nodes import add_nodes, field_kind, nodes_placed, space_spec
-from tack.dataset.algorithms._common import _csr_rows, _tolerance
+from tack.dataset.algorithms._common import _csr_rows, _device_rows, _tolerance
 from tack.dataset.algorithms._node_plans import refresh
 from tack.dataset.algorithms._structured_ghosts import structured_ghost_cells
 from tack.dataset.carry import _take
@@ -217,7 +217,8 @@ def ghost_cells(data, layers=1, world=None, fields=None, tolerance=0.0):
         if numbered["points"]:
             return (chosen, [piece.global_ids.points.numpy()[chosen].astype(np.uint64)],
                     unmarked)
-        return chosen, hosts[g]["positions"][chosen], unmarked
+        return (chosen, _take_host(hosts[g]["device_positions"], chosen).reshape(-1, 3),
+                unmarked)
 
     entries = {g: entry(g, piece) for g, piece in zip(blocks.local, pieces)}
     near = tolerance and not numbered["points"]
@@ -408,6 +409,15 @@ def _check_piece(i, piece):
         raise ValueError(f"partition {i} already has ghost cells; remove_ghosts first")
 
 
+def _on_device(values, device):
+    """``values`` (a piece's cell arrays: stored, implicit or NumPy) as a stored Tack
+    array on ``device``, for kernels."""
+    with device:                    # an implicit array is made on the default device
+        if isinstance(values, np.ndarray):
+            return tack.array(np.ascontiguousarray(values).reshape(-1))
+        return arrays.materialize(values)
+
+
 def _host(piece, with_rings=False):
     """What the matching and assembly read of a piece, on the host: its cells' points
     as CSR rows (a polyhedron's distinct points), and a polyhedral piece's cells
@@ -417,37 +427,78 @@ def _host(piece, with_rings=False):
     from tack.dataset.polyhedra import outward_rings
 
     topology = piece.topology
-    positions = piece.positions()
     marks = piece.ghosts
     candidates = _boundary_points(topology)
     if _polyhedral(topology):
         offsets, connectivity = topology.cell_points()
-        types = np.full(piece.num_cells, 42, np.uint8)
+        types = arrays.ConstantArray(42, piece.num_cells, dtype=tack.u8)
         rings = outward_rings(*topology.arrays())
     else:
         offsets, connectivity = topology.offsets, topology.connectivity
-        types = arrays.to_host(topology.types)
+        types = topology.types
         rings = None
         if with_rings and topology.has_polyhedra:
             rings = outward_rings(*(getattr(topology, name) for name in topology._POLYHEDRAL))
         elif with_rings:
             rings = (np.zeros(piece.num_cells + 1, np.int64), np.zeros(1, np.int64),
                      np.zeros(0, np.int64))
+    geometry = piece.geometry.values
+    with piece.device:
+        if arrays.size_of(geometry) == piece.num_points:
+            positions = arrays.materialize(geometry)
+        else:                       # a geometry of higher order holds its nodes
+            positions = tack.array(piece.positions(), tack.vec3(arrays.dtype_of(geometry)))
+        cell_marks = (tack.zeros((piece.num_cells,), tack.u8) if marks is None
+                      or marks.cells is None else arrays.materialize(marks.cells))
+    # The piece's arrays stay on its device; what is read of them is taken there
+    # (each use reads some cells or points). Copied whole to the host they were
+    # 0.75 s of four 4M-cell pieces' ghost cells on CUDA. `_on_host` copies on
+    # demand, for polyhedra's faces, which are assembled on the host.
     return {
+        "piece": piece,
+        "device_cells": tuple(_on_device(a, piece.device) for a in (offsets, connectivity)),
+        "device_types": _on_device(types, piece.device),
+        "device_positions": positions,
+        "device_cell_marks": cell_marks,
         "num_points": piece.num_points,
         "num_cells": piece.num_cells,
-        "positions": positions,
-        "geometry_dtype": arrays.dtype_of(piece.geometry.values),
+        "num_ids": arrays.size_of(connectivity),
+        "geometry_dtype": arrays.dtype_of(geometry),
         "candidates": candidates[candidates >= 0].astype(np.int64),
-        "types": np.asarray(types, np.uint8).reshape(-1),
-        "offsets": np.asarray(arrays.to_host(offsets), np.int64).reshape(-1),
-        "connectivity": np.asarray(arrays.to_host(connectivity), np.int64).reshape(-1),
         "rings": rings,
-        "cell_marks": (np.zeros(piece.num_cells, np.uint8)
-                       if marks is None or marks.cells is None else marks.cells.numpy()),
-        "point_marks": (np.zeros(piece.num_points, np.uint8)
-                        if marks is None or marks.points is None else marks.points.numpy()),
+        "on_host": {},
     }
+
+
+def _on_host(host, name):
+    """``host``'s ``name`` (``offsets``, ``connectivity``, ``types``, ``positions``,
+    ``cell_marks``, ``point_marks``) copied to the host whole, once."""
+    cache = host["on_host"]
+    if name not in cache:
+        piece = host["piece"]
+        if name == "point_marks":
+            marks = piece.ghosts
+            cache[name] = (np.zeros(piece.num_points, np.uint8) if marks is None
+                           or marks.points is None else marks.points.numpy())
+        elif name == "positions":
+            cache[name] = host["device_positions"].numpy().reshape(-1, 3)
+        else:
+            values = {"offsets": host["device_cells"][0],
+                      "connectivity": host["device_cells"][1],
+                      "types": host["device_types"],
+                      "cell_marks": host["device_cell_marks"]}[name]
+            dtype = np.uint8 if name in ("types", "cell_marks") else np.int64
+            cache[name] = np.asarray(arrays.to_host(values), dtype).reshape(-1)
+    return cache[name]
+
+
+def _take_host(values, ids):
+    """``values[ids]`` taken on ``values``' device and brought to the host."""
+    if not len(ids):
+        return np.zeros((0, *arrays.to_host(values[:0]).shape[1:]),
+                        arrays.to_host(values[:0]).dtype)
+    with values.device:
+        return _take(values, tack.array(np.asarray(ids, np.int64), tack.i64)).numpy()
 
 
 # -- what each piece sends -------------------------------------------------
@@ -459,7 +510,7 @@ def _needed(blocks, hosts, partners, owners, layers):
     A piece asks for the cells around its frontier -- first its points other
     pieces share, then the points of the cells the last round brought that it
     had not seen -- by the points' identities. Every piece offers its cells
-    within ``layers`` steps of its boundary, each under its points' identities.
+    within ``layers`` steps of the points it shares, each under its points' identities.
     Requests and offers of one identity meet in a sort over every block
     (``_matching.match``); each offered cell a piece has not been sent goes to
     it, and it hears the identities of that cell's points for the next round."""
@@ -467,9 +518,19 @@ def _needed(blocks, hosts, partners, owners, layers):
     seen, frontier, offers = {}, {}, {}
     for g in blocks.local:
         host = hosts[g]
-        seen[g] = np.unique(owners[g])
-        frontier[g] = np.unique(owners[g][np.unique(partners[g][0])])
-        offers[g] = _offers(host, owners[g], layers)
+        # The identities a piece has: every one it owns (an identity names its
+        # owner, so one of this piece's is one of its points) and the others'
+        # its shared points carry, kept here. The set of every identity was
+        # sorted again in each union and difference: 11 s of a 16M-cell mesh's
+        # 14 in four pieces.
+        seen[g] = _matching.unique(owners[g][(owners[g] >> INDEX_BITS) != g])
+        shared = _matching.unique(partners[g][0])
+        frontier[g] = _matching.unique(owners[g][shared])
+        # Offered: the cells within ``layers`` of the points another piece holds
+        # too, not of every boundary point. A cell another piece asks for has a
+        # point a third piece (or the asker) holds too, so it is among them.
+        with blocks.device(g):
+            offers[g] = _offers(host, owners[g], layers, shared)
     for _ in range(layers):
         entries = {}
         for g in blocks.local:
@@ -486,43 +547,96 @@ def _needed(blocks, hosts, partners, owners, layers):
             offered = (index >= 0) & (other_flag == 1)
             outgoing[g] = {}
             host = hosts[g]
-            for b in np.unique(other[offered]).tolist():
-                cells = np.unique(index[offered & (other == b)])
-                cells = np.setdiff1d(cells, needed[g].get(b, np.zeros(0, np.int64)))
+            for b in _matching.unique(other[offered]).tolist():
+                cells = _matching.unique(index[offered & (other == b)])
+                cells = np.setdiff1d(cells, needed[g].get(b, np.zeros(0, np.int64)),
+                                     assume_unique=True)
                 if not len(cells):
                     continue
-                needed[g][b] = np.union1d(needed[g].get(b, np.zeros(0, np.int64)), cells)
-                points = np.concatenate([host["connectivity"][host["offsets"][c]:
-                                                              host["offsets"][c + 1]]
-                                         for c in cells])
-                outgoing[g][int(b)] = {"ids": tack.array(owners[g][np.unique(points)],
+                needed[g][b] = _matching.unique(np.concatenate(
+                    [needed[g].get(b, np.zeros(0, np.int64)), cells]))
+                with blocks.device(g):
+                    _, points = _device_rows(*host["device_cells"],
+                                             tack.array(cells.astype(np.int64), tack.i64))
+                points = points.numpy()
+                outgoing[g][int(b)] = {"ids": tack.array(owners[g][_matching.unique(points)],
                                                          tack.i64, device=blocks.device(g))}
         incoming = blocks.exchange(outgoing)
         for g in blocks.local:
             ids = [m["ids"].numpy() for m in incoming[g].values()]
-            new = np.setdiff1d(np.unique(np.concatenate(ids)) if ids else
-                               np.zeros(0, np.int64), seen[g])
+            new = _matching.unique(np.concatenate(ids)) if ids else np.zeros(0, np.int64)
+            new = np.setdiff1d(new[(new >> INDEX_BITS) != g], seen[g], assume_unique=True)
             frontier[g] = new
-            seen[g] = np.union1d(seen[g], new)
+            seen[g] = _matching.unique(np.concatenate([seen[g], new]))
     return needed
 
 
-def _offers(host, identity, layers):
-    """A piece's cells within ``layers`` steps of its boundary, one entry per
-    (cell, point): ``(cells, point identities)``."""
-    offsets, connectivity = host["offsets"], host["connectivity"]
-    counts = np.diff(offsets)
-    cell_of = np.repeat(np.arange(host["num_cells"]), counts)
-    reached = np.zeros(host["num_points"], bool)
-    reached[host["candidates"]] = True
-    chosen = np.zeros(host["num_cells"], bool)
+@tack.kernel
+def _touching(offsets, connectivity, reached, chosen):
+    # A cell is chosen once it has a reached point.
+    for c in range(chosen.shape[0]):
+        if chosen[c] == 0:
+            for k in range(offsets[c], offsets[c + 1]):
+                if reached[connectivity[k]] == 1:
+                    chosen[c] = 1
+
+
+@tack.kernel
+def _reach(offsets, connectivity, chosen, reached):
+    # The points of the chosen cells are reached (every writer writes 1).
+    for c in range(chosen.shape[0]):
+        if chosen[c] == 1:
+            for k in range(offsets[c], offsets[c + 1]):
+                reached[connectivity[k]] = 1
+
+
+@tack.kernel
+def _chosen_sizes(offsets, chosen, sizes):
+    for c in range(chosen.shape[0]):
+        sizes[c] = offsets[c + 1] - offsets[c] if chosen[c] == 1 else 0
+
+
+@tack.kernel
+def _chosen_rows(offsets, connectivity, chosen, starts, identity, cells, ids):
+    # One row per (chosen cell, point): the cell and its point's identity.
+    for c in range(chosen.shape[0]):
+        if chosen[c] == 1:
+            at = starts[c]
+            for k in range(offsets[c], offsets[c + 1]):
+                cells[at] = c
+                ids[at] = identity[connectivity[k]]
+                at += 1
+
+
+def _offers(host, identity, layers, shared):
+    """A piece's cells within ``layers`` steps of its ``shared`` points, one entry per
+    (cell, point): ``(cells, point identities)``, host arrays. On the piece's
+    device (`_touching`, `_reach`, then the rows by a scan): on the host it swept
+    every cell's points twice a layer, 0.54 s of four 4M-cell pieces' ghost
+    cells."""
+    from tack.algorithms import exclusive_scan
+
+    offsets, connectivity = host["device_cells"]
+    n = host["num_cells"]
+    reached = tack.zeros((host["num_points"],), tack.i32)
+    chosen = tack.zeros((n,), tack.i32)
+    if len(shared):
+        reached_host = np.zeros(host["num_points"], np.int32)
+        reached_host[shared] = 1
+        reached = tack.array(reached_host, tack.i32)
     for _ in range(layers):
-        touching = np.zeros(host["num_cells"], bool)
-        touching[cell_of[reached[connectivity]]] = True
-        chosen |= touching
-        reached[connectivity[chosen[cell_of]]] = True
-    rows = chosen[cell_of]
-    return cell_of[rows].astype(np.int64), identity[connectivity[rows]].astype(np.int64)
+        if n:
+            _touching(offsets, connectivity, reached, chosen)
+            _reach(offsets, connectivity, chosen, reached)
+    starts = tack.empty((n + 1,), tack.i64)
+    if n:
+        _chosen_sizes(offsets, chosen, starts[:n])
+    total = exclusive_scan(starts, starts, n, close=True, total=True)
+    cells, ids = tack.empty((total,), tack.i64), tack.empty((total,), tack.i64)
+    if total:
+        _chosen_rows(offsets, connectivity, chosen, starts, tack.array(identity, tack.i64),
+                     cells, ids)
+    return cells.numpy(), ids.numpy()
 
 
 def _ghost_parts(blocks, pieces, hosts, needed, owners, names, numbered):
@@ -532,24 +646,28 @@ def _ghost_parts(blocks, pieces, hosts, needed, owners, names, numbered):
     outgoing = {}
     for g, piece in zip(blocks.local, pieces):
         host = hosts[g]
-        offsets, connectivity = host["offsets"], host["connectivity"]
-        counts = np.diff(offsets)
         device = blocks.device(g)
         outgoing[g] = {}
         for neighbour, cells in sorted(needed[g].items()):
-            used, _ = _csr_rows(offsets, connectivity, cells)
-            points, local = np.unique(used, return_inverse=True)
-            sizes = counts[cells]
-            message = {
-                "types": tack.array(host["types"][cells], tack.u8, device=device),
-                "sizes": tack.array(sizes.astype(np.int64), tack.i64, device=device),
-                "connectivity": tack.array(local.astype(np.int64), tack.i64, device=device),
-                "cells": tack.array(cells.astype(np.int64), tack.i64, device=device),
-                "cell_marks": tack.array(host["cell_marks"][cells], tack.u8, device=device),
-                "identity": tack.array(owners[g][points], tack.i64, device=device),
-                "positions": tack.array(host["positions"][points],
-                                        tack.vec3(host["geometry_dtype"]), device=device),
-            }
+            # The cells' rows, types and marks and their points' positions taken on
+            # the piece's device; only the rows come to the host, to number the
+            # message's points.
+            with device:
+                at = tack.array(cells.astype(np.int64), tack.i64)
+                sizes, used = _device_rows(*host["device_cells"], at)
+                used = used.numpy()
+                points = _matching.unique(used)
+                local = np.searchsorted(points, used)
+                message = {
+                    "types": _take(host["device_types"], at),
+                    "sizes": sizes,
+                    "connectivity": tack.array(local.astype(np.int64), tack.i64),
+                    "cells": at,
+                    "cell_marks": _take(host["device_cell_marks"], at),
+                    "identity": tack.array(owners[g][points], tack.i64),
+                    "positions": _take(host["device_positions"],
+                                       tack.array(points, tack.i64)),
+                }
             if host["rings"] is not None:
                 # Each polyhedron's faces, wound out of it, on the message's points.
                 cell_rings, ring_offsets, ring_points = host["rings"]
@@ -596,7 +714,7 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
     its points' and cells' identities and which cells are its own (``_node_plans``)."""
     n_points, n_cells = host["num_points"], host["num_cells"]
     owner = identity >> INDEX_BITS
-    point_marks = host["point_marks"].copy()
+    point_marks = _on_host(host, "point_marks").copy()
     point_marks[owner != g] |= Ghosts.DUPLICATEPOINT
 
     # Received points, one per identity, after the piece's own: each mapped to
@@ -625,29 +743,25 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
     new_identity = arrived[new_from]
     maps = [local[starts[m]:starts[m + 1]] for m in range(len(sources))]
 
-    types, sizes, connectivity, cell_marks, cells_from = [host["types"]], \
-        [np.diff(host["offsets"])], [host["connectivity"]], [host["cell_marks"]], {}
+    cell_marks, cells_from = [host["device_cell_marks"]], {}
+    start = n_cells
     for m, (source, message) in enumerate(sources):
-        types.append(message["types"].numpy())
-        sizes.append(message["sizes"].numpy())
-        connectivity.append(maps[m][message["connectivity"].numpy()])
-        cell_marks.append(message["cell_marks"].numpy() | Ghosts.DUPLICATECELL)
-        start = n_cells + sum(len(t) for t in types[1:-1])
+        count = int(message["types"].shape[0])
+        with blocks.device(g):
+            cell_marks.append(tack.array(message["cell_marks"].numpy() | Ghosts.DUPLICATECELL,
+                                         tack.u8))
         cells_from[source] = (message["cells"].numpy(),
-                              np.arange(start, start + len(types[-1]), dtype=np.int64))
-    types, sizes = np.concatenate(types), np.concatenate(sizes)
-    connectivity = np.concatenate(connectivity)
-    offsets = np.concatenate(([0], np.cumsum(sizes)))
+                              np.arange(start, start + count, dtype=np.int64))
+        start += count
     total_points = n_points + len(new_identity)
     sent_positions = [message["positions"].numpy().reshape(-1, 3) for _, message in sources]
     new_positions = (np.concatenate(sent_positions)[new_from] if sources
                      else np.zeros((0, 3)))
     geometry_dtype = arrays.dtype_of(piece.geometry.values)
-    positions = np.concatenate([host["positions"],
-                                new_positions.astype(geometry_dtype.numpy_dtype)])
     point_marks = np.concatenate([point_marks,
                                   np.full(len(new_identity), Ghosts.DUPLICATEPOINT, np.uint8)])
-    cell_marks = np.concatenate(cell_marks)
+    with blocks.device(g):
+        cell_marks = _joined(cell_marks)
 
     # Each ghost point from its owner: the piece's own shared points owned
     # elsewhere, then the new ones.
@@ -669,13 +783,28 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
             topology = _polyhedra_with(host["rings"], sources, maps, total_points,
                                        piece.topology.id_dtype)
         elif host["rings"] is not None:
+            types = np.concatenate([_on_host(host, "types")]
+                                   + [message["types"].numpy() for _, message in sources])
+            sizes = np.concatenate([np.diff(_on_host(host, "offsets"))]
+                                   + [message["sizes"].numpy() for _, message in sources])
+            connectivity = np.concatenate(
+                [_on_host(host, "connectivity")]
+                + [maps[m][message["connectivity"].numpy()]
+                   for m, (_, message) in enumerate(sources)])
             topology = _polyhedra_with(host["rings"], sources, maps, total_points,
-                                       piece.topology.id_dtype, (types, offsets, connectivity),
-                                       piece=g)
+                                       piece.topology.id_dtype,
+                                       (types, np.concatenate(([0], np.cumsum(sizes))),
+                                        connectivity), piece=g)
         else:
-            topology = UnstructuredTopology(types, offsets, connectivity,
-                                            num_points=total_points,
-                                            id_dtype=piece.topology.id_dtype)
+            topology = _grown_topology(piece, host, sources, maps, total_points)
+        new_positions = new_positions.astype(geometry_dtype.numpy_dtype)
+        if host["rings"] is None and arrays.size_of(piece.geometry.values) == n_points:
+            # The piece's positions as they are on its device, the new ones after
+            # (a geometry of higher order holds its nodes: positions() then).
+            positions = _joined([piece.geometry.values,
+                                 tack.array(new_positions, tack.vec3(geometry_dtype))])
+        else:
+            positions = np.concatenate([_on_host(host, "positions"), new_positions])
         out = DataSet(topology, positions, dtype=geometry_dtype,
                       ghosts=Ghosts(cells=cell_marks, points=point_marks), **piece._frame())
         # Fields of higher order: the piece's own cells' nodes, then each message's
@@ -730,6 +859,48 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
         if ids:
             out.global_ids = GlobalIds(cells=ids.get("cells"), points=ids.get("points"))
     return out, points_from, cells_from, (every_identity, cell_identity, owned)
+
+
+def _grown_topology(piece, host, sources, maps, total_points):
+    """An unstructured piece's topology with the cells its messages bring after its
+    own: its own arrays as they are on its device and the messages' after them,
+    one shape kept constant and evenly spaced offsets kept counting. Assembled on
+    the host and converted, the arrays were 0.25 s of four 4M-cell pieces' ghost
+    cells. Called on the piece's device."""
+    from tack.dataset import ids
+
+    own = piece.topology
+    n_cells = host["num_cells"]
+    own_ids = host["num_ids"]
+    ghost_types = (np.concatenate([message["types"].numpy() for _, message in sources])
+                   if sources else np.zeros(0, np.uint8))
+    ghost_sizes = (np.concatenate([message["sizes"].numpy() for _, message in sources])
+                   if sources else np.zeros(0, np.int64))
+    ghost_ids = (np.concatenate([maps[m][message["connectivity"].numpy()]
+                                 for m, (_, message) in enumerate(sources)])
+                 if sources else np.zeros(0, np.int64))
+    cells = n_cells + len(ghost_types)
+    id_dtype = ids.choose(own.id_dtype, max(total_points, own_ids + len(ghost_ids), 12 * cells))
+
+    def stored(values):
+        return ids.as_ids(arrays.materialize(values), id_dtype, check=False)
+
+    if (isinstance(own.types, arrays.ConstantArray)
+            and (ghost_types == int(own.types.value.numpy().reshape(-1)[0])).all()):
+        types = arrays.ConstantArray(int(own.types.value.numpy().reshape(-1)[0]), cells,
+                                     dtype=tack.u8)
+    else:
+        types = _joined([own.types, tack.array(ghost_types, tack.u8)])
+    if (isinstance(own.offsets, arrays.CountingArray) and int(own.offsets.start) == 0
+            and (ghost_sizes == int(own.offsets.step)).all()):
+        offsets = arrays.CountingArray(cells + 1, start=0, step=int(own.offsets.step),
+                                       dtype=id_dtype)
+    else:
+        offsets = _joined([stored(own.offsets),
+                           tack.array(own_ids + np.cumsum(ghost_sizes), id_dtype)])
+    connectivity = _joined([stored(own.connectivity), tack.array(ghost_ids, id_dtype)])
+    return UnstructuredTopology(types, offsets, connectivity, num_points=total_points,
+                                id_dtype=id_dtype)
 
 
 def _placed_field(out, field, kind, label, own, nodes, sources, new_from, n_points):

@@ -22,6 +22,18 @@ INDEX_BITS = 40
 INDEX_MASK = (1 << INDEX_BITS) - 1
 
 
+def unique(values):
+    """``np.unique(values)`` (sorted distinct values) by a sort: NumPy 2.3 and later
+    hash instead, 2x slower for 250K i64 and 6x for 4M (1.3 s against 0.23)."""
+    ordered = np.sort(np.asarray(values).reshape(-1))
+    if not len(ordered):
+        return ordered
+    keep = np.empty(len(ordered), bool)
+    keep[0] = True
+    np.not_equal(ordered[1:], ordered[:-1], out=keep[1:])
+    return ordered[keep]
+
+
 def mix(x):
     """splitmix64's finalizer, on u64 arrays."""
     with np.errstate(over="ignore"):
@@ -69,10 +81,25 @@ def match(blocks, entries):
     width = max(widths) if widths else 0
     sorted_keys, sorted_values = tc.sort_by_key(blocks, keys, values)
 
-    found = {g: _pairs(sorted_keys[g].numpy(),
-                       [sorted_values[g][f"c{c}"].numpy() for c in range(width)],
-                       *(sorted_values[g][n].numpy() for n in ("piece", "index", "flag")))
-             for g in blocks.local}
+    found, on_device = {}, {}
+    for g in blocks.local:
+        values = sorted_values[g]
+        with blocks.device(g):
+            on_device[g] = _device_pairs(sorted_keys[g],
+                                         [values[f"c{c}"] for c in range(width)],
+                                         values["piece"], values["index"], values["flag"])
+        if on_device[g] is None:        # two values hashed alike: sorted on the host
+            found[g] = _pairs(sorted_keys[g].numpy(),
+                              [values[f"c{c}"].numpy() for c in range(width)],
+                              *(values[n].numpy() for n in ("piece", "index", "flag")))
+    gids = list(blocks.local)
+    if (gids and not found and _all_here(blocks)
+            and all(blocks.device(g) == blocks.device(gids[0]) for g in gids)):
+        with blocks.device(gids[0]):
+            return _partners_on_device(gids, on_device)
+    for g in blocks.local:
+        if g not in found:
+            found[g] = tuple(row.numpy() for row in on_device[g])
     return _deliver(blocks, found)
 
 
@@ -227,7 +254,10 @@ def settled(blocks, identities, partners):
 
 def _runs_by_piece(piece):
     """Rows in order of piece (stable) and where each piece's run starts."""
-    order = np.argsort(piece, kind="stable")
+    # NumPy sorts 16-bit integers stably by radix, 13 ms for 3M rows against 175
+    # as i64; piece numbers are small.
+    narrow = piece.astype(np.uint16) if len(piece) and piece.max() < 1 << 16 else piece
+    order = np.argsort(narrow, kind="stable")
     ordered = piece[order]
     if not len(piece):
         return order, np.zeros(1, np.int64)
@@ -258,6 +288,122 @@ def _partners_here(blocks, found):
     for at in range(len(starts) - 1):
         run = slice(starts[at], starts[at + 1])
         partners[int(rows[0][starts[at]])] = tuple(column[run] for column in rows[1:])
+    return partners
+
+
+@tack.kernel
+def _stack_column(column, c, width, out):
+    for i in range(column.shape[0]):
+        out[i * width + c] = column[i]
+
+
+@tack.kernel
+def _collisions(keys, values, width, count):
+    # Neighbours of one key whose values differ: two values hashed alike.
+    for i in range(1, keys.shape[0]):
+        if keys[i] == keys[i - 1]:
+            differ = 0
+            for c in range(width):
+                if values[i * width + c] != values[(i - 1) * width + c]:
+                    differ = 1
+            if differ == 1:
+                tack.atomic_add(count, 0, 1)
+
+
+@tack.func
+def _run_of(keys, n, i):
+    """The run of entries of ``keys[i]``'s key: ``[start, stop)``."""
+    start = i
+    while start > 0 and keys[start - 1] == keys[i]:
+        start -= 1
+    stop = i + 1
+    while stop < n and keys[stop] == keys[i]:
+        stop += 1
+    return start, stop
+
+
+@tack.kernel
+def _count_pairs(keys, piece, counts):
+    # Each entry's copies on other pieces among the entries of its key.
+    n = keys.shape[0]
+    for i in range(n):
+        start, stop = _run_of(keys, n, i)
+        k = 0
+        for j in range(start, stop):
+            if piece[j] != piece[i]:
+                k += 1
+        counts[i] = k
+
+
+@tack.kernel
+def _write_pairs(keys, piece, index, flag, starts, first_piece, first_index, second_piece,
+                 second_index, second_flag):
+    # Entry i's rows, at starts[i], its copies in order: as `_pairs` gives them.
+    n = keys.shape[0]
+    for i in range(n):
+        start, stop = _run_of(keys, n, i)
+        at = starts[i]
+        for j in range(start, stop):
+            if piece[j] != piece[i]:
+                first_piece[at] = piece[i]
+                first_index[at] = index[i]
+                second_piece[at] = piece[j]
+                second_index[at] = index[j]
+                second_flag[at] = flag[j]
+                at += 1
+
+
+def _device_pairs(keys, columns, piece, index, flag):
+    """`_pairs` of sorted keys and their entries, on their device: the rows are
+    written by kernels (on the host they were 0.2 s of four 4M-cell pieces' ghost
+    cells); None where two values hash alike, which `_pairs` sorts."""
+    from tack.algorithms import exclusive_scan
+
+    n = int(keys.shape[0])
+    if not n:
+        return tuple(tack.empty((0,), dtype) for dtype in
+                     (tack.i64, tack.i64, tack.i64, tack.i64, tack.u8))
+    width = len(columns)
+    if width:
+        values = tack.empty((n * width,), tack.u64)
+        for c, column in enumerate(columns):
+            _stack_column(column, c, width, values)
+        count = tack.zeros((1,), tack.i32)
+        _collisions(keys, values, width, count)
+        if int(count.numpy()[0]):
+            return None
+    starts = tack.empty((n + 1,), tack.i64)
+    _count_pairs(keys, piece, starts[:n])
+    total = exclusive_scan(starts, starts, n, close=True, total=True)
+    rows = [tack.empty((total,), dtype) for dtype in
+            (tack.i64, tack.i64, tack.i64, tack.i64, tack.u8)]
+    if total:
+        _write_pairs(keys, piece, index, flag, starts, *rows)
+    return tuple(rows)
+
+
+def _partners_on_device(gids, rows):
+    """`_partners_here` of the blocks' rows (`_device_pairs`', on one device): joined
+    and ordered by piece there (stable, so by block then row, as on the host) and
+    each column brought to the host once. On the host, joining, sorting and
+    gathering the rows was 0.45 s of four 4M-cell pieces' ghost cells on CUDA."""
+    from tack.algorithms import argsort
+    from tack.algorithms.sort import gather
+
+    columns = []
+    for k in range(5):
+        parts = [rows[g][k] for g in gids if rows[g][k].size]
+        columns.append(parts[0] if len(parts) == 1 else
+                       tack.concat(parts) if parts else rows[gids[0]][k])
+    partners = {g: (np.zeros(0, np.int64),) * 3 + (np.zeros(0, np.uint8),) for g in gids}
+    if not columns[0].size:
+        return partners
+    order = argsort(columns[0])
+    piece, *rest = (gather(column, order).numpy() for column in columns)
+    starts = np.flatnonzero(np.r_[True, piece[1:] != piece[:-1], True])
+    for at in range(len(starts) - 1):
+        run = slice(starts[at], starts[at + 1])
+        partners[int(piece[starts[at]])] = tuple(column[run] for column in rest)
     return partners
 
 

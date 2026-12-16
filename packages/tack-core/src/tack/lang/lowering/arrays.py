@@ -12,12 +12,28 @@ structure-of-arrays array, whose name is never an IR value.
 """
 
 import ast
+import copy
 
 from tack.lang import ir
 from tack.lang.array import soa_param_names
+from tack.lang.array_table import (
+    ADDRESS,
+    COMPONENT_STRIDE,
+    ENTRY,
+    LENGTH,
+    NX,
+    NY,
+    NZ,
+    PLANE,
+    ROW,
+)
 from tack.lang.ir_traversal import walk_ir
 from tack.lang.lowering.values import VectorValue, _describe_value, _size
 from tack.lang.types import i64
+
+#: The bound debug mode checks an array table's element index against when
+#: the array index is outside the table, which has recorded the violation.
+_NO_BOUND = 2**62
 
 
 class ArrayAccess:
@@ -39,7 +55,15 @@ class ArrayAccess:
         # name -> the parameters standing for its components, in order.
         # The name itself is no parameter and never a value in the IR.
         self._soa_arrays: dict[str, tuple] = {}
+        # An array table (``("table", scalar type, width)``, `ArrayTable`):
+        # name -> (scalar type, element width or None). Its parameter is the
+        # array of entries, a vector array of ENTRY components.
+        self._table_arrays: dict[str, tuple] = {}
         for name, width in (vector_arrays or {}).items():
+            if isinstance(width, tuple) and width[0] == "table":
+                self._table_arrays[name] = width[1:]
+                self._vector_arrays[name] = ENTRY
+                continue
             if isinstance(width, tuple) and width[0] == "soa":
                 width = width[1]
                 self._soa_arrays[name] = soa_param_names(
@@ -140,6 +164,89 @@ class ArrayAccess:
             left=ir.IRBinOp(op="*", left=element, right=ir.IRConstant(ndim)),
             right=ir.IRConstant(c),
         )
+
+    def _table_load(self, node: ast.Subscript, name: str):
+        """``table[b, k]`` on an `ArrayTable`: element ``k`` of the table's array
+        ``b``, a scalar or a vector; of a table of windows (``tack.arrays.Window``)
+        also ``table[b, i, j, k]``, element ``(i, j, k)`` of window ``b``, with no
+        division. The address is entry ``b``'s first value (`array_table.ENTRY`);
+        a window's element is at ``i + row * j + plane * k`` from it, and component
+        ``c`` at ``element * width + c``, or ``element + c * stride`` for components
+        stored apart. Debug mode checks ``b`` against the entries and the rest
+        against entry ``b``'s length (or a window's sizes), read only when ``b`` is
+        inside (else no bound, so an access counts once); a load out of bounds is
+        skipped, its address unread (`ir_bounds.guard_accesses`)."""
+        scalar, width, grid, components = self._table_arrays[name]
+        count = len(node.slice.elts) if isinstance(node.slice, ast.Tuple) else 1
+        if count not in ((2, 4) if grid else (2,)):
+            raise self._source_error(
+                node, "subscript", "reads an array table, which takes two indices: "
+                "table[array, index]" + (", or table[array, i, j, k] for windows"
+                                         if grid else ""))
+        values = self._visit_ordered(node.slice.elts)
+        if any(isinstance(v, list) for v in values):
+            raise self._source_error(node, "subscript", "indexes an array table with a "
+                                     "vector; it takes scalar indices")
+        values = [self._capture_value(self._element_index(v), self._pre_stmts)
+                  for v in values]
+        entry = values[0]
+        debug = self._debug
+        inside = None
+        if debug:
+            entries = ir.IRArrayExtent(name, ir.IRArrayExtent.ELEMENTS)
+            inside = ir.IRBoolOp("and", [
+                ir.IRCompare(">=", copy.deepcopy(entry), ir.IRConstant(0)),
+                ir.IRCompare("<", copy.deepcopy(entry), copy.deepcopy(entries))])
+
+        def field(slot, otherwise=0):
+            # An i64 of entry ``b``; in debug mode read only when ``b`` is inside.
+            load = ir.IRCast(ir.IRArrayLoad(
+                array=ir.IRName(name), index=self._component_index(
+                    copy.deepcopy(entry), ENTRY, slot)), i64)
+            if debug:
+                load = ir.IRIfExp(copy.deepcopy(inside), load, ir.IRConstant(otherwise))
+            return self._capture_value(load, self._pre_stmts)
+
+        if not grid:
+            element = offset = values[1]
+            indices, bounds = [values[1]], [LENGTH]
+        else:
+            row, plane = field(ROW), field(PLANE)
+            if count == 4:
+                i, j, k = values[1:]
+                indices, bounds = list(values[1:]), [NX, NY, NZ]
+            else:
+                element = values[1]
+                nx, ny = field(NX, 1), field(NY, 1)
+                rest = self._capture_value(ir.IRBinOp("//", copy.deepcopy(element), nx),
+                                           self._pre_stmts)
+                i = ir.IRBinOp("%", copy.deepcopy(element), copy.deepcopy(nx))
+                j = ir.IRBinOp("%", copy.deepcopy(rest), copy.deepcopy(ny))
+                k = ir.IRBinOp("//", copy.deepcopy(rest), copy.deepcopy(ny))
+                indices, bounds = [element], [LENGTH]
+            offset = ir.IRBinOp("+", ir.IRBinOp("+", i, ir.IRBinOp("*", copy.deepcopy(row), j)),
+                                ir.IRBinOp("*", copy.deepcopy(plane), k))
+        if debug:
+            extents = [entries] + [field(slot, _NO_BOUND) for slot in bounds]
+            offset = self._checked(node, name, [entry, *indices], offset, extents=extents)
+        offset = self._capture_value(offset, self._pre_stmts)   # once, for every component
+        address = ir.IRArrayLoad(array=ir.IRName(name),
+                                 index=self._component_index(entry, ENTRY, ADDRESS))
+        if width is None:
+            return ir.IRIndirectLoad(address, offset, scalar)
+        stride = field(COMPONENT_STRIDE) if components else None
+        loads = []
+        for c in range(width):
+            if components:
+                at = ir.IRBinOp("+", copy.deepcopy(offset),
+                                ir.IRBinOp("*", copy.deepcopy(stride), ir.IRConstant(c)))
+                if debug:      # a skipped access stays negative
+                    at = ir.IRIfExp(ir.IRCompare(">=", copy.deepcopy(offset), ir.IRConstant(0)),
+                                    at, ir.IRConstant(-1))
+            else:
+                at = self._component_index(copy.deepcopy(offset), width, c)
+            loads.append(ir.IRIndirectLoad(copy.deepcopy(address), at, scalar))
+        return VectorValue(loads)
 
     def _is_array_component(self, target) -> bool:
         """``vf[i][c]``: one component of an element of a vector array."""

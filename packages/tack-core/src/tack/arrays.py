@@ -61,7 +61,7 @@ from tack.lang.func import Func
 
 __all__ = ["CartesianProduct", "Cast", "Components", "Concatenate", "ConstantArray",
            "CountingArray", "ExtractComponent", "Function", "Permutation", "RandomNormal",
-           "RandomUniform", "Strided", "Transform", "UniformCoordinates", "View", "dtype_of",
+           "RandomUniform", "Strided", "Transform", "UniformCoordinates", "View", "Window", "dtype_of",
            "materialize", "size_of", "to_host", "width_of"]
 
 
@@ -159,23 +159,23 @@ class _Implicit:
     # extrema propagate NaNs, integer sums wrap in 64 bits.
     def sum(self):
         """The sum of every component, as ``Array.sum``."""
-        return materialize(self).sum()
+        return _computed(self).sum()
 
     def min(self):
         """The least component, as ``Array.min``."""
-        return materialize(self).min()
+        return _computed(self).min()
 
     def max(self):
         """The greatest component, as ``Array.max``."""
-        return materialize(self).max()
+        return _computed(self).max()
 
     def mean(self):
         """The mean of every component, as ``Array.mean``."""
-        return materialize(self).mean()
+        return _computed(self).mean()
 
     def numpy(self):
         """The values as a host array: ``(size,)``, or ``(size, width)`` for vectors."""
-        return to_host(materialize(self))
+        return to_host(_computed(self))
 
     def __array__(self, dtype=None, copy=None):
         """``np.asarray(values)``: the values computed on the host."""
@@ -755,6 +755,83 @@ class View(_Implicit):
     @tack.func
     def __setitem__(self, k, v):
         self.base[self.start + k] = v
+
+
+@tack.device_class
+class Window(_Implicit):
+    """Reads a block of a larger grid's values: the cells (or points) of a box inside
+    an array that holds a grown box, as a simulation's patch holds its cells and its
+    ghost layers (an AMReX FAB).
+
+    ``base`` holds a grid of ``shape`` values, x fastest; the window is the
+    ``size`` of them from ``start``, also x fastest, so value ``k`` of the window
+    is ``(i, j, k)`` of it, at ``base[(start[0] + i) + shape[0] * ((start[1] + j)
+    + shape[1] * (start[2] + k))]``. A 2D grid gives two numbers each.
+
+    Parameters
+    ----------
+    base : tack.Array or tack.arrays implicit array
+        The grown grid's values (scalars or vectors), x fastest.
+    shape : sequence of int
+        The grown grid's values along each axis.
+    start : sequence of int
+        The window's first value in the grown grid, per axis (the ghost layers).
+    size : sequence of int
+        The window's values along each axis.
+
+    Raises
+    ------
+    ValueError
+        If the window is not inside the grid, or ``base`` is smaller than the grid.
+    TypeError
+        If the axes are not two or three whole numbers each.
+    """
+
+    def __init__(self, base, shape, start, size):
+        self.base = _operand(base)
+        shape, start, size = (_window_axes(v, what, pad) for v, what, pad in
+                              ((shape, "shape", 1), (start, "start", 0), (size, "size", 1)))
+        if any(s < 0 or s + n > m for s, n, m in zip(start, size, shape)):
+            raise ValueError(f"Window of {size} from {start} is not inside the grid "
+                             f"of {shape}")
+        if size_of(self.base) < shape[0] * shape[1] * shape[2]:
+            raise ValueError(f"Window's grid of {shape} has more values than its base "
+                             f"({size_of(self.base)})")
+        # The grown grid's values along each axis, the window's start and size (for
+        # the host: an ArrayTable of windows; underscored, so kernels receive none).
+        self._grid_shape, self._window_start, self._window_size = shape, start, size
+        self.offset = start[0] + shape[0] * (start[1] + shape[1] * start[2])
+        self.row = shape[0]
+        self.plane = shape[0] * shape[1]
+        self.nx = size[0]
+        self.ny = size[1]
+        _metadata(self, size[0] * size[1] * size[2], width_of(self.base),
+                  dtype_of(self.base))
+
+    @tack.func
+    def at(self, i, j, k):
+        """Where the window's ``(i, j, k)`` is in ``base``."""
+        return self.offset + i + self.row * j + self.plane * k
+
+    @tack.func
+    def get(self, k):
+        i = k % self.nx
+        rest = k // self.nx
+        return self.base.get(self.at(i, rest % self.ny, rest // self.ny))
+
+    @tack.func
+    def __setitem__(self, k, v):
+        i = k % self.nx
+        rest = k // self.nx
+        self.base[self.at(i, rest % self.ny, rest // self.ny)] = v
+
+
+def _window_axes(values, what, pad):
+    # Three axes, a 2D grid's z given as ``pad`` (its one layer: size 1, start 0).
+    values = tuple(_integer(v, f"Window's {what}") for v in values)
+    if len(values) not in (2, 3):
+        raise TypeError(f"Window's {what} has two or three axes, not {len(values)}")
+    return values + (pad,) * (3 - len(values))
 
 
 @tack.device_class
@@ -1344,10 +1421,20 @@ def materialize(values):
 
     Returns
     -------
-    tack.Array
-        ``values`` itself if it is a stored array, else a new array a kernel
-        computed.
+    tack.Array or tack.arrays implicit array
+        ``values`` itself if it is a stored array, or an implicit array that reads
+        as cheaply as one (``STORED_READ``: a box set's table of the boxes' own
+        arrays); else a new array a kernel computed.
     """
+    if not isinstance(values, _Implicit) or getattr(values, "STORED_READ", False):
+        return values
+    return _computed(values)
+
+
+def _computed(values):
+    """``values`` in a device array: itself if stored, else a new array a kernel
+    computed, whatever the implicit array (an implicit array's own host methods,
+    ``numpy`` and the reductions, which `materialize` would hand back unchanged)."""
     if not isinstance(values, _Implicit):
         return values
     if isinstance(values, _Explicit):

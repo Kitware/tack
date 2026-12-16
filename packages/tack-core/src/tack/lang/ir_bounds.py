@@ -128,6 +128,13 @@ def _guard_children(node, own, names):
 
 
 def _guard_expr(node, own, names):
+    if isinstance(node, ir.IRIndirectLoad):
+        # Its address, a table's entry, stays an array load (the generators
+        # read it as a pointer) and is read only when the guard passes.
+        node.index = _guard_expr(node.index, own, names)
+        guarded = ir.IRIfExp(_nonnegative(node.index), node, _zero(node.dtype))
+        guarded.dtype = node.dtype
+        return guarded
     _guard_children(node, own, names)
     if isinstance(node, ir.IRArrayLoad) and _user_access(node, own):
         guarded = ir.IRIfExp(_nonnegative(node.index), node, _zero(node.dtype))

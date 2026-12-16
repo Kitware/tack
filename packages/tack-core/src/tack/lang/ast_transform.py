@@ -705,6 +705,8 @@ class KernelTransformer(
 
         # Get array name for vector array detection
         array_name = node.value.id if isinstance(node.value, ast.Name) else None
+        if array_name is not None and array_name in self._table_arrays:
+            return self._table_load(node, array_name)
         is_vector_array = array_name is not None and array_name in self._vector_arrays
 
         # Compute the linearized index (handles multi-dim, None, etc.)

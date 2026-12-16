@@ -134,6 +134,7 @@ class MSLCodeGen(CFamilyCodeGen):
     _LABEL = "MSL"
     _INDEX_TYPE = _INT
     _HAS_F64 = False
+    _INDIRECT_POINTER = "device const {t}* const device*"
     _FLOAT_BITS = ("as_type<float>({bits}u)", None)      # no f64 in MSL
 
     _integer_type_map = _MSL_TYPE_MAP
@@ -498,6 +499,8 @@ class MSLCodeGen(CFamilyCodeGen):
     def _expr(self, node) -> str:
         if isinstance(node, ir.IRTableLoad):
             return self._tables.load(node, self._expr(node.index))
+        if isinstance(node, ir.IRIndirectLoad):
+            return self._expr_indirect_load(node)
         if isinstance(node, ir.IRConstant):
             return self._expr_constant(node)
         if isinstance(node, ir.IRName):

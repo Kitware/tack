@@ -33,6 +33,7 @@ import numpy as np
 
 from tack.lang import ir
 from tack.lang.array import Array, SoaArray, Texture3D, read_only_remedy
+from tack.lang.array_table import ArrayTable
 from tack.lang.atomic_support import check_atomic_alignment, check_atomic_support
 from tack.lang.ir_traversal import clone_ir
 from tack.lang.ir_traversal import walk_ir as _walk_ir
@@ -352,16 +353,37 @@ def _written_flags(ir_func) -> tuple:
     return flags
 
 
+_SLOT_ARRAY, _SLOT_TEXTURE, _SLOT_TABLE = range(3)
+
+
 def _array_slots(ir_func, effective_args) -> tuple:
-    """``(index, written, through_texture)`` of each array argument, for
-    `_disjoint_by_slots`: what `arrays_disjoint` works out per call."""
+    """``(index, written, kind)`` of each array argument, for
+    `_disjoint_by_slots`: what `arrays_disjoint` works out per call. The
+    kind is an array, a texture (read through its storage) or an
+    `ArrayTable`, whose arrays are read too."""
     slots = []
     for i, (is_written, arg) in enumerate(zip(_written_flags(ir_func), effective_args)):
-        if isinstance(arg, Array):
-            slots.append((i, bool(is_written), False))
+        if isinstance(arg, ArrayTable):
+            slots.append((i, bool(is_written), _SLOT_TABLE))
+        elif isinstance(arg, Array):
+            slots.append((i, bool(is_written), _SLOT_ARRAY))
         elif isinstance(arg, Texture3D):
-            slots.append((i, bool(is_written), True))
+            slots.append((i, bool(is_written), _SLOT_TEXTURE))
     return tuple(slots)
+
+
+def _tables_overlap(tables, spans) -> bool:
+    """Whether a written range among ``spans`` (``(start, end, written)``)
+    shares a byte with an array of one of ``tables``: memory a kernel reads
+    through a table is read, so it may overlap other read arrays but not a
+    written one. One search per written range and table (`ArrayTable.overlaps`),
+    so a table of thousands of arrays costs a written array a few µs."""
+    for start, end, is_written in spans:
+        if is_written:
+            for table in tables:
+                if table.overlaps(start, end):
+                    return True
+    return False
 
 
 def _disjoint_by_slots(effective_args, array_slots) -> bool:
@@ -372,17 +394,24 @@ def _disjoint_by_slots(effective_args, array_slots) -> bool:
     that was 20 µs a launch. Walking, a range overlaps an earlier one iff
     it starts before the furthest end so far; it overlaps an earlier
     *written* one iff it starts before the furthest written end so far.
+    An array table's arrays are compared with the written ranges alone
+    (`_tables_overlap`).
     """
     spans = []
-    for i, is_written, through_texture in array_slots:
+    tables = None
+    for i, is_written, kind in array_slots:
         arg = effective_args[i]
-        buf = arg._storage._buffer if through_texture else arg._buffer
+        buf = arg._storage._buffer if kind == _SLOT_TEXTURE else arg._buffer
         try:
             start, end = buf.span
         except AttributeError:
             return False
         if end > start:
             spans.append((start, end, is_written))
+        if kind == _SLOT_TABLE:
+            tables = [arg] if tables is None else [*tables, arg]
+    if tables is not None and _tables_overlap(tables, spans):
+        return False
     if len(spans) < 2:
         return True
     spans.sort()
@@ -412,9 +441,12 @@ def arrays_disjoint(ir_func, effective_args) -> bool:
     """
     spans = []
     written = []
+    tables = []
     for is_written, arg in zip(_written_flags(ir_func), effective_args):
         if isinstance(arg, Array):
             buf = arg._buffer
+            if isinstance(arg, ArrayTable):
+                tables.append(arg)
         elif isinstance(arg, Texture3D):
             buf = arg._storage._buffer
         else:
@@ -427,6 +459,8 @@ def arrays_disjoint(ir_func, effective_args) -> bool:
             if is_written:
                 written.append(len(spans))
             spans.append(span)
+    if tables and _tables_overlap(tables, [(*spans[w], True) for w in written]):
+        return False
     if not written or len(spans) < 2:
         return True
     # Each written range against every other one. Kernels write to a
@@ -1391,7 +1425,11 @@ def _detect_vector_arrays(kernel, args) -> dict[str, int] | None:
 def _element_shape(array):
     """What lowering needs to know about a vector or matrix array's elements:
     the component count, or ``(rows, columns)`` for a matrix array; either
-    as ``("soa", ...)`` for an array stored one component per array."""
+    as ``("soa", ...)`` for an array stored one component per array; for an
+    `ArrayTable`, ``("table", scalar type, element width or None)``."""
+    table = getattr(array, '_table_element', None)
+    if table is not None:
+        return ("table", *table)
     shape = getattr(array, '_matrix_shape', None) or array._vector_n
     return ("soa", shape) if array.layout == "soa" else shape
 

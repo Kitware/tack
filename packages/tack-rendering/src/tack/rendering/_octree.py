@@ -29,6 +29,7 @@ import numpy as np
 
 import tack
 from tack.dataset import _octree_topology as topology
+from tack.dataset._octree_topology import _descend, _octant, _parent_offset
 from tack.dataset.algorithms._octree_contour import _child_ranges, _leaf_ranges
 from tack.dataset.algorithms.octrees import _flagged
 from tack.dataset.ghosts import Ghosts
@@ -336,26 +337,61 @@ class _TwoFields:
     TWO = 1
 
 
+@tack.func
+def _node_of(e, top, nodes, number, table):
+    """Item ``e`` of a level's pass: on the top level the root ``nodes[e]``, below
+    it child ``e % 8`` of parent ``nodes[e // 8]``."""
+    c = tack.i64(0)
+    if top == 1:
+        c = nodes[e]
+    else:
+        p = nodes[e >> 3]
+        c = tack.i64(table[(number[p] - 1) * 8 + (e & 7)])
+    return c
+
+
+@tack.func
+def _row_entry(e, o, top, rows, marks, refined, number, table):
+    """Entry ``o`` of item ``e``'s row (its neighbour there: the node of its level,
+    the coarser leaf holding the place, or -1): on the top level the root's row,
+    below it from the parent's row, a step down where that entry is refined."""
+    h = tack.i32(-1)
+    if top == 1:
+        h = rows[e * 27 + o]
+    else:
+        j = tack.i32(e & 7)
+        h = _descend(rows[(e >> 3) * 27 + _parent_offset(j, o, 3)], _octant(j, o, 3), 3, marks,
+                     refined, number, table)
+    return h
+
+
 @tack.kernel
-def _uniform_corners(tents, values_b, tree, level, key, marks, refined, nx, ny, first, count,
-                     fields, out_a, out_b, rest):
-    # The corners of the leaves first .. first + count whose 27 neighbours are all
-    # leaves of their level (or nothing): each the plain mean of its eight cells'
-    # visible values, whose weights are all an eighth (a power of two: the bits
-    # ``_corner_leaves`` gives). The other leaves are flagged in ``rest`` for it. A
-    # kernel of its own: in one with the general case, its registers slowed these
-    # leaves too (480 ms against 200 for 22M leaves on an M1 Max).
+def _uniform_corners(tents, values_b, level, marks, refined, rows, nodes, top, slot, first,
+                     count, fields, out_a, out_b, rest, next_rows):
+    # One level's items first .. first + count (``_node_of``), each row made from
+    # its parent's (``_row_entry``): a refined node's kept in ``next_rows`` for the
+    # level below (at its place among the level's refined nodes, ``slot``); a
+    # leaf's corners, where its 27 neighbours are all leaves of its level (or
+    # nothing), each the plain mean of its eight cells' visible values, whose
+    # weights are all an eighth (a power of two: the bits ``_corner_leaves``
+    # gives). The other leaves are flagged in ``rest`` for it. A kernel of its own:
+    # in one with the general case, its registers slowed these leaves too.
     for k in range(count):
-        n = first + k
+        e = first + k
         rest[k] = 0
-        if (marks[n] & refined) == 0:
-            lv, ci, cj, ck = _lattice(tree, level, key, n, nx, ny)
+        n = _node_of(e, top, nodes, tents.number, tents.table)
+        if (marks[n] & refined) != 0:
+            r = tack.i64(slot[n]) * 27
+            for o in range(27):
+                next_rows[r + o] = _row_entry(e, o, top, rows, marks, refined, tents.number,
+                                              tents.table)
+        else:
+            lv = level[n]
             value = tack.local_array(tack.f32, 27)
             value_b = tack.local_array(tack.f32, 27)
             uniform = 1
             for o in range(27):
-                h, d = tents.holder_at(lv, ci + o % 3 - 1, cj + (o // 3) % 3 - 1,
-                                       ck + o // 9 - 1)
+                h = _row_entry(e, o, top, rows, marks, refined, tents.number, tents.table)
                 u = HIDDEN
                 ub = HIDDEN
                 if h >= 0:
@@ -363,7 +399,7 @@ def _uniform_corners(tents, values_b, tree, level, key, marks, refined, nx, ny, 
                     ub = u
                     if fields.TWO == 1:
                         ub = values_b[h]
-                    if u == REFINED or d != lv:
+                    if u == REFINED or level[h] != lv:
                         uniform = 0
                 value[o] = u
                 value_b[o] = ub
@@ -398,19 +434,20 @@ def _uniform_corners(tents, values_b, tree, level, key, marks, refined, nx, ny, 
 
 
 @tack.kernel
-def _corner_leaves(tents, values_b, nodes, first, tree, level, key, marks, refined, nx, ny,
-                   fields, out_a, out_b, unbalanced):
+def _corner_leaves(tents, values_b, tree, level, key, marks, refined, nx, ny, rows, nodes, top,
+                   items, first, fields, out_a, out_b, unbalanced):
     # Each leaf's eight corners in a 2:1 balanced octree, where the tents reaching a
     # corner are the leaves touching it: among the eight cells of the leaf's level
     # around the corner (in its 27 neighbours, each found once by a descent, its
     # values and level read once), a leaf of that level weighing an eighth, a
     # coarser leaf holding a cell, counted once, by its own box, or a refined
     # node's leaf touching the corner, down the octants facing it, an eighth. For
-    # the field of ``tents`` and, with ``two``, ``values_b``; the leaves first +
-    # ``nodes``. Counts in ``unbalanced`` the leaves with a leaf more than a level
+    # the field of ``tents`` and, with ``two``, ``values_b``; a level's items
+    # first + ``items`` (``_node_of``; rows as ``_uniform_corners`` reads them). Counts in ``unbalanced`` the leaves with a leaf more than a level
     # coarser among their neighbours, where this is not the tents.
-    for k in range(nodes.shape[0]):
-        n = first + nodes[k]
+    for k in range(items.shape[0]):
+        e = first + items[k]
+        n = _node_of(e, top, nodes, tents.number, tents.table)
         if (marks[n] & refined) == 0:
             lv, ci, cj, ck = _lattice(tree, level, key, n, nx, ny)
             near = tack.local_array(tack.i32, 27)
@@ -419,8 +456,10 @@ def _corner_leaves(tents, values_b, nodes, first, tree, level, key, marks, refin
             value_b = tack.local_array(tack.f32, 27)
             far = 0
             for o in range(27):
-                h, d = tents.holder_at(lv, ci + o % 3 - 1, cj + (o // 3) % 3 - 1,
-                                       ck + o // 9 - 1)
+                h = _row_entry(e, o, top, rows, marks, refined, tents.number, tents.table)
+                d = 0
+                if h >= 0:
+                    d = level[h]
                 near[o] = h
                 depth[o] = d
                 u = HIDDEN
@@ -528,6 +567,12 @@ def _exact_corners(tents, tree, level, key, marks, refined, nx, ny, stop, first,
                 out[n * 8 + c] = value
 
 
+@tack.kernel
+def _slots(nodes, slot):
+    for k in range(nodes.shape[0]):
+        slot[nodes[k]] = tack.i32(k)
+
+
 def _balanced(octree, tents):
     """Whether no leaf has a leaf more than a level coarser among the cells of its
     level around it (faces, edges and corners), as xRAGE's and RAMSES's octrees."""
@@ -567,23 +612,38 @@ def corner_values(octree, *fields, chunk=None):
     -----
     In a 2:1 balanced octree (no leaf touching one more than a level coarser,
     across faces, edges or corners) the tents reaching a corner are the leaves
-    touching it: each leaf's 26 neighbours are found once and its corners made
-    from them, both fields' with two. A leaf whose neighbours are all leaves of
-    its level (most) takes a kernel of its own, each corner the mean of eight
-    values; the others a second. The pass counts the leaves beside one more than
-    a level coarser, and where there are any (an octree not balanced) the tents
-    of every level are evaluated at each corner instead, a pass a field, which
-    costs a descent per level and per cell around the corner. On an M1 Max a
-    balanced octree of 25M nodes takes 0.45 s on the GPU.
+    touching it. The pass walks the levels down from the roots: each node's 26
+    neighbours come from its parent's, a step down where a neighbour is refined
+    (no descent from a root), and a level keeps only its refined nodes' (27 i32
+    each) for the next. A leaf whose neighbours are all leaves of its level
+    (most) takes a kernel of its own, each corner the mean of eight values; the
+    others a second, both fields' with two. The pass counts the leaves beside
+    one more than a level coarser, and where there are any (an octree not
+    balanced) the tents of every level are evaluated at each corner instead, a
+    pass a field, which costs a descent per level and per cell around the
+    corner. On an M1 Max a balanced octree of 25M nodes takes 0.4 s on the GPU
+    and 0.7 s on the CPU.
     """
     if not fields:
         raise TypeError("corner_values needs a field")
     nx, ny, _ = _checked(octree)
     n = octree.num_nodes
-    step = n if chunk is None else max(int(chunk), 1)
+    step = max(n, 1) if chunk is None else max(int(chunk), 1)
     out = []
     balanced = True
+    # The levels' nodes: the roots, and each level's refined nodes, whose rows of
+    # 27 neighbours a level keeps for the next (``slot``: a refined node's place
+    # among its level's), so no leaf descends from its root.
+    refined = ~octree.is_leaf
     with octree.device:
+        levels = [tack.array(topology.roots(octree), tack.i64)]
+        refined_nodes = [tack.array(np.flatnonzero(refined & (octree._level == lv))
+                                    .astype(np.int64), tack.i64)
+                         for lv in range(octree.finest + 1)]
+        slot = tack.empty((n,), tack.i32)
+        for kept in refined_nodes:
+            if len(kept):
+                _slots(kept, slot)
         for a in range(0, len(fields), 2):
             pair = fields[a:a + 2]
             tents = [OctreeTents(octree, name, "tents") for name in pair]
@@ -593,19 +653,29 @@ def corner_values(octree, *fields, chunk=None):
             # The leaves touching each corner, while no leaf has one more than a
             # level coarser beside it; else the tents of every level at each corner.
             two = _TwoFields() if len(pair) == 2 else _OneField()
-            while balanced and start < n:
-                count = min(step, n - start)
-                rest = tack.empty((count,), tack.i32)
-                _uniform_corners(_local(tents[0]), tents[-1].values, octree.tree, octree.level,
-                                 octree.key, octree.marks, _REFINED, nx, ny, start, count, two,
-                                 made[0], made[-1], rest)
-                others = _flagged(rest)
-                if len(others):
-                    _corner_leaves(_local(tents[0]), tents[-1].values, others, start,
-                                   octree.tree, octree.level, octree.key, octree.marks,
-                                   _REFINED, nx, ny, two, made[0], made[-1], unbalanced)
-                balanced = int(unbalanced[0]) == 0                   # waits for the launch
-                start += count
+            local = _local(tents[0])
+            top, nodes, rows = 1, levels[0], topology.root_rows(octree)
+            for lv in range(octree.finest + 1):
+                if not balanced:
+                    break
+                items = len(nodes) if top else 8 * len(nodes)
+                kept = refined_nodes[lv]
+                next_rows = tack.empty((max(len(kept), 1) * 27,), tack.i32)
+                for start in range(0, items, step):
+                    count = min(step, items - start)
+                    rest = tack.empty((count,), tack.i32)
+                    _uniform_corners(local, tents[-1].values, octree.level, octree.marks,
+                                     _REFINED, rows, nodes, top, slot, start, count, two,
+                                     made[0], made[-1], rest, next_rows)
+                    others = _flagged(rest)
+                    if len(others):
+                        _corner_leaves(local, tents[-1].values, octree.tree, octree.level,
+                                       octree.key, octree.marks, _REFINED, nx, ny, rows, nodes,
+                                       top, others, start, two, made[0], made[-1], unbalanced)
+                    if chunk is not None:
+                        tack.sync()
+                balanced = int(unbalanced[0]) == 0                   # waits for the level
+                top, nodes, rows = 0, kept, next_rows
             if not balanced:
                 for start in range(0, n, step):
                     for t, values in zip(tents, made):

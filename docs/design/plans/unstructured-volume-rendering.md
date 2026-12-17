@@ -40,6 +40,8 @@ The decisions:
 - **D9:** rounds of bounded launches, and interrupts, for every renderer.
 - **D10:** a second mode over ranks, fragments without redistribution, and opaque
   geometry composited first.
+- **D11:** what `tack.communication` needs for compositing: exchanges between known
+  partners, and messages as they arrive.
 
 ## Where things stand
 
@@ -455,6 +457,43 @@ move, or that changes every frame, wants the cells left where the solver put the
   a colour a pixel and the load is balanced by cells; fragments move nothing, but
   each frame composites more, and the work follows the solver's partition.
 
+## D11: exchanges between known partners, and messages as they arrive
+
+Every `Blocks.exchange` today starts with an `alltoall` of the messages' headers
+(names, element types, shapes) over every rank, then posts the sends and receives
+and waits for all of them before it returns anything. One exchange a frame (direct
+send, D7's compositing) pays that once. A compositor in rounds (binary swap,
+radix-k) would pay a collective over every rank in every round, though each rank
+talks to a few partners, and could not composite one partner's image while the
+others are still arriving, which is how radix-k hides communication behind
+compositing.
+
+**Recommendation:** two additions to `tack.communication`, used by the compositors
+(D10) and open to any algorithm with a fixed pattern of partners.
+
+- **Exchanges between known partners.** `Blocks.exchange(outgoing, sources=)`: the
+  caller names the blocks each of its blocks receives from, as a compositing
+  schedule knows them, and no `alltoall` runs. Each sender sends its header to its
+  partner alone (a small message ahead of the payload, on its own tag), or, where
+  the receiver already knows the sizes (`expect={source: {name: (dtype, shape)}}`:
+  a fixed image band), no header at all. Every rank still gets back what was
+  addressed to its blocks, as now.
+- **Messages as they arrive.** `Blocks.arrivals(outgoing, sources=)`: an iterator
+  that posts every send and receive at once and yields `(destination, source,
+  message)` as each receive completes (MPI's `Waitany`/`Testsome`), so the caller
+  composites one partner's image while the rest are in flight; sends are waited for
+  when the iterator is done or closed. In one process it yields what was sent to
+  this rank's blocks at once.
+- **Kept:** the GPU-aware path (each array through DLPack) and the staged path (one
+  host buffer a partner). The staged path's buffers are kept a partner and reused
+  from frame to frame, where today each exchange allocates its own.
+- **Later, measured first:** persistent requests (`Send_init`/`Recv_init`) for a
+  schedule that repeats every frame with the same partners and sizes.
+- **Tests:** the transport cases (`tests/_communication_cases.py`) run through both
+  additions, on threads (`_ThreadWorld`) and on 2 and 3 MPI ranks, staged and
+  GPU-aware; a case where partners' messages arrive out of order, and one where a
+  rank receives nothing.
+
 ## Not in this plan
 
 - Proxies for moving frames (D9).
@@ -554,6 +593,7 @@ move, or that changes every frame, wants the cells left where the solver put the
    region they meet or split at the planes, over MPI ranks; `Cuts.clipping_planes`.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
-7. Fragments (D10): the march records them, a fragment compositor, `mode=`; and
+7. `tack.communication`'s exchanges between known partners and arrivals (D11).
+8. Fragments (D10): the march records them, a fragment compositor, `mode=`; and
    geometry first in `render_over` over ranks.
-8. CUDA, HIP and Level Zero runs.
+9. CUDA, HIP and Level Zero runs.

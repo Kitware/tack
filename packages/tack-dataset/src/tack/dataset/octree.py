@@ -905,6 +905,11 @@ def _preorder(tree, level, key, d):
     finest = int(level.max())
     carried = key << (d * (finest - level)).astype(np.uint64)
     secondary = (carried << np.uint64(5)) | level.astype(np.uint64)
+    trees = int(tree.max()).bit_length() if len(tree) else 0
+    if trees + d * finest + 5 <= 64:
+        # One value a node, tree above key above level: one sort, where the nodes
+        # are distinct (a node given twice is refused after).
+        return np.argsort((tree.astype(np.uint64) << np.uint64(d * finest + 5)) | secondary)
     order = np.argsort(secondary, kind="stable")
     return order[np.argsort(tree[order], kind="stable")]
 
@@ -978,7 +983,10 @@ def _unique_rows(first, second):
     shift = _packing(first, second)
     if shift is None:
         return np.unique(np.stack([first, second], axis=1), axis=0)
-    packed = np.unique((first << shift) | second)
+    packed = np.sort((first << shift) | second)
+    if len(packed):
+        # Sorted, then each value once: faster than np.unique's hash on many values.
+        packed = packed[np.concatenate(([True], packed[1:] != packed[:-1]))]
     return np.stack([packed >> shift, packed & ((np.int64(1) << shift) - 1)], axis=1)
 
 
@@ -989,11 +997,11 @@ def _rows_absent(rows, present):
     both = np.concatenate([present, rows])
     shift = _packing(both[:, 0], both[:, 1])
     if shift is not None:
-        # One int64 a row: a sorted search rather than a sort of rows.
-        known = np.sort((present[:, 0] << shift) | present[:, 1])
+        # One int64 a row, each side's rows distinct (nodes are): a merge of two
+        # sorted columns rather than a sort of rows.
+        known = (present[:, 0] << shift) | present[:, 1]
         wanted = (rows[:, 0] << shift) | rows[:, 1]
-        at = np.minimum(np.searchsorted(known, wanted), len(known) - 1)
-        out = rows[known[at] != wanted]
+        out = rows[~np.isin(wanted, known, assume_unique=True, kind="sort")]
         return out[np.lexsort((out[:, 1], out[:, 0]))]
     both = np.concatenate([present, rows])
     order = np.lexsort((both[:, 1], both[:, 0]))

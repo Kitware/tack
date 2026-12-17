@@ -38,5 +38,6 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Clip and isovolume of structured grids by their edges](structured-clip.md) | [#573](https://github.com/Kitware/tack/issues/573) | Done |
 | [Mixed cells](mixed-cells.md) | [#307](https://github.com/Kitware/tack/issues/307) | Done |
 | [Crack-free isosurfaces of AMR hierarchies](amr-crack-free-isosurfaces.md) | [#557](https://github.com/Kitware/tack/issues/557) | Proposed |
+| [Moving frames: a proxy for every volume renderer](moving-frames.md) | [#711](https://github.com/Kitware/tack/issues/711) | Proposed |
 | [AMR filters that need neighbours](amr-neighbour-filters.md) | [#580](https://github.com/Kitware/tack/issues/580) | Proposed |
 | [AMR box sets over per-box arrays](box-set-tables.md) | [#583](https://github.com/Kitware/tack/issues/583) | Proposed |

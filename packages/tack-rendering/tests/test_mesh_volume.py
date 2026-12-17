@@ -368,3 +368,15 @@ def test_stop_gives_up_every_piece_and_one_piece_is_its_mesh():
     np.testing.assert_array_equal(
         one.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0),
         tr.MeshRenderer(single, "f").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0))
+
+
+def test_a_mesh_over_mpi_ranks(mpiexec):
+    """Over 2 and 3 MPI ranks, pieces no planes order (interleaved, curvilinear) are
+    redistributed into a region a rank and composited: one process's picture of the
+    whole mesh, exactly for a constant field (``_mesh_volume_mpi.py``)."""
+    import os
+
+    script = os.path.join(os.path.dirname(__file__), "_mesh_volume_mpi.py")
+    for ranks in (2, 3):
+        done = mpiexec(ranks, script)
+        assert "ok" in done.stdout, done.stdout + done.stderr

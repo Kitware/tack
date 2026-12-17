@@ -287,6 +287,28 @@ def _sub_ranges(lo, hi, clows, chighs, index, ox, oy, oz, mx, my, mz, gx, gy, gz
 
 # -- pieces over regions of their own -----------------------------------------------------
 
+#: Each rank's cell sizes the unit of opacity over ranks samples, at most.
+_SIZES = 4096
+
+
+def _pooled_median(facts):
+    """The median of every rank's sizes, from each rank's ``(sample, count, ...)``:
+    exact where every rank sent all its sizes, else the sizes' weighted median, each
+    sample standing for its rank's count."""
+    samples = [(np.asarray(f[0], np.float64), f[1]) for f in facts if f[1]]
+    if not samples:
+        raise ValueError("a mesh with no cells has no volume to render")
+    if all(len(sample) == count for sample, count in samples):
+        return float(np.median(np.concatenate([sample for sample, _ in samples])))
+    values = np.concatenate([sample for sample, _ in samples])
+    weights = np.concatenate([np.full(len(sample), count / len(sample))
+                              for sample, count in samples])
+    order = np.argsort(values, kind="stable")
+    cumulative = np.cumsum(weights[order])
+    return float(values[order][min(np.searchsorted(cumulative, cumulative[-1] / 2),
+                                   len(values) - 1)])
+
+
 def _straight_grids(pieces):
     """Whether ``pieces`` are structured grids of straight geometry on one device,
     which ``piece_set`` takes once their cells are listed."""
@@ -404,7 +426,8 @@ class MeshRenderer(VolumeRenderer):
         If the cell search cannot serve the mesh, or the field cannot be read
         by cell id.
     NotImplementedError
-        If the pieces span MPI ranks (#700's step 4).
+        Over MPI ranks, for polyhedra, curved geometry or fields of a higher
+        order, which ``redistribute`` does not carry yet (#700).
 
     Notes
     -----
@@ -423,6 +446,17 @@ class MeshRenderer(VolumeRenderer):
     cut no piece's own cells' box (``orderable``), and the pictures composited
     front to back; the opacity's unit and the value range are all the
     pieces'. Pieces no such planes separate are refused.
+
+    Over MPI ranks every rank makes it together. The cells are redistributed
+    into a region a rank (``tack.dataset.redistribute``): the planes of the
+    ranks' own cells' boxes where there are such (``orderable``: the cells
+    stay where they are, but for copies across a plane), else a kd tree of the
+    cells' centres (``kd_cuts``). Each rank renders its region, its rays
+    clipped to it, and the pictures are composited on rank 0 in the tree's
+    order for the view (``render`` gives the picture there, ``None``
+    elsewhere); the unit of opacity and the value range are every rank's.
+    ``cuts`` holds the regions, so that geometry drawn with the volume can be
+    distributed with them.
     """
 
     def __init__(self, data, field, macrocells=128):
@@ -430,10 +464,11 @@ class MeshRenderer(VolumeRenderer):
 
         #: Pieces rendered each over its region (``_by_regions``), or None.
         self._parts = None
+        self.region = None
         if isinstance(data, PartitionedDataSet):
             if data.world.size > 1:
-                raise NotImplementedError("a mesh's pieces over MPI ranks are not rendered "
-                                          "yet (#700)")
+                self._over_ranks(data, field, macrocells)
+                return
             pieces = [piece for piece in data if piece.num_cells]
             if not pieces:
                 raise ValueError("a mesh with no cells has no volume to render")
@@ -538,6 +573,80 @@ class MeshRenderer(VolumeRenderer):
         self.finest = finest
         self._cells = (lo, hi, clows, chighs, fine)
         self._divided = {}
+
+    def _over_ranks(self, data, field, macrocells):
+        """This rank's region of ``data``'s cells, redistributed, and the renderer of
+        it, its unit and range every rank's."""
+        from tack import communication as tc
+        from tack.dataset import Cuts, kd_cuts, redistribute
+
+        world = data.world
+        pieces = [piece for piece in data if piece.num_cells]
+        device = pieces[0].device if pieces else tack.get_default_device()
+        blocks = tc.Blocks([device], world)
+        me = blocks.local.start
+        mine = None
+        if pieces:
+            boxes = [_owned_box(piece) for piece in pieces]
+            mine = (np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0))
+        every = blocks.all_gather({me: mine})
+        found = orderable(every) if all(box is not None for box in every) else None
+        cuts = Cuts(*found) if found is not None else kd_cuts(data)
+        #: The regions the cells were redistributed into, one a rank, in world
+        #: coordinates, and the planes between them (``tack.dataset.Cuts``).
+        self.cuts = cuts
+        local = next(iter(redistribute(data, cuts, fields=[field])))
+        self._empty = local.num_cells == 0 or (
+            local.ghosts is not None
+            and ((local.ghosts.cells.numpy() & _MASKED_CELLS) != 0).all())
+        if not self._empty:
+            self._build(local, local.fields[field], field, macrocells)
+        else:
+            self.data, self.name, self.device = local, field, device
+            self.timings, self.truncated, self.interrupted, self._rate = {}, 0, False, None
+        # Every rank's unit of opacity (the median of the cells every rank owns),
+        # finest cell and range.
+        sizes = np.zeros(0)
+        if not self._empty:
+            lo, hi = self._cells[0].numpy(), self._cells[1].numpy()
+            marks = local.ghosts.cells.numpy() if local.ghosts is not None else None
+            own = (np.ones(len(lo), bool) if marks is None else
+                   (marks & (_MASKED_CELLS | int(Ghosts.DUPLICATECELL))) == 0)
+            sizes = np.sort(np.linalg.norm(hi[own] - lo[own], axis=1) / math.sqrt(3.0))
+        picked = sizes[np.linspace(0, len(sizes) - 1, min(_SIZES, len(sizes))).astype(int)] \
+            if len(sizes) else sizes
+        facts = blocks.all_gather({me: (picked, len(sizes), None if self._empty else (
+            self.finest, *self.range))})
+        self.cell = _pooled_median(facts)
+        known = [f[2] for f in facts if f[2] is not None]
+        self.finest = float(min(f[0] for f in known))
+        self.range = (float(min(f[1] for f in known)), float(max(f[2] for f in known)))
+        region = cuts.regions[world.rank]
+        whole = np.array(cuts.regions)
+        domain_hi = whole[:, 1::2].max(axis=0)
+        self.world = world
+        self.region, self.regions, self.tree = region, list(cuts.regions), cuts.tree
+        self._lattice = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        # The rays run through this rank's region alone, so the regions' pictures
+        # cover disjoint stretches of every ray.
+        self.bounds = self.extent = tuple(float(v) for v in region)
+        # A ray in a plane between regions belongs to the upper one.
+        self._open_upper = sum(1 << a for a in range(3) if region[2 * a + 1] < domain_hi[a])
+        self.pieces = "over ranks"
+
+    def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
+               min_step, jitter, divide, region, budget=None, round_ms=None, stop=None):
+        if getattr(self, "_empty", False):
+            # A region no cell reaches draws nothing, but still composites.
+            w, h = (int(v) for v in size)
+            with self.device:
+                out = tack.zeros((w * h,), tack.vec4(tack.f32))
+            self.timings = {"rays_ms": 0.0, "march_ms": 0.0, "rounds": 0, "rounds_ms": []}
+            self.truncated, self.interrupted = 0, False
+            return out
+        return VolumeRenderer._march(self, view, size, table, lo, hi, depth, sample_distance,
+                                     unit_distance, min_step, jitter, divide, region, budget,
+                                     round_ms, stop)
 
     def _by_regions(self, pieces, field, macrocells):
         """Each piece its own renderer, over its region of ``orderable``'s planes,

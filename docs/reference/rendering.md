@@ -88,8 +88,23 @@ pieces, cut by index ranges, overlap in space. On the blunt fin in four pieces t
 picture is the whole grid's, exactly, in 15 to 30% more time. Polyhedra and curved
 cells are each rendered over a region of their own, the leaves of planes that cut
 no piece's own cells' box (`orderable`), and composited front to back; pieces no
-such planes separate are refused. Pieces over MPI ranks are not rendered yet
-(issue #700).
+such planes separate are refused.
+
+**Over MPI ranks.** A mesh's pieces arrive as the solver partitioned them, which no
+planes order in general: interleaved, or a curvilinear grid's pieces overlapping
+in space. Every rank makes the renderer together, and the cells are redistributed
+into a region a rank (`tack.dataset.redistribute`), each cell to every region its
+box meets: the planes of the ranks' own cells where there are such (`orderable`;
+the cells then stay where they are but for copies across a plane), else a kd tree
+of the cells' centres (`kd_cuts`). Nothing is split: each rank clips its rays to its
+region, so a cell copied to two regions is drawn by each only on its side. Each
+rank renders its region and the pictures composite in the tree's order on rank 0,
+as for a hierarchy; the unit of opacity (the median of every rank's own cells) and
+the value range are every rank's. `renderer.cuts` holds the regions and planes, so
+that opaque geometry drawn with the volume can be distributed with the same cuts,
+each rank drawing its own and the pictures composited together, as ParaView's
+ordered compositing does. Polyhedra, curved cells and fields of a higher order are
+not redistributed yet (issue #700).
 
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each

@@ -23,7 +23,10 @@ def _centres(renderer):
 
 
 @pytest.mark.parametrize("kind", ["amr", "mesh"])
-def test_the_proxy_is_the_field_probed_at_its_centres(kind):
+def test_the_proxy_is_the_field_as_the_march_samples_it(kind):
+    """The proxy holds the renderer's own sampler's values at its centres (tents for a
+    hierarchy, the basis for a mesh), as a still frame reads the field; a mesh's are
+    ``probe``'s, through the same basis."""
     renderer = case._renderers()[kind]
     renderer.proxy_cells = 4096
     proxy = renderer.prepare_proxy()
@@ -31,10 +34,13 @@ def test_the_proxy_is_the_field_probed_at_its_centres(kind):
     (_, box), = list(proxy._source[0])
     held = box.fields["proxy"].values.numpy()
     assert len(held) <= 4096
-    data, field = renderer._proxy_source()
-    probed = td.probe(data, _centres(renderer), fields=[field])
-    valid = probed.fields["valid"].values.numpy() != 0
-    np.testing.assert_array_equal(held[valid], probed.fields[field].values.numpy()[valid])
+    values, valid = renderer._sampled(_centres(renderer))
+    np.testing.assert_array_equal(held[valid], values[valid])
+    if kind == "mesh":
+        data, field = renderer._proxy_source()
+        probed = td.probe(data, _centres(renderer), fields=[field])
+        np.testing.assert_allclose(held[valid], probed.fields[field].values.numpy()[valid],
+                                   atol=1e-5)
     # Same unit of opacity and range as the renderer's.
     assert proxy.cell == renderer.cell and proxy.range == renderer.range
     renderer.drop_proxy()

@@ -310,29 +310,27 @@ def _proxy_centres(renderer):
     return np.stack([x.reshape(-1), y.reshape(-1), z.reshape(-1)], axis=1)
 
 
-def test_an_octrees_proxy_is_its_field_probed_at_its_centres():
-    """The proxy holds the leaf values ``probe`` gives at its cells' centres, and the
-    renderer's unit of opacity and range."""
+@pytest.mark.parametrize("mode", ["corners", "tents", "leaf"])
+def test_an_octrees_proxy_is_its_field_sampled_at_its_centres(mode):
+    """The proxy holds what the renderer's own sampler reads at its cells' centres,
+    and the renderer's unit of opacity and range."""
     whole = octree()
-    renderer = tr.OctreeRenderer(whole, "f")
+    renderer = tr.OctreeRenderer(whole, "f", mode)
     renderer.proxy_cells = 4096
     proxy = renderer.proxy
     (_, box), = list(proxy._source[0])
     held = box.fields["proxy"].values.numpy()
     assert 0 < len(held) <= 4096
-    probed = td.probe(whole, _proxy_centres(renderer), fields=["f"])
-    valid = probed.fields["valid"].values.numpy() != 0
-    assert valid.all()
-    np.testing.assert_array_equal(held, probed.fields["f"].values.numpy())
+    values, valid = renderer._sampled(_proxy_centres(renderer))
+    assert valid.any()
+    np.testing.assert_array_equal(held, np.where(valid, values, 0.0))
     assert proxy.cell == renderer.cell and proxy.range == renderer.range
 
 
-def test_an_octrees_moving_frame_is_close_to_the_still_one():
-    """The proxy holds each leaf's value (``probe``'s), so its picture is close to the
-    leaf reconstruction's; corners and tents are smoother than that within a leaf,
-    which on this octree of eight cells along a side shows."""
+@pytest.mark.parametrize("mode", ["corners", "tents", "leaf"])
+def test_an_octrees_moving_frame_is_close_to_the_still_one(mode):
     whole = octree()
-    renderer = tr.OctreeRenderer(whole, "f", "leaf")
+    renderer = tr.OctreeRenderer(whole, "f", mode)
     lo, hi = renderer.range
     still = renderer.render(VIEW, SIZE, _ramp_table(), lo, hi)
     moving = renderer.render(VIEW, SIZE, _ramp_table(), lo, hi, moving=True)
@@ -340,23 +338,25 @@ def test_an_octrees_moving_frame_is_close_to_the_still_one():
     d = np.abs(moving - still)
     assert still[..., 3].max() > 0.05
     assert d.mean() < 1e-3 and d.max() < 0.1, (d.mean(), d.max())
-    assert abs(moving[..., 3].mean() - still[..., 3].mean()) < 0.15 * still[..., 3].mean()
+    assert abs(moving[..., 3].mean() - still[..., 3].mean()) < 0.1 * still[..., 3].mean()
     frame = np.full((SIZE[1], SIZE[0], 4), 30, np.uint8)
     over = renderer.render_over(frame, VIEW, SIZE, _ramp_table(), lo, hi, moving=True)
     np.testing.assert_array_equal(over, tr.blend(frame, moving))
 
 
+@pytest.mark.parametrize("mode", ["corners", "tents"])
 @pytest.mark.parametrize("cut", CUTS)
-def test_a_moving_frame_over_ranks_is_one_processs(cut):
-    """Over ranks the proxy is rank 0's, probed over every rank's leaves at once: its
-    picture is one process's bit for bit, and the other ranks get ``None``."""
+def test_a_moving_frame_over_ranks_is_one_processs(cut, mode):
+    """Over ranks each rank samples the proxy's centres in its own boxes and rank 0
+    takes them: its picture is one process's bit for bit, and the other ranks get
+    ``None``."""
     whole = octree()
-    one = tr.OctreeRenderer(whole, "f")
+    one = tr.OctreeRenderer(whole, "f", mode)
     lo, hi = one.range
     expected = one.render(VIEW, SIZE, _ramp_table(), lo, hi, moving=True)
 
     def body(part):
-        renderer = tr.OctreeRenderer(part, "f")
+        renderer = tr.OctreeRenderer(part, "f", mode)
         picture = renderer.render(VIEW, SIZE, _ramp_table(), lo, hi, moving=True)
         return picture, renderer.proxy
 

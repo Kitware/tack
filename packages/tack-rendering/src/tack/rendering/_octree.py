@@ -141,6 +141,8 @@ class OctreeTents:
         self.ox, self.oy, self.oz = (float(axes[a][0] + origin[a]) for a in range(3))
         self.sx, self.sy, self.sz = (float(s) for s in sizes[0])
         self.coarse = float(min(sizes[0]))
+        #: Levels the octree has: ``sample``'s ``stop`` that reads every tent.
+        self.nlevels = int(octree.finest) + 1
         self.mode = _MODES[reconstruction]
         if reconstruction == "corners":
             self.corners = corners if corners is not None else \
@@ -853,8 +855,6 @@ class OctreeRenderer(VolumeRenderer):
     def __init__(self, octree, field, reconstruction="corners", macrocells=64, corners=None,
                  chunk=None):
         self.world = octree.world
-        #: The octree and field as given: what a proxy resamples (``_proxy_source``).
-        self._source = (octree, field)
         if self.world.size == 1:
             self._made(octree, field, reconstruction, macrocells, corners, chunk,
                        octree.finest)
@@ -1011,12 +1011,9 @@ class OctreeRenderer(VolumeRenderer):
                                   sample_distance, unit_distance, min_step, jitter, divide, box,
                                   *rounds)
                 marching += self.timings.get("march_ms", 0.0)
-                # The compositor takes a picture of the whole view: the fragment's
-                # pixels placed in one, the rest clear.
-                with self.device:
-                    whole = tack.zeros((w * h,), tack.vec4(tack.f32))
-                    _placed(out, r0, c0, c1 - c0, (r1 - r0) * (c1 - c0), w, whole)
-                made.append((index, whole, (r0, r1, c0, c1)))
+                # The fragment's picture is its rectangle's alone, as the compositor
+                # takes it.
+                made.append((index, out, (r0, r1, c0, c1)))
             return made, marching
 
         result, error, said = _attempt(fragments)
@@ -1039,18 +1036,23 @@ class OctreeRenderer(VolumeRenderer):
         self.interrupted = False
         return out
 
-    def _proxy_source(self):
-        # The octree as given, over ranks too (probe finds each point's owner).
-        return self._source
-
-
-@tack.kernel
-def _placed(fragment, r0, c0, cols, count, width, whole):
-    # A fragment's pixels (``cols`` a row, ``count`` in all) placed in a picture of
-    # the whole view (``width`` a row) from row ``r0``, column ``c0``.
-    for n in range(count):
-        i = n // cols
-        whole[(r0 + i) * width + c0 + n - i * cols] = fragment[n]
+    def _sampled(self, centres):
+        """The field at ``centres`` as the march samples it (``VolumeRenderer._sampled``);
+        over ranks, valid only in this rank's own fragments' boxes (half open), so a
+        proxy's centre takes its owner's value, not a ghost leaf's: every rank's bounds
+        are the whole root grid, and corners at the ghost ring's outer edge are not
+        the owner's."""
+        if self.region is None:
+            return VolumeRenderer._sampled(self, centres)
+        own = np.zeros(len(centres), bool)
+        for box, _ in self._mine:
+            lo, hi = np.asarray(box[0::2]), np.asarray(box[1::2])
+            own |= np.all((centres >= lo) & (centres < hi), axis=1)
+        at = np.flatnonzero(own)
+        values = np.zeros(len(centres), np.float32)
+        valid = np.zeros(len(centres), bool)
+        values[at], valid[at] = VolumeRenderer._sampled(self, centres[at])
+        return values, valid
 
 
 def _field_span(octree, field):

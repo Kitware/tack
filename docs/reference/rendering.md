@@ -105,20 +105,20 @@ their finished pictures. Compositing itself is never given up part way.
 
 **Moving frames.** A camera that moves wants a picture in a few milliseconds, and
 a still one once it stops. `render(..., moving=True)` draws the renderer's *proxy*:
-the field resampled once (`tack.dataset.probe`, at cell centres) on an image of at
-most `proxy_cells` cubic cells over the bounds (2^21 by default, about 128^3), cells
-no data holds hidden, rendered as a hierarchy of one box with the renderer's unit of
+the field resampled once at the cell centres of an image of at most `proxy_cells`
+cubic cells over the bounds (2^21 by default, about 128^3), by the renderer's own
+sampler, so it reconstructs the field as a still frame does (tents, corners, a
+mesh's basis), cells no data holds hidden, rendered as a hierarchy of one box with the renderer's unit of
 opacity and value range, so a stretch of it is as opaque as the same stretch of the
 data. Its steps are `sample_distance` proxy cells (1 by default), in one launch. It
 is made on the first moving frame (`prepare_proxy()`, `proxy`; `drop_proxy()` lets
 it go). Over ranks it is rank 0's: its centres are probed over every rank's data at
-once, so it is one process's proxy whatever the ranks or the mode, with no seam
-where ranks meet, and a moving frame is drawn on rank 0 alone, every other rank
+once, each rank sampling the centres in its own part and rank 0 taking the first
+valid value of each, so it is one process's proxy whatever the ranks or the mode,
+with no seam where ranks meet, and a moving frame is drawn on rank 0 alone, every other rank
 given `None` without a message. On AMR-Wind at 1280x800 in one process on the
-CPU, a moving frame took 36-40 ms against 112-318 ms still, the proxy 0.7 s to
-make; within a mean of 0.003 of the still picture, thin features less. An octree's proxy
-holds each leaf's own value, as `probe` gives it, so its moving frames look like
-`reconstruction="leaf"`'s still ones, blockier within a leaf than corners or tents.
+CPU, a moving frame took 39-42 ms against 111-123 ms still, the proxy 0.3 s to
+make; within a mean of 0.003 of the still picture, thin features less.
 
 **The ordered compositor.** Every renderer over ranks composites through
 `tack.rendering._compositor.composite_ordered`, after IceT's: pictures travel

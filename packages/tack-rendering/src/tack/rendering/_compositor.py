@@ -66,32 +66,48 @@ _SMALL_PRIMES = (2, 3, 5, 7)
 
 # -- kernels -------------------------------------------------------------------
 
+@tack.func
+def _at(p, npix, width, r0, c0, pw, ph):
+    # The view's pixel ``p`` in a picture of ``pw`` by ``ph`` pixels whose first is the
+    # view's row ``r0``, column ``c0`` (the whole view, or a piece's rect): its index,
+    # or -1 outside it (or past the view's end).
+    out = tack.i64(-1)
+    if p < npix:
+        row = p // width
+        col = p - row * width
+        if row >= r0 and row < r0 + ph and col >= c0 and col < c0 + pw:
+            out = (row - r0) * pw + (col - c0)
+    return out
+
+
 @tack.kernel
-def _gather_rgba(picture, tiles, tile, npix, out, active):
-    # A sparse picture's tiles from a dense one: pixel ``n`` of the gathered
-    # ``tiles``, transparent past the picture's end; a tile with any light on.
+def _gather_rgba(picture, tiles, tile, npix, width, r0, c0, pw, ph, out, active):
+    # A sparse picture's tiles from a dense one (the view's, or cropped to a rect):
+    # pixel ``n`` of the gathered ``tiles``, transparent outside the picture; a tile
+    # with any light on.
     for n in range(out.shape[0]):
         t = n // tile
-        p = tiles[t] * tile + (n - t * tile)
+        at = _at(tiles[t] * tile + (n - t * tile), npix, width, r0, c0, pw, ph)
         c = tack.vec4(0.0)
-        if p < npix:
-            c = picture[p]
+        if at >= 0:
+            c = picture[at]
         out[n] = c
         if c[0] + c[1] + c[2] + c[3] > 0.0:
             tack.atomic_max(active, t, 1)
 
 
 @tack.kernel
-def _gather_depth(picture, depth, tiles, tile, npix, out, zout, active):
+def _gather_depth(picture, depth, tiles, tile, npix, width, r0, c0, pw, ph, out, zout,
+                  active):
     # As ``_gather_rgba``, with a depth a pixel: empty at 1 or more.
     for n in range(out.shape[0]):
         t = n // tile
-        p = tiles[t] * tile + (n - t * tile)
+        at = _at(tiles[t] * tile + (n - t * tile), npix, width, r0, c0, pw, ph)
         c = tack.vec4(0.0)
         z = 1.0
-        if p < npix:
-            c = picture[p]
-            z = depth[p]
+        if at >= 0:
+            c = picture[at]
+            z = depth[at]
         out[n] = c
         zout[n] = z
         if z < 1.0:
@@ -228,9 +244,36 @@ def _flat(depth, npix):
     return depth
 
 
+def _pixels(picture):
+    """How many RGBA pixels ``picture`` holds (a NumPy ``(..., 4)`` array or a flat
+    device array of ``vec4``)."""
+    if isinstance(picture, np.ndarray):
+        return picture.size // 4
+    return len(picture)
+
+
+def _frame(layout, picture, rect):
+    """Where ``picture`` lies in the view: ``(r0, c0, pw, ph)``, the whole view, or
+    ``rect`` where the picture holds exactly its pixels (cropped to it)."""
+    count = _pixels(picture)
+    if count == layout.npix:
+        return 0, 0, layout.w, layout.h
+    if rect is not None:
+        r0, r1, c0, c1 = (int(v) for v in rect)
+        if count == (r1 - r0) * (c1 - c0):
+            if r0 < 0 or c0 < 0 or r1 > layout.h or c1 > layout.w:
+                raise ValueError(f"a picture cropped to its rect needs the rect within the "
+                                 f"view; {tuple(rect)} is not in {layout.h} by {layout.w}")
+            return r0, c0, c1 - c0, r1 - r0
+    raise ValueError(f"a piece's picture holds the view's {layout.npix} pixels, or its "
+                     f"rect's; it holds {count}")
+
+
 def _encoded(layout, picture, rect, depth=None):
-    """A dense picture's tiles in ``rect`` that hold anything, as a sparse one."""
+    """A dense picture's tiles in ``rect`` that hold anything, as a sparse one; the
+    picture the whole view's, or cropped to ``rect``."""
     zmode = depth is not None
+    r0, c0, pw, ph = _frame(layout, picture, rect)
     tiles = layout.tiles_of(rect)
     if not len(tiles):
         return _Sparse.empty(zmode)
@@ -241,12 +284,12 @@ def _encoded(layout, picture, rect, depth=None):
     active = tack.zeros((len(pos),), tack.i32)
     if zmode:
         z = tack.empty((n,), tack.f32)
-        _gather_depth(_vec4(picture, layout.npix), _flat(depth, layout.npix), tiles,
-                      layout.tile, layout.npix, rgba, z, active)
+        _gather_depth(_vec4(picture, pw * ph), _flat(depth, pw * ph), tiles, layout.tile,
+                      layout.npix, layout.w, r0, c0, pw, ph, rgba, z, active)
     else:
         z = None
-        _gather_rgba(_vec4(picture, layout.npix), tiles, layout.tile, layout.npix, rgba,
-                     active)
+        _gather_rgba(_vec4(picture, pw * ph), tiles, layout.tile, layout.npix, layout.w,
+                     r0, c0, pw, ph, rgba, active)
     kept = np.flatnonzero(active.numpy())
     if len(kept) == len(pos):
         return _Sparse(pos, rgba, z)
@@ -390,9 +433,11 @@ def composite_ordered(world, pieces, size, device, mode="blend", to=0, interlace
         ``(place, picture, rect, depth)``: its place in the visibility order (an
         integer, every rank's distinct, 0 nearest), its premultiplied RGBA picture
         of the whole view (a flat device array of ``w * h`` ``vec4`` or an
-        ``(h, w, 4)`` NumPy array), the pixels it can cover ``(row0, row1, col0,
-        col1)`` (half open, row 0 at the top; ``None`` for all), and its depth
-        (``w * h`` f32, 1 where empty).
+        ``(h, w, 4)`` NumPy array) or of its rect alone (``(row1 - row0) * (col1 -
+        col0)`` pixels, rows of ``col1 - col0``), the pixels it can cover ``(row0,
+        row1, col0, col1)`` (half open, row 0 at the top; ``None`` for all, and
+        within the view for a cropped picture), and its depth (as its picture, f32,
+        1 where empty).
     size : tuple of (int, int)
         The view's ``(w, h)``.
     device : tack.Device

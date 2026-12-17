@@ -107,3 +107,35 @@ def test_reentrant_merges_every_pieces_fragments_by_depth(cpu, count, interlace)
 
 def test_reentrant_with_no_fragments(cpu):
     assert not composite_reentrant(tc.World(), [], (8, 5), cpu).any()
+
+
+@pytest.mark.parametrize("on_device", [False, True])
+def test_pictures_cropped_to_their_rects_composite_alike(cpu, on_device):
+    """A piece may give its picture of its rect alone (as a renderer that marches its
+    screen rect gives it): the same picture as the whole view's, blend and z-buffer."""
+    every = cases.pieces(7, W, H, seed=11)
+
+    def cropped(pic, rect):
+        r0, r1, c0, c1 = max(rect[0], 0), min(rect[1], H), max(rect[2], 0), min(rect[3], W)
+        part = np.ascontiguousarray(pic[r0:r1, c0:c1])
+        if on_device:
+            part = tack.array(part.reshape(-1, part.shape[-1]) if part.ndim == 3 else
+                              part.reshape(-1), tack.vec4(tack.f32) if part.ndim == 3
+                              else tack.f32)
+        return part, (r0, r1, c0, c1)
+
+    crops = []
+    for place, pic, rect, depth in every:
+        part, clipped = cropped(pic, rect)
+        z, _ = cropped(depth, rect)
+        crops.append((place, part, clipped, z))
+    whole = composite_ordered(tc.World(), [p[:3] for p in every], (W, H), cpu, merge=False)
+    got = composite_ordered(tc.World(), [p[:3] for p in crops], (W, H), cpu, merge=False)
+    np.testing.assert_array_equal(got, whole)
+    zwhole = composite_ordered(tc.World(), every, (W, H), cpu, mode="zbuffer", merge=False)
+    zgot = composite_ordered(tc.World(), crops, (W, H), cpu, mode="zbuffer", merge=False)
+    np.testing.assert_array_equal(zgot[0], zwhole[0])
+    np.testing.assert_array_equal(zgot[1], zwhole[1])
+    with pytest.raises(ValueError, match="holds the view's"):
+        composite_ordered(tc.World(), [(0, np.zeros((3, 3, 4), np.float32), (0, 2, 0, 2))],
+                          (W, H), cpu)

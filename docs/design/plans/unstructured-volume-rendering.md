@@ -317,9 +317,15 @@ each region where it lands, as ParaView does.
   centre sent a whole layer of a structured mesh's cells to one side: 180, 300 and
   600 cells in three regions where 360 each were asked). Input ghost cells stay
   behind; each cell is sent by its owner.
-- Unstructured solid cells of straight geometry and structured grids (as
-  hexahedra), with point and cell fields. Polyhedra, curved cells and fields of a
-  higher order are refused, naming #700.
+- Unstructured shaped cells of any dimension and structured grids (as hexahedra),
+  point and cell fields; a curved geometry and fields of higher orders (`H1`, `L2`
+  of one order) travel cell by cell with their nodes, numbered again by each region
+  (`_cell_nodes`, as `ghost_cells` moves them), a curved cell counted by the box of
+  its nodes widened by a quarter for its bulge. Polyhedra, `L2` fields whose order
+  varies by cell, and a split of curved cells are refused, naming #700.
+- In one process, pieces `piece_set` cannot join (curved cells, higher orders) are
+  redistributed into one region: one mesh. Rendering by regions is left to
+  polyhedra.
 - `MeshRenderer` over ranks: the ranks' own planes where they have them, else
   `kd_cuts`; each rank renders its region, rays clipped to it, and
   `VolumeRenderer`'s ranks path composites on rank 0. The unit of opacity is the
@@ -471,8 +477,11 @@ render removed.
     across the plane; the interleaved pieces move.
   - No speedup is to be had here: the ranks share the one machine's 8 threads, so
     they add no compute, only compositing. Scaling needs a node a rank.
-  - The disk cannot run over ranks yet: `redistribute` refuses its curved geometry and
-    order-4 field.
+  - The p4 disk (order-2 geometry, order-4 field) in four runs of cells, at 640×400
+    with the prototype's view and table: 1, 2 and 4 ranks (241,521 cells; 122,729
+    to 125,426; 62,641 to 65,194 a rank) are each as close to steps of 0.05 as the
+    others (mean 0.0091, total opacity within 0.1%), 1.0 to 1.3 s a still. They
+    differ from each other where steps fall on the table's narrow shells.
 - **Ranks:** the blunt fin and its mirror on 2 MPI ranks (orderable: nothing moves)
   against one process within 1/255, at a sample distance of 0.1.
 - **Geometry with the cuts:** a surface split at the cuts and drawn on each rank,

@@ -118,7 +118,12 @@ the data and field to probe (`_proxy_source()`):
   field it renders.
 - `AMRRenderer`: its hierarchy, over ranks as given.
 - `OctreeRenderer` (#698): its octree, over ranks as given. The octree session wires
-  it once #698 lands.
+  it once #698 lands. `probe` of an octree over ranks routes each point to a rank
+  whose leaf holds it (hidden and duplicate leaves skipped), so rank 0's centres
+  alone work, and a hidden leaf answers `valid` 0. A redistributed octree (#709)
+  copies a crossing leaf to two regions unmarked; two ranks may answer a point,
+  the lowest wins, and both copies are the same leaf, so the values agree. At 512
+  ranks, routing 2²¹ points from rank 0 is a one-off cost a data change.
 
 ## D6: what a moving frame gives up
 

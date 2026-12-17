@@ -216,31 +216,35 @@ def _scales(amr):
     return scales(amr.ratios, amr.num_levels)
 
 
-def region_boxes(amr, field, device, weights=None):
-    """This rank's region and what it renders it from (collective): ``(region,
-    regions, tree, levels, value_range)``, the region ``(lo, hi)`` in level 0's cells
-    (``kd_regions`` over every level's boxes, each weighing its cells or ``weights`` in
-    ``amr.boxes(level)``'s order level by level), every rank's, the tree, and per
-    level the boxes it holds as ``(lo, hi, values, masked)`` in ``amr.boxes(level)``'s
-    order: each box meeting the region grown by ``_REACH`` cells of its level, its
-    scalar values and hidden or refined cells, received from its owner. The value
-    range covers all sampled cells across the ranks."""
+def level0_regions(cuts, origin, spacing):
+    """A ``Cuts``' regions in level 0's cells, ``(lo, hi)`` each (floats; whole where a
+    plane lies on a cell face to within rounding, as a hierarchy's ``kd_cuts`` puts
+    them), from level 0's lattice ``origin`` and ``spacing``."""
+    origin = np.asarray(origin, np.float64)
+    spacing = np.asarray(spacing, np.float64)
+    out = []
+    for box in cuts.regions:
+        corners = (np.asarray(box, np.float64).reshape(3, 2).T - origin) / spacing
+        whole = np.rint(corners)
+        near = np.abs(corners - whole) <= 1e-9 * np.maximum(1.0, np.abs(whole))
+        corners = np.where(near, whole, corners)
+        out.append((corners[0], corners[1]))
+    return out
+
+
+def region_boxes(amr, field, device, regions):
+    """This rank's region and what it renders it from (collective): ``(region, levels,
+    value_range)``, the region ``(lo, hi)`` in level 0's cells (this rank's of
+    ``regions``, every rank's), and per level the boxes it holds as ``(lo, hi, values,
+    masked)`` in ``amr.boxes(level)``'s order: each box meeting the region grown by
+    ``_REACH`` cells of its level, its scalar values and hidden or refined cells,
+    received from its owner wherever it is (the ring). The value range covers all
+    sampled cells across the ranks."""
     world = amr.world
     me = world.rank
     nlevels = amr.num_levels
     scale = _scales(amr)
     every = [amr.boxes(level) for level in range(nlevels)]
-    extents = box_extents(amr)
-    lo0, hi0 = extents[:, 0], extents[:, 1]
-    cells = np.concatenate([np.prod(every[level][:, 1] - every[level][:, 0], axis=1)
-                            for level in range(nlevels)])
-    dlo, dhi = (np.asarray(c, np.int64) for c in amr.domain)
-    # By cells, whole boxes: the readers deal the boxes by these regions
-    # (``tack.dataset._kd.deal``), so each rank holds its own region's boxes already.
-    # Balanced for a transfer function, weights spread over the boxes' volumes.
-    regions, tree = kd_regions(dlo, dhi, np.stack([lo0, hi0], axis=1),
-                               cells if weights is None else weights, world.size,
-                               whole=weights is None)
     owner, mine = _owners(amr)
 
     def needed(rank, level):
@@ -321,7 +325,7 @@ def region_boxes(amr, field, device, weights=None):
         levels.append((every[level][ids, 0], every[level][ids, 1],
                        [held[(level, int(g))][0] for g in ids],
                        [held[(level, int(g))][1] for g in ids]))
-    return regions[me], regions, tree, levels, value_range
+    return regions[me], levels, value_range
 
 
 def lattices(amr):

@@ -35,8 +35,12 @@ neighbouring values; `bits=16` halves that memory.
 
 **Over MPI ranks.** When the hierarchy's `world` has more than one rank, the
 domain is cut into one region a rank by a kd-tree, balanced by the boxes' cells,
-each box whole on the side of its centre: the regions `tack.io`'s readers deal the
-boxes by, so a hierarchy they read already has each region's boxes on its rank.
+each box whole on the side of its centre (`tack.dataset.kd_cuts`): the regions
+`tack.io`'s readers deal the boxes by, so a hierarchy they read already has each
+region's boxes on its rank. A hierarchy that carries its regions (`amr.cuts`, read
+or `redistribute`d into them) is rendered in those; `renderer.cuts` holds them, so
+geometry redistributed into the same cuts and clipped by
+`renderer.cuts.clipping_planes(rank)` is drawn where its picture composites.
 Each rank receives, once, every box that reaches its region (its own and other
 ranks'), renders that region, and the ranks composite in the tree's order for the
 view (the ordered compositor, below). The value range (of the

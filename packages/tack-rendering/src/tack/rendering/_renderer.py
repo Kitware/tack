@@ -975,8 +975,14 @@ class AMRRenderer(VolumeRenderer):
         self._over_ranks(amr, field, macrocells, bits, None, weights=weights)
 
     def _over_ranks(self, amr, field, macrocells, bits, keep, balance=None, weights=None):
+        from tack.dataset.algorithms.redistribute import kd_cuts
         from tack.rendering._amr import CodedTents, Tents, _hierarchy_of
-        from tack.rendering._ranks import lattices, region_boxes, visible_weights
+        from tack.rendering._ranks import (
+            lattices,
+            level0_regions,
+            region_boxes,
+            visible_weights,
+        )
 
         if keep is not None:
             raise NotImplementedError("keep is for a hierarchy in one process")
@@ -992,7 +998,14 @@ class AMRRenderer(VolumeRenderer):
             weights = visible_weights(amr, field, table, lo, hi)
         mine = next(iter(amr), None)
         device = mine[1].device if mine is not None else tack.get_default_device()
-        region, regions, tree, levels, value_range = region_boxes(amr, field, device, weights)
+        # The regions the hierarchy carries (read or redistributed into them), else its
+        # kd cuts by cells: the readers' regions, so each rank holds its own boxes and
+        # the ring brings only those near it. Balanced for a table, cut by weights.
+        cuts = amr.cuts
+        if weights is not None or cuts is None or len(cuts.regions) != amr.world.size:
+            cuts = kd_cuts(amr, weights=weights)
+        regions = level0_regions(cuts, origin, spacings[0])
+        region, levels, value_range = region_boxes(amr, field, device, regions)
         with device:
             hierarchy, host = _hierarchy_of(levels, amr.ratios, spacings, origin, region)
             tents = Tents(hierarchy) if bits == 32 else CodedTents(hierarchy, value_range)
@@ -1002,12 +1015,16 @@ class AMRRenderer(VolumeRenderer):
                         cell=float(spacings[-1].min()))
         self._weights = weights
         #: This rank's region (level 0's cells), every rank's, and the tree that cut them.
-        self.region, self.regions, self.tree = region, regions, tree
+        self.region, self.regions, self.tree = region, regions, cuts.tree
+        #: The regions, one a rank, and the planes between them, in world coordinates
+        #: (``tack.dataset.Cuts``): geometry redistributed by them is drawn by the
+        #: rank whose picture composites at its place (``clipping_planes``).
+        self.cuts = cuts
         # A ray lying in a split plane belongs only to the upper child. Keep
         # exterior faces closed, including when the data end before the split.
         self._open_upper = sum(1 << a for a in range(3) if region[1][a] < amr.domain[1][a]
                                and self.extent[2 * a + 1] == self.bounds[2 * a + 1])
-        self._lattice = (origin, spacings[0])
+        self._lattice = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
 
     def divided(self, shift):
         if shift not in self._divided:

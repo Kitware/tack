@@ -1070,13 +1070,15 @@ def test_ranks_composite_to_one_processs_picture(mpiexec, backend):
     domain, and with the finer levels in a corner some regions do not reach; a region
     no box comes near is refused on every rank. Rank 0's stop stops every rank, a
     deadline gives a frame up, and progressive pictures end in the whole one. Each
-    rank's own geometry, composited first, hides the volume as one scene's does."""
+    rank's own geometry, composited first, hides the volume as one scene's does. The
+    regions are the hierarchy's kd cuts (``renderer.cuts``), and a hierarchy
+    redistributed into them renders the same picture."""
     import os
 
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script, backend)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 28, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 29, run.stdout + run.stderr
 
 
 def test_kd_regions_cut_the_domain_by_weight():

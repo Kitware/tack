@@ -258,6 +258,25 @@ def check_geometry_first(world):
     print(f"ok: geometry first, {world.size} ranks, largest difference {worst}", flush=True)
 
 
+def check_cuts(world):
+    """The renderer's regions are the hierarchy's kd cuts (``renderer.cuts``); a
+    hierarchy redistributed into them renders through the cuts it carries, the same
+    picture bit for bit (#707)."""
+    amr = hierarchy(world, case._blobs)
+    renderer = tr.AMRRenderer(amr, "f")
+    assert renderer.cuts == td.kd_cuts(amr)
+    moved = td.redistribute(amr, renderer.cuts, fields=["f"])
+    again = tr.AMRRenderer(moved, "f")
+    assert again.cuts is moved.cuts
+    eye, up = VIEWS[1]
+    view = tr.perspective(eye, (0.5, 0.5, 0.5), up, 40, 4 / 3, 0.05, 10.0)
+    a = renderer.render(view, case.SIZE, case._ramp_table(), 0.0, 1.0, unit_distance=4.0)
+    b = again.render(view, case.SIZE, case._ramp_table(), 0.0, 1.0, unit_distance=4.0)
+    if world.rank == 0:
+        np.testing.assert_array_equal(a, b)
+        print(f"ok: cuts, {world.size} ranks", flush=True)
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
@@ -265,6 +284,7 @@ def main():
     check_faces_and_balance(world)
     check_interrupts(world)
     check_geometry_first(world)
+    check_cuts(world)
     if world.size == 2:
         check_refined_halo(world)
     for name, field, table in (("blobs", case._blobs, case._ramp_table()),

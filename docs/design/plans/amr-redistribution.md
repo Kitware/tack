@@ -19,14 +19,15 @@ This plan gives AMR the same calls, readers that redistribute as they read, and 
 second rendering mode that leaves the boxes where they are:
 
 - **D1:** `kd_cuts` of a hierarchy, a `Cuts` in world coordinates.
-- **D2:** `redistribute` of a hierarchy into a `Cuts`' regions, whole boxes, a ring
-  of them within reach, the result carrying its `Cuts`.
+- **D2:** `redistribute` of a hierarchy into a `Cuts`' regions, each box whole to the
+  region its centre lies in, the result carrying its `Cuts`.
 - **D3:** readers that redistribute as they read, into kd cuts of their own or into a
   `Cuts` they are given.
 - **D4:** any `Cuts` into any `redistribute`: geometry into a hierarchy's regions.
-- **D5:** `AMRRenderer` over ranks on D1 to D3, with `region_boxes` retired.
-- **D6:** `AMRRenderer(mode="fragments")`: each rank's boxes where they are, a ring of
-  other ranks' boxes for the tents, and the rays' stretches composited by depth.
+- **D5:** `AMRRenderer` over ranks on D1 to D3, its ring of other ranks' boxes the
+  renderer's own, `region_boxes` retired.
+- **D6:** `AMRRenderer(mode="fragments")`: each rank's boxes where they are, the same
+  ring around them for the tents, and the rays' stretches composited by depth.
 - **D7:** the API.
 
 It depends on [#706](https://github.com/Kitware/tack/pull/706) (`Cuts`,
@@ -75,20 +76,24 @@ compositors, fragments in the march, `mode="fragments"` for meshes; plan
 
 ## D2: `redistribute` of a hierarchy
 
-**Recommendation:** `td.redistribute(amr, cuts=None, fields=None, ring=0)`,
-collective, gives each rank its region as an `AMRDataSet` on the same world.
+An `AMRDataSet`'s boxes of a level do not overlap, over every rank, and a box holds no
+ghost cells (`DUPLICATECELL`): the constructor refuses both. So a box lives on one
+rank, and a hierarchy cannot hold the copies a mesh's `redistribute` makes of a cell
+that crosses a plane.
 
-- **Whole boxes.** A box is never split: splitting would change the hierarchy's
-  refinement and the reconstructions across it. It goes to every region it meets,
-  and to every region within `ring` of its level's cells. Most boxes meet one region;
-  the cost of the rest is the copies, measured in the validation.
-- **Ownership, cell by cell.** A cell belongs to the region its centre lies in (the
-  meshes' rule, and the octrees' in #705). In every other region that holds it, it
-  is marked `DUPLICATECELL`, as a ghost is, so a filter counts each cell once.
-- **Refined cells** (`REFINEDCELL`) are marked again against every rank's children,
-  whose boxes all ranks gather (metadata, a few numbers a box): a coarse cell refined
-  by a box that went to another region stays refined. This is what `region_boxes`
-  does now, done once in the data.
+**Recommendation:** `td.redistribute(amr, cuts=None, fields=None)`, collective, moves
+each box, whole, to the rank of the region its centre lies in, and gives the
+hierarchy those boxes make, on the same world.
+
+- **The readers' rule.** It is what `deal` does as the readers read; a hierarchy read
+  by `partition="space"` moves nothing.
+- **Whole boxes, one rank each.** A box is never split: splitting would change the
+  hierarchy's refinement and the reconstructions across it. A box that crosses a
+  plane lies partly outside its region. Work that needs everything in its region
+  (the renderer) brings the other boxes that reach into it itself (D5); a filter
+  that needs its neighbours has the ghost layers it has now (`ghost_cells`).
+- **Refined cells** are marked again by the hierarchy that the moved boxes make, as
+  any `AMRDataSet` marks them, against every rank's children.
 - **Fields travel on their device**, through `tack.communication`'s `exchange` from
   each box's owner, GPU-aware where the world is. Only `fields` move, all by default.
 - **The result carries its `Cuts`** (`amr.cuts`, `None` for a hierarchy that was
@@ -100,17 +105,15 @@ collective, gives each rank its region as an `AMRDataSet` on the same world.
 
 A hierarchy that is read can land in its regions, with no move afterwards.
 
-**Recommendation:** the readers' `partition` takes `"space"`, `"file"` or a `Cuts`,
-and a new `ring`:
+**Recommendation:** the readers' `partition` takes `"space"`, `"file"` or a `Cuts`:
 
 - **`"space"`** (the default): D1's cuts by cells, as today, and the result carries
   them.
 - **A `Cuts`**, from D1 of another hierarchy, a mesh's `kd_cuts` or an octree's: each
-  rank reads the boxes whose cells' centres lie in its region, and with `ring` also
-  those within reach, marked as D2 marks them.
+  rank reads the boxes whose centres lie in its regions, and the result carries it.
 - **`"file"`**: as today, no `cuts`.
-- Reading with `partition=cuts, ring=r` gives what `redistribute(read(...), cuts,
-  ring=r)` gives, but reads each box where it is needed instead of moving it.
+- Reading with `partition=cuts` gives what `redistribute(read(...), cuts)` gives, but
+  reads each box where it belongs instead of moving it.
 
 ## D4: any `Cuts` into any `redistribute`
 
@@ -123,8 +126,7 @@ and the pictures composite in order (#701, D7 and D12).
 - Meshes' `redistribute` (#706) already takes any `Cuts`. Its result carries its
   `cuts` as a hierarchy's does: a small change, once #706 is in.
 - A hierarchy's `redistribute` takes a mesh's or an octree's `Cuts` too. Its planes
-  need not lie on the lattice: boxes go to every region they meet, and cells belong
-  by their centres.
+  need not lie on the lattice: a box goes to the region its centre lies in.
 - Octrees' `redistribute` (#705) takes any `Cuts`: its leaves belong by their
   centres too.
 - So: `surface = td.redistribute(surface, amr.cuts)`, then each rank clips its
@@ -132,16 +134,19 @@ and the pictures composite in order (#701, D7 and D12).
 
 ## D5: `AMRRenderer` on the calls
 
-**Recommendation:** the renderer over ranks is
-`redistribute(amr, cuts, ring=_REACH)` and a render of the rank's region.
+**Recommendation:** the renderer over ranks is `redistribute(amr, cuts)`, the ring,
+and a render of the rank's region.
 
-- `cuts` is `amr.cuts` when the hierarchy carries one with the ring it needs, else
-  `kd_cuts(amr)`. A hierarchy read with `partition="space", ring=2` renders without
-  a move.
+- `cuts` is `amr.cuts` when the hierarchy carries one, else `kd_cuts(amr)`. A
+  hierarchy read with `partition="space"` renders without a move.
+- **The ring** is the renderer's: every other rank's box of any level that meets the
+  region grown by `_REACH` cells of its level (what a tent reads), its values and
+  its marks, sent once. It is what `region_boxes` moves now, and D6 uses it with each
+  rank's own boxes in place of the region.
 - `balance=` is `kd_cuts(amr, weights=visible_weights(...))`, and `rebalance` cuts
   again and redistributes: the same regions and moves as now.
-- `region_boxes` goes. Its masks and its value range are the redistributed data's
-  own, and the value range is gathered over the owned cells.
+- `region_boxes` goes. Its masks are the boxes' own `REFINEDCELL` marks, and the
+  value range is gathered over every rank's boxes.
 - `renderer.cuts` is the `Cuts`, as `MeshRenderer.cuts` is, for geometry (D4).
 - The picture is the one now, bit for bit where the regions are the same.
 
@@ -154,9 +159,9 @@ step, where leaving them in place moves only a ring.
 **Recommendation:** the meshes' fragments mode (#704), with the hierarchy's own ring:
 
 - **The ring.** Each rank brings the other ranks' boxes within `_REACH` cells of its
-  own boxes, of any level, marked `DUPLICATECELL`: what its tents read near its own
-  boxes. It is the box exchange of D2, with each rank's own boxes in place of a
-  region. Smaller than a redistribution, since the boxes in place stay.
+  own boxes, of any level: what its tents read near its own boxes. It is D5's ring,
+  with each rank's own boxes in place of a region; smaller than a redistribution,
+  since the boxes in place stay.
 - **Samples belong to their finest cell's owner.** The tents read the ring's cells
   as any others, but a sample counts as data (`valid`) only where the finest active
   cell holding it is the rank's own; elsewhere the ray's stretch ends, and the
@@ -179,11 +184,10 @@ step, where leaving them in place moves only a ring.
 **Recommendation:** the meshes' names, one call each whatever the data:
 
 - `td.kd_cuts(amr, parts=None, weights=None)`: D1.
-- `td.redistribute(amr, cuts=None, fields=None, ring=0)`: D2, its result carrying
-  `cuts`.
+- `td.redistribute(amr, cuts=None, fields=None)`: D2, its result carrying `cuts`.
 - `AMRDataSet.cuts`: the `Cuts` a hierarchy was redistributed or read into, or
   `None`.
-- Readers' `partition="space" | "file" | Cuts` and `ring=0`: D3.
+- Readers' `partition="space" | "file" | Cuts`: D3.
 - `AMRRenderer(amr, field, ..., mode="redistribute" | "fragments")`, and
   `renderer.cuts`: D5, D6.
 - `tack.dataset._kd` stays private, under `kd_cuts`.
@@ -193,13 +197,12 @@ step, where leaving them in place moves only a ring.
 - **Cuts.** `kd_cuts(amr)` gives the regions `kd_regions` gives now, on hierarchies
   in one process and over 2 and 3 ranks, and with weights the regions `balance=`
   gives; planes in world coordinates on level 0's faces.
-- **Redistribution.** Over 2 and 3 MPI ranks (CPU): every cell owned once over the
-  ranks (`DUPLICATECELL` elsewhere), refined cells marked as in one process, fields
-  equal to the source's, boxes within `ring` present; a hierarchy redistributed twice
-  into the same `Cuts` unchanged; a mesh's `Cuts` into a hierarchy, and a
-  hierarchy's into a mesh.
-- **Readers.** `read_plotfile(partition="space", ring=2)` and `partition=cuts` give
-  what reading and then redistributing gives, with no move (bytes exchanged 0).
+- **Redistribution.** Over 2 and 3 MPI ranks (CPU): every box on the rank of the
+  region its centre is in, once; refined cells marked as in one process; fields equal
+  to the source's; a hierarchy redistributed twice into the same `Cuts` unchanged; a
+  mesh's `Cuts` into a hierarchy, and a hierarchy's into a mesh.
+- **Readers.** `read_plotfile(partition="space")` and `partition=cuts` give what
+  reading and then redistributing gives, with no move (bytes exchanged 0).
 - **Renderer, redistributed.** `test_amr_volume`'s MPI checks unchanged, and the
   pictures bit for bit as before where the regions are the same; `renderer.cuts`
   clips geometry; `balance=` and `rebalance` as before.
@@ -209,13 +212,15 @@ step, where leaving them in place moves only a ring.
   one.
 - **Measurements.** AMR-Wind (15,598 boxes over 5 levels), dealt in file order and by
   space, 4 to 16 ranks on one machine's CPU: bytes moved and time by `redistribute`
-  against the ring alone, a picture's march and compositing in each mode, fragments
-  per ray.
+  and the ring against the ring alone, a picture's march and compositing in each
+  mode, fragments per ray.
 - **GPUs.** CUDA, HIP, Level Zero and Metal, as #704's step 10.
 
 ## Not in this plan
 
 - **Splitting boxes at planes:** whole boxes keep the hierarchy's refinement.
+- **Copies of boxes in a hierarchy** (a box on two ranks): the data model refuses
+  overlapping boxes and ghost cells, and the renderer's ring needs neither.
 - **Cuts kept across a time series, recut when unbalanced:** #705's D5 for octrees;
   the same for hierarchies once a reader's time series needs it.
 - **Several regions a rank:** as #705's D7.
@@ -223,9 +228,11 @@ step, where leaving them in place moves only a ring.
 ## Order
 
 1. `kd_cuts(amr)` (D1), the readers' regions expressed by it.
-2. `redistribute(amr, cuts, fields, ring)` (D2) and `AMRDataSet.cuts`; any `Cuts`
-   into a hierarchy, and meshes' results carrying `cuts` (D4).
-3. Readers: `partition=Cuts` and `ring` (D3), AMReX and openPMD.
-4. `AMRRenderer` on the calls (D5), `region_boxes` retired, `renderer.cuts`.
-5. `AMRRenderer(mode="fragments")` (D6): the ring, owned samples in the tents.
+2. `redistribute(amr, cuts, fields)` (D2) and `AMRDataSet.cuts`; any `Cuts` into a
+   hierarchy, and meshes' results carrying `cuts` (D4).
+3. Readers: `partition=Cuts` (D3), AMReX and openPMD.
+4. `AMRRenderer` on the calls (D5): its ring, `region_boxes` retired,
+   `renderer.cuts`.
+5. `AMRRenderer(mode="fragments")` (D6): the ring around each rank's own boxes,
+   owned samples in the tents.
 6. Measurements on AMR-Wind, and the GPU runs.

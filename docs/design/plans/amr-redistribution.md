@@ -219,6 +219,37 @@ step, where leaving them in place moves only a ring.
   mode, fragments per ray.
 - **GPUs.** CUDA, HIP, Level Zero and Metal, as #704's step 10.
 
+## Outcome so far (steps 1 to 5, and AMR-Wind)
+
+Steps 1 to 5 are on `vis/amr-redistribute-707` (stacked on #704), with the
+corrections above: a box on one rank (D2), and the renderer rendering a `Cuts`'
+region with its ring, not redistributing (D5). The renderer's pictures over 3 ranks
+are bit for bit those before the change (plain, balanced, rebalanced by measured
+times).
+
+**AMR-Wind** (`plt255900`, 15,598 boxes over 5 levels, `velocityx` in f32), 4 ranks
+on one Mac's CPU (2 threads each), 1280×800:
+
+| Read | Rendered | Moved | Setup | Frame, warm | Slowest march |
+|---|---|---|---|---|---|
+| By space | regions | 180 MB | 2.8 s | 313-357 ms | 286-326 ms |
+| In file order | regions | 803 MB | 4.0 s | 297-304 ms | 275-281 ms |
+| In file order | `redistribute` (820 MB, 1.9 s), then regions | 180 MB | 2.5 s | 307-323 ms | 283-300 ms |
+| By space | fragments | 297 MB | 11.2 s | 441-519 ms | 401-478 ms |
+| In file order | fragments | 1,760 MB | 19.2 s | 759-782 ms | 708-714 ms |
+
+- The regions' pictures are the same bit for bit however the boxes were read or
+  moved. The fragments' differ from them by at most 0.17 (mean 1.3e-3 to 1.5e-3),
+  with 640,000 to 870,000 fragments and none past the cap.
+- **In file order** (the boxes as the simulation's ranks wrote them, the layout in
+  situ), a rank's boxes lie all over the domain, so the ring around them is most of
+  the hierarchy: 1,760 MB, twice what the regions' ring moves from the same layout
+  (803 MB) and more than redistributing it (820 MB). Each rank then marches nearly
+  the whole domain. D6's premise, that a ring around boxes in place moves less than
+  a redistribution, does not hold for AMReX's layouts.
+- **The regions need no redistribution:** from file order, their one exchange (803
+  MB) is about what `redistribute` moves (820 MB), and the frames are the same.
+
 ## Not in this plan
 
 - **Splitting boxes at planes:** whole boxes keep the hierarchy's refinement.

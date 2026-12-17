@@ -110,9 +110,10 @@ def _random_points(grid, rng):
     return pcs
 
 
-def _compare(grid, data, rng, rtol=1e-12):
-    """Tack's geometry and every point field against VTK's cells' own interpolation."""
-    pcs = _random_points(grid, rng)
+def _compare(grid, data, rng, rtol=1e-12, pcs=None):
+    """Tack's geometry and every point field against VTK's cells' own interpolation, at
+    ``pcs`` (a parametric point a cell) or random points."""
+    pcs = _random_points(grid, rng) if pcs is None else pcs
     points = tack.empty((len(pcs),), tack.vec3(tack.f64))
     tack.copyto(points, pcs)
     for name in grid.point_data.keys():
@@ -313,6 +314,34 @@ def test_each_higher_order_cell_evaluates_as_vtk(vtk_type):
     data = vtk_to_dataset(grid, dtype=tack.f64)
     assert data.geometry.space.order == _CELLS[vtk_type][1]
     _compare(grid, data, np.random.default_rng(vtk_type))
+
+
+@pytest.mark.parametrize("kind", [29, 25])
+def test_linear_pyramids_beside_order_2_cells_evaluate_as_vtk(kind):
+    """Linear pyramids in a grid of order 2 evaluate as VTK's: the reader left the
+    value an order-2 pyramid keeps on a face two pyramids share at zero. Beside a
+    hex20 the grid's space was serendipity, which has no pyramids."""
+    from vtkmodules.vtkCommonCore import vtkDoubleArray, vtkPoints, vtkUnsignedCharArray
+
+    hexahedron = getattr(vtk, _CELLS[kind][0])()
+    n = hexahedron.GetNumberOfPoints()
+    beside = np.asarray(hexahedron.GetParametricCoords(), np.float64)[:3 * n].reshape(n, 3)
+    # Two pyramids with one apex, on the triangle over the edge from point 1 to 2.
+    pyramids = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [.5, .5, 1], [2, 0, 1],
+                         [2, 1, 1]], np.float64)
+    x = np.vstack([pyramids, beside + np.array([5.0, 0.0, 0.0])])
+    grid = vtk.vtkUnstructuredGrid(points=vtkPoints(data=x))
+    grid.cells = (vtkUnsignedCharArray(np.array([14, 14, kind], np.uint8)),
+                  vtk.vtkCellArray(offsets=np.array([0, 5, 10, 10 + n]),
+                                   connectivity=np.r_[[0, 1, 2, 3, 4], [1, 5, 6, 2, 4], 7:7 + n]))
+    rng = np.random.default_rng(14)
+    grid.point_data["u"] = vtkDoubleArray(rng.uniform(-1.0, 1.0, len(x)))
+    data = vtk_to_dataset(grid, dtype=tack.f64)
+    assert data.geometry.space == td.H1(data, order=2)
+    for _ in range(4):
+        _compare(grid, data, rng)
+    # The centre of the face they share, from each side.
+    _compare(grid, data, rng, pcs=np.array([[1, .5, 1 / 3], [0, .5, 1 / 3], [.5, .5, .5]]))
 
 
 @pytest.mark.parametrize("vtk_type", list(_CELLS))

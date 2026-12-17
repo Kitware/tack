@@ -26,6 +26,7 @@ from tack.dataset import (
 )
 from tack.dataset.algorithms import (
     CellGeometry,
+    Cuts,
     EdgeKind,
     FaceGeometry,
     FlowQuantities,
@@ -82,6 +83,7 @@ from tack.dataset.algorithms import (
     interpolate,
     isovolume,
     jump,
+    kd_cuts,
     limit_depth,
     log_values,
     magnitude,
@@ -98,6 +100,7 @@ from tack.dataset.algorithms import (
     probe,
     project,
     project_along,
+    redistribute,
     remove_ghosts,
     shrink,
     slice,
@@ -152,6 +155,7 @@ from tack.dataset.implicit import (
 )
 from tack.dataset.kinds import Kind
 from tack.dataset.locator import CellLocator, Locations
+from tack.dataset.nodal import from_nodal, to_nodal
 from tack.dataset.octree import OctreeDataSet
 from tack.dataset.partitioned import PartitionedDataSet
 from tack.dataset.point_locator import PointLocator
@@ -187,6 +191,7 @@ __all__ = [
     "CellGeometry",
     "CellLocator",
     "Constant",
+    "Cuts",
     "Cylinder",
     "DataSet",
     "Difference",
@@ -277,6 +282,7 @@ __all__ = [
     "finite_differences",
     "flow_quantities",
     "for_each",
+    "from_nodal",
     "generate_global_ids",
     "ghost_cells",
     "ghost_points",
@@ -294,6 +300,7 @@ __all__ = [
     "interpolate",
     "isovolume",
     "jump",
+    "kd_cuts",
     "keep_marks",
     "kinds",
     "limit_depth",
@@ -317,6 +324,7 @@ __all__ = [
     "project",
     "project_along",
     "rectilinear_grid",
+    "redistribute",
     "remove_ghosts",
     "shapes",
     "shrink",
@@ -336,6 +344,7 @@ __all__ = [
     "tetrahedralize",
     "threshold",
     "threshold_points",
+    "to_nodal",
     "transform",
     "triangulate",
     "tubes",

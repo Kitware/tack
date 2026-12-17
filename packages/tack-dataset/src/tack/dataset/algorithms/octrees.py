@@ -815,6 +815,17 @@ def _contributions(order, marks, refined_or_hidden, values, weights, size, axis,
 
 
 @tack.kernel
+def _preorder_keys(tree, level, key, finest, out):
+    # Each 2D node's place in pre-order, one u64: its column, then its key carried to
+    # the finest level (2 bits a level), then its level (5 bits), so a node comes
+    # before its descendants and equal nodes are adjacent.
+    for k in range(out.shape[0]):
+        carried = key[k] << tack.u64(2 * (finest - level[k]))
+        out[k] = (tack.u64(tree[k]) << tack.u64(2 * finest + 5)) | (carried << tack.u64(5)) | \
+            tack.u64(level[k])
+
+
+@tack.kernel
 def _runs(flags, numbers, st, sl, sk, count, out_tree, out_level, out_key, offsets):
     # Each run's first entry: its 2D node, and where it starts.
     for s in range(flags.shape[0]):
@@ -917,10 +928,23 @@ def project_along(octree, field, axis, weight=None):
         if n:
             _dropped(every, octree.tree, octree.level, octree.key, nx, ny, axis, tree2, level2,
                      key2)
-        # Grouped by (column, level, key): stable sorts, least significant first.
-        order = argsort(key2, index_dtype=tack.i64)
-        order = gather(order, argsort(gather(level2, order), index_dtype=tack.i64))
-        order = gather(order, argsort(gather(tree2, order), index_dtype=tack.i64))
+        # Grouped by 2D node. In one process, when a node's column, carried key and
+        # level fit in 64 bits: one sort, into the 2D octree's pre-order (so it is
+        # made without sorting again). Else stable sorts by key, level, then column.
+        finest = octree.finest
+        columns = [nx, ny, octree.roots.topology.point_dims[2] - 1]
+        columns = columns[u] * columns[v]
+        packed = octree.world.size == 1 and \
+            max(1, (columns - 1).bit_length()) + 2 * finest + 5 <= 64
+        if packed:
+            keys = tack.empty((n,), tack.u64)
+            if n:
+                _preorder_keys(tree2, level2, key2, finest, keys)
+            order = argsort(keys, index_dtype=tack.i64)
+        else:
+            order = argsort(key2, index_dtype=tack.i64)
+            order = gather(order, argsort(gather(level2, order), index_dtype=tack.i64))
+            order = gather(order, argsort(gather(tree2, order), index_dtype=tack.i64))
         st, sl, sk = (gather(c, order) for c in (tree2, level2, key2))
         flags = tack.empty((n,), tack.i32)
         numbers = tack.empty((n,), tack.i64)
@@ -950,7 +974,10 @@ def project_along(octree, field, axis, weight=None):
         # Every rank's columns, each node's partial sums added in rank order: the
         # whole 2D octree on every rank, agreeing with one rank's to rounding.
         columns = _joined_columns(octree.world._allgather(columns))
-    out = OctreeDataSet(roots, *columns[:3], fields={"sum": columns[3], "weight": columns[4]})
+    # Sorted into pre-order (``packed``): the 2D nodes keep every refined node's
+    # children (a 3D node's eight drop onto four), so they need no sorting again.
+    out = OctreeDataSet(roots, *columns[:3], fields={"sum": columns[3], "weight": columns[4]},
+                        _ordered=packed)
     # Each 2D node's column down to it: its own plus its ancestors', a level at a
     # time from the roots, through the children table.
     number, table = ot.children(out)

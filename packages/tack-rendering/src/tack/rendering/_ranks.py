@@ -21,13 +21,10 @@ grown by ``_REACH`` cells of the box's level, received once from the ranks that 
 them (``region_boxes``). Each source masks its coarse cells against the global child
 boxes before exchange, including children outside the receiving region's halo.
 
-**Compositing** (``composite``): direct send. Each rank's picture is nonzero only where
-its region projects (``screen_rect``); the image's rows are dealt to the ranks in
-bands, each rank sends each band's owner its part of that band, each owner composites
-what it receives front to back, and rank 0 gathers the bands. Every message goes
-through ``tack.communication``. ``composite_fragments`` takes any number of fragments
-a rank (the octree renderer's boxes), each with its place in one order of every
-rank's; ``composite`` is its case of one region a rank."""
+**Compositing** (``composite``): the ordered compositor (``_compositor``), radix-kr over
+sparse pictures in the regions' visibility order. Each rank's picture is nonzero only
+where its region projects (``screen_rect``). Every message goes through
+``tack.communication``."""
 
 
 import numpy as np
@@ -41,7 +38,7 @@ from tack.rendering._amr import _cell_scalars, _cell_values, _masked_cells
 from tack.rendering._march import _table_range, _transfer, transfer_table
 
 __all__ = ["box_extents", "composite", "front_to_back", "kd_regions", "measured_weights",
-           "region_boxes", "screen_rect", "visible_weights"]
+           "own_ring", "region_boxes", "ring", "screen_rect", "visible_weights"]
 
 #: How far a region reaches for the cells whose tents meet it, in cells of each level.
 _REACH = 2
@@ -104,84 +101,15 @@ def screen_rect(view, size, bounds):
     return r0, max(r1, r0), c0, max(c1, c0)
 
 
-@tack.kernel
-def _under(acc, frag, ar0, ac0, fcols, rows, cols, width):
-    # Front to back: what ``acc`` (a band, ``width`` pixels a row) holds already covers
-    # ``frag`` (``rows`` by ``cols`` pixels, ``fcols`` a row) by its opacity, the
-    # fragment's first pixel at the band's row ``ar0`` and column ``ac0``.
-    for n in range(rows * cols):
-        i = n // cols
-        j = n - i * cols
-        a = (ar0 + i) * width + ac0 + j
-        f = frag[i * fcols + j]
-        acc[a] = acc[a] + f * (1.0 - acc[a][3])
-
-
-def _bands(h, size):
-    """Each rank's band of rows ``(start, stop)``."""
-    edges = np.linspace(0, h, size + 1).round().astype(int)
-    return [(int(edges[r]), int(edges[r + 1])) for r in range(size)]
-
-
-def composite(world, picture, rect, order, size, device):
+def composite(world, picture, rect, order, size, device, stats=None):
     """The ranks' pictures composited, on rank 0 (``None`` on the others): ``picture``
-    this rank's ``(h, w, 4)`` premultiplied RGBA, nonzero only in ``rect`` (its
-    region's ``screen_rect``), ``order`` the regions (one a rank) nearest first."""
-    r0, r1, c0, c1 = rect
-    place = {region: k for k, region in enumerate(order)}[world.rank]
-    return composite_fragments(world, [(place, picture[r0:r1, c0:c1], rect)], size, device)
+    this rank's premultiplied RGBA (a flat device array of ``w * h`` or ``(h, w, 4)``),
+    nonzero only in ``rect`` (its region's ``screen_rect``), ``order`` the regions (one
+    a rank) nearest first. The ordered compositor (``_compositor.composite_ordered``)."""
+    from tack.rendering._compositor import composite_ordered
 
-
-def composite_fragments(world, fragments, size, device):
-    """The ranks' fragments composited front to back, on rank 0 (``None`` on the
-    others), by direct send: each rank owns a band of the image's rows, receives
-    every fragment's part of it, and composites them in their places.
-
-    ``fragments`` is this rank's ``(place, picture, rect)``: ``place`` the fragment's
-    in one order of every rank's, nearest first; ``picture`` its premultiplied RGBA
-    over ``rect`` alone (``(row1 - row0, col1 - col0, 4)``); ``rect`` its pixels
-    ``(row0, row1, col0, col1)``, half open, row 0 at the top. A rank may have any
-    number, none included, and every rank calls it."""
-    w, h = (int(v) for v in size)
-    me, n = world.rank, world.size
-    blocks = tc.Blocks([device], world)
-    bands = _bands(h, n)
-    outgoing = {me: {}}
-    with device:
-        for rank, (b0, b1) in enumerate(bands):
-            message = {}
-            for place, picture, (r0, r1, c0, c1) in fragments:
-                a, z = max(r0, b0), min(r1, b1)
-                if a >= z or c0 >= c1:
-                    continue
-                part = np.ascontiguousarray(picture[a - r0:z - r0], np.float32).reshape(-1, 4)
-                k = len(message) // 2
-                message[f"rect{k}"] = tack.array(np.array([a, z, c0, c1, place], np.int64),
-                                                 tack.i64)
-                message[f"rgba{k}"] = tack.array(part, tack.vec4(tack.f32))
-            if message:
-                outgoing[me][rank] = message
-    received = blocks.exchange(outgoing)[me]
-    b0, b1 = bands[me]
-    parts = []
-    for message in received.values():
-        for k in range(len(message) // 2):
-            fa, fz, fc0, fc1, place = (int(v) for v in message[f"rect{k}"].numpy())
-            parts.append((place, fa, fz, fc0, fc1, message[f"rgba{k}"]))
-    with device:
-        band = tack.zeros(((b1 - b0) * w,), tack.vec4(tack.f32))
-        for _, fa, fz, fc0, fc1, rgba in sorted(parts, key=lambda part: part[0]):
-            rows, cols = fz - fa, fc1 - fc0
-            if rows and cols:
-                _under(band, rgba, fa - b0, fc0, cols, rows, cols, w)
-        gathered = blocks.exchange({me: {0: {"band": band}}})[me]
-    if me != 0:
-        return None
-    out = np.zeros((h, w, 4), np.float32)
-    for rank, (a, z) in enumerate(bands):
-        if rank in gathered and z > a:
-            out[a:z] = gathered[rank]["band"].numpy().reshape(z - a, w, 4)
-    return out
+    place = list(order).index(world.rank)
+    return composite_ordered(world, [(place, picture, rect)], size, device, stats=stats)
 
 
 @tack.kernel
@@ -288,48 +216,127 @@ def _scales(amr):
     return scales(amr.ratios, amr.num_levels)
 
 
-def region_boxes(amr, field, device, weights=None):
-    """This rank's region and what it renders it from (collective): ``(region,
-    regions, tree, levels, value_range)``, the region ``(lo, hi)`` in level 0's cells
-    (``kd_regions`` over every level's boxes, each weighing its cells or ``weights`` in
-    ``amr.boxes(level)``'s order level by level), every rank's, the tree, and per
-    level the boxes it holds as ``(lo, hi, values, masked)`` in ``amr.boxes(level)``'s
-    order: each box meeting the region grown by ``_REACH`` cells of its level, its
-    scalar values and hidden or refined cells, received from its owner. The value
-    range covers all sampled cells across the ranks."""
+def level0_regions(cuts, origin, spacing):
+    """A ``Cuts``' regions in level 0's cells, ``(lo, hi)`` each (floats; whole where a
+    plane lies on a cell face to within rounding, as a hierarchy's ``kd_cuts`` puts
+    them), from level 0's lattice ``origin`` and ``spacing``."""
+    origin = np.asarray(origin, np.float64)
+    spacing = np.asarray(spacing, np.float64)
+    out = []
+    for box in cuts.regions:
+        corners = (np.asarray(box, np.float64).reshape(3, 2).T - origin) / spacing
+        whole = np.rint(corners)
+        near = np.abs(corners - whole) <= 1e-9 * np.maximum(1.0, np.abs(whole))
+        corners = np.where(near, whole, corners)
+        out.append((corners[0], corners[1]))
+    return out
+
+
+def region_boxes(amr, field, device, regions):
+    """This rank's region and what it renders it from (collective): ``(region, levels,
+    value_range)``, the region ``(lo, hi)`` in level 0's cells (this rank's of
+    ``regions``, every rank's), and per level the boxes it holds as ``(lo, hi, values,
+    masked)`` in ``amr.boxes(level)``'s order: each box meeting the region grown by
+    ``_REACH`` cells of its level, its scalar values and hidden or refined cells,
+    received from its owner wherever it is (the ring). The value range covers all
+    sampled cells across the ranks."""
     world = amr.world
-    me = world.rank
-    nlevels = amr.num_levels
     scale = _scales(amr)
-    every = [amr.boxes(level) for level in range(nlevels)]
-    extents = box_extents(amr)
-    lo0, hi0 = extents[:, 0], extents[:, 1]
-    cells = np.concatenate([np.prod(every[level][:, 1] - every[level][:, 0], axis=1)
-                            for level in range(nlevels)])
-    dlo, dhi = (np.asarray(c, np.int64) for c in amr.domain)
-    # By cells, whole boxes: the readers deal the boxes by these regions
-    # (``tack.dataset._kd.deal``), so each rank holds its own region's boxes already.
-    # Balanced for a transfer function, weights spread over the boxes' volumes.
-    regions, tree = kd_regions(dlo, dhi, np.stack([lo0, hi0], axis=1),
-                               cells if weights is None else weights, world.size,
-                               whole=weights is None)
-    owner, mine = _owners(amr)
+    every = [amr.boxes(level) for level in range(amr.num_levels)]
 
     def needed(rank, level):
         rlo, rhi = (np.asarray(v, np.float64) for v in regions[rank])
         grow = _REACH * scale[level]
         blo = every[level][:, 0] * scale[level]
         bhi = every[level][:, 1] * scale[level]
-        return np.flatnonzero(np.all((blo < rhi + grow) & (bhi > rlo - grow), axis=1))
+        ids = np.flatnonzero(np.all((blo < rhi + grow) & (bhi > rlo - grow), axis=1))
+        # Each box's part within the region grown by the reach, in its level's cells:
+        # all a sample in the region reads of it.
+        wlo = np.floor(rlo / scale[level]).astype(np.int64) - _REACH
+        whi = np.ceil(rhi / scale[level]).astype(np.int64) + _REACH
+        boxes = every[level][ids]
+        windows = np.stack([np.maximum(boxes[:, 0], wlo), np.minimum(boxes[:, 1], whi)],
+                           axis=1)
+        return ids, windows
 
     # Every rank finds the same regions, so every rank refuses alike, before any
     # message: a region of the domain level 0 leaves empty would have no hierarchy.
-    empty = [rank for rank in range(world.size) if not len(needed(rank, 0))]
+    empty = [rank for rank in range(world.size) if not len(needed(rank, 0)[0])]
     if empty:
         raise ValueError(
             f"region {empty[0]} of the domain, {tuple(int(v) for v in regions[empty[0]][0])} "
             f"to {tuple(int(v) for v in regions[empty[0]][1])} in level 0's cells, has no "
             f"box near it: level 0 covers too little of the domain for {world.size} ranks")
+    levels, value_range, _ = ring(amr, field, device, needed)
+    return regions[world.rank], levels, value_range
+
+
+def own_ring(amr, field, device):
+    """What a rank renders its own boxes from, where they are (collective): ``(levels,
+    value_range, owned)``, as ``ring`` gives them: its own boxes, and of every other
+    rank's box within a tent's reach of one of its leaves (a cell of its own boxes no
+    finer box covers) the part within ``_REACH`` cells of that box's level of the
+    own box; ``owned`` this rank's boxes among them."""
+    from tack.dataset.algorithms._amr_advection import _Boxes, _finest, _halo_pairs
+
+    nlevels = amr.num_levels
+    every = [amr.boxes(level) for level in range(nlevels)]
+    placed = list(amr)
+    boxes = [box for _, box in placed]
+    every_box = amr.__dict__.get("_advection_boxes")
+    if every_box is None:
+        dtype = boxes[0].dtype if boxes else tack.f32
+        every_box = amr._advection_boxes = _Boxes(amr, boxes, placed, dtype, device)
+    owner = every_box.owner
+    scale, level_of, lo, hi = _finest(amr)
+    # Pairs (own box, another rank's box) near a leaf of the own box, by the levels'
+    # bins on the device: grown by the reach in level 0's cells, the most a tent of any
+    # level reaches.
+    widths = [_REACH * int(scale[0].max() // scale[level].max()) for level in range(nlevels)]
+    with device:
+        first, second = _halo_pairs(amr, owner, widths, every_box.search)
+    # Each pair's part of the other box: within the reach in that box's level's cells.
+    s2 = scale[level_of[second]]
+    meet_lo = np.maximum(lo[first] - _REACH * s2, lo[second]) // s2
+    meet_hi = -(-np.minimum(hi[first] + _REACH * s2, hi[second]) // s2)
+    # The search reached in level 0's cells; a finer box it found may lie past the
+    # reach in its own cells.
+    met = np.all(meet_lo < meet_hi, axis=1)
+    first, second = first[met], second[met]
+    meet_lo, meet_hi = meet_lo[met], meet_hi[met]
+    keys, at = np.unique(owner[first] * len(owner) + second, return_inverse=True)
+    part_lo = np.full((len(keys), 3), np.iinfo(np.int64).max, np.int64)
+    part_hi = np.full((len(keys), 3), np.iinfo(np.int64).min, np.int64)
+    np.minimum.at(part_lo, at, meet_lo)
+    np.maximum.at(part_hi, at, meet_hi)
+    rank_of, box_of = keys // len(owner), keys % len(owner)
+    starts = np.concatenate([[0], np.cumsum([len(b) for b in every])])
+    owned_by = [np.asarray(owner[starts[level]:starts[level + 1]]) for level in range(nlevels)]
+
+    def needed(rank, level):
+        own = np.flatnonzero(owned_by[level] == rank)
+        here = (rank_of == rank) & (box_of >= starts[level]) & (box_of < starts[level + 1])
+        ids = np.concatenate([own, box_of[here] - starts[level]])
+        windows = np.concatenate([every[level][own],
+                                  np.stack([part_lo[here], part_hi[here]], axis=1)])
+        order = np.argsort(ids, kind="stable")
+        return ids[order], windows[order]
+
+    return ring(amr, field, device, needed)
+
+
+def ring(amr, field, device, needed):
+    """The boxes each rank needs (``needed(rank, level)``: indices into
+    ``amr.boxes(level)`` and each box's window, the part of it needed, ``(n, 2, 3)``
+    in its level's cells), the windows sent once from their owners (collective):
+    ``(levels, value_range, owned)``, per level this rank's as ``(lo, hi, values,
+    masked)`` of the windows in ``amr.boxes(level)``'s order, the range of every
+    rank's sampled cells, and per level which of them are this rank's own boxes."""
+    world = amr.world
+    me = world.rank
+    nlevels = amr.num_levels
+    every = [amr.boxes(level) for level in range(nlevels)]
+    owner, mine = _owners(amr)
 
     # Read each source box once and classify it against every child box.
     # Share only the range and validation outcome in this collective.
@@ -355,45 +362,72 @@ def region_boxes(amr, field, device, weights=None):
     blocks = tc.Blocks([device], world)
     outgoing = {me: {}}
     held = {}
+    def window(key, wlo, whi):
+        """A source box's values and mask in its window, cells x fastest. Level 0's
+        boxes go whole: the sampler measures every level from the first cell of the
+        level-0 boxes it is given, so trimming them would move its coordinates (and
+        their f32 rounding), and level 0 is the least of a hierarchy's cells."""
+        level, g = key
+        blo, bhi = every[level][g]
+        if level == 0:
+            wlo, whi = blo, bhi
+        values, mask = sources[key]
+        if np.array_equal(wlo, blo) and np.array_equal(whi, bhi):
+            return values, mask
+        dims = (bhi - blo)[::-1]
+        cut = tuple(slice(int(a - b), int(c - b)) for a, b, c in
+                    zip(wlo[::-1], blo[::-1], whi[::-1]))
+        return (values.reshape(dims)[cut].reshape(-1),
+                mask.reshape(dims)[cut].reshape(-1))
+
+    wanted_by = {rank: [needed(rank, level) for level in range(nlevels)]
+                 for rank in range(world.size)}
     with device:
         for rank in range(world.size):
-            ids = []
-            for level in range(nlevels):
-                wanted = needed(rank, level)
-                ids.extend((level, g) for g in wanted[owner[level][wanted] == me])
+            entries = []
+            for level, (ids, windows) in enumerate(wanted_by[rank]):
+                for g, (wlo, whi) in zip(ids, windows):
+                    if owner[level][g] == me:
+                        if level == 0:
+                            wlo, whi = every[level][g]
+                        entries.append(((level, int(g)), wlo, whi))
             if rank == me:
                 # These boxes are already on this host. Sending them via a GPU
                 # would upload and immediately download the entire local share.
-                held.update((key, sources[key]) for key in ids)
-            elif ids:
-                values = np.concatenate([sources[key][0] for key in ids])
-                message = {"ids": tack.array(np.asarray(ids, np.int64).reshape(-1), tack.i64),
-                           "values": tack.array(values)}
-                if any(sources[key][1].any() for key in ids):
-                    mask = np.concatenate([sources[key][1] for key in ids])
-                    message["masked"] = tack.array(mask.view(np.uint8), tack.u8)
+                held.update((key, window(key, wlo, whi)) for key, wlo, whi in entries)
+            elif entries:
+                parts = [window(key, wlo, whi) for key, wlo, whi in entries]
+                header = np.array([[*key, *wlo, *whi] for key, wlo, whi in entries], np.int64)
+                message = {"ids": tack.array(header.reshape(-1), tack.i64),
+                           "values": tack.array(np.concatenate([p[0] for p in parts]))}
+                if any(p[1].any() for p in parts):
+                    message["masked"] = tack.array(
+                        np.concatenate([p[1] for p in parts]).view(np.uint8), tack.u8)
                 outgoing[me][rank] = message
     sources.clear()
     received = blocks.exchange(outgoing)[me]
     for message in received.values():
-        ids = message["ids"].numpy().reshape(-1, 2)
+        rows = message["ids"].numpy().reshape(-1, 8)
         values = message["values"].numpy()
         marks = message["masked"].numpy() != 0 if "masked" in message else None
         at = 0
-        for level, g in ids:
-            n = int(np.prod(every[level][g, 1] - every[level][g, 0]))
+        for level, g, *corners in rows:
+            n = int(np.prod(np.asarray(corners[3:]) - np.asarray(corners[:3])))
             held[(int(level), int(g))] = (values[at:at + n],
                                           None if marks is None else marks[at:at + n])
             at += n
-    levels = []
+    levels, owned = [], []
     for level in range(nlevels):
-        ids = needed(me, level)
+        ids, windows = wanted_by[me][level]
         if not len(ids):
             break
-        levels.append((every[level][ids, 0], every[level][ids, 1],
+        if level == 0:
+            windows = every[level][ids]
+        levels.append((windows[:, 0], windows[:, 1],
                        [held[(level, int(g))][0] for g in ids],
                        [held[(level, int(g))][1] for g in ids]))
-    return regions[me], regions, tree, levels, value_range
+        owned.append(owner[level][ids] == me)
+    return levels, value_range, owned
 
 
 def lattices(amr):

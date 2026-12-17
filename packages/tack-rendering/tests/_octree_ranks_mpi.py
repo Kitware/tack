@@ -36,9 +36,19 @@ def main():
         lo, hi = one.range
         expected = one.render(VIEW, SIZE, _ramp_table(), lo, hi, sample_distance=0.1)
         assert np.abs(picture - expected).max() < 0.02, np.abs(picture - expected).max()
-        print(f"ok: {comm.size} ranks", flush=True)
     else:
         assert picture is None
+    # A moving frame (#711): rank 0's proxy, one process's bit for bit.
+    lo, hi = tr.OctreeRenderer(whole, "f").range
+    moving = tr.OctreeRenderer(part, "f").render(VIEW, SIZE, _ramp_table(), lo, hi,
+                                                  moving=True)
+    if comm.rank == 0:
+        want = tr.OctreeRenderer(whole, "f").render(VIEW, SIZE, _ramp_table(), lo, hi,
+                                                    moving=True)
+        np.testing.assert_array_equal(moving, want)
+        print(f"ok: {comm.size} ranks", flush=True)
+    else:
+        assert moving is None
 
 
 if __name__ == "__main__":

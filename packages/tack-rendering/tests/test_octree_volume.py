@@ -115,7 +115,7 @@ def _reference(made, points):
 @tack.kernel
 def _sampled(tents, ps, first, stop, values, sizes, valid):
     for n in range(ps.shape[0]):
-        v, s, ok = tents.sample(ps[n], first[n], stop[n])
+        v, s, ok, _ = tents.sample(ps[n], first[n], stop[n], -1)
         values[n] = v
         sizes[n] = s
         valid[n] = ok

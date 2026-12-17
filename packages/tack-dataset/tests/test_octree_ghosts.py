@@ -8,7 +8,9 @@ simulated by threads (``_run``), as ``test_communication`` simulates them, and r
 under ``mpiexec`` (``_octree_ghosts_mpi.py``)."""
 
 import os
+import queue
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -30,6 +32,12 @@ class _Hub:
         self.size = size
         self.barrier = threading.Barrier(size, timeout=300)
         self.slots = [None] * size
+        self.lock = threading.Lock()
+        self.boxes = {}                 # (from, to) -> a queue of what was sent
+
+    def box(self, sender, receiver):
+        with self.lock:
+            return self.boxes.setdefault((sender, receiver), queue.Queue())
 
 
 class _ThreadWorld:
@@ -45,7 +53,40 @@ class _ThreadWorld:
         self.hub.barrier.wait()
         return every
 
-    def _exchange(self, messages, rank_of, device_of):
+    def _arrivals(self, messages, rank_of, device_of, sources):
+        # As test_communication's: each message put in its receiver's box, and what
+        # the given sources sent taken as it comes.
+        def moved(sent):
+            return [(source, destination, {name: values.to_device(device_of(destination))
+                                           for name, values in message.items()})
+                    for source, destination, message in sent]
+        remote = {}
+        for triple in messages:
+            remote.setdefault(rank_of(triple[1]), []).append(triple)
+        for rank, sent in remote.items():
+            if rank != self.rank:
+                self.hub.box(self.rank, rank).put(sent)
+        waiting, deadline = set(sources) - {self.rank}, time.monotonic() + 300
+        try:
+            yield from moved(remote.get(self.rank, []))
+            while waiting:
+                for rank in sorted(waiting):
+                    try:
+                        sent = self.hub.box(rank, self.rank).get_nowait()
+                    except queue.Empty:
+                        continue
+                    waiting.discard(rank)
+                    yield from moved(sent)
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"rank {self.rank} never heard from {sorted(waiting)}")
+                time.sleep(0.0005)
+        finally:
+            for rank in waiting:
+                self.hub.box(rank, self.rank).get(timeout=300)
+
+    def _exchange(self, messages, rank_of, device_of, sources=None):
+        if sources is not None:
+            return list(self._arrivals(messages, rank_of, device_of, sources))
         every = self._allgather(messages)
         return [(source, destination, {name: values.to_device(device_of(destination))
                                        for name, values in message.items()})

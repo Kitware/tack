@@ -36,7 +36,7 @@ from tack.dataset.algorithms.octrees import _flagged
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.octree import _root_axes, _root_cells, _unkey
 from tack.rendering._march import DIVIDED, LEVELS
-from tack.rendering._renderer import VolumeRenderer, _frame_shape
+from tack.rendering._renderer import ROUND_MS, VolumeRenderer, _frame_shape
 
 #: A refined node's value (descend), a hidden leaf's (nothing), and what a visible
 #: leaf's value is above.
@@ -82,8 +82,9 @@ def _checked(octree):
 class OctreeTents:
     """An octree's scalar cell field as the march's sampler.
 
-    ``sample(p, first, stop)`` gives the value at ``p``, the side of the leaf
-    holding it (the march steps by it) and 1 where data reaches ``p``.
+    ``sample(p, first, stop, hint)`` gives the value at ``p``, the side of the leaf
+    holding it (the march steps by it), 1 where data reaches ``p``, and the hint
+    as given (a descent from the root cell needs none).
 
     Parameters
     ----------
@@ -252,10 +253,11 @@ class OctreeTents:
         return value, den
 
     @tack.func
-    def sample(self, p, first, stop):
-        """The value at ``p``, the side of the leaf holding it, and 1 where data
-        reaches ``p`` (0 in empty space). ``first`` and ``stop`` bound the levels
-        whose tents reach ``p`` (``"tents"`` alone reads them)."""
+    def sample(self, p, first, stop, hint):
+        """The value at ``p``, the side of the leaf holding it, 1 where data
+        reaches ``p`` (0 in empty space), and ``hint`` unchanged. ``first`` and
+        ``stop`` bound the levels whose tents reach ``p`` (``"tents"`` alone reads
+        them)."""
         n, size, depth, inside, fx, fy, fz = self.leaf_at(p)
         value = 0.0
         valid = 0
@@ -280,7 +282,7 @@ class OctreeTents:
                 v11 = self.corners[c + 6] * (1.0 - fx) + self.corners[c + 7] * fx
                 value = (v00 * (1.0 - fy) + v10 * fy) * (1.0 - fz) + \
                     (v01 * (1.0 - fy) + v11 * fy) * fz
-        return value, size, valid
+        return value, size, valid, hint
 
 
 def _local(tents):
@@ -840,8 +842,8 @@ class OctreeRenderer(VolumeRenderer):
     all its own (a partition by runs of roots gives each rank a few). A tree of axis
     planes over every rank's boxes, made once, orders them for any view, a box cut
     in two only where no plane separates it from the others. Each fragment is
-    marched over its own pixels alone, and the fragments composite by direct send
-    (``tack.rendering._ranks.composite_fragments``): no data moves between frames.
+    marched over its own pixels alone, and the fragments composite in that order
+    (``tack.rendering._compositor.composite_ordered``): no data moves between frames.
     The opacity unit and the value range are the whole forest's. ``render`` gives
     the picture on rank 0 and ``None`` on the others; it agrees with one
     process's up to where the steps fall (a fragment starts its own), for 2:1
@@ -851,6 +853,8 @@ class OctreeRenderer(VolumeRenderer):
     def __init__(self, octree, field, reconstruction="corners", macrocells=64, corners=None,
                  chunk=None):
         self.world = octree.world
+        #: The octree and field as given: what a proxy resamples (``_proxy_source``).
+        self._source = (octree, field)
         if self.world.size == 1:
             self._made(octree, field, reconstruction, macrocells, corners, chunk,
                        octree.finest)
@@ -956,21 +960,34 @@ class OctreeRenderer(VolumeRenderer):
                                     "shift": int(shift), "count": len(divided)}
         return self._divided[shift]
 
-    def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
-               unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None):
+    def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=None,
+               unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None,
+               moving=False, **options):
         """Renders the volume seen through a view (``VolumeRenderer.render``).
 
         Over MPI ranks every rank calls it together; each renders its fragments
         (see the class's notes), and rank 0 gets the composited picture, the
-        others ``None``. ``jitter`` hashes a fragment's own pixels.
+        others ``None``. ``jitter`` hashes a fragment's own pixels. A moving frame
+        (``moving=True``) is the proxy's, drawn on rank 0 alone. Over ranks,
+        ``stop``, ``deadline_ms`` and ``progress`` are not taken yet.
         """
-        if self.world.size == 1:
+        if self.world.size == 1 or moving:
             return VolumeRenderer.render(self, view, size, table, lo, hi, depth,
                                          sample_distance, unit_distance, min_step, jitter,
-                                         divide, region)
+                                         divide, region, moving=moving, **options)
+        unknown = set(options) - {"budget", "round_ms", "stop", "deadline_ms", "progress",
+                                  "progress_ms"}
+        if unknown:
+            raise TypeError(f"render takes no {sorted(unknown)[0]!r}")
+        if any(options.get(name) is not None for name in ("stop", "deadline_ms", "progress")):
+            raise ValueError("over ranks, an octree's fragments are rendered whole: stop, "
+                             "deadline_ms and progress are not taken yet")
         from tack.dataset.partitioned import _agreed, _attempt
-        from tack.rendering._ranks import composite_fragments, screen_rect
+        from tack.rendering._compositor import composite_ordered
+        from tack.rendering._ranks import screen_rect
 
+        sample_distance = 0.5 if sample_distance is None else sample_distance
+        rounds = (options.get("budget"), options.get("round_ms", ROUND_MS))
         w, h = (int(v) for v in size)
         started = time.perf_counter()
 
@@ -991,11 +1008,15 @@ class OctreeRenderer(VolumeRenderer):
                                   table, lo, hi,
                                   None if depth is None else
                                   np.ascontiguousarray(np.asarray(depth)[r0:r1, c0:c1]),
-                                  sample_distance, unit_distance, min_step, jitter, divide, box)
+                                  sample_distance, unit_distance, min_step, jitter, divide, box,
+                                  *rounds)
                 marching += self.timings.get("march_ms", 0.0)
+                # The compositor takes a picture of the whole view: the fragment's
+                # pixels placed in one, the rest clear.
                 with self.device:
-                    made.append((index, out.numpy().reshape(r1 - r0, c1 - c0, 4),
-                                 (r0, r1, c0, c1)))
+                    whole = tack.zeros((w * h,), tack.vec4(tack.f32))
+                    _placed(out, r0, c0, c1 - c0, (r1 - r0) * (c1 - c0), w, whole)
+                made.append((index, whole, (r0, r1, c0, c1)))
             return made, marching
 
         result, error, said = _attempt(fragments)
@@ -1006,13 +1027,30 @@ class OctreeRenderer(VolumeRenderer):
         made, marching = result
         places = _places(self._paths, view)
         t = time.perf_counter()
-        out = composite_fragments(self.world,
-                                  [(places[(self.world.rank, index)], picture, rect)
-                                   for index, picture, rect in made], (w, h), self.device)
+        stats = {}
+        out = composite_ordered(self.world,
+                                [(places[(self.world.rank, index)], picture, rect)
+                                 for index, picture, rect in made], (w, h), self.device,
+                                stats=stats)
         self.timings = {"fragments": len(made), "march_ms": marching,
                         "composite_ms": 1000 * (time.perf_counter() - t),
-                        "total_ms": 1000 * (time.perf_counter() - started)}
+                        "total_ms": 1000 * (time.perf_counter() - started),
+                        "composite": stats}
+        self.interrupted = False
         return out
+
+    def _proxy_source(self):
+        # The octree as given, over ranks too (probe finds each point's owner).
+        return self._source
+
+
+@tack.kernel
+def _placed(fragment, r0, c0, cols, count, width, whole):
+    # A fragment's pixels (``cols`` a row, ``count`` in all) placed in a picture of
+    # the whole view (``width`` a row) from row ``r0``, column ``c0``.
+    for n in range(count):
+        i = n // cols
+        whole[(r0 + i) * width + c0 + n - i * cols] = fragment[n]
 
 
 def _field_span(octree, field):

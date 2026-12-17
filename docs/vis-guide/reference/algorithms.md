@@ -484,6 +484,8 @@ A `PartitionedDataSet`'s pieces, over MPI ranks or not.
 | [`remove_ghosts`](#tack.dataset.algorithms.remove_ghosts.remove_ghosts) | a piece without its ghost cells | dataset (a piece) | vtkRemoveGhosts | GhostCellRemove |
 | [`generate_global_ids`](#tack.dataset.algorithms.generate_global_ids.generate_global_ids) | points and cells numbered across every piece | pieces | vtkGenerateGlobalIds | — |
 | [`merge_pieces`](#tack.dataset.algorithms.merge_pieces.merge_pieces) | the pieces as one dataset, on one rank | pieces | vtkMergeBlocks | MergeDataSets |
+| [`kd_cuts`](#tack.dataset.algorithms.redistribute.kd_cuts) | planes cutting the pieces' or hierarchy's domain into regions of about as many cells | pieces, AMR | vtkDIYKdTreeUtilities::GenerateCuts | — |
+| [`redistribute`](#tack.dataset.algorithms.redistribute.redistribute) | the cells moved into regions, each to every region it meets; a hierarchy's boxes, each to its centre's region | pieces, AMR | vtkRedistributeDataSetFilter | — |
 
 ::: tack.dataset.algorithms.split.split
     options: {show_root_full_path: false}
@@ -504,6 +506,15 @@ A `PartitionedDataSet`'s pieces, over MPI ranks or not.
     options: {show_root_full_path: false}
 
 ::: tack.dataset.algorithms.merge_pieces.merge_pieces
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.redistribute.kd_cuts
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.redistribute.redistribute
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.redistribute.Cuts
     options: {show_root_full_path: false}
 
 ## Adaptive mesh refinement

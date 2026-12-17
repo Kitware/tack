@@ -19,6 +19,7 @@ any GPU backend, whichever holds the data.
 | Render an octree's cell field | `tr.OctreeRenderer(octree, "density").render(view, (w, h), table)` | As for AMR; `reconstruction="tents"` or `"leaf"` for the exact tents or each leaf's value |
 | Render an octree over MPI ranks | each rank's part grown by `td.ghost_cells`, then `tr.OctreeRenderer(part, "density")` and `render(...)` on every rank | The picture on rank 0, `None` on the others |
 | Make an octree's corner values once | `tr.corner_values(octree, "density", "pressure")` | Per field 8 values a node, to pass as `corners=` |
+| Draw a volume in a VTK scene (WebGPU) | `TackVolumeMapper(field="density")` from `tack.interop.vtk.volume`, its input a `vtkTackOctreeGrid`, `vtkHyperTreeGrid`, `vtkTackAMRDataSet` or `vtkOverlappingAMR` | A `vtkVolume` VTK draws with its geometry, Tack marching the rays |
 | Render your own field | `tr.VolumeRenderer(sampler, bounds, cell, grid, lows, highs)` | A renderer of any device class with `sample(p, first, stop)` |
 
 **AMR hierarchies.** Every active cell (one no finer box covers) is a tent
@@ -78,6 +79,17 @@ of all ranks tile the domain, and the hierarchy orders them front to back for an
 view, so the fragments composite by direct send as the AMR renderer's regions do.
 The opacity unit (the finest leaf of any rank) and the value range are the whole
 forest's, and the picture agrees with one process's up to where the steps fall.
+
+**In a VTK scene.** `tack.interop.vtk.volume.TackVolumeMapper` is a VTK volume
+mapper for VTK's WebGPU renderer (VTK master's `vtkWebGPUExternalVolumeMapper`): VTK
+draws the opaque geometry, the mapper reads the depth it left, `OctreeRenderer` or
+`AMRRenderer` marches the rays to it on Tack's device, and VTK blends the picture
+over the frame. The volume property's color and scalar opacity functions are the
+transfer function (over the color function's range), and its scalar opacity unit
+distance, in world units, the opacity's unit. The renderer, with its corner values,
+is kept between frames until the input, its modification time, the field or the
+reconstruction changes. It works in one process; over ranks, use the renderers
+directly.
 
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each

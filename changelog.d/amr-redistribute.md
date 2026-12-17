@@ -13,6 +13,9 @@
   (`amr.cuts`), else its `kd_cuts`, and holds them as `renderer.cuts`; the box
   exchange its regions need is unchanged, and so are its pictures (#707).
 - `AMRRenderer(..., mode="fragments")` over ranks: each rank's boxes rendered where
-  they are, with a ring of other ranks' boxes for the tents, a sample counted only
+  they are, with a ring of the parts of other ranks' boxes the tents read, a sample counted only
   where the finest cell holding it is the rank's own, and the rays' stretches merged
   by depth by the re-entrant compositor (#707).
+- `AMRRenderer` over ranks sends each other rank only the parts of its boxes within
+  a tent's reach of the region (level 0's boxes whole), not whole boxes; the pictures
+  are the same bit for bit (#707).

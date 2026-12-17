@@ -53,8 +53,9 @@ calls `render` with the same view and picture size. A rank with no input boxes
 uses its configured default device.
 
 **AMR in place.** `AMRRenderer(amr, field, mode="fragments")` cuts no region: each
-rank renders its own boxes where they are, from them and a ring of other ranks' boxes
-within a tent's reach, sent once. The ring's cells take part in the tents, but a
+rank renders its own boxes where they are, from them and a ring of the parts of other
+ranks' boxes within a tent's reach of them (two cells of each box's level), sent
+once; level 0's boxes come whole. The ring's cells take part in the tents, but a
 sample is data only where the finest active cell holding it is in one of the rank's
 own boxes, so the ranks' samples partition the hierarchy; the march records each
 stretch as a fragment and every rank's are merged by depth, as for meshes (below).

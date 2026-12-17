@@ -911,7 +911,8 @@ def _preorder(tree, level, key, d):
     if trees + d * finest + 5 <= 64:
         # One value a node, tree above key above level: one sort, where the nodes
         # are distinct (a node given twice is refused after).
-        return np.argsort((tree.astype(np.uint64) << np.uint64(d * finest + 5)) | secondary)
+        return _runs_sorted((tree.astype(np.uint64) << np.uint64(d * finest + 5)) | secondary,
+                            argsort=True)
     order = np.argsort(secondary, kind="stable")
     return order[np.argsort(tree[order], kind="stable")]
 
@@ -964,6 +965,23 @@ def _check_ancestors(tree, level, key, d, parents=True):
     if short:
         raise ValueError(f"{short} refined nodes have fewer than {2 ** d} children: give each "
                          "refined node all its children")
+
+
+def _runs_sorted(values, argsort=False):
+    """``values`` sorted (or their sorting order): by a merge of their runs where
+    they are a few sorted runs (a forest read in pre-order, or parts that arrive in
+    their senders' pre-order), else by NumPy's default sort, which a merge sort
+    would lose to on values in no order."""
+    few = len(values) < 2 or np.count_nonzero(values[1:] < values[:-1]) < 64
+    kind = "stable" if few else None
+    return np.argsort(values, kind=kind) if argsort else np.sort(values, kind=kind)
+
+
+def _distinct(sorted_values):
+    """Sorted values, each once."""
+    if len(sorted_values) < 2:
+        return sorted_values
+    return sorted_values[np.concatenate(([True], sorted_values[1:] != sorted_values[:-1]))]
 
 
 def _packing(*columns):
@@ -1062,15 +1080,74 @@ def _with_ancestors(tree, level, key, fields, d):
     return tree, level, key, filled
 
 
+def _completion_packed(tree, level, key, d):
+    """A part's missing ancestors and placeholders, ``((tree, level, key),
+    (tree, level, key))``, level by level on one int64 a node (its tree above its
+    key), or None where that does not fit. Each level's nodes are sorted once (by
+    merging runs, where they come in pre-order), so a level's parents come sorted:
+    their repeats are neighbours, and what is missing is a merge of two sorted
+    columns."""
+    top = int(level.max()) if len(level) else 0
+    if not len(level) or int(tree.max()).bit_length() + d * top > 62:
+        return None if len(level) else (([],) * 3, ([],) * 3)
+    tree = np.asarray(tree, np.int64)
+    key = np.asarray(key, np.uint64).view(np.int64)
+    present = {}
+    for lv in range(top + 1):
+        here = level == lv
+        present[lv] = _runs_sorted((tree[here] << (d * lv)) | key[here])
+    ancestors, placeholders = ([], [], []), ([], [], [])
+
+    def unpacked(codes, lv, out):
+        out[0].append(codes >> (d * lv))
+        out[1].append(np.full(len(codes), lv, np.int64))
+        out[2].append((codes & ((np.int64(1) << (d * lv)) - 1)).astype(np.uint64))
+
+    for lv in range(top, 0, -1):
+        parents = _distinct(present[lv] >> d)
+        missing = parents[~np.isin(parents, present[lv - 1], assume_unique=True, kind="sort")]
+        if len(missing):
+            unpacked(missing, lv - 1, ancestors)
+            present[lv - 1] = np.sort(np.concatenate([present[lv - 1], missing]), kind="stable")
+    corners = np.arange(2 ** d, dtype=np.int64)
+    for lv in range(1, top + 1):
+        parents = _distinct(present[lv] >> d)
+        every = ((parents[:, None] << d) | corners).reshape(-1)
+        new = every[~np.isin(every, present[lv], assume_unique=True, kind="sort")]
+        if len(new):
+            unpacked(new, lv, placeholders)
+    return ancestors, placeholders
+
+
 def _completed(tree, level, key, fields, mask, remote, duplicate, d):
     """A rank's part of a forest made whole (``partial``): its nodes, their missing
     ancestors (fields NaN, integers 0) and each refined node's missing children as
     placeholders (fields likewise, hidden and remote); ``mask``, ``remote`` and
     ``duplicate`` extended to them (``None`` where not given and none is made)."""
     n = len(key)
-    tree, level, key, fields = _with_ancestors(tree, level, key, fields, d)
-    trees, levels, keys = [tree], [level], [key]
-    top = int(level.max()) if len(level) else 0
+    packed = _completion_packed(tree, level, key, d)
+    if packed is not None:
+        ancestors, placeholders = packed
+        made = sum(len(t) for t in placeholders[0])
+        added = sum(len(t) for t in ancestors[0])
+        tree, level, key = (np.concatenate([given, *above, *below]).astype(given.dtype)
+                            for given, above, below in
+                            zip((tree, level, key), ancestors, placeholders))
+        if added + made:
+            filled = {}
+            for name, values in fields.items():
+                host = np.asarray(arrays.to_host(values) if isinstance(values, tack.Array)
+                                  else values)
+                pad = np.full((added + made, *host.shape[1:]),
+                              np.nan if host.dtype.kind == "f" else 0, host.dtype)
+                filled[name] = np.concatenate([host, pad])
+            fields = filled
+        with_ancestors = n + added
+        trees = None
+    else:
+        tree, level, key, fields = _with_ancestors(tree, level, key, fields, d)
+        trees, levels, keys = [tree], [level], [key]
+    top = int(level.max()) if len(level) and trees is not None else 0
     children = np.arange(2 ** d, dtype=np.uint64)
     for lv in range(1, top + 1):
         here = level == lv
@@ -1086,9 +1163,10 @@ def _completed(tree, level, key, fields, mask, remote, duplicate, d):
             trees.append(new[:, 0].astype(np.int64))
             levels.append(np.full(len(new), lv, np.int64))
             keys.append(new[:, 1].astype(np.uint64))
-    made = sum(len(t) for t in trees[1:])
-    with_ancestors = len(key)
-    if made:
+    if trees is not None:
+        made = sum(len(t) for t in trees[1:])
+        with_ancestors = len(key)
+    if trees is not None and made:
         tree, level, key = (np.concatenate(a) for a in (trees, levels, keys))
         filled = {}
         for name, values in fields.items():

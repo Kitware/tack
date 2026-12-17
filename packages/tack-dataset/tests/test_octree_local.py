@@ -238,3 +238,34 @@ def test_a_part_given_a_node_twice_is_refused():
     with pytest.raises(ValueError, match="given twice"):
         td.OctreeDataSet(whole.roots, whole._tree[twice], whole._level[twice], whole._key[twice],
                          partial=True)
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("name,make", CASES, ids=IDS)
+def test_a_part_completed_by_runs_is_completed_by_rows(name, make, cut):
+    """A part's ancestors and placeholders found level by level on packed, sorted
+    nodes are those the rows give, in or out of pre-order."""
+    from tack.dataset import octree as module
+
+    whole = make()
+    for part in parts(whole, cut):
+        for given in (part, np.random.default_rng(1).permutation(part)):
+            tree, level, key = whole._tree[given], whole._level[given], whole._key[given]
+            fast = module._completed(tree, level, key, {}, None, None, None, whole.dimension)
+            packed = module._completion_packed
+            module._completion_packed = lambda *a: None
+            try:
+                slow = module._completed(tree, level, key, {}, None, None, None,
+                                         whole.dimension)
+            finally:
+                module._completion_packed = packed
+            assert _rows(fast[0], fast[1], fast[2]) == _rows(slow[0], slow[1], slow[2])
+            assert len(fast[0]) == len(slow[0])
+            # As many placeholders (``remote`` is None where none is made).
+            assert (0 if fast[5] is None else fast[5].sum()) == \
+                (0 if slow[5] is None else slow[5].sum())
+
+
+def _rows(tree, level, key):
+    return set(zip(np.asarray(tree).tolist(), np.asarray(level).tolist(),
+                   np.asarray(key).tolist()))

@@ -582,6 +582,93 @@ given up part way: a stop is asked only at round boundaries.
   picture bit for bit, and each partial one matches the serial reference of the
   ranks' partial pictures.
 
+### Outcome: the ordered compositor (step 8)
+
+`tack.rendering._compositor.composite_ordered(world, pieces, size, device,
+mode="blend"|"zbuffer", to=0|"all")`, pieces `(place, picture, rect[, depth])`; AMR
+and redistributed meshes reach it through `_ranks.composite`. As recommended, with
+these differences:
+
+- **Sparse by tiles, not runs.** A picture travels as the tiles of 64 pixels along
+  the rows that hold anything (their positions, then their pixels); two sparse
+  pictures composite on the union of their tiles, a thread a pixel. It is what a GPU
+  wants (no run streams to walk), at the cost of up to a tile's empty pixels where
+  a picture's edge cuts one. The collection places the tiles on the host, so a GPU
+  reads back what holds anything, not the whole view.
+- **Remainders fold into pairs.** A count with a prime factor above 7 takes the
+  largest count of factors 2, 3, 5 and 7 below it; each of the first `r` pairs of
+  neighbours in the order sends its back member's picture to the front one before
+  the rounds. IceT's remainder ranks join a group as senders instead; this is one
+  more hop for `r` pictures, simpler, and kept until a network says otherwise.
+- **Joined by a fixed tree.** A group's parts are joined as they arrive, but only as
+  the halves of a fixed binary tree's nodes: in arrival order the bits changed with
+  the arrivals (one pixel by one ulp on 3 ranks), and a picture should be the same
+  every frame.
+- **No fallback for pieces apart.** At the octree session's asking, a rank's pieces
+  at consecutive places merge on the rank, and pieces apart are participants of
+  their own, so an octree's boxes interleaved with other ranks' (the common case in
+  situ) stay on radix-k; a rank with no pieces takes part with an empty picture at
+  the back of the order, sharing the work.
+- **No separate direct send.** Eight or fewer participants are one round of radix-k,
+  which is direct send, sparse and interlaced; no crossover is needed.
+- **Not done:** IceT's pivot order of sends (every send is posted at once, D11's
+  arrivals), and GPU-to-GPU messages measured (the path is `tack.communication`'s).
+
+Checked against a NumPy serial composite within 1e-6: 1 to 17 participants in one
+process (blend and z-buffer, interlaced or not, sparse against dense, bit for bit),
+and over 2, 3, 4, 5, 7 and 8 MPI ranks with pieces dealt round-robin (several
+participants a rank, the last rank none), merged runs, and z-buffer to every rank.
+AMR's and meshes' pictures over ranks are as before (`test_amr_volume`,
+`test_mesh_volume`).
+
+| CPU, 1280×800, one Mac (16 ranks oversubscribed) | Direct send by row bands | Ordered | MB sent, direct / ordered |
+|---|---|---|---|
+| 2 ranks | 4.4 ms | 3.8 ms | 10.7 / 5.4 |
+| 4 ranks | 4.7 ms | 5.3 ms | 15.3 / 9.0 |
+| 8 ranks | 6.0 ms | 5.6 ms | 18.7 / 10.1 |
+| 12 ranks (2 rounds) | 10.6 ms | 12.1 ms | 20.6 / 15.2 |
+| 16 ranks (2 rounds) | 12.5 ms | 13.3 ms | 21.6 / 16.2 |
+
+On one machine, where bytes cost little, it takes about what direct send took and
+sends 25 to 50% fewer bytes; between nodes, and at counts where direct send's
+messages multiply, the rounds and the sparse pictures are what count, still to be
+measured on a cluster. The first version took 13.6 ms on 2 ranks: polling for
+arrivals slept 0.2 ms a poll, a millisecond or more on macOS (it now spins 5 ms
+first), and the collection filled and read back a dense picture.
+
+The octree session's measurements on Deep Water Impact (LANL's xRAGE data, step
+15159, 93.6M nodes, a 1920×1080 oblique view; one M1 Max GPU, each rank timed alone
+with the whole octree loaded; compositing MPI on one Mac, 8 ranks, CPU; geometry a
+stand-in rectangle a rank, no rasterizer timed) are why the kd default and the
+in-situ case both matter:
+
+- #698's fixed bisection into fragments shattered xRAGE's partition: 300K
+  fragments at 8 ranks, 2.1M at 512; a march of 27 to 67 s a rank, compositing
+  8.5 s at 8 ranks.
+- Fragments that follow the partition (xRAGE's runs, at most 5 boxes a rank, or
+  Morton cubes, about 30 a rank): marches of 5.9-25 ms and 29-83 ms on average,
+  compositing 24-30 ms at 8 ranks.
+- kd redistribution, one convex box a rank: marches of 1.6-22 ms, compositing
+  11 ms; 33-120 MB a frame with geometry folded in, against 102-4190 MB without;
+  reaching it moves 54-86% of the nodes.
+
+### Outcome: interrupts over ranks (step 8)
+
+As recommended. Rank 0's `stop` raises the flag; every rank tests it before each
+round and, done, waits in `until_all` asking (rank 0) or testing (the rest);
+`interrupted` is gathered with the errors before compositing, any rank's. A
+progress point is a gather of who is done, then a composite if anyone is not; a
+rank done passes the points with its finished picture. Checked on 2 to 5 MPI ranks
+(CPU, AMR): a press on rank 0 while it waits for ranks taking two steps a round
+stops all of them, the next frame is the whole picture bit for bit, a deadline
+gives a frame up on every rank, and progressive pictures refine (never more opaque
+than the whole) to the whole picture bit for bit; each partial one is not compared
+with a serial reference of the ranks' partial pictures, which the ranks do not
+keep. In one process, `deadline_ms` and `progress` work the same (`test_march`).
+`render_over(..., geometry_first=True)` composites each rank's own frame and depth
+to every rank before the march: one process's picture of the whole scene, exactly,
+on 2 and 3 ranks.
+
 ## D11: exchanges between known partners, and messages as they arrive
 
 Every `Blocks.exchange` today starts with an `alltoall` of the messages' headers
@@ -627,6 +714,15 @@ compositing.
   GPU-aware; a case where partners' messages arrive out of order, and one where a
   rank receives nothing; a flag raised, and one never raised, closed without a
   request left over; `until_all` polling while a rank is slow.
+
+**Outcome (step 7):** as recommended, but for `expect=`: every partner's header is
+sent, one small eager message ahead of its payload, and a receive is posted once
+its header is in. Leaving the header out saves that latency alone, under the
+payload's; it waits for a measurement that shows it. `Blocks.exchange(outgoing,
+sources=)`, `Blocks.arrivals`, `Blocks.flag` (a `Flag`: `raise_`, `raised`,
+`close`) and `Blocks.until_all`; closing `arrivals` early still takes what is
+coming. Polling spins for 5 ms before it sleeps between polls. The cases above pass
+on threads and on 3 MPI ranks, staged, GPU-aware, and GPU-aware through copies.
 
 ## D12: the compositors in VTK's WebGPU renderer, over ranks
 
@@ -827,11 +923,12 @@ on every rank.
    region they meet or split at the planes, over MPI ranks; `Cuts.clipping_planes`.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
-7. `tack.communication`'s exchanges between known partners, arrivals, and the flag
-   and non-blocking barrier (D11).
-8. The ordered compositor (D10): sparse images, radix-kr, interlacing, blend and
-   z-buffer; AMR, octrees and redistributed meshes on it; geometry first in
-   `render_over`; interrupts, deadlines and progressive pictures over ranks.
+7. **Done:** `tack.communication`'s exchanges between known partners, arrivals, and
+   the flag and non-blocking barrier (D11).
+8. **Done:** the ordered compositor (D10): sparse images, radix-kr, interlacing,
+   blend and z-buffer; AMR and redistributed meshes on it (octrees once #698 lands,
+   by the octree session); geometry first in `render_over`; interrupts, deadlines
+   and progressive pictures over ranks.
 9. The re-entrant compositor and fragments (D10): the march records them,
    `mode="fragments"`.
 10. CUDA, HIP and Level Zero runs.

@@ -455,9 +455,12 @@ def octree_redistribute(octree, cuts, names):
     copy = rank_of[owner[leaf]] != destination
     hidden = (octree.marks.numpy()[own] & _HIDDEN) != 0
     flags = (hidden[leaf] * 1 + copy * 2).astype(np.uint8)
-    order = np.argsort(destination, kind="stable")
-    ranks, starts = np.unique(destination[order], return_index=True)
-    ends = np.append(starts[1:], len(order))
+    # Grouped by rank: a radix sort of small integers, and the groups' bounds by count.
+    narrow = np.int16 if world.size < 2 ** 15 else np.int32
+    order = np.argsort(destination.astype(narrow), kind="stable")
+    bounds = np.concatenate(([0], np.cumsum(np.bincount(destination, minlength=world.size))))
+    ranks = np.flatnonzero(np.diff(bounds))
+    starts, ends = bounds[ranks], bounds[ranks + 1]
     values = {name: octree._field_values(name) for name in names}
     outgoing = {me: {}}
     with octree.device:

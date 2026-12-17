@@ -38,8 +38,9 @@ The decisions:
 - **D7:** pieces over MPI ranks, redistributed into kd regions.
 - **D8:** the API.
 - **D9:** rounds of bounded launches, and interrupts, for every renderer.
-- **D10:** a second mode over ranks, fragments without redistribution, and opaque
-  geometry composited first.
+- **D10:** two compositors for every renderer over ranks, ordered (convex) and
+  re-entrant, made as fast as IceT's or faster; fragments without redistribution;
+  opaque geometry composited first.
 - **D11:** what `tack.communication` needs for compositing: exchanges between known
   partners, and messages as they arrive.
 
@@ -419,43 +420,116 @@ Starting every render from 8 steps a ray cost a fast picture three or four round
 (the blunt fin at 640×400 took 28 ms against 20), which the rate from the last
 render removed.
 
-## D10: fragments without redistribution, and geometry first
+## D10: two compositors, and fragments without redistribution
 
 Redistribution (D7) moves the cells once a dataset or time step. Data too large to
 move, or that changes every frame, wants the cells left where the solver put them.
+And every renderer over ranks composites: AMR and octrees their kd regions (an
+octree rank several boxes, #698), meshes their regions or, left in place, the
+stretches of each ray a rank's cells hold. So `tack.rendering` gets two
+compositors, shared by every renderer, each made as fast as IceT's
+(`ThirdParty/IceT` in ParaView, read for this) or faster.
 
-**Recommendation:** `MeshRenderer(..., mode="redistribute")` (D7, the default) and
-`mode="fragments"`.
+**Recommendation:**
+
+- **The ordered compositor** (convex): one premultiplied RGBA a pixel a piece, the
+  pieces in one visibility order (a convex region each), or one depth a pixel
+  (z-buffer, for geometry, where order does not matter). AMR's and the octree's
+  regions, redistributed meshes, and geometry composited first.
+- **The re-entrant compositor**: a list of fragments a pixel, each `(near, far,
+  RGBA)` along the ray's line, a rank's sorted by depth; ranks' fragments interleave
+  along a ray but never overlap. Meshes left where they are
+  (`MeshRenderer(..., mode="fragments")`).
+- `mode="redistribute"` (D7) stays the default.
+
+### What both take from IceT
+
+- **Sparse images.** Pixels nothing reached (alpha 0, or depth at the far plane)
+  are runs, not pixels: an image is runs of inactive and active pixels, the active
+  ones packed. Images are made sparse straight from the render, which already
+  covers only its region's screen rectangle (`screen_rect`; IceT's floating
+  viewport), and stay sparse until the end.
+- **Sparse composited with sparse.** Two sparse images composite without unpacking:
+  where both are inactive the result is one run, where one is, the other's span is
+  copied, and only pixels active in both are blended (IceT's
+  `icetCompressedCompressedComposite`: O(runs + active pixels)). On a GPU a run
+  stream is cut into chunks of pixels, each chunk's runs indexed, so a thread a
+  chunk walks both streams.
+- **Radix-kr** (IceT's default): ranks in groups of k (8), each group splitting its
+  share of the image k ways and each member compositing one part from the others',
+  round after round; ranks left over when k does not divide join the last group as
+  senders only, so a prime count is not direct send among all of them. Partition
+  sizes do not depend on the factors' order. Every receive is posted before the
+  sends, sends go out in a pivot order so no rank is everyone's first, and each
+  part is composited as it arrives (D11's arrivals) up a binary tree of the
+  group's partners, the last composite writing the result in place.
+- **Order kept by adjacency.** Over is associative, not commutative: each round
+  combines adjacent ranges of the visibility order only, the lower in front, so
+  the tree's shape is free and the result exact.
+- **Interlacing.** The image is cut into as many blocks as final parts, block `p`
+  moved to `bit_reverse(p)` before the first round, so every part at every round
+  samples the whole screen and a volume in the middle of it does not load a few
+  ranks; it is never undone, each final part's offset being its block's.
+- **Background (0, 0, 0, 0)** while compositing; a coloured background blended once
+  under the final picture.
+- **Buffers kept** a renderer from frame to frame, packaged without copies (a sparse
+  image is sent as it is stored), and the phases timed (compress, interlace,
+  composite, communicate, collect) with the bytes sent.
+
+### Beyond IceT
+
+- **On the device.** Making images sparse, compositing and interlacing are Tack
+  kernels on the renderer's device, and messages go GPU to GPU where MPI is
+  GPU-aware (`tack.communication`); IceT works on the host.
+- **Compressed collection.** IceT gathers the final parts to the display rank
+  uncompressed; here they are gathered sparse and unpacked there once.
+- **Several pieces a rank** (an octree rank's boxes, #698): pieces adjacent in the
+  order composite into one image on their rank first; where a rank's pieces are not
+  adjacent, the ordered compositor sends each piece direct to the parts' owners
+  (#698's `composite_fragments`, made sparse), as radix-k cannot keep order then.
+- **Direct send** stays for small rank counts, chosen by a measured crossover.
+
+### The ordered compositor's modes
+
+- **Blend:** premultiplied over in visibility order, `front + back (1 - front.a)`.
+- **Z-buffer:** per pixel the nearest depth and its colour, the lowest rank on a
+  tie; commutative, so any pairing. Geometry first: the composited depth then goes
+  to every rank (its parts gathered sparse to all), for every ray to end there.
+
+### The re-entrant compositor
 
 - **Fragments.** Each rank renders its own cells where they are (its pieces' own
-  cells, ghosts left out, joined as one mesh), over the whole view. A ray passes in
-  and out of a rank's cells; each stretch it spends in them is a *fragment*: where
-  it starts and ends along the ray (a depth along the ray's line, the same on every
-  rank) and its colour and opacity composited over the stretch. A stretch ends where
-  a sample finds no cell of the rank's, or where the ray skips space the rank's
-  macrocells show empty (another rank's cells may be there). Every cell has one
-  owner, so fragments of different ranks do not overlap along a ray: sorted by depth
-  and blended front to back, they are the picture, for any partition (interleaved,
-  curved, polyhedra once they are carried).
-- **A fixed number a ray** (8): past it, a ray's stretches merge into its last
-  fragment, which the renderer counts and warns of. A fragment's ends are as exact
-  as a step, as region boundaries are.
-- **Compositing** by direct send: each rank owns a band of rows, receives every
-  rank's fragments of its pixels, sorts each pixel's by depth and blends them, and
-  rank 0 gathers the bands. More than one colour a pixel moves, as many fragments as
-  the ray made.
-- **Early termination** stays a rank's own: once a rank's fragments of a ray are
-  opaque, nothing behind them shows, whichever rank holds it.
-- **Geometry first, for every renderer over ranks.** `render_over(frame, ...,
-  depth=)` over ranks takes each rank's own geometry (its frame and depth buffer),
-  z-composites them across ranks (per pixel the nearest depth wins, with its
-  colour, the lowest rank on a tie), gives every rank the composited depth, ends
-  every ray there, and blends the volume over the composited frame. Geometry then
-  needs neither redistributing nor clipping planes, in either mode; a frame every
-  rank drew alike composites to itself, as before.
-- **When to use which:** redistribution moves data once, then each frame composites
-  a colour a pixel and the load is balanced by cells; fragments move nothing, but
-  each frame composites more, and the work follows the solver's partition.
+  cells, ghosts left out, joined as one mesh), over the whole view. Each stretch a
+  ray spends in them is a fragment, its depths along the ray's line (the same on
+  every rank) and its colour and opacity over the stretch. A stretch ends where a
+  sample finds no cell of the rank's, or where the ray skips space the rank's
+  macrocells show empty, since another rank's cells may be there. At most a fixed
+  number a ray (8); past it, stretches merge into the last, counted and warned of.
+  A fragment's ends are as exact as a step, as region boundaries are.
+- **Format:** sparse as above, each active run carrying a count a pixel (CSR), so a
+  walk skips runs without reading their fragments.
+- **Local reduction first:** a rank's fragments that touch (one's far is the next's
+  near) are one, since no other rank's can lie between; early termination stays a
+  rank's own.
+- **Radix-kr, merging.** Each round merges each pixel's sorted lists (two pointers);
+  merging is commutative, so any pairing. Lists stay lists until the last round,
+  where each pixel's are blended front to back, but two reductions hold at every
+  round: fragments that touch after merging are one, and fragments behind an opaque
+  front are dropped (a prefix only grows more opaque as fragments join).
+- **Sizes vary,** so each message's size goes first (D11's headers).
+- **Balance.** Interlacing as above; fragment counts are more uneven than active
+  pixels, so parts may instead be cut at equal fragment counts (a prefix sum of
+  counts by block, gathered small), if measurement says so.
+
+### Validation of the compositors
+
+- Against a serial reference (NumPy, every piece blended in order) within 1e-6, on
+  threads and on 2 to 16 MPI ranks, powers of two and not (3, 5, 6, 7, 12, 13):
+  blend, z-buffer, several pieces a rank, empty ranks, and re-entrant lists with
+  interleaving and touching fragments.
+- Sparse against dense, interlaced against not: the same pictures.
+- Timings and bytes sent against today's direct send at 4, 8 and 16 ranks (one
+  machine's CPU first, then a node a rank), and the crossover direct send keeps.
 
 ## D11: exchanges between known partners, and messages as they arrive
 
@@ -594,6 +668,9 @@ compositing.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
 7. `tack.communication`'s exchanges between known partners and arrivals (D11).
-8. Fragments (D10): the march records them, a fragment compositor, `mode=`; and
-   geometry first in `render_over` over ranks.
-9. CUDA, HIP and Level Zero runs.
+8. The ordered compositor (D10): sparse images, radix-kr, interlacing, blend and
+   z-buffer; AMR, octrees and redistributed meshes on it; geometry first in
+   `render_over`.
+9. The re-entrant compositor and fragments (D10): the march records them,
+   `mode="fragments"`.
+10. CUDA, HIP and Level Zero runs.

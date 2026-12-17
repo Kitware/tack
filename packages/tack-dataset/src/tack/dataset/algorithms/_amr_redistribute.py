@@ -137,9 +137,9 @@ def _described(box, level, place, names):
     image = isinstance(coordinates, UniformCoordinates) and not coordinates.ORIENTED
     lattice = None
     if image:
+        # The element type itself (Tack's types pickle to themselves).
         lattice = (tuple(float(v) for v in coordinates._origin),
-                   tuple(float(v) for v in coordinates._spacing),
-                   str(coordinates.dtype))
+                   tuple(float(v) for v in coordinates._spacing), coordinates.dtype)
     fields = [(name, _space_kind(box.fields[name], box), box.fields[name]._unit)
               for name in names]
     return {"level": level, "place": int(place),
@@ -175,8 +175,7 @@ def _rebuilt(about, message, device):
     if about["lattice"] is not None:
         corner, step, dtype = about["lattice"]
         coordinates = UniformCoordinates._assembled(
-            tuple(dims) + (1,) * (3 - len(dims)), corner, step,
-            {"f32": tack.f32, "f64": tack.f64}.get(dtype, tack.f64), device)
+            tuple(dims) + (1,) * (3 - len(dims)), corner, step, dtype, device)
         geometry = Field._assembled(H1(topology), coordinates, about["unit"])
     else:
         geometry = Field._assembled(H1(topology), message["geometry"], about["unit"])

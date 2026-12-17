@@ -18,6 +18,7 @@ import test_box_set as case
 from mpi4py import MPI
 from test_amr import amr_of, image
 
+import tack
 import tack.dataset as td
 from tack import communication as tc
 
@@ -62,6 +63,8 @@ def main():
         amr = boxes(world, deal)
         out = td.redistribute(amr)
         assert out.cuts is not None and len(out.cuts.regions) == world.size
+        # Moved boxes keep their geometry's element type (f32 here, as on Metal).
+        assert all(box.geometry.values.dtype == tack.f32 for _, box in out)
         for _, box in out:
             assert centre_region(out.cuts, box) == world.rank, deal
         every = {}

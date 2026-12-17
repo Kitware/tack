@@ -48,9 +48,9 @@ The decisions:
   its own geometry, and the compositor runs in the external volume mapper's
   post-rasterization step, called on every rank. On WebGPU it is the only
   compositor, for geometry as well as volume.
-- **D13:** what fragments cost each rank in memory, kept small for in situ, where
-  memory is tight: a record sized to the fragments a rank makes, counted by a first
-  march, rather than eight slots for every ray.
+- **D13:** what rendering adds to each rank's memory, kept small for in situ: the
+  fragment record from a pool sized by the frame's demand, AMR's copies let go or
+  made smaller, the frame marched by tiles, and AMR sampled in place without bricks.
 
 ## Where things stand
 
@@ -904,47 +904,79 @@ on every rank.
 - A rank with nothing visible still takes part, and the frame does not deadlock.
 - Re-entrant with geometry first against without: the same picture.
 
-## D13: fragments' memory, for in situ
+## D13: rendering's memory, for in situ
 
-**Why:** fragments mode is for in situ, where the data stays where the simulation put
-it and the simulation holds most of each rank's memory. What rendering adds there
-matters more than how fast it is (berk, 2026-12-17). Today each rank reserves a
-record of `CAP` (8) fragments for every ray of the view: a count and an open flag
-(8 bytes) and per slot a near and far depth and an RGBA (24 bytes), so 200 bytes a
-ray, about 205 MB at 1280×800, on every rank, whatever its data covers. AMR-Wind's
-4 ranks recorded 640,000 to 870,000 fragments between them, about 5 MB a rank: the
-record reserves some 40 times what is used. On top of it come the march's ray state
-(positions, directions, lengths, hints: about 60 MB at that size, as in sorted
-mode), the picture, the compositor's packed lists and merge buffers, and for a
-hierarchy the ring of neighbours' boxes.
+**Why:** in situ the simulation holds most of each rank's memory, and what rendering
+adds matters more than how fast it is (berk, 2026-12-17). Measured per rank on the CPU
+at 1280×800 (`tack.memory_info`, by attribute), 4 ranks:
 
-**Recommendation:** measure, then cut, largest first.
+| | AMR-Wind by space (97 MB of data) | Blunt fin, 8 pieces (2 MB) |
+|---|---|---|
+| Renderer kept, sorted | 478-512 MB | 52-81 MB (cells moved in) |
+| Renderer kept, fragments | 561-598 MB | 32-61 MB |
+| Fragment record, held between frames | 205 MB holding 1.8-8 MB | 205 MB holding 0.2-4 MB |
+| A frame's extra peak, sorted / fragments | 75 / 270 MB | 74 / 270 MB |
 
-1. **Measure each rank's peak** in fragments mode on AMR-Wind and the blunt fin, by
-   part (record, ray state, lists, merge, ring), from the device's allocations.
-2. **A record sized by a first march.** A first march only counts each ray's
-   fragments (the record's `ON` as a third state, counting, compiled as recording is);
-   a scan of the counts gives each ray's first slot and the total; the second march
-   records into exactly that many. Every fragment is kept (no `CAP`, no joined
-   stretches past it), and rays that never reach the rank's data cost their count
-   alone (4 bytes). The cost is a second march (22 to 29 ms on AMR-Wind's GPU runs),
-   which in situ is the right trade. A pool rays draw slots from, sized from the
-   last frame, avoids the second march but must redo a frame that overflows; it
-   stays a fallback, if the second march proves too dear.
-3. **Free as soon as done:** the ray state before compositing, the record once it is
-   packed into the compositor's lists.
-4. **The compositor's peak bounded:** merge by runs of tiles, so the merge buffers
-   are a run's, not the whole picture's.
-5. **Half-precision colour** (16 bytes a fragment, not 24), only if the measurements
-   say the record still dominates, and only with its error measured.
+So a fragments frame on AMR-Wind peaks near 1.16 GB a rank, 12 times the data. Where
+it goes:
 
-**Not changed:** sorted mode, whose ray state and picture are already what any march
-needs, and the pictures the modes give.
+- **The fragment record:** `CAP` (8) slots of 24 bytes and 8 bytes of state for every
+  ray of the view, 200 bytes a ray, whatever the rank's data covers; and the next
+  frame's is made before the last is let go.
+- **AMR's bricks** (`Tents.values`, 292 MB): every cell again in 8³ bricks padded to
+  9³, partly empty where boxes do not fill them: three times the data. What the march
+  samples.
+- **AMR's flat copy** (`_Hierarchy.values`, 199 MB): every cell in f32, used to fill
+  the bricks and kept only for queries; the march never reads it.
+- **AMR's brick tables** (`brick_box`, 24 MB; 201 MB by file order, where the ring's
+  odd-cornered windows shrink the bins toward a cell).
+- **AMR's owned flags** (`owned`, 73 MB): a byte a brick cell, fragments mode.
+- **The ray state:** positions, directions, lengths, hints and colours, about 60 MB
+  per million pixels, and the picture, in both modes.
 
-**Tests:** fragments mode gives the same pictures as before, bit for bit where no ray
-had more than `CAP` fragments (and where some did, the same as regions mode or
-better); a ray with more than eight fragments keeps them all; each rank's peak, in
-the measurements above, falls as each step lands, reported in the PR.
+Meshes are sampled in place, so for them the record is nearly all of it.
+
+**Recommendation:** in order of size, each measured as it lands.
+
+1. **The record from a pool.** Rays take slots as they open fragments, by an atomic
+   counter, each ray chaining its own (16 bytes a ray: count, head, last, state). The
+   counter goes on counting past the pool's end, so a frame knows its exact demand:
+   one that ran out is marched again with exactly that many slots (the first frame,
+   from an empty pool, is so a counting march and a recording one), and the next
+   frame takes the demand and a quarter more. An interrupted or progressive frame
+   that runs out is not marched again: its stretches past the pool join the ray's
+   last fragment, as past `CAP` today, with the warning. A fragment let go because it
+   shows nothing leaves its slot for the ray's next. The record is let go after the
+   final composite, and before the next is made. (A counting march before every
+   recording one was the first idea; it would leave a frame stopped during the count
+   with nothing to show, and interrupts and progress pictures composite records
+   between rounds.)
+2. **AMR's flat copy let go** once the bricks are filled, remade from the data if
+   `hierarchy` is asked for. Both modes.
+3. **AMR's owned flags as bits:** 73 MB to 9.
+4. **16-bit bricks** (`bits=16`, within half a step of each value) named as the
+   memory-tight choice: the bricks halve.
+5. **A frame marched by tiles of rays,** so the ray state is a tile's (about 10 MB),
+   not the frame's: a little slower.
+6. **AMR sampled in place, without bricks** (berk asked for it planned, 2026-12-17):
+   the march's sampler reads the boxes' own arrays through an array table (#480's),
+   finding a point's box by a coarse table of bins, each with its few candidate boxes
+   (the dense `brick_box` cannot stay dense where boxes have odd corners). The tents
+   at a box's faces read the neighbouring boxes there, the ring's in fragments mode.
+   The rendering then adds the ring, the tables and the macrocells to the data:
+   tens of MB, against the bricks' three times the data. Slower: a box found a
+   sample, not a brick. Offered beside the bricks (`layout="boxes"`), the bricks
+   staying the default for post hoc.
+
+**Not changed:** the pictures. Steps 1 to 3 and 5 give the same pictures bit for bit;
+4 is the existing 16-bit sampling; 6 samples the same tents.
+
+**Tests:** fragments pictures bit for bit as before, where no ray had more than
+`CAP` fragments (and a ray with more keeps them all now); a pool that runs out
+marches again and gives the same picture as one that did not; an interrupted frame
+that runs out warns; `hierarchy` remade on demand samples as before; owned bits
+against the bytes; tiles against a whole frame; the in-place sampler against the
+bricks' samples, then pictures. Each step's per-rank peaks in its PR.
 
 ## Not in this plan
 
@@ -1064,5 +1096,7 @@ the measurements above, falls as each step lands, reported in the PR.
     0's camera and clipping range, the compositors in `TackVolumeMapper.RenderImage`
     and in a render-window observer for frames without a volume, and VTK's external
     mapper handing over its colour and replacing on rank 0.
-12. Fragments' memory (D13): each rank's peak measured by part, then the record sized
-    by a counting march, freeing early and a bounded merge, measured again.
+12. **Measured:** rendering's memory per rank by part (D13), 2026-12-17.
+13. The record from a pool; AMR's flat copy let go; owned flags as bits; 16-bit
+    bricks for tight memory; tiles of rays (D13, 1 to 5), each measured.
+14. AMR sampled in place without bricks (D13, 6).

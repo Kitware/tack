@@ -103,7 +103,10 @@ as for a hierarchy; the unit of opacity (the median of every rank's own cells) a
 the value range are every rank's. `renderer.cuts` holds the regions and planes, so
 that opaque geometry drawn with the volume can be distributed with the same cuts,
 each rank drawing its own and the pictures composited together, as ParaView's
-ordered compositing does. Polyhedra, curved cells and fields of a higher order are
+ordered compositing does: redistribute the geometry with the renderer's cuts and
+draw it with `renderer.cuts.clipping_planes(rank)` on its mapper (VTK's
+`AddClippingPlane`), which keeps each rank's drawing to its region with no new
+cells; or `boundary="split"`, which clips the cells at the planes. Polyhedra, curved cells and fields of a higher order are
 not redistributed yet (issue #700).
 
 **Empty space.** The march leaves what the transfer function cannot show in

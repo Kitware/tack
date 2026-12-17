@@ -1,8 +1,9 @@
 # Volume rendering of unstructured meshes
 
 **Status: proposed.** Issue [#700](https://github.com/Kitware/tack/issues/700), 2026-12-16.
-Steps 1 and 2, rounds (D9) and pieces in one process (D6) are implemented on the
-branch `vis/mesh-volume-700` (results below); ranks (D7) are not started.
+Steps 1 and 2, rounds (D9), pieces in one process (D6), `redistribute` and ranks
+(D7) are implemented on the branch `vis/mesh-volume-700` (results below);
+`boundary="split"` for geometry is not.
 
 ## Summary
 
@@ -309,6 +310,29 @@ each region where it lands, as ParaView does.
   interactive frames, where redistribution moves data once. Worth it only for data
   too large to move that changes every frame.
 
+**Outcome:** as recommended, but for the split boundary.
+- `tack.dataset.redistribute(partitioned, cuts=None, fields=None)` and
+  `kd_cuts(partitioned, parts=None)`, with `Cuts(tree, regions)` and its
+  `region_of`. Each split is found from at most 4096 sampled centres a rank, and
+  cuts halfway between two centres rather than through a layer of them (a cut on a
+  centre sent a whole layer of a structured mesh's cells to one side: 180, 300 and
+  600 cells in three regions where 360 each were asked). Input ghost cells stay
+  behind; each cell is sent by its owner.
+- Unstructured solid cells of straight geometry and structured grids (as
+  hexahedra), with point and cell fields. Polyhedra, curved cells and fields of a
+  higher order are refused, naming #700.
+- `MeshRenderer` over ranks: the ranks' own planes where they have them, else
+  `kd_cuts`; each rank renders its region, rays clipped to it, and
+  `VolumeRenderer`'s ranks path composites on rank 0. The unit of opacity is the
+  median of every rank's own cells, exact while each rank's cells fit a 4096 sample:
+  the median of the ranks' medians put a constant field's opacity 0.003 off on a
+  curvilinear grid. `renderer.cuts` holds the regions, for geometry.
+- On 2 and 3 MPI ranks, interleaved tetrahedra and a curvilinear grid's pieces give
+  one process's picture of the whole mesh within 1e-7 for a constant field and
+  7e-4 for a varying one, where regions restart their steps.
+- **Still to do:** `boundary="split"`, clipping cells at the cut planes, for geometry
+  drawn with the volume.
+
 ## D8: the API
 
 **Recommendation:** `tack.rendering.MeshRenderer(data, field, macrocells=128)`.
@@ -417,7 +441,9 @@ render removed.
   dealt round robin, and the blunt fin's curvilinear pieces), redistributed into kd
   regions: every cell in each region it meets, each region's own cells once; the
   pictures composited against one process within 1/255 at a sample distance of 0.1,
-  a constant field exactly. The disk in 4 pieces made by cell centres, likewise.
+  a constant field exactly. **Done** on test meshes (interleaved tetrahedra, a
+  curvilinear grid's pieces): within 7e-4 at 0.25, and 1e-7 for a constant field.
+  The blunt fin and the disk on several ranks, not yet run.
 - **Ranks:** the blunt fin and its mirror on 2 MPI ranks (orderable: nothing moves)
   against one process within 1/255, at a sample distance of 0.1.
 - **Geometry with the cuts:** a surface split at the cuts and drawn on each rank,
@@ -446,8 +472,8 @@ render removed.
    `find_from` (D2) and the doubling through misses (D4).
 3. **Done:** rounds and interrupts (D9).
 4. **Done:** pieces in one process (D6).
-5. `redistribute` in `tack.dataset` (D7): kd cuts, cells to every region they meet,
-   `boundary="duplicate"` and `"split"`, over MPI ranks.
-6. Ranks (D7): each region rendered where it lands and composited in kd order; an
-   orderable partition where it is; the cuts exposed for geometry.
+5. **Done:** `redistribute` and `kd_cuts` in `tack.dataset` (D7), cells to every
+   region they meet, over MPI ranks. `boundary="split"` for geometry still to do.
+6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
+   order; an orderable partition's own planes; the cuts exposed for geometry.
 7. `searches` (D8), and CUDA, HIP and Level Zero runs.

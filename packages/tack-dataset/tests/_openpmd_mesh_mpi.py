@@ -34,5 +34,11 @@ for level, box in data:
     mine += 1
 assert comm.allreduce(mine) == len(extents)
 assert all(comm.allgather(mine > 0))
+# It carries the cuts it was dealt by, and read into them it is the same (#707).
+assert data.cuts is not None and len(data.cuts.regions) == comm.size
+again = read_series(sys.argv[1], world=World(comm), partition=data.cuts)
+assert again.cuts is data.cuts
+assert ([(level, tuple(box.topology.offset)) for level, box in again]
+        == [(level, tuple(box.topology.offset)) for level, box in data])
 if comm.rank == 0:
     print("ok", flush=True)

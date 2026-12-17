@@ -126,7 +126,8 @@ def _particles(series, it, fields, species, world, dtype, device, coordinates):
 
 
 def read_series(path, fields=None, *, iteration=None, mode="mesh", species=None, max_level=None,
-                number_of_thetas=12, coordinates=None, world=None, dtype=None, device=None):
+                number_of_thetas=12, coordinates=None, world=None, dtype=None, device=None,
+                partition="space"):
     """Read one iteration into an AMRDataSet or named partitions of particle point clouds.
 
     Parameters
@@ -158,6 +159,13 @@ def read_series(path, fields=None, *, iteration=None, mode="mesh", species=None,
         Floating precision. Defaults to Tack's configured floating type.
     device : Tack device or str, optional
         Device which holds the dataset. Defaults to the current device.
+    partition : "space" or tack.dataset.Cuts, optional
+        How ranks share a refined mesh's chunks. ``"space"`` (the default) deals
+        them by a kd-tree of the domain balanced by cells, and the hierarchy
+        carries those cuts (``cuts``); a ``Cuts`` (another hierarchy's, a mesh's
+        ``kd_cuts``) deals each chunk to the rank of the region its centre is in,
+        as ``tack.dataset.redistribute`` would move it, for a refined Cartesian
+        mesh. A single level, or a thetaMode mesh, is cut into blocks by space.
 
     Returns
     -------
@@ -165,9 +173,13 @@ def read_series(path, fields=None, *, iteration=None, mode="mesh", species=None,
         Mesh hierarchy or point clouds keyed by species, with physical time in seconds.
         Mesh and particle fields carry the SI unit given by the record's dimensions.
     """
+    from tack.dataset.algorithms.redistribute import Cuts
     from tack.io._openpmd_mesh import mesh_levels
 
     world = World() if world is None else world
+    cuts = partition if isinstance(partition, Cuts) else None
+    if cuts is None and partition != "space":
+        raise ValueError("partition must be 'space' or a tack.dataset.Cuts")
     target = tack.get_default_device() if device is None else tack.device(device)
     dtype = tack.get_default_float() if dtype is None else dtype
     if dtype not in (tack.f32, tack.f64):
@@ -182,12 +194,26 @@ def read_series(path, fields=None, *, iteration=None, mode="mesh", species=None,
             if mode == "particles":
                 result.append(_particles(series, it, fields, species, world, dtype, target, coordinates))
             elif mode == "mesh" and species is None and coordinates is None:
-                result.append(mesh_levels(series, it, fields, max_level, number_of_thetas, world, dtype))
+                result.append(mesh_levels(series, it, fields, max_level, number_of_thetas, world,
+                                          dtype, cuts))
             else:
                 raise ValueError("use mode='mesh' or mode='particles' (with optional species)")
     agree(world, load)
     if mode == "particles":
         return result[0]
-    levels, ratios, domain = result[0]
+    levels, ratios, domain, by_space = result[0]
     with target:
-        return AMRDataSet(levels, ratios, domain=domain, world=world)
+        amr = AMRDataSet(levels, ratios, domain=domain, world=world)
+    amr.cuts = cuts if cuts is not None else _space_cuts(amr) if by_space else None
+    return amr
+
+
+def _space_cuts(amr):
+    """A hierarchy's own ``kd_cuts``, the regions its chunks were dealt by, or None
+    for a domain too small for a region a rank."""
+    from tack.dataset.algorithms.redistribute import kd_cuts
+
+    try:
+        return kd_cuts(amr)
+    except (ValueError, NotImplementedError):
+        return None

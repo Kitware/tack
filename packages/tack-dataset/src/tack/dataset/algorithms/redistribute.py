@@ -287,13 +287,15 @@ def _device(data):
     return first.device if first is not None else tack.get_default_device()
 
 
-def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
-    """Cuts a partitioned mesh's domain into regions of about as many cells each.
+def kd_cuts(data, parts=None, fields=None, sample=SAMPLE, weights=None):
+    """Cuts a partitioned mesh's or an AMR hierarchy's domain into regions of about as
+    many cells each.
 
     Parameters
     ----------
-    data : PartitionedDataSet
-        The pieces, in one process or over MPI ranks (collective).
+    data : PartitionedDataSet or AMRDataSet
+        The pieces, or the hierarchy, in one process or over MPI ranks
+        (collective).
     parts : int, optional
         How many regions (default the world's ranks).
     fields : sequence of str, optional
@@ -301,6 +303,11 @@ def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
         take the same pieces alike.
     sample : int, optional
         Each rank's centres a split samples, at most (default 4096).
+    weights : array_like, optional
+        A hierarchy's alone: a weight a box, level by level in
+        ``amr.boxes(level)``'s order, spread over the boxes' volumes; by default
+        each box weighs its cells, whole, on the side of a plane its centre is
+        on.
 
     Returns
     -------
@@ -320,7 +327,20 @@ def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
     count where they are owned. Each split goes along its region's longest
     axis, at the quantile of the sampled centres that shares the cells as the
     parts are shared: ``parts // 2`` regions below, the rest above.
+
+    A hierarchy of image boxes is cut on level 0's lattice
+    (``tack.dataset._kd.kd_regions``): the regions the readers deal its boxes
+    by, so a hierarchy read by space (``partition="space"``) is already in
+    them. The planes lie on level 0's cell faces, in world coordinates.
     """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        from tack.dataset.algorithms._amr_redistribute import amr_kd_cuts
+
+        return amr_kd_cuts(data, parts, weights)
+    if weights is not None:
+        raise ValueError("kd_cuts' weights are a hierarchy's, one a box")
     parts = data.world.size if parts is None else int(parts)
     if parts < 1:
         raise ValueError(f"kd_cuts makes at least one region, not {parts}")
@@ -402,10 +422,11 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
 
     Parameters
     ----------
-    data : PartitionedDataSet
+    data : PartitionedDataSet or AMRDataSet
         The pieces, in one process or over MPI ranks (collective): unstructured
         shaped cells (solids, surfaces, lines) of an ``H1`` geometry of any order,
-        or structured grids (listed as hexahedra).
+        or structured grids (listed as hexahedra); or an AMR hierarchy of image
+        boxes (see Notes).
     cuts : Cuts, optional
         The regions (``kd_cuts``'s, by default ``kd_cuts(data)``): region ``k``
         is the ``k``-th of the result's pieces, over every rank, the regions
@@ -425,8 +446,9 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
 
     Returns
     -------
-    PartitionedDataSet
-        One piece a region of this rank's, in ``data``'s world: an unstructured
+    PartitionedDataSet or AMRDataSet
+        A hierarchy for a hierarchy (see Notes), its ``cuts`` the regions. For
+        pieces, one piece a region of this rank's, in ``data``'s world: an unstructured
         mesh of the cells whose boxes meet the region, ``DUPLICATECELL`` where
         the region does not hold the box's centre (``Cuts.region_of``), or their
         parts in the region (``"split"``), other marks as they came; its points
@@ -451,8 +473,25 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     split at the cuts and a region's cells reach past its box by up to a cell;
     with ``"split"``, a cell lying in a cut plane (a face of a surface) is in
     both regions it bounds.
+
+    A hierarchy's boxes move whole, each to the rank of the region its centre
+    lies in, whatever cut the regions (a hierarchy's ``kd_cuts``, a mesh's, an
+    octree's): its boxes of a level do not overlap and hold no ghost cells, so
+    a box lives on one rank, and one that crosses a plane reaches past its
+    region. ``boundary`` must be ``"duplicate"``. The hierarchy the moved boxes
+    make marks its refined cells again; ``fields`` are cell and point fields,
+    every box's by default. A hierarchy read by space is in its own ``kd_cuts``
+    already, and nothing moves.
     """
     from tack.dataset.algorithms._cell_nodes import add_nodes
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        from tack.dataset.algorithms._amr_redistribute import amr_redistribute
+
+        if boundary != "duplicate":
+            raise ValueError("an AMR hierarchy's boxes move whole: boundary='duplicate'")
+        return amr_redistribute(data, cuts, fields)
 
     if boundary not in ("duplicate", "split"):
         raise ValueError(f"redistribute's boundary is 'duplicate' or 'split', not "

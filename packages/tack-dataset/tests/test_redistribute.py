@@ -216,3 +216,69 @@ def test_redistribute_over_mpi_ranks(mpiexec):
     for ranks in (2, 3):
         done = mpiexec(ranks, script)
         assert "ok" in done.stdout, done.stdout + done.stderr
+
+
+# -- AMR hierarchies (#707) -------------------------------------------------------
+
+def _hierarchy():
+    from test_amr import amr_of, image
+    from test_box_set import SPECS, _with_vectors
+
+    return amr_of([[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+                   for level, h in zip(SPECS[3], (1.0, 0.5, 0.25))], [2, 2])
+
+
+@pytest.mark.parametrize("parts", [1, 2, 3, 4])
+def test_a_hierarchys_kd_cuts_are_the_readers_regions(parts):
+    """``kd_cuts`` of a hierarchy is ``kd_regions`` by whole boxes' cells, in world
+    coordinates on level 0's faces; each box's region by its centre is what the
+    readers' ``deal`` gives it."""
+    from tack.dataset._kd import deal, kd_regions, level0_extents
+
+    amr = _hierarchy()
+    cuts = td.kd_cuts(amr, parts=parts)
+    every = [amr.boxes(level) for level in range(amr.num_levels)]
+    extents = level0_extents(every, amr.ratios)
+    cells = np.prod(np.concatenate(every)[:, 1] - np.concatenate(every)[:, 0], axis=1)
+    regions, tree = kd_regions(*amr.domain, extents, cells, parts, whole=True)
+    spacing, origin = 1.0, 0.0                              # level 0's lattice
+    assert [tuple(r) for r in cuts.regions] == [
+        tuple(float(origin + spacing * c[a]) for a in range(3) for c in (lo, hi))
+        for lo, hi in regions]
+    assert [node[0] for node in cuts.tree] == [node[0] for node in tree]
+    centres = extents.mean(axis=1) * spacing + origin
+    np.testing.assert_array_equal(cuts.region_of(centres),
+                                  deal(*amr.domain, extents, cells, parts))
+
+
+def test_a_hierarchy_redistributed_in_one_process_is_itself():
+    amr = _hierarchy()
+    out = td.redistribute(amr)
+    assert out.cuts is not None and len(out.cuts.regions) == 1
+    for (level, box), (other_level, other) in zip(amr, out, strict=True):
+        assert level == other_level and box.topology.offset == other.topology.offset
+        for name in box.fields.keys():
+            np.testing.assert_array_equal(box.fields[name].values.numpy(),
+                                          other.fields[name].values.numpy())
+        np.testing.assert_array_equal(box.ghosts.cells.numpy(), other.ghosts.cells.numpy())
+
+
+def test_what_a_hierarchys_redistribute_refuses():
+    amr = _hierarchy()
+    with pytest.raises(ValueError, match="boundary='duplicate'"):
+        td.redistribute(amr, boundary="split")
+    with pytest.raises(ValueError, match="a weight a box"):
+        td.kd_cuts(amr, weights=[1.0])
+    mesh = td.PartitionedDataSet([td.tetrahedralize(td.uniform_grid((3, 3, 3)))])
+    with pytest.raises(ValueError, match="hierarchy's"):
+        td.kd_cuts(mesh, weights=[1.0])
+
+
+def test_a_hierarchy_over_mpi_ranks(mpiexec):
+    """On 2 and 3 ranks (``_amr_redistribute_mpi.py``)."""
+    import os
+
+    script = os.path.join(os.path.dirname(__file__), "_amr_redistribute_mpi.py")
+    for ranks in (2, 3):
+        done = mpiexec(ranks, script)
+        assert done.returncode == 0 and "ok" in done.stdout, done.stdout + done.stderr

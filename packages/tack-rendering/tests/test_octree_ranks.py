@@ -311,7 +311,7 @@ def _proxy_centres(renderer):
 
 
 @pytest.mark.parametrize("mode", ["corners", "tents", "leaf"])
-def test_an_octrees_proxy_is_its_field_sampled_at_its_centres(mode):
+def test_an_octrees_proxy_is_its_field_sampled_at_its_centres(mode, backend):
     """The proxy holds what the renderer's own sampler reads at its cells' centres,
     and the renderer's unit of opacity and range."""
     whole = octree()
@@ -328,7 +328,7 @@ def test_an_octrees_proxy_is_its_field_sampled_at_its_centres(mode):
 
 
 @pytest.mark.parametrize("mode", ["corners", "tents", "leaf"])
-def test_an_octrees_moving_frame_is_close_to_the_still_one(mode):
+def test_an_octrees_moving_frame_is_close_to_the_still_one(mode, backend):
     whole = octree()
     renderer = tr.OctreeRenderer(whole, "f", mode)
     lo, hi = renderer.range
@@ -346,7 +346,7 @@ def test_an_octrees_moving_frame_is_close_to_the_still_one(mode):
 
 @pytest.mark.parametrize("mode", ["corners", "tents"])
 @pytest.mark.parametrize("cut", CUTS)
-def test_a_moving_frame_over_ranks_is_one_processs(cut, mode):
+def test_a_moving_frame_over_ranks_is_one_processs(cut, mode, backend):
     """Over ranks each rank samples the proxy's centres in its own boxes and rank 0
     takes them: its picture is one process's bit for bit, and the other ranks get
     ``None``."""

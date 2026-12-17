@@ -249,6 +249,29 @@ on one Mac's CPU (2 threads each), 1280×800:
   a redistribution, does not hold for AMReX's layouts.
 - **The regions need no redistribution:** from file order, their one exchange (803
   MB) is about what `redistribute` moves (820 MB), and the frames are the same.
+- **The ring as shells** (`25307e58`): each box sent as its part within a tent's
+  reach (level 0's whole), not whole. On the same CPU runs it moved, regions by space
+  43 MB (from 180), regions in file order 682 MB (803), fragments by space 186 MB
+  (297), fragments in file order 1,288 MB (1,760); the regions' pictures bit for bit
+  as before. Fragments from file order still move more than the field (732 MB):
+  their reach grows from each rank's whole own boxes, refined parts included, so a
+  rank takes other ranks' fine boxes under its own coarse ones, whose samples it
+  never owns. Even an exact shell of whole own boxes is 200M cells of 183M. Reach
+  from the rank's own leaves (active cells), as the AMR streamlines' halo is
+  (#561), is next.
+- **On a GPU** (mustafar's RTX 4060 Ti, 1280×800, ranks sharing it), warm:
+
+  | | 2 ranks: frame / march | 4 ranks: frame / march | Setup, 4 ranks |
+  |---|---|---|---|
+  | Regions, by space | 38-45 / 13-20 ms | 42-52 / 14-24 ms | 5.1 s |
+  | Regions, file order | 30-33 / 5-7 ms | 39-41 / 10-13 ms | 10.4 s |
+  | Fragments, by space | 50-59 / 16-23 ms | 70-81 / 22-30 ms | 47.2 s |
+  | Fragments, file order | 51-55 / 13-17 ms | 79-80 / 30-31 ms | 57.6 s |
+
+  Both are interactive. In fragments the compositing is most of the frame (31-46
+  ms, 540,000 to 870,000 fragments), and the setup's 47-58 s is the ring's search
+  on the host (every box against every rank's own, in Python), to move to
+  `_box_pairs` on the device.
 - **Fragments stay** (berk, 2026-12-17): they are for in situ, where the data should
   not be moved around; post hoc, a reader redistributes into kd regions as it reads
   and everything after composites in order. The ring of whole boxes is what makes

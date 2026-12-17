@@ -968,6 +968,25 @@ Meshes are sampled in place, so for them the record is nearly all of it.
    sample, not a brick. Offered beside the bricks (`layout="boxes"`), the bricks
    staying the default for post hoc.
 
+**Outcome (steps 1 to 5, 2026-12-17, branch `vis/render-memory-700`):** per rank on
+AMR-Wind by space over 4 ranks (CPU, 1280×800, 97 MB of data a rank):
+
+| | Renderer kept | A frame adds at its peak |
+|---|---|---|
+| Fragments, before | 561-598 MB, and the 205 MB record | 270 MB, beside the last record |
+| Fragments, the pool (1) | 561-598 MB | 105-116 MB |
+| ... the flat copy let go, owned bits (2, 3) | 288-305 MB | 105-116 MB |
+| ... 16-bit bricks (4) | 151-159 MB | 105-116 MB |
+| ... tiles of 2^17 rays (5) | 151-159 MB | 68-94 MB |
+| Regions, all of them | 135-146 MB (was 478-512) | 26-35 MB (was 75) |
+
+A rank's peak in fragments mode, data included: 1.16 GB to about 350 MB. The pool's
+re-march showed that a fragment's ends depended on where launches split a ray (the
+last sample without data, and the last with, were local to a launch); the record
+keeps both across launches (12 bytes a ray), and rounds now give one launch's
+fragments bit for bit. Steps 1 to 3 and 5 leave the pictures as they were; tiles are
+opt-in (`rays_at_once`), since a progressive frame then fills tile by tile.
+
 **Not changed:** the pictures. Steps 1 to 3 and 5 give the same pictures bit for bit;
 4 is the existing 16-bit sampling; 6 samples the same tents.
 
@@ -1097,6 +1116,6 @@ bricks' samples, then pictures. Each step's per-rank peaks in its PR.
     and in a render-window observer for frames without a volume, and VTK's external
     mapper handing over its colour and replacing on rank 0.
 12. **Measured:** rendering's memory per rank by part (D13), 2026-12-17.
-13. The record from a pool; AMR's flat copy let go; owned flags as bits; 16-bit
-    bricks for tight memory; tiles of rays (D13, 1 to 5), each measured.
+13. **Done:** the record from a pool; AMR's flat copy let go; owned flags as bits;
+    16-bit bricks for tight memory; tiles of rays (D13, 1 to 5), each measured.
 14. AMR sampled in place without bricks (D13, 6).

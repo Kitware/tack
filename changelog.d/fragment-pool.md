@@ -10,6 +10,12 @@
   warns. `FragmentRecord.made` takes the pool's size, and the record's fields
   changed (#700).
 
+- `AMRRenderer` lets go of its hierarchy's flat copy of every cell once the
+  march's bricks are filled, and keeps fragments mode's owned flags as bits:
+  on AMR-Wind over four ranks what the renderer keeps fell from 478-598 MB a rank
+  to 270-305 MB (97 MB of data). `AMRRenderer.hierarchy` is made again from the
+  data when asked for, in one process; over MPI ranks it raises (#700).
+
 ### Fixed
 
 - Fragments over MPI ranks no longer depend on the rounds a frame is marched in:

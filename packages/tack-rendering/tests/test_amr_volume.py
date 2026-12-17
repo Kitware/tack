@@ -99,6 +99,18 @@ def _ramp_table():
     return np.stack([x, 1 - x, 0.5 + 0 * x, alpha], axis=1).astype(np.float32)
 
 
+def test_the_hierarchy_is_let_go_and_made_again_on_demand():
+    """The renderer lets its hierarchy (a flat copy of every cell) go once its bricks
+    are filled; asked for, it is made again from the data, the levels per macrocell
+    attached, and kept (D13)."""
+    renderer = tr.AMRRenderer(hierarchy(), "f")
+    assert renderer._hierarchy is None
+    made = renderer.hierarchy
+    assert made is renderer.hierarchy
+    np.testing.assert_array_equal(made.macro_first.numpy(), renderer.firsts.numpy())
+    assert made.values.numpy().size == sum(box.num_cells for _, box in hierarchy())
+
+
 def test_the_marchs_sampler_gives_the_tents_of_the_boxes(backend):
     """``Tents`` (bricks with a border) gives what the tents evaluated from the boxes
     give, values and cell sizes, at random points: across boxes and levels."""

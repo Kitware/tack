@@ -1158,6 +1158,7 @@ class AMRRenderer(VolumeRenderer):
             raise ValueError(f"mode is 'redistribute' or 'fragments', not {mode!r}")
         self.world = amr.world
         self._source = (amr, field)
+        self._keep = keep
         #: How the ranks' pictures composite (``"redistribute"``, ``"fragments"``).
         self.mode = mode
         if amr.world.size > 1:
@@ -1207,12 +1208,41 @@ class AMRRenderer(VolumeRenderer):
                                 spacings[-1].min() if cell is None else cell, grid, lows,
                                 highs, firsts, lasts, value_range, device, origin,
                                 host["extent"])
-        #: The sampler (``Tents``) and the reference it was made from (``_Hierarchy``),
-        #: in world coordinates, for queries; the march uses copies in its own frame.
+        #: The sampler (``Tents``), in world coordinates, for queries; the march uses a
+        #: copy in its own frame. The reference it was made from (``hierarchy``) is
+        #: let go: its flat copy of every cell is needed only to fill the bricks.
         self.sampler = tents
-        self.hierarchy = hierarchy
+        self._attached = ({**grid, "origin": tuple(g + o for g, o in zip(grid["origin"],
+                                                                          origin))},
+                          firsts, lasts)
+        self._hierarchy = None
         self.levels = host["levels"]
         self._divided = {}
+
+    @property
+    def hierarchy(self):
+        """The reference the sampler was made from (``_Hierarchy``: every cell's value
+        flat, and the boxes' tables), in world coordinates, for queries. The renderer
+        lets it go once its bricks are filled, since in situ the memory is the
+        simulation's: it is made again from the hierarchy on first use, and kept.
+
+        Raises
+        ------
+        ValueError
+            Over MPI ranks, where it was made from boxes the ranks exchanged.
+        """
+        if self._hierarchy is None:
+            if self.world.size > 1:
+                raise ValueError("over MPI ranks the renderer's hierarchy is let go once "
+                                 "its bricks are filled; query the sampler")
+            from tack.rendering._amr import _hierarchy
+
+            amr, field = self._source
+            with self.device:
+                hierarchy, _ = _hierarchy(amr, field, self._keep)
+                hierarchy.attach_levels(*self._attached)
+            self._hierarchy = hierarchy
+        return self._hierarchy
 
     def rebalance(self, table=None, lo=None, hi=None, measured=False):
         """Cuts the MPI ranks' regions again and receives each rank's boxes anew.

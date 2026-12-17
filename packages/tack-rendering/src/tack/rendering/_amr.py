@@ -802,19 +802,23 @@ class Tents:
 
 
 @tack.kernel
-def _fill_owned(hierarchy, slots, out):
-    """Each brick cell's box's ``box_owned`` (1 for this rank's own box), 0 in none."""
-    for n in range(out.shape[0]):
-        m = tack.i32(n)
-        s = m // (PADDED * PADDED * PADDED)
-        local = m - s * (PADDED * PADDED * PADDED)
-        box = hierarchy.find(slots[4 * s], slots[4 * s + 1] + local % PADDED,
-                             slots[4 * s + 2] + (local // PADDED) % PADDED,
-                             slots[4 * s + 3] + local // (PADDED * PADDED))
-        flag = 0
-        if box >= 0:
-            flag = hierarchy.box_owned[box]
-        out[n] = tack.u8(flag)
+def _fill_owned(hierarchy, slots, count, out):
+    """Each brick cell's box's ``box_owned`` (1 for this rank's own box), 0 in none: a
+    bit a cell, 32 a word, cell ``n`` bit ``n % 32`` of word ``n // 32``."""
+    for w in range(out.shape[0]):
+        word = 0
+        for b in range(32):
+            m = tack.i32(w * 32 + b)
+            if m < count:
+                s = m // (PADDED * PADDED * PADDED)
+                local = m - s * (PADDED * PADDED * PADDED)
+                box = hierarchy.find(slots[4 * s], slots[4 * s + 1] + local % PADDED,
+                                     slots[4 * s + 2] + (local // PADDED) % PADDED,
+                                     slots[4 * s + 3] + local // (PADDED * PADDED))
+                if box >= 0:
+                    if hierarchy.box_owned[box] == 1:
+                        word = word | (1 << b)
+        out[w] = word
 
 
 class _Owned:
@@ -822,11 +826,12 @@ class _Owned:
     (``AMRRenderer(mode="fragments")`` over ranks): the ring's cells take part in the
     tents, but a sample is data only where the finest active cell holding it is in
     one of this rank's own boxes, so every rank's samples partition the hierarchy.
-    ``owned`` holds a flag a brick cell, from ``hierarchy.box_owned``."""
+    ``owned`` holds a bit a brick cell, from ``hierarchy.box_owned``: an eighth of a
+    byte a cell."""
 
     def _bricks_filled(self, hierarchy, slots, count):
-        owned = tack.empty((count,), tack.u8)
-        _fill_owned(hierarchy, slots, owned)
+        owned = tack.empty((max(-(-count // 32), 1),), tack.i32)
+        _fill_owned(hierarchy, slots, count, owned)
         self.owned = owned
 
     @tack.func
@@ -840,7 +845,8 @@ class _Owned:
         out = 0
         at = self.brick_of(level, i, j, k)
         if at >= 0:
-            out = tack.i32(self.owned[at + self.within(level, i, j, k)])
+            n = at + self.within(level, i, j, k)
+            out = (self.owned[n // 32] >> (n % 32)) & 1
         return out
 
     @tack.func

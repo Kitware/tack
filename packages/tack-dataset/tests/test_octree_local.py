@@ -227,3 +227,14 @@ def test_rows_packed_or_not_give_the_same_sets(large):
     expected = np.array(sorted(set(map(tuple, unique.tolist()))
                                - set(map(tuple, present.tolist()))), np.int64).reshape(-1, 2)
     np.testing.assert_array_equal(absent, expected)
+
+
+def test_a_part_given_a_node_twice_is_refused():
+    """A rank's part is completed (ancestors, placeholders) and checked only for a node
+    given twice, which completion cannot mend."""
+    whole = _with_field(CASES[1][1]())
+    leaf = np.flatnonzero(whole.is_leaf)[:20]
+    twice = np.concatenate([leaf, leaf[:1]])
+    with pytest.raises(ValueError, match="given twice"):
+        td.OctreeDataSet(whole.roots, whole._tree[twice], whole._level[twice], whole._key[twice],
+                         partial=True)

@@ -339,7 +339,9 @@ class OctreeDataSet:
         else:
             order = _preorder(tree, level, key, d)
             self._tree, self._level, self._key = tree[order], level[order], key[order]
-            _check_ancestors(self._tree, self._level, self._key, d)
+            # A completed part (``partial``) has every parent and every refined node's
+            # children by construction: only a node given twice is left to refuse.
+            _check_ancestors(self._tree, self._level, self._key, d, parents=not partial)
         leaf = _leaves(self._tree, self._level, self._key, d)
         marks = np.where(leaf, 0, Ghosts.REFINEDCELL).astype(np.uint8)
         if mask is not None:
@@ -925,9 +927,9 @@ def _leaves(tree, level, key, d):
     return leaf
 
 
-def _check_ancestors(tree, level, key, d):
-    """Refuse a node given twice, a node whose parent is not among the nodes, and a
-    refined node without all its children. The nodes are in pre-order, so this
+def _check_ancestors(tree, level, key, d, parents=True):
+    """Refuse a node given twice, and (with ``parents``) a node whose parent is not
+    among the nodes, and a refined node without all its children. The nodes are in pre-order, so this
     takes native arrays and no search over codes: a node twice is two neighbours,
     and a node's parent, if given, is the last node before it one level up (any
     node of that level in between would sit inside the parent's run)."""
@@ -935,6 +937,8 @@ def _check_ancestors(tree, level, key, d):
     if n > 1 and ((tree[1:] == tree[:-1]) & (level[1:] == level[:-1]) &
                   (key[1:] == key[:-1])).any():
         raise ValueError("a node is given twice")
+    if not parents:
+        return
     parent = np.full(n, -1, np.int64)
     missing = 0
     by_level = [np.flatnonzero(level == lv) for lv in range(int(level.max()) + 1)] if n else []

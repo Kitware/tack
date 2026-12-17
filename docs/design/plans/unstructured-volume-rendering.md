@@ -35,7 +35,7 @@ The decisions:
 - **D4:** step size, opacity unit, and empty space.
 - **D5:** which meshes and fields it takes.
 - **D6:** pieces in one process.
-- **D7:** pieces over MPI ranks.
+- **D7:** pieces over MPI ranks, redistributed into kd regions.
 - **D8:** the API.
 - **D9:** rounds of bounded launches, and interrupts, for every renderer.
 
@@ -230,6 +230,8 @@ specific to the renderer.
   (D7). This works where the pieces' boxes are orderable, and is refused otherwise.
 - **Follow-up issues:** extending `piece_set` to polyhedra, structured grids and
   curved geometry. Advection gains the same from that.
+- Over ranks, D7 redistributes the pieces first; on each rank the cells received are
+  pieces in one process.
 - **Not:** merging the pieces (`merge_pieces`). It costs 0.94 s on the blunt fin's
   six pieces, and it doesn't take curved cells.
 
@@ -255,24 +257,57 @@ is left to polyhedra and curved cells.
 
 ## D7: pieces over MPI ranks
 
-**Recommendation:**
+A solver's partition is generally not orderable: its pieces interleave, and a
+curvilinear grid's pieces, cut by index ranges, overlap in space (the blunt fin's
+four did, D6). So the partition the data arrives in is not the one it is rendered
+in.
 
-- **Orderable partitions only.** Every rank gathers every rank's box (the union of
-  its pieces' cell boxes) and looks for an axis-aligned BSP: a plane that no box
-  crosses (touching allowed), with boxes on both sides, recursively.
-  - If one exists, each rank renders its BSP leaf's region (`region=`), and
-    `_ranks.composite` composites the pictures in the tree's order.
-  - This is the prototype's measured path (the blunt fin and its mirror on 2 ranks).
-  - Every rank's macrocells span the whole domain, so rays start and step alike.
-- **Otherwise, refused,** naming the cause: solver partitions of unstructured
-  meshes, interleaved pieces, or pieces made by cell centres (the disk in 4 pieces).
-- **Follow-up issues, not in this plan:**
-  - Rays migrating between ranks through `Routing`. This is exact for any partition
-    and moves no data, at the cost of an exchange a round.
-  - Redistributing cells into kd regions, duplicating cells across cuts, which keeps
-    curved cells whole.
-  - Tack has neither yet. Both are more work than the renderer itself, and both
-    should be measured against each other.
+**Recommendation:** redistribute the mesh into kd regions, one a rank, and render
+each region where it lands, as ParaView does.
+
+- **Cuts.** A kd tree over the cells' centres, balanced by cell count, one leaf a
+  rank, every rank holding the same tree, so the cuts and their order need no
+  further agreement. Gathering every centre on every rank is too much for a large
+  mesh: each split is found from what is gathered small (a sample of centres, or a
+  histogram along the split's axis), as VTK's `vtkDIYKdTreeUtilities::GenerateCuts`
+  finds its cuts. `tack.dataset._kd.kd_regions`, which cuts AMR's boxes, is the
+  model; whether it serves cells as they are is for the step to find. Where the partition is already orderable (`orderable` over the
+  ranks' own-cell boxes: the blunt fin and its mirror), its planes are the cuts and
+  nothing moves.
+- **Cells move once,** a dataset or a time step, not a frame: each cell to every
+  region its box meets (`tack.communication`'s `Routing` and `exchange`), with its
+  points and the field. A cell that crosses a cut lands on both sides
+  (`ASSIGN_TO_ALL_INTERSECTING_REGIONS`, in VTK's terms), and needs no splitting:
+  each rank clips its rays to its region (`region=`), so a copy is sampled only on
+  its own side, and each stretch of a ray is counted once. Curved and higher-order
+  cells stay whole. The copies cost a surface's worth of cells. On a rank the cells
+  it receives from several ranks are pieces, joined as one mesh as in D6.
+- **A filter of its own,** in `tack.dataset`: `redistribute(partitioned, cuts,
+  boundary="duplicate")`, the cells to every region they meet, marked
+  `DUPLICATECELL` where the region does not own their centre; `boundary="split"`
+  clips them at the cut planes instead (new cells, polyhedra or simplices, where
+  they cross), for what is drawn rather than marched (below). Other algorithms over
+  ranks can take it too; Tack has the parts (`Routing`, `exchange`, `kd_regions`, the
+  plane clip) and no such filter yet.
+- **Rendering.** Each rank renders its region alone, rounds and `stop` included,
+  and the ranks composite their pictures in the tree's order for the view
+  (`_ranks.composite`, direct send). Nothing crosses ranks during a frame but the
+  pictures.
+- **Opaque geometry with the same cuts.** A surface drawn with the volume (a body, a
+  contour, an outline) is distributed with the same kd tree, split at the cut planes
+  (`redistribute(..., boundary="split")`, or VTK's `vtkRedistributeDataSetFilter`
+  with the renderer's cuts). Each rank then draws its own geometry, ends its rays at
+  that geometry's depth, and composites geometry and volume as one picture in kd
+  order: no depth image is gathered or broadcast. This is ParaView's ordered
+  compositing (`vtkPVRenderViewDataDeliveryManager` redistributes the other
+  representations to the volume's cuts). The renderer exposes the cuts
+  (`MeshRenderer.cuts`) for the geometry's side.
+- **The prototype's way, kept as a special case:** an orderable partition renders
+  where it is, as above.
+- **Not done:** rays migrating between ranks through `Routing`. It moves no data, but
+  exchanges rays every round of every frame (dozens a frame): latency bound for
+  interactive frames, where redistribution moves data once. Worth it only for data
+  too large to move that changes every frame.
 
 ## D8: the API
 
@@ -346,7 +381,7 @@ render removed.
 ## Not in this plan
 
 - Proxies for moving frames (D9).
-- Ray migration and redistribution over ranks (D7).
+- Rays migrating between ranks (D7).
 - Extending `piece_set` to structured pieces without a copy, polyhedra and curved
   cells, and linking pieces' shared faces (D6).
 - A step along the ray, by the cell's thickness there (D4).
@@ -377,9 +412,16 @@ render removed.
   mesh's picture (the blunt fin in four, and the tests'); polyhedral pieces by
   regions within a step where regions meet.
 - **Not orderable:** overlapping polyhedral pieces are refused in one process
-  (**done**); the disk in 4 pieces made by cell centres, over ranks.
-- **Ranks:** the blunt fin and its mirror on 2 MPI ranks against one process within
-  1/255, at a sample distance of 0.1.
+  (**done**).
+- **Redistribution:** a mesh dealt to 2 and 3 ranks in pieces that interleave (cells
+  dealt round robin, and the blunt fin's curvilinear pieces), redistributed into kd
+  regions: every cell in each region it meets, each region's own cells once; the
+  pictures composited against one process within 1/255 at a sample distance of 0.1,
+  a constant field exactly. The disk in 4 pieces made by cell centres, likewise.
+- **Ranks:** the blunt fin and its mirror on 2 MPI ranks (orderable: nothing moves)
+  against one process within 1/255, at a sample distance of 0.1.
+- **Geometry with the cuts:** a surface split at the cuts and drawn on each rank,
+  composited with the volume in kd order, against one process's picture.
 - **Every backend:** CPU, Metal, CUDA, HIP and Level Zero (f32). **CPU and Metal
   done;** CUDA, HIP and Level Zero not yet run.
 - **The hint (D2):** AMR's existing pictures are unchanged bit for bit. **Done.**
@@ -404,5 +446,8 @@ render removed.
    `find_from` (D2) and the doubling through misses (D4).
 3. **Done:** rounds and interrupts (D9).
 4. **Done:** pieces in one process (D6).
-5. Ranks, orderable partitions (D7).
-6. `searches` (D8), and CUDA, HIP and Level Zero runs.
+5. `redistribute` in `tack.dataset` (D7): kd cuts, cells to every region they meet,
+   `boundary="duplicate"` and `"split"`, over MPI ranks.
+6. Ranks (D7): each region rendered where it lands and composited in kd order; an
+   orderable partition where it is; the cuts exposed for geometry.
+7. `searches` (D8), and CUDA, HIP and Level Zero runs.

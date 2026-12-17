@@ -8,6 +8,7 @@ any GPU backend, whichever holds the data.
 |---|---|---|
 | Render an AMR hierarchy's cell field | `tr.AMRRenderer(amr, "density").render(view, (w, h), table)` | `(h, w, 4)` f32 RGBA, premultiplied, row 0 at the top |
 | Render a mesh's field | `tr.MeshRenderer(mesh, "pressure").render(view, (w, h), table)` | As for a hierarchy; unstructured cells, polyhedra, structured or curved grids |
+| Render a mesh's pieces | `tr.MeshRenderer(partitioned, "pressure")` | One mesh where they can be, else each piece over its region, composited |
 | Make a view | `tr.perspective(position, focal_point, view_up, angle, aspect, near, far)` | A world-to-clip matrix, depth 0 at `near` and 1 at `far` |
 | Use a VTK camera | `tr.vtk_view(camera, aspect)` | The camera's world-to-clip matrix |
 | Use VTK's transfer functions | `tr.vtk_table(color, opacity, lo, hi)` | The `(n, 4)` RGBA table `render` takes |
@@ -76,7 +77,19 @@ it is in (its box's diagonal over the square root of 3), and opacity is given pe
 median cell. A sample no cell holds, outside the mesh or in a hole, shows nothing,
 and hidden cells hold no samples, so a ghost layer is drawn once. A boundary inside
 the volume (a hole, hidden cells) is drawn within a step of where it is: each step
-is counted by its first sample. One piece in one process, for now (issue #700).
+is counted by its first sample.
+
+**Pieces.** A `PartitionedDataSet` in one process is rendered as one mesh where
+advection takes its pieces as one (unstructured cells of straight geometry on one
+device), so a ray crosses from piece to piece within a launch and each ghost cell
+is drawn once, by the piece that owns it; structured grids of straight geometry
+are first listed as hexahedra (a copy of their cells), since a curvilinear grid's
+pieces, cut by index ranges, overlap in space. On the blunt fin in four pieces the
+picture is the whole grid's, exactly, in 15 to 30% more time. Polyhedra and curved
+cells are each rendered over a region of their own, the leaves of planes that cut
+no piece's own cells' box (`orderable`), and composited front to back; pieces no
+such planes separate are refused. Pieces over MPI ranks are not rendered yet
+(issue #700).
 
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each
@@ -99,4 +112,5 @@ overshoot its points, so its macrocells are skipped only where no cell meets the
         - Tents
         - CodedTents
         - MeshSampler
+        - orderable
         - march

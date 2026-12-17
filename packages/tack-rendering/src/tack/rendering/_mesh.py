@@ -32,12 +32,15 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.dataset import by_id
-from tack.dataset.ghosts import masked_marks
+from tack.dataset import by_id, extract_cells
+from tack.dataset.ghosts import Ghosts, masked_marks
 from tack.dataset.locator import cached_locator
 from tack.rendering._renderer import VolumeRenderer
 
-__all__ = ["MeshRenderer", "MeshSampler"]
+__all__ = ["MeshRenderer", "MeshSampler", "orderable"]
+
+#: The cell marks a search leaves out (hidden, refined).
+_MASKED_CELLS = int(Ghosts.MASKED_CELLS)
 
 #: Beyond any value, for the macrocells' ranges.
 HUGE = tack.constant(3.0e38)
@@ -282,6 +285,98 @@ def _sub_ranges(lo, hi, clows, chighs, index, ox, oy, oz, mx, my, mz, gx, gy, gz
                                     tack.atomic_max(highs, n, chighs[e])
 
 
+# -- pieces over regions of their own -----------------------------------------------------
+
+def _straight_grids(pieces):
+    """Whether ``pieces`` are structured grids of straight geometry on one device,
+    which ``piece_set`` takes once their cells are listed."""
+    from tack.dataset.spaces import H1
+    from tack.dataset.topology import StructuredTopology
+
+    first = pieces[0]
+    return all(isinstance(p.topology, StructuredTopology) and isinstance(p.geometry.space, H1)
+               and p.geometry.space.order == 1 and p.device == first.device
+               for p in pieces)
+
+
+def _owned_box(piece):
+    """The box of ``piece``'s own cells (not ``DUPLICATECELL``), in world
+    coordinates, as ``(lo, hi)``: a ghost layer reaches into its neighbours'."""
+    with piece.device:
+        locator = cached_locator(piece)
+        locator._boxes()
+        lo, hi = locator.lo.numpy().astype(np.float64), locator.hi.numpy().astype(np.float64)
+        ghosts = piece.ghosts
+        if ghosts is not None and ghosts.cells is not None:
+            own = (ghosts.cells.numpy() & int(Ghosts.DUPLICATECELL)) == 0
+            if own.any():
+                lo, hi = lo[own], hi[own]
+    origin = np.asarray(piece.origin, np.float64)
+    return lo.min(axis=0) + origin, hi.max(axis=0) + origin
+
+
+def orderable(boxes, tolerance=1e-6):
+    """Planes that order ``boxes`` for any view, if there are any.
+
+    Parameters
+    ----------
+    boxes : sequence of (numpy.ndarray, numpy.ndarray)
+        Each box's ``(lo, hi)`` corners.
+    tolerance : float, optional
+        How far, of the boxes' whole extent, a box may reach past a plane and
+        still lie on its side (default 1e-6): neighbours' boxes share faces.
+
+    Returns
+    -------
+    tuple or None
+        ``(tree, regions)``: the planes as ``_ranks.front_to_back`` reads them
+        (``(axis, position, below, above)`` a node, ``-1 - box`` a leaf, node 0
+        the root), and each box's region, ``(x0, x1, y0, y1, z0, z1)``, the
+        boxes' whole box cut by the planes; or ``None`` where some boxes no
+        axis-aligned plane separates.
+    """
+    los = np.array([np.asarray(b[0], np.float64) for b in boxes])
+    his = np.array([np.asarray(b[1], np.float64) for b in boxes])
+    whole_lo, whole_hi = los.min(axis=0), his.max(axis=0)
+    slack = tolerance * float(np.max(whole_hi - whole_lo))
+    tree = []
+    regions = [None] * len(boxes)
+
+    def cut(members, lo, hi):
+        if len(members) == 1:
+            regions[members[0]] = tuple(float(v) for pair in zip(lo, hi) for v in pair)
+            return -1 - members[0]
+        best = None
+        for axis in range(3):
+            for c in sorted({*los[members, axis], *his[members, axis]}):
+                below = [m for m in members if his[m, axis] <= c + slack]
+                above = [m for m in members if los[m, axis] >= c - slack]
+                if (below and above and len(below) + len(above) == len(members)
+                        and not set(below) & set(above)):
+                    score = abs(len(below) - len(above))
+                    if best is None or score < best[0]:
+                        best = (score, axis, float(c), below, above)
+        if best is None:
+            return None
+        _, axis, c, below, above = best
+        node = len(tree)
+        tree.append(None)
+        upper = hi.copy()
+        upper[axis] = c
+        lower = lo.copy()
+        lower[axis] = c
+        first = cut(below, lo, upper)
+        second = cut(above, lower, hi) if first is not None else None
+        if second is None:
+            return None
+        tree[node] = (axis, c, first, second)
+        return node
+
+    if cut(list(range(len(boxes))), whole_lo, whole_hi) is None:
+        return None
+    return tree, regions
+
+
 class MeshRenderer(VolumeRenderer):
     """Renders a mesh's field as a volume.
 
@@ -291,9 +386,9 @@ class MeshRenderer(VolumeRenderer):
 
     Parameters
     ----------
-    data : tack.dataset.DataSet
+    data : tack.dataset.DataSet or tack.dataset.PartitionedDataSet
         The mesh: unstructured cells of any 3D shape, polyhedra, a structured
-        grid, or a curved geometry.
+        grid, or a curved geometry; or its pieces, in one process (see Notes).
     field : str
         Name of a point or cell field, of any order the dataset reads by cell
         id; a vector field is rendered by its magnitude.
@@ -303,20 +398,70 @@ class MeshRenderer(VolumeRenderer):
     Raises
     ------
     ValueError
-        If the mesh has no cells, or its cells are not solids.
+        If the mesh has no cells, or its cells are not solids; or if pieces
+        that cannot be one mesh cannot be cut apart by planes either.
     TypeError
         If the cell search cannot serve the mesh, or the field cannot be read
         by cell id.
+    NotImplementedError
+        If the pieces span MPI ranks (#700's step 4).
 
     Notes
     -----
     Opacity is given per median cell (``unit_distance`` of them); a cell's
     size is its box's diagonal over the square root of 3. Hidden and refined
-    cells (a ghost layer's duplicates, ``tack.dataset.ghosts``) hold no
-    samples, so a ghost layer is drawn once.
+    cells (``tack.dataset.ghosts``) hold no samples.
+
+    Pieces in one process are rendered as one mesh where advection takes them
+    as one (``piece_set``: unstructured cells of straight geometry, on one
+    device), a ray crossing from piece to piece within a launch, each ghost
+    cell drawn once, by the piece that owns it. Structured grids of straight
+    geometry are listed as unstructured hexahedra first (``extract_cells``, a
+    copy of their cells), since a curvilinear grid's pieces, cut by index
+    ranges, overlap in space. Other pieces (polyhedra, curved cells) are each
+    rendered over a region of their own, the regions the leaves of planes that
+    cut no piece's own cells' box (``orderable``), and the pictures composited
+    front to back; the opacity's unit and the value range are all the
+    pieces'. Pieces no such planes separate are refused.
     """
 
     def __init__(self, data, field, macrocells=128):
+        from tack.dataset.partitioned import PartitionedDataSet
+
+        #: Pieces rendered each over its region (``_by_regions``), or None.
+        self._parts = None
+        if isinstance(data, PartitionedDataSet):
+            if data.world.size > 1:
+                raise NotImplementedError("a mesh's pieces over MPI ranks are not rendered "
+                                          "yet (#700)")
+            pieces = [piece for piece in data if piece.num_cells]
+            if not pieces:
+                raise ValueError("a mesh with no cells has no volume to render")
+            if len(pieces) > 1:
+                from tack.dataset.algorithms._piece_set import piece_set
+
+                made = piece_set(data, pieces, [piece.fields[field] for piece in pieces])
+                if made is None and _straight_grids(pieces):
+                    # A curvilinear grid's pieces, cut by index ranges, overlap in space
+                    # (the blunt fin's): as unstructured hexahedra they are one mesh.
+                    cells = PartitionedDataSet([
+                        extract_cells(piece, np.arange(piece.num_cells), fields=[field])
+                        for piece in pieces])
+                    pieces = list(cells)
+                    made = piece_set(cells, pieces, [piece.fields[field] for piece in pieces])
+                if made is None:
+                    self._by_regions(pieces, field, macrocells)
+                    return
+                #: How the pieces are rendered: as one mesh, or each over its region.
+                self.pieces = "one mesh"
+                self._build(made[0], made[1], field, macrocells)
+                return
+            data = pieces[0]
+        self.pieces = None
+        self._build(data, data.fields[field], field, macrocells)
+
+    def _build(self, data, source, field, macrocells):
+        """The renderer of ``data``'s field ``source`` (named ``field``)."""
         if data.num_cells == 0:
             raise ValueError("a mesh with no cells has no volume to render")
         if data.topology.dimension != 3:
@@ -324,12 +469,11 @@ class MeshRenderer(VolumeRenderer):
                              f"dimension {data.topology.dimension}")
         self.data = data
         self.name = field
-        source = data.fields[field]
         device = data.device
         with device:
             locator = cached_locator(data)
-            search = by_id.mesh_search(data, locator, neighbors=True,
-                                       marks=masked_marks(data))
+            marks = masked_marks(data)
+            search = by_id.mesh_search(data, locator, neighbors=True, marks=marks)
             if search is None:
                 raise TypeError("the cell search cannot serve this mesh's cells or geometry")
             values = by_id.field_by_id(data, source)
@@ -356,6 +500,13 @@ class MeshRenderer(VolumeRenderer):
             low = np.min(lo.numpy(), axis=0).astype(np.float64)
             high = np.max(hi.numpy(), axis=0).astype(np.float64)
             sizes = np.linalg.norm(hi.numpy() - lo.numpy(), axis=1) / math.sqrt(3.0)
+            # The unit, the finest cell and the range are those of the cells a sample
+            # can reach: pieces joined as one mesh keep their ghost copies, hidden.
+            reached = (np.ones(count, bool) if marks is None
+                       else (marks.numpy() & _MASKED_CELLS) == 0)
+            if not reached.any():
+                raise ValueError("every cell of the mesh is hidden: no volume to render")
+            sizes = sizes[reached]
             cell = float(np.median(sizes))
             finest = float(sizes[sizes > 0].min()) if (sizes > 0).any() else cell
             span = np.maximum(high - low, 1e-30)
@@ -370,7 +521,8 @@ class MeshRenderer(VolumeRenderer):
             _macro_ranges(lo, hi, clows, chighs, *grid["origin"], *(1.0 / side,) * 3, *dims,
                           lows, highs, fine)
             if self.bounded:
-                value_range = (float(clows.min()), float(chighs.max()))
+                value_range = (float(clows.numpy()[reached].min()),
+                               float(chighs.numpy()[reached].max()))
             else:
                 host = arrays.materialize(source.values).numpy()
                 host = np.linalg.norm(host, axis=-1) if vector else host
@@ -386,6 +538,87 @@ class MeshRenderer(VolumeRenderer):
         self.finest = finest
         self._cells = (lo, hi, clows, chighs, fine)
         self._divided = {}
+
+    def _by_regions(self, pieces, field, macrocells):
+        """Each piece its own renderer, over its region of ``orderable``'s planes,
+        with every piece's opacity unit and value range."""
+        boxes = [_owned_box(piece) for piece in pieces]
+        found = orderable(boxes)
+        if found is None:
+            raise ValueError(
+                "these pieces cannot be one mesh (polyhedra or curved cells), and no "
+                "planes cut them apart without cutting a piece's own cells: render them "
+                "merged (merge_pieces), or each alone")
+        self._tree, regions = found
+        parts = [MeshRenderer(piece, field, macrocells) for piece in pieces]
+        cell = float(np.median([part.cell for part in parts]))
+        for part in parts:
+            # One unit of opacity, whichever piece a stretch of a ray is in.
+            part.cell = cell
+        self._parts = list(zip(parts, regions))
+        self.pieces = "by regions"
+        self.data = None
+        self.name = field
+        self.cell = cell
+        self.finest = min(part.finest for part in parts)
+        self.range = (min(part.range[0] for part in parts),
+                      max(part.range[1] for part in parts))
+        lo = np.min([b[0] for b in boxes], axis=0)
+        hi = np.max([b[1] for b in boxes], axis=0)
+        self.bounds = self.extent = tuple(float(v) for pair in zip(lo, hi) for v in pair)
+        self.device = pieces[0].device
+        self.region = None
+        self.timings = {}
+        self.truncated = 0
+        self.interrupted = False
+        self._rate = None
+
+    def render(self, view, size, table, lo=None, hi=None, depth=None, **options):
+        """As ``VolumeRenderer.render``; pieces rendered each over its region are
+        composited front to back for ``view``, and ``stop`` giving one up gives up
+        the rest."""
+        if self._parts is None:
+            return VolumeRenderer.render(self, view, size, table, lo, hi, depth, **options)
+        from tack.rendering._ranks import front_to_back
+
+        lo = self.range[0] if lo is None else lo
+        hi = self.range[1] if hi is None else hi
+        asked = options.pop("region", None)
+        w, h = (int(v) for v in size)
+        picture = np.zeros((h, w, 4), np.float32)
+        timings = {}
+        self.truncated = 0
+        self.interrupted = False
+        for index in front_to_back(self._tree, view, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)):
+            part, region = self._parts[index]
+            if asked is not None:
+                region = tuple(max(a, b) if i % 2 == 0 else min(a, b)
+                               for i, (a, b) in enumerate(zip(region, asked)))
+                if any(region[2 * a] >= region[2 * a + 1] for a in range(3)):
+                    continue
+            fragment = part.render(view, size, table, lo, hi, depth, region=region, **options)
+            # Front to back, premultiplied: what is behind shows through what is not
+            # yet opaque.
+            picture += (1.0 - picture[..., 3:]) * fragment
+            for key, value in part.timings.items():
+                if key != "rounds_ms":
+                    timings[key] = timings.get(key, 0) + value
+            self.truncated += part.truncated
+            if part.interrupted:
+                self.interrupted = True
+                break
+        self.timings = timings
+        return picture
+
+    def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None, **options):
+        """As ``VolumeRenderer.render_over``."""
+        if self._parts is None:
+            return VolumeRenderer.render_over(self, frame, view, size, table, lo, hi, depth,
+                                              **options)
+        from tack.rendering._renderer import _frame_shape, blend
+
+        _frame_shape("the frame", frame, size, 4)
+        return blend(frame, self.render(view, size, table, lo, hi, depth, **options))
 
     def divided(self, shift):
         """Divides the macrocells whose smallest cell is at most half a divided

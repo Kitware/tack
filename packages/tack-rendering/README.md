@@ -29,8 +29,9 @@ picture = renderer.render(view, (640, 480), table)  # (480, 640, 4) premultiplie
   border so a sample is one table load and eight neighbouring reads
   (`Tents`; `CodedTents` keeps 16-bit codes)
 - **Meshes** -- `MeshRenderer`: unstructured cells of any 3D shape,
-  polyhedra, structured and curved grids; each sample found in the cells by
-  the dataset's cell search from the ray's last cell (`MeshSampler`)
+  polyhedra, structured and curved grids, whole or in pieces; each sample
+  found in the cells by the dataset's cell search from the ray's last cell
+  (`MeshSampler`)
 - **Any sampler** -- `VolumeRenderer` and `march`
 - **Rounds** -- a picture in launches of about `round_ms` (50) each, each ray
   going on from where the last left it (the same picture, bit for bit), given

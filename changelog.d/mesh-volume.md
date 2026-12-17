@@ -5,4 +5,6 @@
   fields of any order the dataset reads by cell id, vector fields by their
   magnitude. Each sample is found by the dataset's cell search from the cell the
   ray's last sample was in; empty space and holes are skipped by macrocells.
-  One piece in one process (#700).
+  A `PartitionedDataSet` in one process renders as one mesh where its pieces can
+  be one (structured grids listed as hexahedra first), else each piece over its
+  region of planes that separate them (`orderable`), composited (#700).

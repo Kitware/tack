@@ -272,3 +272,99 @@ def test_what_the_mesh_renderer_refuses():
         tr.MeshRenderer(_with_points(td.uniform_grid((4, 4)), lambda x: x[:, 0]), "f")
     with pytest.raises(KeyError):
         tr.MeshRenderer(_with_points(_image(), _blob), "missing")
+
+
+# -- pieces in one process ---------------------------------------------------------------
+
+def _pieces(data, parts, ghosts=1):
+    return td.split(data, parts, ghost_layers=ghosts)
+
+
+def test_pieces_that_can_be_one_mesh_render_as_it():
+    """Tetrahedral pieces with a ghost layer each are rendered as one mesh, as
+    advection takes them (``piece_set``): the picture is the whole mesh's, each ghost
+    cell drawn once."""
+    whole = td.tetrahedralize(_with_points(_image(9), _blob))
+    pieces = td.PartitionedDataSet([td.tetrahedralize(p) for p in
+                                    _pieces(_with_points(_image(9), _blob), (2, 2, 1))])
+    want = tr.MeshRenderer(whole, "f").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+    renderer = tr.MeshRenderer(pieces, "f")
+    assert renderer.pieces == "one mesh"
+    assert want[..., 3].max() > 0.3
+    np.testing.assert_allclose(renderer.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0), want,
+                               atol=1e-5)
+
+
+def test_curvilinear_pieces_render_as_one_mesh():
+    """A curvilinear grid's pieces, cut by index ranges, overlap in space, so no planes
+    order them: their cells are listed as hexahedra and they render as one mesh, the
+    whole grid's picture."""
+    pieces = _pieces(_with_points(_curvilinear(9), _blob), (2, 2, 1))
+    renderer = tr.MeshRenderer(pieces, "f")
+    assert renderer.pieces == "one mesh"
+    want = tr.MeshRenderer(_with_points(_curvilinear(9), _blob), "f").render(
+        VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+    assert want[..., 3].max() > 0.3
+    np.testing.assert_allclose(renderer.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0), want,
+                               atol=1e-5)
+
+
+def test_polyhedral_pieces_render_each_over_its_region():
+    """Polyhedral pieces (which cannot be one mesh) are each rendered over a region of
+    their own and composited front to back: a constant field gives the opacity of each
+    ray's length in the whole, exactly, and a varying one the whole mesh's picture but
+    for where each region's steps start."""
+    def polyhedra(field, parts):
+        return td.PartitionedDataSet([td.as_polyhedra(p) for p in
+                                      _pieces(_with_points(_image(9), field), parts)])
+
+    renderer = tr.MeshRenderer(polyhedra(lambda x: 0.5 + 0 * x[:, 0], (2, 2, 2)), "f")
+    assert renderer.pieces == "by regions" and len(renderer._parts) == 8
+    unit = 2.0
+    picture = renderer.render(VIEW, SIZE, _flat_table(0.05), 0.0, 1.0, unit_distance=unit,
+                              jitter=0.5)
+    length = _rays(VIEW, SIZE, [renderer.bounds])
+    expected = 1 - (1 - 0.05) ** (length / (unit * renderer.cell))
+    np.testing.assert_allclose(picture[..., 3], expected, atol=2e-4)
+    varying = tr.MeshRenderer(polyhedra(_blob, (2, 1, 2)), "f")
+    whole = tr.MeshRenderer(td.as_polyhedra(_with_points(_image(9), _blob)), "f")
+    got = varying.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0, sample_distance=0.25)
+    want = whole.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0, sample_distance=0.25)
+    assert want[..., 3].max() > 0.3
+    assert np.abs(got - want).max() < 0.02 and np.abs(got - want).mean() < 1e-3
+
+
+def test_planes_order_boxes_that_share_faces_and_not_others():
+    """``orderable`` cuts boxes that only touch into one region each, every region
+    holding its box; boxes that overlap have no such planes."""
+    boxes = [((i, j, 0), (i + 1, j + 1, 1)) for i in (0, 1) for j in (0, 1, 2)]
+    tree, regions = tr.orderable(boxes)
+    assert len(tree) == len(boxes) - 1
+    for (lo, hi), region in zip(boxes, regions):
+        assert all(region[2 * a] <= lo[a] and hi[a] <= region[2 * a + 1] for a in range(3))
+    assert tr.orderable([((0, 0, 0), (1, 1, 1)), ((0.5, 0, 0), (1.5, 1, 1))]) is None
+
+
+def test_pieces_no_planes_separate_are_refused():
+    """Two polyhedral meshes that overlap cannot be one mesh, nor cut apart."""
+    a = td.as_polyhedra(_with_points(_image(5), _blob))
+    b = td.as_polyhedra(_with_points(td.uniform_grid((5, 5, 5), origin=(0.5, 0.0, 0.0),
+                                                     spacing=(0.25, 0.25, 0.25)), _blob))
+    with pytest.raises(ValueError, match="no planes"):
+        tr.MeshRenderer(td.PartitionedDataSet([a, b]), "f")
+
+
+def test_stop_gives_up_every_piece_and_one_piece_is_its_mesh():
+    """``stop`` true gives the whole render up, every region's; a partitioned dataset
+    of one piece renders as that piece."""
+    renderer = tr.MeshRenderer(td.PartitionedDataSet(
+        [td.as_polyhedra(p) for p in _pieces(_with_points(_image(9), _blob), (2, 1, 1))]), "f")
+    assert renderer.pieces == "by regions"
+    empty = renderer.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0, stop=lambda: True)
+    assert renderer.interrupted and not empty.any()
+    single = _with_points(_image(9), _blob)
+    one = tr.MeshRenderer(td.PartitionedDataSet([single]), "f")
+    assert one.pieces is None
+    np.testing.assert_array_equal(
+        one.render(VIEW, SIZE, _ramp_table(), 0.0, 1.0),
+        tr.MeshRenderer(single, "f").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0))

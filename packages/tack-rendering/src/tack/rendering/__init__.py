@@ -31,7 +31,7 @@ VTK.
 
 from tack.rendering._amr import CodedTents, Tents, amr_tents
 from tack.rendering._march import macro_words, march, sub_away, visible
-from tack.rendering._mesh import MeshRenderer, MeshSampler
+from tack.rendering._mesh import MeshRenderer, MeshSampler, orderable
 from tack.rendering._renderer import (
     AMRRenderer,
     VolumeRenderer,
@@ -52,6 +52,7 @@ __all__ = [
     "blend",
     "macro_words",
     "march",
+    "orderable",
     "perspective",
     "sub_away",
     "visible",

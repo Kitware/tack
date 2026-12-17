@@ -513,9 +513,32 @@ coincide are one point, so the cells are connected. A corner that lies on a
 finer neighbour's face stays where it is, a *hanging* point, as the tree has
 it. Every filter that reads cell data works on the leaves.
 
-Over MPI ranks, each rank holds whole trees, and `world=` says where the
-others are. `vtk_to_dataset` reads a `vtkHyperTreeGrid` with branching
-factor 2, and `dataset_to_vtk` writes one back, a mask as hidden cells.
+`vtk_to_dataset` reads a `vtkHyperTreeGrid` with branching factor 2, and
+`dataset_to_vtk` writes one back, a mask as hidden cells.
+
+### A rank's part of a forest
+
+A simulation spread over MPI ranks cuts its leaves to balance the work: whole
+trees a rank, or runs of a space-filling curve that cut through trees, or any
+list (xRAGE's pieces). Each rank gives the octree its own leaves with
+`partial=True` (on the constructor or `from_cells`) and `world=` for the
+ranks. Tack makes the part whole: the missing ancestors are added, with NaN
+values, and a refined node's children another rank holds become *placeholder*
+leaves marked `REMOTECELL`. A placeholder is always hidden too: it has no
+value, reductions do not count it, and no filter reads it or puts it in its
+output. Every filter then runs on the rank's part as on a whole octree, and
+reductions over `world` (`statistics`, `entropy`, `probe`) are the whole
+forest's.
+
+```python
+# This rank's leaves (tree, level, key), as the simulation dealt them.
+octree = td.OctreeDataSet(roots, tree, level, key, fields={"rho": rho},
+                          world=world, partial=True)
+```
+
+Without `partial`, a node whose parent is missing, or a refined node short of
+children, is refused, so data that should be whole is checked. Written to VTK,
+a placeholder is a hidden cell.
 
 ## Counting and weighting
 
@@ -537,6 +560,7 @@ shows them.
 | `REFINEDPOINT` | coarse AMR points where a finer level has a point | yes, valid data | no |
 | `DUPLICATEPOINT` | AMR points a lower-numbered sibling also holds | yes | no |
 | `HIDDENCELL` | masked octree nodes; cells whose data is not valid | yes | no, and filters skip them |
+| `REMOTECELL` | an octree's placeholders for leaves another rank holds (always with `HIDDENCELL`) | yes | no, and filters skip them |
 
 `Ghosts.MASKED_CELLS` (hidden and refined) is what filters that make cells
 leave out. `Ghosts.SKIPPED_CELLS` and `Ghosts.SKIPPED_POINTS` are what

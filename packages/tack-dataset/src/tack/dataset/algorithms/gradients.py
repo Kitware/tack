@@ -975,13 +975,21 @@ def gradients(data, field, at="cells", level=None):
     gradient as the sibling computes it: inside a box, box by box's, bit for
     bit.
 
+    Of an ``OctreeDataSet`` (its cell field by name, at its cells), a cell
+    field's gradient is not zero: it is a local linear fit at each visible leaf,
+    by least squares over the visible leaves across its faces, each weighted by
+    the inverse squared distance between centres -- exact for a linear field.
+    The result is the octree with a field ``gradient`` on its nodes, NaN at
+    refined and hidden ones.
+
     Parameters
     ----------
-    data : DataSet or AMRDataSet
+    data : DataSet, AMRDataSet or OctreeDataSet
         The dataset.
     field : Field or str or tuple
         ``H1``, ``L2`` or ``Constant``, scalar or vector, or its key (by name on
-        an ``AMRDataSet``, whose field must not be on the cells alone).
+        an ``AMRDataSet`` or ``OctreeDataSet``; an ``AMRDataSet``'s must not be on
+        the cells alone).
     at : str or L2, optional
         ``"cells"`` (default: each cell's parametric center), ``"points"``, or
         an ``L2`` space of the dataset.
@@ -991,10 +999,11 @@ def gradients(data, field, at="cells", level=None):
 
     Returns
     -------
-    Field
+    Field or OctreeDataSet
         A 3-vector per entity of a scalar; of a vector of ``k`` components
         ``3k`` values, row by row -- ``d(u_i)/d(x_j)`` at ``3 * i + j``, the
-        layout of VTK's and Viskores' gradient tensors.
+        layout of VTK's and Viskores' gradient tensors. Of an octree, the octree
+        with these as its field ``gradient``.
 
     Raises
     ------
@@ -1032,7 +1041,10 @@ def gradients(data, field, at="cells", level=None):
     -1e-3) takes its Green-Gauss gradient at every corner.
     """
     from tack.dataset.amr import AMRDataSet
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        return _octree_gradients(data, field, at, level)
     if isinstance(data, AMRDataSet):
         from tack.dataset.box_set import over_box_set
 
@@ -1118,3 +1130,24 @@ def gradients(data, field, at="cells", level=None):
 def _on_cells_alone(space):
     """Whether ``space`` holds one value a cell (``Constant``, or values on cells)."""
     return isinstance(space, Constant) or (isinstance(space, Values) and space.on == "cells")
+
+
+def _octree_gradients(octree, field, at, level):
+    """``gradients`` of an ``OctreeDataSet``'s cell field: the octree with ``gradient``
+    (``_octree_gradients``)."""
+    from tack.dataset import units
+    from tack.dataset.algorithms._octree_gradients import octree_gradients
+    from tack.dataset.algorithms.octrees import _with
+
+    if not isinstance(field, str):
+        raise TypeError("gradients of an OctreeDataSet take a field by name")
+    if at != "cells" or level is not None:
+        raise ValueError("an octree's gradients are at its cells, over every level")
+    gradient = octree_gradients(octree, field)
+    out = _with(octree, list(octree.fields))
+    out.fields = {**out.fields, "gradient": gradient}
+    unit = octree.units.get(field)
+    if unit is not None:
+        unit = units.derived(unit, (octree.unit, -1)) if octree.unit else unit
+        out.units = {**out.units, "gradient": unit}
+    return out

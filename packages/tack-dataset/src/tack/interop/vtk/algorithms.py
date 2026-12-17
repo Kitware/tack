@@ -88,6 +88,8 @@ __all__ = [
     "AsPolygons",
     "AsPolyhedra",
     "AverageDown",
+    "AverageUp",
+    "AxisSlice",
     "BoundaryFaces",
     "Calculator",
     "CellCenters",
@@ -108,6 +110,7 @@ __all__ = [
     "EdgeLengths",
     "Elevation",
     "Entropy",
+    "ExtractBox",
     "ExtractCells",
     "ExtractEdges",
     "ExtractExtent",
@@ -125,11 +128,13 @@ __all__ = [
     "Glyphs",
     "Gradients",
     "HaloCatalog",
+    "Histogram",
     "ImplicitValues",
     "Integrate",
     "Interpolate",
     "Isovolume",
     "Jump",
+    "LimitDepth",
     "LogValues",
     "Magnitude",
     "Mask",
@@ -142,6 +147,7 @@ __all__ = [
     "PointNormals",
     "Probe",
     "Project",
+    "ProjectAlong",
     "RemoveGhosts",
     "RunningStatistics",
     "Shrink",
@@ -309,6 +315,12 @@ def _converted(vtk_data):
     return vtk_to_dataset(vtk_data, dtype=None, copy=False, polyhedral=polyhedral)
 
 
+def _native_octree(data):
+    """Whether ``data`` is a ``vtkTackOctreeGrid`` (by its data type: VTK 9.7.1 has no
+    Python data objects, and no such type)."""
+    return hasattr(data, "IsDataType") and data.IsDataType("vtkTackOctreeGrid")
+
+
 def _as_dataset(vtk_data, device=None, world=None):
     """``vtk_to_dataset(vtk_data, dtype=None, copy=False)``, the same Tack dataset for
     the same VTK dataset unchanged (each piece of a ``vtkPartitionedDataSet``);
@@ -320,6 +332,16 @@ def _as_dataset(vtk_data, device=None, world=None):
 
     if isinstance(device, str):
         device = tack.device(device)
+    if _native_octree(vtk_data):
+        octree = vtk_data.dataset
+        if device is None or octree.device == device:
+            return octree
+        # Moved once for this octree and device, as a VTK dataset's copies are.
+        moved = getattr(vtk_data, "_tack_moved", None)
+        if moved is None or moved[0] is not octree or moved[1] != device:
+            moved = (octree, device, octree.to_device(device))
+            vtk_data._tack_moved = moved
+        return moved[2]
     if isinstance(vtk_data, vtkOverlappingAMR):
         return _as_hierarchy(vtk_data, device, world)
     if isinstance(vtk_data, vtkPartitionedDataSet):
@@ -796,13 +818,20 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     ``AMR_PORTS`` are the ports that take an AMR hierarchy
     (``vtkOverlappingAMR``), the Tack function given the ``AMRDataSet``
     whole; on port 0 of any other filter it runs box by box unless ``BY_BOX``
-    is false, and anywhere else one is refused.
+    is false, and anywhere else one is refused. ``OCTREE_PORTS`` are the ports
+    that take a ``vtkHyperTreeGrid``, the Tack function given the
+    ``OctreeDataSet``, and a ``vtkTackOctreeGrid`` (Tack's octree as it is); the
+    output is then ``OCTREE_OUTPUT``'s type, an octree by default: a
+    ``vtkHyperTreeGrid`` for one, a ``vtkTackOctreeGrid`` for the other, so a chain
+    of Tack's octree filters never converts.
     """
 
     OUTPUT = "vtkUnstructuredGrid"
     INPUTS = 1
     REQUIRED_INPUTS = None
     AMR_PORTS = ()
+    OCTREE_PORTS = ()
+    OCTREE_OUTPUT = "vtkHyperTreeGrid"
     BY_BOX = True
     FUNCTION = None
     FIELDS = ()
@@ -958,6 +987,9 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if port in self.AMR_PORTS:
             # A partitioned collection already, in VTK's model: named for what it is.
             info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkOverlappingAMR")
+        if port in self.OCTREE_PORTS:
+            info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkHyperTreeGrid")
+            info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkTackOctreeGrid")
         required = self.INPUTS if self.REQUIRED_INPUTS is None else self.REQUIRED_INPUTS
         if port >= required:
             info.Set(vtkAlgorithm.INPUT_IS_OPTIONAL(), 1)
@@ -994,6 +1026,15 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if isinstance(input, vtkOverlappingAMR):
             # A hierarchy, unless the filter makes a type of its own.
             return vtkOverlappingAMR if self.OUTPUT is None else getattr(dm, self.OUTPUT)
+        if isinstance(input, dm.vtkHyperTreeGrid):
+            return getattr(dm, self.OCTREE_OUTPUT)
+        if _native_octree(input):
+            # Tack's octree in gives Tack's octree out: no conversion between filters.
+            if self.OCTREE_OUTPUT == "vtkHyperTreeGrid":
+                from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+                return vtkTackOctreeGrid
+            return getattr(dm, self.OCTREE_OUTPUT)
         if isinstance(input, vtkPartitionedDataSet):
             return vtkPartitionedDataSet
         if self._gives_polydata(input):
@@ -1176,6 +1217,12 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         result = self.execute(self._dataset(vtk_data, self.device))
         if isinstance(result, AMRDataSet):
             return _amr_output(vtk_data, result)
+        if _native_octree(vtk_data) and self.OCTREE_OUTPUT == "vtkHyperTreeGrid":
+            from tack.dataset import OctreeDataSet
+            from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+            if isinstance(result, OctreeDataSet):
+                return vtkTackOctreeGrid(result)
         out = dataset_to_vtk(result, copy=False)
         return _as_polydata(out) if self._gives_polydata(vtk_data) else out
 
@@ -1310,6 +1357,10 @@ class _FieldAlgorithm(TackAlgorithm):
         return out
 
     def _unit(self, vtk_data):
+        from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid
+
+        if isinstance(vtk_data, vtkHyperTreeGrid) or _native_octree(vtk_data):
+            return self._octree_unit(vtk_data)
         data = self._dataset(vtk_data, self.device)
         if isinstance(vtk_data, vtkPartitionedDataSet):
             # Iterating a partitioned dataset gives its non-empty partitions, the
@@ -1337,6 +1388,26 @@ class _FieldAlgorithm(TackAlgorithm):
         if kept is not None:
             # The output is a new object over the same arrays: the same Tack dataset.
             _remember(output, kept[1][None])
+
+    #: Of an octree, the fields the function adds that take the filter's ``name``.
+    OCTREE_NAMED = ()
+
+    def _octree_unit(self, vtk_data):
+        """Of an octree (a ``vtkHyperTreeGrid`` or a ``vtkTackOctreeGrid``): the octree
+        the function gives, its input with the new fields, of the input's kind."""
+        from tack.interop.vtk import dataset_to_vtk
+
+        result = self._function()(self._dataset(vtk_data, self.device), **self.arguments())
+        name = self._output_name() if self.OCTREE_NAMED else None
+        renamed = {old: name for old in self.OCTREE_NAMED if name and old != name}
+        if renamed:
+            result.fields = {renamed.get(n, n): v for n, v in result.fields.items()}
+            result.units = {renamed.get(n, n): u for n, u in result.units.items()}
+        if _native_octree(vtk_data):
+            from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+            return vtkTackOctreeGrid(result)
+        return dataset_to_vtk(result)
 
     def _with_fields(self, block, piece):
         """A new VTK dataset of ``block``'s structure and arrays, and the fields
@@ -1486,8 +1557,18 @@ class _OfAComponent(TackAlgorithm):
                                 "'magnitude'")
 
     def compute(self, data):
+        from tack.dataset import OctreeDataSet
+
         arguments = self.arguments()
-        arguments["field"] = _component_of(data, arguments["field"], self.component)
+        if isinstance(data, OctreeDataSet):
+            # An octree's fields are by name, on its nodes, and scalar.
+            key = arguments["field"]
+            arguments["field"] = key[0] if isinstance(key, tuple) else key
+            if self.component not in (None, 0):
+                raise ValueError(f"{type(self).__name__} of an octree takes a scalar field, "
+                                 f"not a component {self.component!r}")
+        else:
+            arguments["field"] = _component_of(data, arguments["field"], self.component)
         return self._function()(data, **arguments)
 
 
@@ -1497,7 +1578,8 @@ class Contour(_OfAComponent):
     It gives the isosurface (isolines in 2D) of a point field at ``value`` (a
     number or a sequence of them); of a vector field, its ``component`` (the
     first by default, as VTK's ``ArrayComponent``). Its VTK counterpart is
-    ``vtkContourFilter``.
+    ``vtkContourFilter``. Of a ``vtkHyperTreeGrid``, its cell field's contour on
+    the dual grid, as ``vtkHyperTreeGridContour`` makes it.
 
     Parameters
     ----------
@@ -1516,6 +1598,8 @@ class Contour(_OfAComponent):
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "contour"
+    OCTREE_PORTS = (0,)
+    OCTREE_OUTPUT = "vtkPolyData"
     FIELDS = ("field",)
 
     field = Parameter(None, "the point field's name")
@@ -1543,6 +1627,8 @@ class SlicePlane(TackAlgorithm):
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "slice_plane"
+    OCTREE_PORTS = (0,)
+    OCTREE_OUTPUT = "vtkPolyData"
 
     origin = Parameter((0.0, 0.0, 0.0), "a point of the plane")
     normal = Parameter((1.0, 0.0, 0.0), "the plane's normal")
@@ -1616,7 +1702,9 @@ class Threshold(_OfAComponent):
     at all of a cell's points, or any with ``all_points=False``); of a vector
     field, its ``component`` (the first by default) or its magnitude
     (``component="magnitude"``), as VTK's selected-component mode. Its VTK
-    counterpart is ``vtkThreshold``.
+    counterpart is ``vtkThreshold``. Of a ``vtkHyperTreeGrid``, it gives the grid
+    with the leaves outside the range masked, as ``vtkHyperTreeGridThreshold``
+    does.
 
     Parameters
     ----------
@@ -1635,6 +1723,7 @@ class Threshold(_OfAComponent):
 
     FUNCTION = "threshold"
     FIELDS = ("field",)
+    OCTREE_PORTS = (0,)
 
     field = Parameter(None, "the field")
     lower = Parameter(float("-inf"), "the lowest value kept")
@@ -1743,11 +1832,22 @@ class ConnectedComponents(_Whole):
 
     OUTPUT = None
     FUNCTION = "connected_components"
+    OCTREE_PORTS = (0,)
 
     def _unit(self, vtk_data):
         # The input with the two arrays: its own type, as VTK's filter keeps it
-        # (dataset_to_vtk would make a polygonal input an unstructured grid).
+        # (dataset_to_vtk would make a polygonal input an unstructured grid). An
+        # octree's result is the octree with ``region``.
+        from tack.dataset import OctreeDataSet
+        from tack.interop.vtk import dataset_to_vtk
+
         result = self.execute(self._dataset(vtk_data, self.device))
+        if isinstance(result, OctreeDataSet):
+            if _native_octree(vtk_data):
+                from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+                return vtkTackOctreeGrid(result)
+            return dataset_to_vtk(result, copy=False)
         return _arrays_onto(vtk_data, result, ["region", "point_region"], keep=True)
 
 
@@ -1913,7 +2013,9 @@ class Gradients(_FieldAlgorithm):
     """Runs ``td.gradients`` in a VTK pipeline.
 
     It gives the gradient of ``field`` as a new array ``name``, on the cells (or
-    the points, ``at="points"``). Its VTK counterpart is ``vtkGradientFilter``.
+    the points, ``at="points"``). Its VTK counterpart is ``vtkGradientFilter``. Of
+    an octree (a ``vtkHyperTreeGrid`` or ``vtkTackOctreeGrid``), the octree with
+    the gradient at its leaves, as ``vtkHyperTreeGridGradient`` gives it.
 
     Parameters
     ----------
@@ -1932,6 +2034,8 @@ class Gradients(_FieldAlgorithm):
 
     FUNCTION = "gradients"
     FIELDS = ("field",)
+    OCTREE_PORTS = (0,)
+    OCTREE_NAMED = ("gradient",)
 
     field = Parameter(None, "the field")
     at = Parameter("cells", "cells or points")
@@ -2177,6 +2281,8 @@ class Slice(TackAlgorithm):
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "slice"
+    OCTREE_PORTS = (0,)
+    OCTREE_OUTPUT = "vtkPolyData"
     IMPLICIT = ("function",)
 
 
@@ -2856,7 +2962,8 @@ class FlowQuantities(_FieldAlgorithm):
     """Runs ``td.flow_quantities`` in a VTK pipeline.
 
     It gives ``divergence``, ``vorticity`` and ``q_criterion`` from a velocity's
-    ``gradient`` field. VTK's ``vtkGradientFilter`` computes them too.
+    ``gradient`` field. VTK's ``vtkGradientFilter`` computes them too. Of an octree
+    (a ``vtkHyperTreeGrid`` or ``vtkTackOctreeGrid``), the octree with the three.
 
     Parameters
     ----------
@@ -2873,6 +2980,7 @@ class FlowQuantities(_FieldAlgorithm):
 
     FUNCTION = "flow_quantities"
     FIELDS = ("gradient",)
+    OCTREE_PORTS = (0,)
 
 
 _SPACES = {"points": "H1", "cells": "Constant"}
@@ -3848,6 +3956,8 @@ class DualGrid(TackAlgorithm):
     corners leaf cells share, collapsed where levels meet. A ``vtkContourFilter``
     of it does not crack between levels, where a contour of the boxes' own cells
     does. ParaView's counterpart is ``vtkAMRDualGridHelper`` (its dual contour).
+    Of a ``vtkHyperTreeGrid``, the dual grid of its leaves, as
+    ``vtkHyperTreeGridToDualGrid`` makes it.
 
     Parameters
     ----------
@@ -3864,13 +3974,16 @@ class DualGrid(TackAlgorithm):
 
     OUTPUT = "vtkUnstructuredGrid"
     AMR_PORTS = (0,)
+    OCTREE_PORTS = (0,)
+    OCTREE_OUTPUT = "vtkUnstructuredGrid"
     FUNCTION = "dual_grid"
 
     def compute(self, data):
-        from tack.dataset import AMRDataSet
+        from tack.dataset import AMRDataSet, OctreeDataSet
 
-        if not isinstance(data, AMRDataSet):
-            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR), not a "
+        if not isinstance(data, (AMRDataSet, OctreeDataSet)):
+            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR) or an octree "
+                            f"(vtkHyperTreeGrid, vtkTackOctreeGrid), not a "
                             f"{type(data).__name__}")
         return super().compute(data)
 
@@ -4947,3 +5060,198 @@ class Streaklines(_Particles):
 
 
 del tack
+
+# ── Octrees ─────────────────────────────────────────────────────────
+
+
+class _Octree(TackAlgorithm):
+    """A filter only an octree (``vtkHyperTreeGrid``) takes, giving one."""
+
+    OUTPUT = None
+    OCTREE_PORTS = (0,)
+
+    def compute(self, data):
+        from tack.dataset import OctreeDataSet
+
+        if not isinstance(data, OctreeDataSet):
+            raise TypeError(f"{type(self).__name__} takes an octree (vtkHyperTreeGrid, "
+                            f"vtkTackOctreeGrid), not a {type(data).__name__}")
+        return self._function()(data, **self.arguments())
+
+
+class AverageUp(_Octree):
+    """Runs ``td.average_up`` in a VTK pipeline.
+
+    It gives the octree with each refined node the mean of its visible leaves,
+    weighted by measure. Its VTK counterpart is ``vtkHyperTreeGridEvaluateCoarse``
+    with ``OPERATOR_AVERAGE``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.average_up``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "average_up"
+
+
+class LimitDepth(_Octree):
+    """Runs ``td.limit_depth`` in a VTK pipeline.
+
+    It gives the octree's nodes down to ``depth``, those refined below it leaves
+    of their leaves' mean. Its VTK counterpart is ``vtkHyperTreeGridDepthLimiter``
+    after ``vtkHyperTreeGridEvaluateCoarse``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.limit_depth``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "limit_depth"
+
+
+class AxisSlice(_Octree):
+    """Runs ``td.axis_slice`` in a VTK pipeline.
+
+    It gives the plane at ``position`` along ``axis`` of a 3D octree, as a 2D
+    octree. Its VTK counterpart is ``vtkHyperTreeGridAxisCut``.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.axis_slice``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "axis_slice"
+
+
+class ExtractBox(_Octree):
+    """Runs ``td.extract_box`` in a VTK pipeline.
+
+    It gives the octree's subtrees that meet the box from ``lower`` to ``upper``.
+    VTK has no counterpart for a hyper tree grid.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.extract_box``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "extract_box"
+
+
+class ProjectAlong(_Octree):
+    """Runs ``td.project_along`` in a VTK pipeline.
+
+    It gives a field's integral along ``axis`` of a 3D octree (or, with
+    ``weight``, its weighted mean along the line of sight), as a 2D octree of the
+    columns. yt's projections are its counterpart; VTK has none.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.project_along``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    FUNCTION = "project_along"
+
+
+class Histogram(TackAlgorithm):
+    """Runs ``td.histogram`` in a VTK pipeline.
+
+    It bins an octree's (a ``vtkHyperTreeGrid``'s) visible leaves by one field
+    or two, each weighted by its measure times ``weight``: a ``vtkTable``, a row
+    per bin, with columns ``lower`` and ``upper`` (``lower0``, ``upper0``,
+    ``lower1``, ``upper1`` for two fields, the first's bins slowest), ``count``,
+    ``weight``, and each of ``means`` by its name. yt's profiles and phase plots
+    are its counterpart.
+
+    Parameters
+    ----------
+    **parameters : object
+        The algorithm's parameters by name, each also a property:
+        ``td.histogram``'s arguments but the data, with its defaults; and
+        ``device`` and ``world``, as every algorithm takes them.
+
+    Raises
+    ------
+    TypeError
+        If a parameter's name is not one the algorithm has.
+    """
+
+    OUTPUT = "vtkTable"
+    OCTREE_PORTS = (0,)
+    FUNCTION = "histogram"
+
+    def RequestDataObject(self, request, inInfo, outInfo):
+        from vtkmodules.vtkCommonDataModel import vtkTable
+
+        output = outInfo.GetInformationObject(0)
+        current = output.Get(vtkDataObject.DATA_OBJECT())
+        if current is None or not current.IsA("vtkTable"):
+            output.Set(vtkDataObject.DATA_OBJECT(), vtkTable())
+        return 1
+
+    def RequestData(self, request, inInfo, outInfo):
+        import numpy as np
+
+        from tack.dataset import OctreeDataSet
+
+        self._run_world = self._world()
+        data = self._dataset(self.GetInputData(inInfo, 0, 0), self.device)
+        if not isinstance(data, OctreeDataSet):
+            raise TypeError(f"Histogram takes an octree (vtkHyperTreeGrid, vtkTackOctreeGrid), "
+                            f"not a {type(data).__name__}")
+        arguments = self.arguments()
+        result = self._function()(data, **arguments)
+        two = isinstance(arguments["by"], (tuple, list))
+        edges = [np.asarray(e, np.float64) for e in (arguments["edges"] if two
+                                                     else (arguments["edges"],))]
+        grids = np.meshgrid(*[np.arange(len(e) - 1) for e in edges], indexing="ij")
+        columns = {}
+        for axis, (e, index) in enumerate(zip(edges, grids)):
+            suffix = str(axis) if two else ""
+            columns["lower" + suffix] = e[index.reshape(-1)].tolist()
+            columns["upper" + suffix] = e[index.reshape(-1) + 1].tolist()
+        columns["count"] = [int(c) for c in result.count.reshape(-1)]
+        columns["weight"] = result.weight.reshape(-1).tolist()
+        for name, values in result.means.items():
+            columns[name] = values.reshape(-1).tolist()
+        self.GetOutputData(outInfo, 0).ShallowCopy(_table(columns))
+        return 1

@@ -167,7 +167,10 @@ class Ghosts:
     valid there (a blanked cell). ``REFINEDCELL`` marks a cell a finer AMR
     level covers, whose data are valid but superseded, and ``REFINEDPOINT`` (a
     Tack bit; VTK has no such point bit) a point at whose location a finer
-    level has one. Filters that make cells leave hidden and refined cells out
+    level has one. ``REMOTECELL`` (a Tack bit, past VTK's) marks an octree's
+    placeholder leaf, a part of a tree another rank holds; it is always set with
+    ``HIDDENCELL``, so everything that skips hidden cells skips it, and written
+    to VTK it is hidden. Filters that make cells leave hidden and refined cells out
     (``MASKED_CELLS``); reductions leave out every skipped bit. The other bits
     are carried, not read.
 
@@ -185,6 +188,7 @@ class Ghosts:
     REFINEDCELL = 8
     EXTERIORCELL = 16
     HIDDENCELL = 32
+    REMOTECELL = 64
     DUPLICATEPOINT = 1
     HIDDENPOINT = 2
     REFINEDPOINT = 8

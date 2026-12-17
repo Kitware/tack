@@ -60,11 +60,15 @@ def _run(size, body):
     hub = _Hub(size)
     results, errors = [None] * size, []
     default = dispatch._current_backend
+    # A thread's launches need the device usable there: CUDA's context is current
+    # only where it was made (CUDA_ERROR_INVALID_CONTEXT otherwise); elsewhere a no-op.
+    probe = tack.empty((1,))
 
     def run(rank):
         try:
             dispatch._current_backend = default
-            results[rank] = body(_ThreadWorld(hub, rank))
+            with probe._buffer.thread_binding():
+                results[rank] = body(_ThreadWorld(hub, rank))
         except BaseException as error:
             errors.append(error)
             hub.barrier.abort()

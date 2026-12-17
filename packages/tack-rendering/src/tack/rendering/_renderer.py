@@ -4,7 +4,7 @@
 """Volume renderers: a sampler, its macrocells, and the march that draws them.
 
 ``VolumeRenderer`` holds what every volume renders from (a sampler with
-``sample(p, first, stop)``, its bounds, its finest cell, its macrocells and their
+``sample(p, first, stop, hint)``, its bounds, its finest cell, its macrocells and their
 value and level ranges) and ``render`` draws a picture of it. ``AMRRenderer`` makes
 those from an ``AMRDataSet``'s cell field.
 
@@ -188,10 +188,11 @@ class VolumeRenderer:
     Parameters
     ----------
     sampler : object
-        A device class with ``sample(p, first, stop)``, which returns the
-        value at ``p``, the size of the data there (the march's step is
-        ``sample_distance`` of it), and 1 where any data reaches ``p`` (0 in
-        empty space, which shows nothing).
+        A device class with ``sample(p, first, stop, hint)``, which returns
+        the value at ``p``, the size of the data there (the march's step is
+        ``sample_distance`` of it), 1 where any data reaches ``p`` (0 in
+        empty space, which shows nothing), and the hint the ray's next sample
+        is given (-1 at its first; ``march``).
     bounds : tuple of float
         The volume's box, ``(x0, x1, y0, y1, z0, z1)``.
     cell : float

@@ -16,7 +16,7 @@ any GPU backend, whichever holds the data.
 | Render a hierarchy over MPI ranks | `tr.AMRRenderer(amr, "density")` on every rank, then `render(...)` on every rank | The picture on rank 0, `None` on the others |
 | Balance the ranks for a transfer function | `tr.AMRRenderer(amr, "density", balance=(table, lo, hi))`, or `rebalance(table, lo, hi)` | Regions cut by the cells the table shows |
 | Balance the ranks for a view | `renderer.rebalance(measured=True)` after a frame | Regions cut again by each rank's last march |
-| Render your own field | `tr.VolumeRenderer(sampler, bounds, cell, grid, lows, highs)` | A renderer of any device class with `sample(p, first, stop)` |
+| Render your own field | `tr.VolumeRenderer(sampler, bounds, cell, grid, lows, highs)` | A renderer of any device class with `sample(p, first, stop, hint)` |
 
 **AMR hierarchies.** Every active cell (one no finer box covers) is a tent
 basis function about its centre, its level's cell wide; the value at a point is

@@ -3,12 +3,15 @@
 
 """The march every volume renderer shares, and the empty space it skips.
 
-A *sampler* is a device class with ``sample(p, first, stop)``: the field's value
-at ``p``, the size of the data there, which sets the step, and 1 where any data
-reaches ``p`` (0 in empty space, which shows nothing, whatever a value of 0 would);
+A *sampler* is a device class with ``sample(p, first, stop, hint)``, which gives
+``(value, size, valid, hint)``: the field's value at ``p``, the size of the data
+there, which sets the step, 1 where any data reaches ``p`` (0 in empty space, which
+shows nothing, whatever a value of 0 would), and the hint for the ray's next sample.
 ``first`` and ``stop`` are the levels whose data reaches ``p``'s macrocell (from its
-word), which a sampler may use to sum fewer levels or ignore. ``march`` takes any
-sampler.
+word), which a sampler may use to sum fewer levels or ignore. ``hint`` is what the
+sampler returned for the ray's last sample, -1 at its first: a mesh's sampler keeps
+the cell it found there, where the next sample's cell mostly is; others return it
+unchanged. ``march`` takes any sampler.
 
 Empty space is skipped at two scales:
 
@@ -159,7 +162,7 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
     Parameters
     ----------
     sampler : device class
-        The sampler, with ``sample(p, first, stop)``.
+        The sampler, with ``sample(p, first, stop, hint)``.
     starts : tack.Array
         Each ray's entry point (3-vectors).
     dirs : tack.Array
@@ -235,6 +238,7 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
         scale = 1.0 / (hi - lo)
         first = 0
         stop = 0
+        hint = -1
         while t < t1 and steps < most:
             # On to the next point that can show. A loop of its own: the threads of a
             # GPU's group run in step, and this way they sample together, where one
@@ -301,7 +305,7 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                             fresh = 1
                             seeking = 1
             if seeking == 0:
-                value, size, data = sampler.sample(p0 + d * t, first, stop)
+                value, size, data, hint = sampler.sample(p0 + d * t, first, stop, hint)
                 h = max(factor * size, min_step)
                 if t + h <= t:
                     # A step that would not advance: on from here, as after a skip.

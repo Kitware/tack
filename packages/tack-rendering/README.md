@@ -4,10 +4,12 @@ Volume rendering for [Tack](https://github.com/Kitware/tack): `tack.rendering`.
 
 Rays are marched by a Tack kernel on Tack's device, so the renderer runs on
 every backend `tack-core` supports -- CPU, Metal, CUDA, HIP and Level Zero --
-from one source. A sampler implements `sample(p, first, stop)` and returns
-`(value, size, valid)`. Set `valid` to 1 when data contributes at `p` and 0
+from one source. A sampler implements `sample(p, first, stop, hint)` and returns
+`(value, size, valid, hint)`. Set `valid` to 1 when data contributes at `p` and 0
 in empty space. The march uses `size` to set the sampling step and skips empty
-space using macrocells and divided macrocells.
+space using macrocells and divided macrocells. It hands each sample the hint the
+ray's last sample returned (-1 at its first), so a mesh's sampler can start
+looking for a point's cell where the last point's was.
 
 ```python
 import numpy as np

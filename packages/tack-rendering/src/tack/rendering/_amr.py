@@ -482,7 +482,7 @@ def _fill_bricks(hierarchy, slots, out):
 
 @tack.device_class
 class Tents:
-    """Lays out an AMR hierarchy's cells for the march; ``sample(p, first, stop)`` is the sampler.
+    """Lays out an AMR hierarchy's cells for the march; ``sample(p, first, stop, hint)`` is the sampler.
 
     Its arrays are ``values``, every brick's cells with its border, one brick
     after another, ``REFINED`` where refined or in no box; ``levels``, 8 ints
@@ -750,7 +750,7 @@ class Tents:
         return num, den, 1 if holding > ACTIVE else 0
 
     @tack.func
-    def sample(self, p, first, stop):
+    def sample(self, p, first, stop, hint):
         """Samples the levels whose tents reach a point.
 
         Parameters
@@ -762,6 +762,8 @@ class Tents:
         stop : int
             One past the last level to sample (the levels whose tents reach
             ``p``'s macrocell).
+        hint : int
+            The ray's hint, which tents do not use.
 
         Returns
         -------
@@ -773,6 +775,8 @@ class Tents:
         valid : int
             1 where any tent reaches ``p``; 0 in empty space (between boxes, or
             where every cell is hidden), whose value of 0 is no sample.
+        hint : int
+            ``hint``, unchanged.
         """
         num = 0.0
         den = 0.0
@@ -789,7 +793,7 @@ class Tents:
         if den > 0.0:
             out = num / den
             reached = 1
-        return out, size, reached
+        return out, size, reached, hint
 
 
 @tack.kernel
@@ -975,7 +979,7 @@ def amr_tents(amr, field, keep=None, bits=32):
 @tack.kernel
 def _tents_at(tents, ps, first, stop, values, sizes):
     for n in range(ps.shape[0]):
-        value, size, _ = tents.sample(ps[n], first, stop)
+        value, size, _, _ = tents.sample(ps[n], first, stop, -1)
         values[n] = value
         sizes[n] = size
 

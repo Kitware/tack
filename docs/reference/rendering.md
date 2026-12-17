@@ -202,7 +202,19 @@ them), and an interrupted one keeps what fits, joins or loses the rest (`overflo
 with a warning). Where a launch stops a ray, the record keeps what finding a
 fragment's ends needs, so a frame in rounds gives one launch's fragments. On four
 ranks at 1280x800 a fragments frame adds 105 to 115 MB a rank, about what a
-redistributed one adds. The re-entrant compositor (`_compositor.composite_reentrant`) merges
+redistributed one adds.
+
+**Memory in situ.** Where the simulation holds most of a rank's memory, three
+settings keep what rendering adds small: `bits=16` for a hierarchy's bricks,
+`mode="fragments"` so nothing moves, and `rays_at_once`, which marches a frame in
+tiles of that many rays, each tile's state (72 bytes a ray) made and let go in turn,
+so a frame adds a tile's state and the picture (16 bytes a pixel), not every ray's;
+a progressive frame then fills tile by tile. On AMR-Wind over four ranks at
+1280x800 (97 MB of data a rank), with tiles of 2^17 rays and 16-bit bricks, the
+renderer kept 151-159 MB a rank and a frame added 68-94 MB at its peak, against
+561-598 and 475 MB with none of them before the pool (CPU).
+
+The re-entrant compositor (`_compositor.composite_reentrant`) merges
 each pixel's lists by depth over the same radix-k rounds, joining fragments that
 touch and dropping those behind an opaque front at every round, and blends each
 list front to back. On the blunt fin in eight pieces over 2 and 4 ranks it is

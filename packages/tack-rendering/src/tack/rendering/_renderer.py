@@ -24,6 +24,7 @@ import numpy as np
 import tack
 from tack.rendering._amr import _macro_grid, _sub_grids, amr_tents
 from tack.rendering._march import (
+    _placed,
     _rays,
     _table_range,
     going_on,
@@ -364,15 +365,9 @@ class VolumeRenderer:
                 depths, ends = tack.empty((1,), tack.f32), 0
             else:
                 depths, ends = tack.array(np.ascontiguousarray(depth, f32).reshape(-1)), 1
-            starts = tack.empty((count,), tack.vec3(tack.f32))
-            dirs = tack.empty((count,), tack.vec3(tack.f32))
-            tmaxs = tack.empty((count,), tack.f32)
             open_upper = self._open_upper | sum(
                 1 << axis for axis in range(3) if box[2 * axis + 1] < self.extent[2 * axis + 1])
-            _rays(tack.array(coefficients), depths, ends, w, h, *relative, open_upper,
-                  starts, dirs, tmaxs)
-            # Each ray starts at its entry and runs its length from there.
-            tmins = tack.zeros((count,), tack.f32)
+            coefficients = tack.array(coefficients)
             sub = self.divided(divide) if divide >= 0 else None
             key = (table.tobytes(), float(lo), float(hi), divide)
             if self._words[0] != key:
@@ -390,12 +385,7 @@ class VolumeRenderer:
             asked = divide if sub is not None else -1
             if sub is not None and min_step >= min(self.grid["size"]) / (1 << divide):
                 asked = -1
-            # Each ray's state, from its start: the march goes on from it.
             out = tack.zeros((count,), tack.vec4(tack.f32))
-            hints = tack.full((count,), -1, tack.i32)
-            steps_taken = tack.zeros((count,), tack.i32)
-            fresh = tack.full((count,), 1, tack.i32)
-            active = tack.arange(count, dtype=tack.i32)
             tf = tack.array(table, tack.vec4())
             truncated = tack.zeros((1,), tack.i32)
             most = self._most_steps(box, sample_distance, min_step, asked)
@@ -403,24 +393,53 @@ class VolumeRenderer:
                          float(min_step), float(unit_distance * self.cell),
                          *self.grid["dims"], *self.grid["origin"], *self.grid["size"],
                          float(0.01 * self.cell), float(jitter), w, near, int(asked), most)
-            rays = (starts, dirs, tmins, tmaxs, out, hints, steps_taken, fresh)
             #: Where the march records fragments (``_record``), or None.
             self._recording = self._record(count)
             t1 = time.perf_counter()
-            if budget is None and round_ms is None:
-                rounds, interrupted = [], ((stop is not None and bool(stop()))
-                                           or (deadline is not None
-                                               and time.perf_counter() >= deadline))
-                if not interrupted:
-                    march(self._marched, *rays, active, count, *arguments, most, truncated,
-                          self._recording)
-                    # The march timed by waiting for its picture alone.
-                    out._buffer.synchronize()
-                    rounds = [1000 * (time.perf_counter() - t1)]
-            else:
-                rounds, interrupted = self._rounds(rays, active, count, arguments, most,
-                                                   truncated, budget, round_ms, stop,
-                                                   deadline, between)
+            # The rays in tiles of at most ``rays_at_once``, each tile's state made,
+            # marched and let go before the next's: a frame's memory, in situ.
+            at_once = count if self.rays_at_once is None else max(int(self.rays_at_once), 1)
+            rounds, interrupted = [], False
+            for base in range(0, count, at_once):
+                m = min(at_once, count - base)
+                # Each ray's state, from its start: the march goes on from it. Each ray
+                # starts at its entry and runs its length from there.
+                starts = tack.empty((m,), tack.vec3(tack.f32))
+                dirs = tack.empty((m,), tack.vec3(tack.f32))
+                tmaxs = tack.empty((m,), tack.f32)
+                _rays(coefficients, depths, ends, w, h, *relative, open_upper, starts, dirs,
+                      tmaxs, base)
+                colours = out if m == count else tack.zeros((m,), tack.vec4(tack.f32))
+                rays = (starts, dirs, tack.zeros((m,), tack.f32), tmaxs, colours,
+                        tack.full((m,), -1, tack.i32), tack.zeros((m,), tack.i32),
+                        tack.full((m,), 1, tack.i32))
+                active = tack.arange(m, dtype=tack.i32)
+                shown = between
+                if m != count and between is not None:
+                    def shown(tile, base=base):
+                        _placed(tile, out, base)
+                        between(out)
+                if budget is None and round_ms is None:
+                    interrupted = ((stop is not None and bool(stop()))
+                                   or (deadline is not None
+                                       and time.perf_counter() >= deadline))
+                    if not interrupted:
+                        t = time.perf_counter()
+                        march(self._marched, *rays, active, m, *arguments, most, truncated,
+                              self._recording, base)
+                        # The march timed by waiting for its picture alone.
+                        colours._buffer.synchronize()
+                        rounds.append(1000 * (time.perf_counter() - t))
+                else:
+                    more, interrupted = self._rounds(rays, active, m, arguments, most,
+                                                     truncated, budget, round_ms, stop,
+                                                     deadline, shown, base)
+                    rounds += more
+                if m != count:
+                    _placed(colours, out, base)
+                starts = dirs = tmaxs = colours = rays = active = None
+                if interrupted:
+                    break
             t2 = time.perf_counter()
             stopped = int(truncated[0])
         self.timings = {"rays_ms": 1000 * (t1 - t0), "march_ms": 1000 * (t2 - t1),
@@ -449,7 +468,7 @@ class VolumeRenderer:
         return self._fragments
 
     def _rounds(self, rays, active, count, arguments, most, truncated, budget, round_ms,
-                stop, deadline=None, between=None):
+                stop, deadline=None, between=None, base=0):
         """Marches ``rays`` in rounds: each launch takes the rays still going at most
         ``budget`` steps each, following ``round_ms`` toward that many ms a launch;
         ``stop`` is asked before each. Without a ``budget`` the first round's comes
@@ -484,7 +503,7 @@ class VolumeRenderer:
                     # The last round to end by the deadline, at the last round's rate.
                     taken = min(taken, max(int(left * rate / n), 1))
             march(self._marched, *rays, active, n, *arguments, taken, truncated,
-                  self._recording)
+                  self._recording, base)
             before = n
             # Waits for the launch: the count of the rays still going is read.
             active, n = going_on(rays[2], rays[3], rays[4], rays[6], active, n, most)
@@ -650,6 +669,13 @@ class VolumeRenderer:
 
     #: The most cells a proxy holds (``prepare_proxy``), by default.
     proxy_cells = PROXY_CELLS
+
+    #: The most rays marched at once: a frame's rays go in tiles of this many, each
+    #: tile's state (72 bytes a ray) made and let go in turn, so the memory a frame
+    #: adds is a tile's and the picture's (16 bytes a pixel), not 72 bytes a pixel;
+    #: for in situ, where memory is tight. A progressive frame then shows the tiles
+    #: in turn. ``None`` (the default) marches the whole frame at once.
+    rays_at_once = None
 
     def _proxy_source(self):
         """The data and field a proxy resamples (``probe``), ``(data, field)``: each

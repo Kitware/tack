@@ -312,8 +312,8 @@ def check_fragments(world):
 def check_fragment_pool(world, ranks, view, table):
     """The fragments' pool (D13): a frame whose pool runs out is marched again with its
     demand, to the picture a pool with room gives, bit for bit, in one launch or in
-    rounds; the record is let go after the frame; an interrupted frame that runs out
-    keeps what fits and warns."""
+    rounds, and so is one marched in tiles of rays; the record is let go after the
+    frame; an interrupted frame that runs out keeps what fits and warns."""
     import warnings
 
     args = (view, case.SIZE, table, 0.0, 1.0)
@@ -324,6 +324,12 @@ def check_fragment_pool(world, ranks, view, table):
         ranks._room = 1
         got = ranks.render(*args, unit_distance=4.0, **options)
         assert ranks.overflow == 0 and ranks._room == room, (ranks._room, room)
+        if world.rank == 0:
+            np.testing.assert_array_equal(got, whole)
+    for options in ({"budget": None, "round_ms": None}, {"budget": 3, "round_ms": None}):
+        ranks.rays_at_once = 997
+        got = ranks.render(*args, unit_distance=4.0, **options)
+        ranks.rays_at_once = None
         if world.rank == 0:
             np.testing.assert_array_equal(got, whole)
     ranks._room = 1

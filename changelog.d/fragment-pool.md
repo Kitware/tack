@@ -16,6 +16,12 @@
   to 270-305 MB (97 MB of data). `AMRRenderer.hierarchy` is made again from the
   data when asked for, in one process; over MPI ranks it raises (#700).
 
+- Volume renderers march a frame in tiles of at most `rays_at_once` rays when it
+  is set (default `None`, the whole frame), each tile's ray state (72 bytes a ray)
+  made and let go in turn: what a frame adds is a tile's and the picture's. With
+  tiles of 2^17 rays and `bits=16`, an AMR-Wind rank over four ranks in fragments
+  mode peaked near 350 MB against 97 MB of data, from 1.16 GB (#700).
+
 ### Fixed
 
 - Fragments over MPI ranks no longer depend on the rounds a frame is marched in:

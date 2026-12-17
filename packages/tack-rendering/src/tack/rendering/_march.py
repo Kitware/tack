@@ -300,7 +300,7 @@ def _opened(rec, k, inside):
 
 def march(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fresh_rays, active,
           n, tf, macro, lo, hi, factor, min_step, unit, gx, gy, gz, ox, oy, oz, mx, my, mz,
-          skip, jitter, width, near, shift, most, budget, truncated, record=None):
+          skip, jitter, width, near, shift, most, budget, truncated, record=None, base=0):
     """Marches rays on through the volume, at most ``budget`` steps each.
 
     Each ray steps ``factor`` times the size ``sampler.sample`` gives, at
@@ -380,6 +380,9 @@ def march(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fresh_ra
         Where each ray's fragments are recorded (``FragmentRecord.made``), for
         a compositor that interleaves several volumes' stretches along a ray; by
         default none.
+    base : int, optional
+        The picture's pixel of the rays' first (by default 0): the rays are a tile
+        of it, ray ``k`` pixel ``base + k``, for the jitter and the record.
 
     Notes
     -----
@@ -389,16 +392,19 @@ def march(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fresh_ra
     _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fresh_rays,
               active, n, tf, macro, lo, hi, factor, min_step, unit, gx, gy, gz, ox, oy, oz,
               mx, my, mz, skip, jitter, width, near, shift, most, budget, truncated,
-              _no_record() if record is None else record)
+              _no_record() if record is None else record, int(base))
 
 
 @tack.kernel
 def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fresh_rays,
               active, n, tf, macro, lo, hi, factor, min_step, unit, gx, gy, gz, ox, oy, oz,
-              mx, my, mz, skip, jitter, width, near, shift, most, budget, truncated, rec):
-    # ``march``, recording fragments in ``rec`` where its ``ON`` says so.
+              mx, my, mz, skip, jitter, width, near, shift, most, budget, truncated, rec,
+              base):
+    # ``march``, recording fragments in ``rec`` where its ``ON`` says so; ray ``k``
+    # is the picture's pixel ``base + k`` (``kr``), which the record is indexed by.
     for i in range(n):
         k = active[i]
+        kr = k + base
         p0 = starts[k]
         d = dirs[k]
         ix = _safe_inverse(d[0])
@@ -416,7 +422,7 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
         a = so_far[3]
         steps = steps_taken[k]
         limit = min(steps + budget, most)
-        pixel = tack.i32(k)
+        pixel = tack.i32(kr)
         offset = jitter * _jitter(pixel % width, pixel // width)
         fresh = fresh_rays[k]
         scale = 1.0 / (hi - lo)
@@ -450,9 +456,9 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
         qb = tack.f32(0.0)
         qa = tack.f32(0.0)
         if rec.ON == 1:
-            inside = rec.inside[k]
+            inside = rec.inside[kr]
             if inside == 1 or inside == 2:
-                slot = rec.last[k]
+                slot = rec.last[kr]
                 kept_c = rec.rgba[slot]
                 fr = kept_c[0]
                 fg = kept_c[1]
@@ -460,14 +466,14 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
                 fa = kept_c[3]
                 fnear = rec.near[slot]
                 ffar = rec.far[slot]
-            miss_t = rec.miss_at[k]
-            if rec.held_at[k] >= 0.0:
+            miss_t = rec.miss_at[kr]
+            if rec.held_at[kr] >= 0.0:
                 # The last launch stopped the ray just after a sample with data: its
                 # stretch blended here, as one launch would have, its colours before
                 # it kept for blending it again where the data ends.
                 held = 1
-                start_t = rec.held_at[k]
-                held_v = rec.held_value[k]
+                start_t = rec.held_at[kr]
+                held_v = rec.held_value[kr]
                 held_c = _transfer(tf, (held_v - lo) * scale)
                 pr = r
                 pg = g
@@ -523,7 +529,7 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
                     held = 0
                     if rec.ON == 1 and inside > 0:
                         # Space this volume shows empty: another's data may be there.
-                        inside = _close(rec, k, slot, inside, fr, fg, fb, fa, fnear, ffar)
+                        inside = _close(rec, kr, slot, inside, fr, fg, fb, fa, fnear, ffar)
                 else:
                     first = (word >> 6) & 15
                     stop = (word >> 10) & 15
@@ -562,7 +568,7 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
                             miss_t = -1.0
                             held = 0
                             if rec.ON == 1 and inside > 0:
-                                inside = _close(rec, k, slot, inside, fr, fg, fb, fa,
+                                inside = _close(rec, kr, slot, inside, fr, fg, fb, fa,
                                                 fnear, ffar)
             if seeking == 0:
                 value, size, data, hint = sampler.sample(p0 + d * t, first, stop, hint)
@@ -608,13 +614,13 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
                             fb = 0.0
                             fa = 0.0
                             fnear = _depth_along(rec, p0 + d * begin, d)
-                            slot = _opened(rec, k, inside)
+                            slot = _opened(rec, kr, inside)
                             if slot >= 0:
                                 inside = 2
-                            elif rec.count[k] > 0:
+                            elif rec.count[kr] > 0:
                                 # The pool spent: on in the ray's last, counted.
                                 tack.atomic_add(rec.overflow, 0, 1)
-                                slot = rec.last[k]
+                                slot = rec.last[kr]
                                 inside = 1
                                 kept_c = rec.rgba[slot]
                                 fr = kept_c[0]
@@ -668,7 +674,7 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
                                     fb += fw * held_c[2]
                                     fa += fw
                                 ffar = _depth_along(rec, p0 + d * end, d)
-                            inside = _close(rec, k, slot, inside, fr, fg, fb, fa, fnear,
+                            inside = _close(rec, kr, slot, inside, fr, fg, fb, fa, fnear,
                                             ffar)
                         miss_t = t
                         held = 0
@@ -694,8 +700,8 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
             if held == 1 and t < t1 and a < OPAQUE and steps < most:
                 # Stopped by the launch's budget just after a sample with data: kept
                 # without its blend, which the next launch makes again.
-                rec.held_at[k] = start_t
-                rec.held_value[k] = held_v
+                rec.held_at[kr] = start_t
+                rec.held_value[kr] = held_v
                 r = pr
                 g = pg
                 b = pb
@@ -705,14 +711,14 @@ def _marching(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fres
                 fb = qb
                 fa = qa
             else:
-                rec.held_at[k] = -1.0
-            rec.miss_at[k] = miss_t
+                rec.held_at[kr] = -1.0
+            rec.miss_at[kr] = miss_t
             if inside == 1 or inside == 2:
                 # Open still (the ray goes on next launch), or ended: written either way.
                 rec.rgba[slot] = tack.vec4(fr, fg, fb, fa)
                 rec.near[slot] = fnear
                 rec.far[slot] = ffar
-            rec.inside[k] = inside
+            rec.inside[kr] = inside
         starts[k] = p0
         ts[k] = t
         tmaxs[k] = t1
@@ -958,7 +964,8 @@ def _face(c, at, x, y, side):
 
 
 @tack.kernel
-def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs, lengths):
+def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs, lengths,
+          base):
     """Each pixel's ray (row 0 at the top) from ``ray_coefficients``' ``c``: where it
     enters what it sees of the box (``x0`` to ``z1``, less O), past the near plane, its
     unit direction, and how far it runs from there: to where it leaves the box, the far
@@ -966,10 +973,12 @@ def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs
     whichever comes first; 0 for a ray that sees none of it. Everything is measured
     from O, so the subtractions are of points near the box, wherever the camera is.
     ``open_upper`` has bit ``a`` set where the box's upper face on axis ``a`` is a
-    region's, inside the volume, not the volume's own (``_slab``)."""
+    region's, inside the volume, not the volume's own (``_slab``). Ray ``k`` is pixel
+    ``base + k``: a tile of the picture's rays."""
     for k in range(starts.shape[0]):
-        x = (tack.f32(k % w) + 0.5) / tack.f32(w) * 2.0 - 1.0
-        y = 1.0 - (tack.f32(k // w) + 0.5) / tack.f32(h) * 2.0
+        p = k + base
+        x = (tack.f32(p % w) + 0.5) / tack.f32(w) * 2.0 - 1.0
+        y = 1.0 - (tack.f32(p // w) + 0.5) / tack.f32(h) * 2.0
         q = _linear3(c, 0, x, y) / (c[9] + x * c[10] + y * c[11])
         d = _linear3(c, 12, x, y)
         d = d / sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
@@ -983,7 +992,7 @@ def _rays(c, depth, ends, w, h, x0, x1, y0, y1, z0, z1, open_upper, starts, dirs
                                   c[35] + x * c[26] + y * c[29]) / fw
             t_out = (far_point - q).dot(d)
         if ends == 1:
-            z = depth[k]
+            z = depth[p]
             if z < 1.0:                 # at 1 the far plane is the limit already
                 dz = z - c[56]
                 surface = (_linear3(c, 44, x, y) + tack.vec3(c[37], c[38], c[39]) * dz) / (
@@ -1145,3 +1154,10 @@ def sub_away(sub, table, lo, hi):
         _nearest_sub(b, 2, sub["shift"], a)
         _further(a, away)
     return away
+
+
+@tack.kernel
+def _placed(tile, picture, base):
+    # A tile of rays' colours into the picture, from pixel ``base``.
+    for k in range(tile.shape[0]):
+        picture[base + k] = tile[k]

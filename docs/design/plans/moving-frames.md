@@ -46,10 +46,15 @@ resampled once.
 
 - **Its size:** at most `proxy_cells` cells (default `2**21`, about 128³), cubic cells
   on the bounds' longest axis, as `macrocells` lays out its grid.
-- **Its values:** `probe` at the cells' centres, of the data the renderer renders, the
-  field it renders (a vector's magnitude, as the renderer reads it). A cell whose
-  centre no data holds (`valid` 0) is hidden (`HIDDENCELL`), so it is transparent,
-  as empty space is in a still frame.
+- **Its values:** the renderer's own sampler at the cells' centres (the march's
+  `sample`, every level from no hint), so the proxy reconstructs the field as a still
+  frame reads it: tents for a hierarchy, corners for an octree, a mesh's basis, a
+  vector's magnitude. A cell whose centre no data holds (`valid` 0) is hidden
+  (`HIDDENCELL`), so it is transparent, as empty space is in a still frame. (First
+  done with `probe`, which gives a hierarchy's and an octree's finest cell's value:
+  a piecewise-constant image of a smoother field; on the octree session's coarse
+  octree the moving frame's opacity was twice the still one's. A renderer with no
+  sampler of its own, polyhedra rendered by regions, is still probed.)
 - **When:** on the first moving frame, kept by the renderer. A renderer is made for a
   dataset and field, so a new time step's renderer makes a new proxy;
   `renderer.drop_proxy()` frees it.
@@ -110,8 +115,12 @@ frames rendered on rank 0 alone.
 
 ## D5: what each renderer supplies
 
-**Recommendation:** the proxy's machinery is `VolumeRenderer`'s; a renderer supplies
-the data and field to probe (`_proxy_source()`):
+**Recommendation:** the proxy's machinery is `VolumeRenderer`'s, and every renderer
+already has what it samples by: its march's sampler (`_marched`), sample origin,
+bounds, unit and range. Over ranks each rank samples the centres in its own part
+(its region, or around its own data) and rank 0 takes the first valid value of
+each. Only a renderer with no sampler of its own is probed, from the data and field
+it supplies (`_proxy_source()`):
 
 - `MeshRenderer`: its mesh, its pieces, or over ranks its pieces as given (not the
   redistributed region, whose duplicates `probe` would count once anyway), with the

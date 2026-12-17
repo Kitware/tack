@@ -40,9 +40,10 @@ The decisions:
 - **D9:** rounds of bounded launches, and interrupts, for every renderer.
 - **D10:** two compositors for every renderer over ranks, ordered (convex) and
   re-entrant, made as fast as IceT's or faster; fragments without redistribution;
-  opaque geometry composited first.
+  opaque geometry composited first; interrupts, deadlines and progressive pictures
+  over ranks.
 - **D11:** what `tack.communication` needs for compositing: exchanges between known
-  partners, and messages as they arrive.
+  partners, messages as they arrive, and a flag one rank raises for all.
 
 ## Where things stand
 
@@ -400,8 +401,8 @@ and octree once it is on the new protocol).
   `round_ms`, every round's without.
 - **`stop`** is asked before each round (before the one launch, without rounds):
   true gives the rest up, the rays keeping what they gathered, and `interrupted`
-  says so. Over ranks, each rank asks its own; one that agrees across ranks (rank 0's
-  answer, broadcast) keeps their pictures alike.
+  says so. Over ranks, each rank asks its own, and a press reaches only the rank
+  that hears it; D10's interrupts over ranks carry it to the others.
 - **Out of scope:** proxies for moving frames (the prototype's resampled image), the
   same for every renderer and their own change.
 
@@ -521,6 +522,42 @@ compositors, shared by every renderer, each made as fast as IceT's
   pixels, so parts may instead be cut at equal fragment counts (a prefix sum of
   counts by block, gathered small), if measurement says so.
 
+### Interrupts over ranks
+
+Each rank already renders in rounds and asks its own `stop` (D9), but a press is
+heard on one rank (rank 0, which drives the display), and broadcasting its answer
+every round would put a collective in every round. The compositing itself is a
+collective, a few milliseconds against a render of tens to hundreds, so it is never
+given up part way: a stop is asked only at round boundaries.
+
+- **A stop heard on rank 0 reaches every rank** through D11's flag: rank 0 raises it
+  when its `stop()` says so; every rank tests it before each round (one `Test`,
+  about a microsecond) and stops at its next round boundary, so within one
+  `round_ms`. A rank that finishes first, rank 0 included, waits for the others
+  without blocking (D11's `until_all`), asking `stop` (rank 0) or testing the flag
+  (the rest) as it waits, so a press while rank 0 waits still stops the slow ranks.
+  The gather before compositing carries each rank's `interrupted`, and every rank's
+  `interrupted` is then the same: any rank's.
+- **A deadline,** `deadline_ms`, for interactive frame rates over ranks: the ranks
+  leave the agreement before the render together, and each stops its rounds so as
+  to enter the compositor by then, sizing its last round from its rate to the time
+  left (a caller's own `stop` would overrun by up to a round), less the last
+  compositing's time. No message is sent: a slow rank's region comes out unfinished
+  instead of holding the frame, which shows the imbalance rather than hiding it in
+  the frame rate. In one process the same, without the compositing.
+- **Progressive pictures,** `progress=callback` with `progress_ms`: every so often the
+  ranks composite what their rays have gathered so far, rank 0 hands the picture to
+  the callback, and the rays go on from where they were. A partial picture
+  composites as a whole one does: each ray just lacks what lies past where it has
+  reached. The compositor is collective, so the ranks enter it together: at each
+  agreed time each rank ends its round and joins; a rank already done joins with
+  its finished picture until every rank says it is done (the flags ride on the
+  composite's first message). Each refresh costs a composite and up to a round's
+  wait for the slowest rank; sparse images make a partial composite cheap where
+  pixels are done or empty. Off by default.
+- **The re-entrant compositor:** an interrupted ray closes its open fragment where it
+  stopped, so the lists stay valid, partial or final.
+
 ### Validation of the compositors
 
 - Against a serial reference (NumPy, every piece blended in order) within 1e-6, on
@@ -530,6 +567,12 @@ compositors, shared by every renderer, each made as fast as IceT's
 - Sparse against dense, interlaced against not: the same pictures.
 - Timings and bytes sent against today's direct send at 4, 8 and 16 ranks (one
   machine's CPU first, then a node a rank), and the crossover direct send keeps.
+- Interrupts on 2 and 3 MPI ranks, CPU: rank 0's stop after a round stops every
+  rank within a round, and so does a press while rank 0 waits for the others; no
+  request outlives the frame (the next frame's messages are untouched); a deadline
+  is met within a round's error; progressive pictures end in the uninterrupted
+  picture bit for bit, and each partial one matches the serial reference of the
+  ranks' partial pictures.
 
 ## D11: exchanges between known partners, and messages as they arrive
 
@@ -558,6 +601,14 @@ compositing.
   composites one partner's image while the rest are in flight; sends are waited for
   when the iterator is done or closed. In one process it yields what was sent to
   this rank's blocks at once.
+- **A flag one rank raises for all,** for interrupts over ranks (D10).
+  `flag = blocks.flag(root=0)` posts on every other rank a receive from the root, on
+  a tag of its own; `flag.raise_()` on the root sends it; `flag.raised()` tests it
+  (one `Test`); `flag.close()` ends the frame, the root sending "lowered" to every
+  rank it has not raised it on, so every receive completes and no request outlives
+  the frame. `blocks.until_all(poll)` enters a non-blocking barrier (`Ibarrier`) and
+  tests it, calling `poll` between tests, so a rank done early keeps hearing a
+  press. In one process, a flag is a bool and the barrier returns at once.
 - **Kept:** the GPU-aware path (each array through DLPack) and the staged path (one
   host buffer a partner). The staged path's buffers are kept a partner and reused
   from frame to frame, where today each exchange allocates its own.
@@ -566,7 +617,8 @@ compositing.
 - **Tests:** the transport cases (`tests/_communication_cases.py`) run through both
   additions, on threads (`_ThreadWorld`) and on 2 and 3 MPI ranks, staged and
   GPU-aware; a case where partners' messages arrive out of order, and one where a
-  rank receives nothing.
+  rank receives nothing; a flag raised, and one never raised, closed without a
+  request left over; `until_all` polling while a rank is slow.
 
 ## Not in this plan
 
@@ -667,10 +719,11 @@ compositing.
    region they meet or split at the planes, over MPI ranks; `Cuts.clipping_planes`.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
-7. `tack.communication`'s exchanges between known partners and arrivals (D11).
+7. `tack.communication`'s exchanges between known partners, arrivals, and the flag
+   and non-blocking barrier (D11).
 8. The ordered compositor (D10): sparse images, radix-kr, interlacing, blend and
    z-buffer; AMR, octrees and redistributed meshes on it; geometry first in
-   `render_over`.
+   `render_over`; interrupts, deadlines and progressive pictures over ranks.
 9. The re-entrant compositor and fragments (D10): the march records them,
    `mode="fragments"`.
 10. CUDA, HIP and Level Zero runs.

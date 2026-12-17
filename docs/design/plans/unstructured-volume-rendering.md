@@ -38,6 +38,8 @@ The decisions:
 - **D7:** pieces over MPI ranks, redistributed into kd regions.
 - **D8:** the API.
 - **D9:** rounds of bounded launches, and interrupts, for every renderer.
+- **D10:** a second mode over ranks, fragments without redistribution, and opaque
+  geometry composited first.
 
 ## Where things stand
 
@@ -415,6 +417,44 @@ Starting every render from 8 steps a ray cost a fast picture three or four round
 (the blunt fin at 640×400 took 28 ms against 20), which the rate from the last
 render removed.
 
+## D10: fragments without redistribution, and geometry first
+
+Redistribution (D7) moves the cells once a dataset or time step. Data too large to
+move, or that changes every frame, wants the cells left where the solver put them.
+
+**Recommendation:** `MeshRenderer(..., mode="redistribute")` (D7, the default) and
+`mode="fragments"`.
+
+- **Fragments.** Each rank renders its own cells where they are (its pieces' own
+  cells, ghosts left out, joined as one mesh), over the whole view. A ray passes in
+  and out of a rank's cells; each stretch it spends in them is a *fragment*: where
+  it starts and ends along the ray (a depth along the ray's line, the same on every
+  rank) and its colour and opacity composited over the stretch. A stretch ends where
+  a sample finds no cell of the rank's, or where the ray skips space the rank's
+  macrocells show empty (another rank's cells may be there). Every cell has one
+  owner, so fragments of different ranks do not overlap along a ray: sorted by depth
+  and blended front to back, they are the picture, for any partition (interleaved,
+  curved, polyhedra once they are carried).
+- **A fixed number a ray** (8): past it, a ray's stretches merge into its last
+  fragment, which the renderer counts and warns of. A fragment's ends are as exact
+  as a step, as region boundaries are.
+- **Compositing** by direct send: each rank owns a band of rows, receives every
+  rank's fragments of its pixels, sorts each pixel's by depth and blends them, and
+  rank 0 gathers the bands. More than one colour a pixel moves, as many fragments as
+  the ray made.
+- **Early termination** stays a rank's own: once a rank's fragments of a ray are
+  opaque, nothing behind them shows, whichever rank holds it.
+- **Geometry first, for every renderer over ranks.** `render_over(frame, ...,
+  depth=)` over ranks takes each rank's own geometry (its frame and depth buffer),
+  z-composites them across ranks (per pixel the nearest depth wins, with its
+  colour, the lowest rank on a tie), gives every rank the composited depth, ends
+  every ray there, and blends the volume over the composited frame. Geometry then
+  needs neither redistributing nor clipping planes, in either mode; a frame every
+  rank drew alike composites to itself, as before.
+- **When to use which:** redistribution moves data once, then each frame composites
+  a colour a pixel and the load is balanced by cells; fragments move nothing, but
+  each frame composites more, and the work follows the solver's partition.
+
 ## Not in this plan
 
 - Proxies for moving frames (D9).
@@ -514,4 +554,6 @@ render removed.
    region they meet or split at the planes, over MPI ranks; `Cuts.clipping_planes`.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
-7. CUDA, HIP and Level Zero runs.
+7. Fragments (D10): the march records them, a fragment compositor, `mode=`; and
+   geometry first in `render_over` over ranks.
+8. CUDA, HIP and Level Zero runs.

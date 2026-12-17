@@ -255,6 +255,28 @@ def test_space_deal_is_the_renderers_regions(tmp_path, parts):
     assert set(dealt.tolist()) == set(range(parts))
 
 
+@pytest.mark.parametrize("parts", [2, 3, 5, 8])
+def test_a_hierarchy_read_carries_its_cuts_and_reads_into_given_ones(tmp_path, parts):
+    """Read by space, a hierarchy carries its ``kd_cuts``; read into given cuts (its own
+    ``kd_cuts`` of ``parts``), each box goes where the space deal sends it, as
+    ``redistribute`` would move it (#707)."""
+    import tack.dataset as td
+    from tack.io._amrex import cuts_owners, directory, read_header, space_owners
+
+    path = write_plotfile(tmp_path / "plt", _many_boxes())
+    amr = read_plotfile(path, [])
+    assert amr.cuts is not None and len(amr.cuts.regions) == 1
+    assert read_plotfile(path, [], partition="file").cuts is None
+    header = read_header(path)
+    boxes = directory(path, header)
+    cuts = td.kd_cuts(amr, parts=parts)
+    np.testing.assert_array_equal(cuts_owners(boxes, header, cuts, parts),
+                                  space_owners(boxes, header, parts))
+    assert read_plotfile(path, [], partition=cuts).cuts is cuts
+    with pytest.raises(ValueError, match="partition must be"):
+        read_plotfile(path, [], partition="kd")
+
+
 @pytest.mark.parametrize("coordinates, kind", [(1, "RZ"), (2, "spherical")])
 def test_rz_and_spherical_plotfiles_are_refused(tmp_path, coordinates, kind):
     """The header's coordinate system other than Cartesian (0): an RZ or spherical

@@ -833,8 +833,8 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
     stops a particle whose path has gone that far (``None``: no limit), and
     ``terminal_speed`` one where the velocity's speed is at or below it, before
     another step (``None``: none).
-    ``neighbors`` walks from a particle's last cell to its face neighbours before
-    searching the bins (``CellLocator.cell_neighbors``).
+    ``neighbors`` walks from a particle's last cell across the faces it lies beyond
+    before searching the bins (``CellLocator.cell_neighbors``).
     ``before`` (temporal advection, by time): a dataset on ``data``'s mesh whose
     ``field`` is the velocity at time 0, ``data``'s being at ``until``, linear
     between; each particle goes from its time (``resume``) to ``until`` at most,

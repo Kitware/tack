@@ -482,7 +482,7 @@ def _fill_bricks(hierarchy, slots, out):
 
 @tack.device_class
 class Tents:
-    """Lays out an AMR hierarchy's cells for the march; ``sample(p, first, stop)`` is the sampler.
+    """Lays out an AMR hierarchy's cells for the march; ``sample(p, first, stop, hint)`` is the sampler.
 
     Its arrays are ``values``, every brick's cells with its border, one brick
     after another, ``REFINED`` where refined or in no box; ``levels``, 8 ints
@@ -530,8 +530,9 @@ class Tents:
             at += table.size
             made += count
         values = tack.empty((made * int(PADDED) ** 3,), tack.f32)
-        _fill_bricks(hierarchy, tack.array(np.concatenate(slots).astype(np.int32).reshape(-1)),
-                     values)
+        slots = tack.array(np.concatenate(slots).astype(np.int32).reshape(-1))
+        _fill_bricks(hierarchy, slots, values)
+        self._bricks_filled(hierarchy, slots, len(values))
         self.values = values
         self.levels = tack.array(levels.reshape(-1))
         self.sizes = tack.array(sizes.reshape(-1))
@@ -539,6 +540,10 @@ class Tents:
         self.ox, self.oy, self.oz = hierarchy.ox, hierarchy.oy, hierarchy.oz
         self.coarse = float(spacing[0].min())
         self.nlevels = int(hierarchy.nlevels)
+
+    def _bricks_filled(self, hierarchy, slots, count):
+        """Called once the bricks' ``count`` cells are laid out by ``slots`` (each
+        brick's level and first cell): ``_Owned`` keeps a flag a cell."""
 
     @tack.func
     def value(self, n):
@@ -750,7 +755,7 @@ class Tents:
         return num, den, 1 if holding > ACTIVE else 0
 
     @tack.func
-    def sample(self, p, first, stop):
+    def sample(self, p, first, stop, hint):
         """Samples the levels whose tents reach a point.
 
         Parameters
@@ -762,6 +767,8 @@ class Tents:
         stop : int
             One past the last level to sample (the levels whose tents reach
             ``p``'s macrocell).
+        hint : int
+            The ray's hint, which tents do not use.
 
         Returns
         -------
@@ -773,6 +780,8 @@ class Tents:
         valid : int
             1 where any tent reaches ``p``; 0 in empty space (between boxes, or
             where every cell is hidden), whose value of 0 is no sample.
+        hint : int
+            ``hint``, unchanged.
         """
         num = 0.0
         den = 0.0
@@ -789,7 +798,79 @@ class Tents:
         if den > 0.0:
             out = num / den
             reached = 1
-        return out, size, reached
+        return out, size, reached, hint
+
+
+@tack.kernel
+def _fill_owned(hierarchy, slots, count, out):
+    """Each brick cell's box's ``box_owned`` (1 for this rank's own box), 0 in none: a
+    bit a cell, 32 a word, cell ``n`` bit ``n % 32`` of word ``n // 32``."""
+    for w in range(out.shape[0]):
+        word = 0
+        for b in range(32):
+            m = tack.i32(w * 32 + b)
+            if m < count:
+                s = m // (PADDED * PADDED * PADDED)
+                local = m - s * (PADDED * PADDED * PADDED)
+                box = hierarchy.find(slots[4 * s], slots[4 * s + 1] + local % PADDED,
+                                     slots[4 * s + 2] + (local // PADDED) % PADDED,
+                                     slots[4 * s + 3] + local // (PADDED * PADDED))
+                if box >= 0:
+                    if hierarchy.box_owned[box] == 1:
+                        word = word | (1 << b)
+        out[w] = word
+
+
+class _Owned:
+    """Tents of one rank's own boxes and a ring of other ranks' around them
+    (``AMRRenderer(mode="fragments")`` over ranks): the ring's cells take part in the
+    tents, but a sample is data only where the finest active cell holding it is in
+    one of this rank's own boxes, so every rank's samples partition the hierarchy.
+    ``owned`` holds a bit a brick cell, from ``hierarchy.box_owned``: an eighth of a
+    byte a cell."""
+
+    def _bricks_filled(self, hierarchy, slots, count):
+        owned = tack.empty((max(-(-count // 32), 1),), tack.i32)
+        _fill_owned(hierarchy, slots, count, owned)
+        self.owned = owned
+
+    @tack.func
+    def owned_at(self, level, p):
+        """1 where the cell of ``level`` holding ``p`` is in one of this rank's own
+        boxes, else 0."""
+        s = 4 * level
+        i = int(floor((p[0] - self.ox) * self.sizes[s]))
+        j = int(floor((p[1] - self.oy) * self.sizes[s + 1]))
+        k = int(floor((p[2] - self.oz) * self.sizes[s + 2]))
+        out = 0
+        at = self.brick_of(level, i, j, k)
+        if at >= 0:
+            n = at + self.within(level, i, j, k)
+            out = (self.owned[n // 32] >> (n % 32)) & 1
+        return out
+
+    @tack.func
+    def sample(self, p, first, stop, hint):
+        """As ``Tents.sample``, valid only where the finest active cell holding ``p``
+        is this rank's own."""
+        num = 0.0
+        den = 0.0
+        size = self.coarse
+        own = 0
+        for wide in range(first, stop):
+            level = tack.i32(wide)
+            n, d, holds = self.level_sum(level, p)
+            num += n
+            den += d
+            if holds == 1:
+                size = self.sizes[4 * level + 3]
+                own = self.owned_at(level, p)
+        out = 0.0
+        reached = 0
+        if den > 0.0 and own == 1:
+            out = num / den
+            reached = 1
+        return out, size, reached, hint
 
 
 @tack.kernel
@@ -975,7 +1056,7 @@ def amr_tents(amr, field, keep=None, bits=32):
 @tack.kernel
 def _tents_at(tents, ps, first, stop, values, sizes):
     for n in range(ps.shape[0]):
-        value, size, _ = tents.sample(ps[n], first, stop)
+        value, size, _, _ = tents.sample(ps[n], first, stop, -1)
         values[n] = value
         sizes[n] = size
 
@@ -986,3 +1067,13 @@ def _hierarchy_at(hierarchy, ps, values, sizes):
         value, size, _ = hierarchy.sample(ps[n])
         values[n] = value
         sizes[n] = size
+
+
+@tack.device_class
+class OwnedTents(_Owned, Tents):
+    """``Tents`` of one rank's own boxes and a ring (``_Owned``)."""
+
+
+@tack.device_class
+class OwnedCodedTents(_Owned, CodedTents):
+    """``CodedTents`` of one rank's own boxes and a ring (``_Owned``)."""

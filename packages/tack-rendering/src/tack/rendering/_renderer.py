@@ -296,9 +296,29 @@ class VolumeRenderer:
         """
         return
 
-    def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
-               min_step, jitter, divide, region, budget=None, round_ms=ROUND_MS, stop=None,
-               deadline=None, between=None):
+    def _march(self, *args):
+        """``_marching``, and where the march recorded fragments into a pool that ran
+        out (``FragmentRecord``), once more with a pool of its demand, unless the
+        frame was interrupted: so a frame keeps every fragment, the first from an
+        empty pool (a march that counts, then one that records). The next frame's
+        pool is the last demand and a quarter."""
+        out = self._marching(*args)
+        record = getattr(self, "_recording", None)
+        if record is None:
+            return out
+        demand = record.demand
+        if demand > record.size and not self.interrupted:
+            self._room = demand
+            out = self._marching(*args)
+            demand = self._recording.demand
+        self._room = demand + demand // 4
+        # The record stays only as ``_fragments``, for the compositor, which lets it go.
+        self._recording = None
+        return out
+
+    def _marching(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
+                  min_step, jitter, divide, region, budget=None, round_ms=ROUND_MS,
+                  stop=None, deadline=None, between=None):
         """The picture as a device array of ``w * h`` RGBA, marched in rounds of
         bounded launches (``_rounds``), or in one launch where ``budget`` and
         ``round_ms`` are both ``None``; ``deadline`` (a ``time.perf_counter()``) and
@@ -306,6 +326,7 @@ class VolumeRenderer:
         with nothing to march over ranks (``_empty``) draws nothing, and composites."""
         t0 = time.perf_counter()
         w, h = (int(v) for v in size)
+        self._recording = None
         if getattr(self, "_empty", False):
             with self.device:
                 out = tack.zeros((w * h,), tack.vec4(tack.f32))
@@ -420,8 +441,11 @@ class VolumeRenderer:
             return None
         from tack.rendering._march import FragmentRecord
 
+        # The last frame's record let go before this one's is made.
+        self._fragments = None
         with self.device:
-            self._fragments = FragmentRecord.made(count, self.sample_origin)
+            self._fragments = FragmentRecord.made(count, self.sample_origin,
+                                                  getattr(self, "_room", 0))
         return self._fragments
 
     def _rounds(self, rays, active, count, arguments, most, truncated, budget, round_ms,
@@ -913,12 +937,16 @@ class VolumeRenderer:
         out = composite_reentrant(self.world, pieces, size, self.device, stats=stats,
                                   tidy=final)
         if final and record is not None:
-            #: Fragments over ranks: how many stretches joined the last past the cap.
+            #: Fragments over ranks: how many stretches found the pool of fragments
+            #: spent (an interrupted frame's), joined to their ray's last or lost.
             self.overflow = int(record.overflow.numpy()[0])
+            # The record let go: in situ, memory is the simulation's.
+            self._fragments = None
             if self.overflow:
-                warnings.warn(f"{self.overflow} stretches of rays joined the last of their "
-                              f"{record.CAP} fragments: where another rank's lay between, "
-                              "the picture is approximate", RuntimeWarning, stacklevel=4)
+                warnings.warn(f"{self.overflow} stretches of rays found the pool of "
+                              f"{record.size} fragments spent (the frame was interrupted "
+                              "before it could be marched again): the picture is "
+                              "approximate", RuntimeWarning, stacklevel=4)
         self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
         self.timings["composite"] = stats
         return out

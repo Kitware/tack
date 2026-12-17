@@ -105,6 +105,25 @@ def test_reentrant_merges_every_pieces_fragments_by_depth(cpu, count, interlace)
     assert stats["fragments"] == sum(len(f) for lists in every for f in lists)
 
 
+def test_reentrant_keeps_every_fragment_of_a_ray(cpu):
+    """A ray's fragments are a chain of a pool's slots, as many as it made (no cap of
+    eight a ray): dozens a pixel, over two pieces, merge to the serial blend."""
+    w, h = 9, 7
+    rng = np.random.default_rng(3)
+    every = [[[] for _ in range(w * h)] for _ in range(2)]
+    for p in range(w * h):
+        edges = np.sort(rng.uniform(0, 10, 2 * 40))
+        for s in range(40):
+            alpha = float(rng.uniform(0.01, 0.08))
+            every[s % 2][p].append((edges[2 * s], edges[2 * s + 1],
+                                    (*(rng.uniform(0, 1, 3) * alpha), alpha)))
+    pieces = [(cases.recorded(lists, w, h), None) for lists in every]
+    stats = {}
+    got = composite_reentrant(tc.World(), pieces, (w, h), cpu, tile=16, stats=stats)
+    np.testing.assert_allclose(got, cases.merged(every, w, h), atol=1e-6)
+    assert stats["fragments"] == 2 * 20 * w * h
+
+
 def test_reentrant_with_no_fragments(cpu):
     assert not composite_reentrant(tc.World(), [], (8, 5), cpu).any()
 

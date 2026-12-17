@@ -65,21 +65,35 @@ def fragment_pieces(n, w, h, seed=0, cap=8):
     return lists
 
 
-def recorded(lists, w, h, cap=8):
+def recorded(lists, w, h):
     """A piece's lists as a march's ``FragmentRecord``."""
     import tack
     from tack.rendering._march import FragmentRecord
 
-    record = FragmentRecord.made(w * h, (0.0, 0.0, 0.0))
+    total = sum(len(fragments) for fragments in lists)
+    record = FragmentRecord.made(w * h, (0.0, 0.0, 0.0), total)
     count = np.zeros(w * h, np.int32)
-    near = np.zeros(w * h * cap, np.float32)
-    far = np.zeros(w * h * cap, np.float32)
-    rgba = np.zeros((w * h * cap, 4), np.float32)
+    head = np.full(w * h, -1, np.int32)
+    link = np.full(max(total, 1), -1, np.int32)
+    near = np.zeros(max(total, 1), np.float32)
+    far = np.zeros(max(total, 1), np.float32)
+    rgba = np.zeros((max(total, 1), 4), np.float32)
+    # Each pixel's chain laid out backwards through the pool, as a march's rays
+    # take slots in no order of their own.
+    at = total
     for p, fragments in enumerate(lists):
         count[p] = len(fragments)
+        slots = list(range(at - len(fragments), at))[::-1]
+        at -= len(fragments)
         for m, (a, b, c) in enumerate(fragments):
-            near[p * cap + m], far[p * cap + m], rgba[p * cap + m] = a, b, c
+            s = slots[m]
+            near[s], far[s], rgba[s] = a, b, c
+            link[s] = slots[m + 1] if m + 1 < len(slots) else -1
+        if fragments:
+            head[p] = slots[0]
     record.count = tack.array(count)
+    record.head = tack.array(head)
+    record.link = tack.array(link)
     record.near = tack.array(near)
     record.far = tack.array(far)
     record.rgba = tack.array(rgba, tack.vec4(tack.f32))

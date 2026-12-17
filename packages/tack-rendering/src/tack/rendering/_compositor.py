@@ -640,26 +640,34 @@ def _parent(lo, hi, a, b):
 # -- the re-entrant compositor -----------------------------------------------------
 
 @tack.kernel
-def _tidy(count, near, far, rgba, cap):
-    # A ray's own fragments: those that show nothing dropped, those that touch (one's
-    # far at or past the next's near) one, since nothing can lie between them.
+def _tidy(count, head, link, near, far, rgba):
+    # A ray's own fragments, along its chain: those that show nothing dropped, those
+    # that touch (one's far at or past the next's near) one, since nothing can lie
+    # between them. The kept ones take the chain's first slots, in order.
     for k in range(count.shape[0]):
         w = 0
-        for m in range(count[k]):
-            s = k * cap + m
-            c = rgba[s]
-            if c[3] > 0.0:
-                if w > 0 and near[s] <= far[k * cap + w - 1]:
-                    q = k * cap + w - 1
-                    prev = rgba[q]
-                    rgba[q] = prev + c * (1.0 - prev[3])
-                    far[q] = max(far[q], far[s])
-                else:
-                    q = k * cap + w
-                    rgba[q] = c
-                    near[q] = near[s]
-                    far[q] = far[s]
-                    w += 1
+        n = count[k]
+        if n > 0:
+            s = head[k]
+            q = s
+            kept = -1
+            for m in range(n):
+                c = rgba[s]
+                a = near[s]
+                z = far[s]
+                if c[3] > 0.0:
+                    if w > 0 and a <= far[kept]:
+                        prev = rgba[kept]
+                        rgba[kept] = prev + c * (1.0 - prev[3])
+                        far[kept] = max(far[kept], z)
+                    else:
+                        rgba[q] = c
+                        near[q] = a
+                        far[q] = z
+                        kept = q
+                        q = link[q]
+                        w += 1
+                s = link[s]
         count[k] = w
 
 
@@ -678,17 +686,22 @@ def _list_counts(count, tiles, tile, npix, out, active):
 
 
 @tack.kernel
-def _gather_lists(near, far, rgba, cap, tiles, tile, counts, offsets, onear, ofar, orgba):
-    # The fragments of the gathered tiles' pixels, one list after another.
+def _gather_lists(near, far, rgba, head, link, tiles, tile, counts, offsets, onear, ofar,
+                  orgba):
+    # The fragments of the gathered tiles' pixels, one list after another, each
+    # pixel's along its chain.
     for n in range(counts.shape[0]):
-        t = n // tile
-        p = tiles[t] * tile + (n - t * tile)
-        o = offsets[n]
-        for m in range(counts[n]):
-            s = p * cap + m
-            onear[o + m] = near[s]
-            ofar[o + m] = far[s]
-            orgba[o + m] = rgba[s]
+        c = counts[n]
+        if c > 0:
+            t = n // tile
+            p = tiles[t] * tile + (n - t * tile)
+            o = offsets[n]
+            s = head[p]
+            for m in range(c):
+                onear[o + m] = near[s]
+                ofar[o + m] = far[s]
+                orgba[o + m] = rgba[s]
+                s = link[s]
 
 
 @tack.kernel
@@ -846,9 +859,8 @@ class _Lists:
 def _recorded(layout, record, rect, tidy=True):
     """The fragments a march recorded (``FragmentRecord``, a ray a pixel), tidied
     (``_tidy``, in place), in the tiles of ``rect`` that hold any, as sparse lists."""
-    cap = int(record.CAP)
     if tidy:
-        _tidy(record.count, record.near, record.far, record.rgba, cap)
+        _tidy(record.count, record.head, record.link, record.near, record.far, record.rgba)
     tiles = layout.tiles_of(rect)
     if not len(tiles):
         return _Lists.empty()
@@ -870,8 +882,8 @@ def _recorded(layout, record, rect, tidy=True):
     near = tack.empty((max(total, 1),), tack.f32)
     far = tack.empty((max(total, 1),), tack.f32)
     rgba = tack.empty((max(total, 1),), tack.vec4(tack.f32))
-    _gather_lists(record.near, record.far, record.rgba, cap, order, layout.tile, counts,
-                  offsets, near, far, rgba)
+    _gather_lists(record.near, record.far, record.rgba, record.head, record.link, order,
+                  layout.tile, counts, offsets, near, far, rgba)
     return _Lists(pos, counts, near, far, rgba, offsets, total)
 
 

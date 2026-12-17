@@ -306,6 +306,41 @@ def check_fragments(world):
         np.testing.assert_array_equal(got, plain)
         print(f"ok: fragments, {world.size} ranks, largest difference {worst:.2g}, "
               f"{len(shown)} progressive pictures", flush=True)
+    check_fragment_pool(world, ranks, view, table)
+
+
+def check_fragment_pool(world, ranks, view, table):
+    """The fragments' pool (D13): a frame whose pool runs out is marched again with its
+    demand, to the picture a pool with room gives, bit for bit, in one launch or in
+    rounds; the record is let go after the frame; an interrupted frame that runs out
+    keeps what fits and warns."""
+    import warnings
+
+    args = (view, case.SIZE, table, 0.0, 1.0)
+    whole = ranks.render(*args, unit_distance=4.0, budget=None, round_ms=None)
+    assert ranks._fragments is None
+    room = ranks._room
+    for options in ({"budget": None, "round_ms": None}, {"budget": 3, "round_ms": None}):
+        ranks._room = 1
+        got = ranks.render(*args, unit_distance=4.0, **options)
+        assert ranks.overflow == 0 and ranks._room == room, (ranks._room, room)
+        if world.rank == 0:
+            np.testing.assert_array_equal(got, whole)
+    ranks._room = 1
+    rounds = [0]
+
+    def stop():
+        rounds[0] += 1
+        return rounds[0] > 3
+
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        ranks.render(*args, unit_distance=4.0, budget=3, round_ms=None, stop=stop)
+    spent = world._allgather(ranks.overflow)
+    assert ranks.interrupted and any(spent), spent
+    assert (ranks.overflow > 0) == any("pool" in str(w.message) for w in said)
+    if world.rank == 0:
+        print(f"ok: fragments' pool, {world.size} ranks, room {room}", flush=True)
 
 
 def check_moving(world):

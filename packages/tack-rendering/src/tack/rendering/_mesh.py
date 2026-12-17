@@ -520,8 +520,8 @@ class MeshRenderer(VolumeRenderer):
     where they are (its pieces joined as one mesh, ghost cells left to the rank
     that owns them) over the whole view, recording each stretch a ray spends in
     them as a fragment, its near and far depths and its colour over it
-    (``FragmentRecord``, at most 8 a ray, more joined into the last and
-    counted in ``overflow``); a stretch ends where a sample finds no cell of
+    (``FragmentRecord``, slots of a pool sized by the last frame's demand, a
+    frame that runs out marched again with its own); a stretch ends where a sample finds no cell of
     the rank's, or where the ray skips space its macrocells show empty. The
     fragments of every rank are merged by depth a pixel and blended front to
     back (``composite_reentrant``). For data too large to move, or that

@@ -6206,7 +6206,7 @@ end: they follow from the contract, and no vendor fix would remove them.</p>
 <tr>
 <td>Where comgr cannot find a header the preamble includes, Tack warns once and compiles through hipRTC for the rest of the process.</td>
 <td>ROCm 7.0.2 on an MI300X host (mustafar-rocm, 2026-12-06), where another ROCm's alternatives pointed <code>/opt/rocm-7.0.2/llvm</code> at clang 23</td>
-<td>comgr (clang 20) looks for <code>__clang_hip_runtime_wrapper.h</code> under <code>&lt;ROCm&gt;/llvm/lib/clang/20/include</code>, which was not there; hipRTC's header is built in and was unaffected. Without the switch, every kernel was a failed comgr compile, then hipRTC, then a false entry in <code>_comgr_refused</code>.</td>
+<td>comgr (clang 20) looks for <code>__clang_hip_runtime_wrapper.h</code> under <code>&lt;ROCm&gt;/llvm/lib/clang/20/include</code>, which was not there; hipRTC's header is built in and was unaffected. Without the switch, every kernel was a failed comgr compile, then hipRTC, then a false entry in <code>_comgr_refused</code>. The warning names the remedy: <code>LLVM_PATH=&lt;ROCm&gt;/lib/llvm</code> or <code>ROCM_PATH=&lt;ROCm&gt;</code> points comgr at its own clang (checked there 2026-12-15).</td>
 <td><code>hip_comgr.HeadersNotFound</code>, <code>hip_comgr._turn_off</code></td>
 <td><code>test_hip_comgr.py</code> (<code>test_missing_headers_warn_once_and_switch_to_hiprtc</code>)</td>
 </tr>

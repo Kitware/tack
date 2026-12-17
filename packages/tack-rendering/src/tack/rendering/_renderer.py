@@ -1101,7 +1101,8 @@ class AMRRenderer(VolumeRenderer):
         Number of macrocells along the longest axis (default 64).
     bits : int, optional
         32 (default) to keep the values as 32-bit floats, 16 to keep them as
-        16-bit codes.
+        16-bit codes: half the memory, within half a code's step of each value;
+        the choice where memory is tight, in situ.
     keep : sequence of sequence of int, optional
         Per level, the indices of the boxes to keep; a coarse cell stands in
         for a finer box left out. By default every box. In one process only.

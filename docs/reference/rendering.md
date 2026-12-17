@@ -32,7 +32,13 @@ the tents' weighted mean. Within a level that is trilinear interpolation of the
 cell centres, and across levels it is continuous, with no seams where boxes or
 levels meet. The march stores the values again as bricks of 8 cells a side with
 one more layer on their far sides, so a sample reads one table entry and eight
-neighbouring values; `bits=16` halves that memory.
+neighbouring values. The bricks are what the renderer keeps of the data: about
+three times its cells, as boxes rarely fill whole bricks. `bits=16` keeps them as
+16-bit codes, half that, for in situ or wherever memory is tight: on AMR-Wind over
+four ranks what the renderer kept fell from 270-305 MB a rank to 141-151 (97 MB of
+data), the picture within 0.01 of 32 bits, 2e-6 on average. The flat copy of every
+cell the bricks are filled from is let go once they are; `hierarchy` makes it again
+on demand, in one process.
 
 **Over MPI ranks.** When the hierarchy's `world` has more than one rank, the
 domain is cut into one region a rank by a kd-tree, balanced by the boxes' cells,
@@ -187,8 +193,16 @@ ray's line, the same on every rank, and its colour over it. A stretch ends where
 sample finds no cell of the rank's, or where the ray skips space its macrocells
 show empty, since another rank's cells may be there; where it begins or ends
 between two samples, five halvings find the place, and its colour is counted up to
-it. At most 8 a ray; more join the last and are counted (`overflow`, with a
-warning). The re-entrant compositor (`_compositor.composite_reentrant`) merges
+it. The fragments are slots of one pool, which rays take as they open them, each
+ray's a chain: the record costs 28 bytes a ray and 28 a fragment, not room for
+every ray's most, and is let go after the frame. The pool is the last frame's
+demand and a quarter; a frame that asks for more is marched again with what it
+asked for (the first, from an empty pool, so counts its fragments, then records
+them), and an interrupted one keeps what fits, joins or loses the rest (`overflow`,
+with a warning). Where a launch stops a ray, the record keeps what finding a
+fragment's ends needs, so a frame in rounds gives one launch's fragments. On four
+ranks at 1280x800 a fragments frame adds 105 to 115 MB a rank, about what a
+redistributed one adds. The re-entrant compositor (`_compositor.composite_reentrant`) merges
 each pixel's lists by depth over the same radix-k rounds, joining fragments that
 touch and dropping those behind an opaque front at every round, and blends each
 list front to back. On the blunt fin in eight pieces over 2 and 4 ranks it is

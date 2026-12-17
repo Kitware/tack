@@ -7,6 +7,7 @@ any GPU backend, whichever holds the data.
 | Task | Call | Result |
 |---|---|---|
 | Render an AMR hierarchy's cell field | `tr.AMRRenderer(amr, "density").render(view, (w, h), table)` | `(h, w, 4)` f32 RGBA, premultiplied, row 0 at the top |
+| Render a mesh's field | `tr.MeshRenderer(mesh, "pressure").render(view, (w, h), table)` | As for a hierarchy; unstructured cells, polyhedra, structured or curved grids |
 | Make a view | `tr.perspective(position, focal_point, view_up, angle, aspect, near, far)` | A world-to-clip matrix, depth 0 at `near` and 1 at `far` |
 | Use a VTK camera | `tr.vtk_view(camera, aspect)` | The camera's world-to-clip matrix |
 | Use VTK's transfer functions | `tr.vtk_table(color, opacity, lo, hi)` | The `(n, 4)` RGBA table `render` takes |
@@ -50,16 +51,31 @@ again for another table. A view adds what the table cannot tell, so
 `rebalance(measured=True)`, after a frame, scales each region's weight by what its
 rank's march took. Each rebalance moves boxes between ranks, once.
 
+**Meshes.** `MeshRenderer` finds each sample in the mesh's cells with the
+dataset's own cell search, the one advection uses: from the cell the ray's last
+sample was in, then that cell's face neighbours, then the locator's bins. The field
+is read there as `probe` reads it: a point field through the cell's shape functions
+(in a polyhedron, its fan's tetrahedron), a cell field as a constant, a higher order
+through its views; a vector field by its magnitude. A ray steps a part of the cell
+it is in (its box's diagonal over the square root of 3), and opacity is given per
+median cell. A sample no cell holds, outside the mesh or in a hole, shows nothing,
+and hidden cells hold no samples, so a ghost layer is drawn once. A boundary inside
+the volume (a hole, hidden cells) is drawn within a step of where it is: each step
+is counted by its first sample. One piece in one process, for now (issue #700).
+
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each
 knowing the values its samples can take, and within the macrocells fine levels
-reach by cells `1 << divide` to a side.
+reach (or a mesh's small cells meet) by cells `1 << divide` to a side. A mesh's
+macrocell knows the range of its cells' points; a field of a higher order can
+overshoot its points, so its macrocells are skipped only where no cell meets them.
 
 ::: tack.rendering
     options:
       show_root_heading: false
       members:
         - AMRRenderer
+        - MeshRenderer
         - VolumeRenderer
         - perspective
         - vtk_view
@@ -67,4 +83,5 @@ reach by cells `1 << divide` to a side.
         - blend
         - Tents
         - CodedTents
+        - MeshSampler
         - march

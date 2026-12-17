@@ -1,0 +1,417 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""A mesh's field as a volume: the samples along each ray found in the mesh's cells.
+
+The sampler (``MeshSampler``) is the dataset's own cell search and field by cell id
+(``tack.dataset.by_id``, advection's): each sample asks ``find_from`` for the cell
+holding it, starting from the cell the ray's last sample was in (the march's hint),
+then that cell's face neighbours, then the locator's bins. The field is read there
+through the cell's shape functions (a point field), as a constant (a cell field), or
+through its views (higher orders). A sample no cell holds (outside the mesh, or a
+hole in it) shows nothing.
+
+Steps are the march's ``sample_distance`` of the local cell's size, its box's
+diagonal over the square root of 3; a sample no cell holds steps the smallest cell
+meeting its macrocell. Opacity is given per median cell.
+
+Empty space is skipped by macrocells, each holding the range of the cells whose boxes
+meet it, and finer by divided macrocells, where the cells are small enough: a divided
+cell no cell's box meets is a hole, and is skipped wherever it is. A cell's range is
+its points' (each component's, for a vector field rendered by its magnitude): a bound
+of a linear cell, a polyhedron's fan or a constant. A field of a higher order can
+overshoot its nodes, so its cells never hide a macrocell by their values.
+"""
+
+import math
+
+import numpy as np
+
+import tack
+from tack import arrays
+from tack.dataset import by_id
+from tack.dataset.ghosts import masked_marks
+from tack.dataset.locator import cached_locator
+from tack.rendering._renderer import VolumeRenderer
+
+__all__ = ["MeshRenderer", "MeshSampler"]
+
+#: Beyond any value, for the macrocells' ranges.
+HUGE = tack.constant(3.0e38)
+#: A cell's size from its box: the diagonal over the square root of 3 (a cube's side).
+_SIDE = tack.constant(1.0 / math.sqrt(3.0))
+#: How far a cell's box is widened, in macrocells, as it is binned: a sample at a
+#: macrocell's face may round into a cell whose box ends on that face.
+_PAD = tack.constant(1e-4)
+
+
+@tack.device_class
+class MeshSampler:
+    """Holds a mesh's search and field, sampled for the march.
+
+    Parameters
+    ----------
+    search : device class
+        The mesh's cell search (``tack.dataset.by_id.mesh_search``), with
+        ``find_from(p, hint)`` and ``ncells``.
+    field : device class
+        The field by cell id (``tack.dataset.by_id.field_by_id``), with
+        ``value(mesh, e, kind, pc, tet)``.
+    lo, hi : tack.Array
+        Each cell's box (3-vectors, the locator's), its size's measure.
+    fine : tack.Array
+        Per macrocell the smallest cell meeting it (f32), the step of a sample no
+        cell holds.
+    grid : dict
+        The macrocells, ``{"origin", "size", "dims"}``, in the search's frame.
+    cell : float
+        The median cell's size, the most a sample no cell holds steps.
+    """
+
+    def __init__(self, search, field, lo, hi, fine, grid, cell):
+        self.search = search
+        self.field = field
+        self.lo = lo
+        self.hi = hi
+        self.fine = fine
+        self.ox, self.oy, self.oz = (float(v) for v in grid["origin"])
+        self.ix, self.iy, self.iz = (1.0 / float(v) for v in grid["size"])
+        self.gx, self.gy, self.gz = (int(v) for v in grid["dims"])
+        self.cell = float(cell)
+
+    @tack.func
+    def scalar(self, v):
+        """The value rendered of the field's value ``v``: itself."""
+        return v
+
+    @tack.func
+    def size_of(self, e):
+        """Cell ``e``'s size: its box's diagonal over the square root of 3."""
+        return tack.f32((self.hi[e] - self.lo[e]).norm() * _SIDE)
+
+    @tack.func
+    def miss_size(self, p):
+        """The step at ``p`` where no cell holds it: the smallest cell meeting its
+        macrocell, at most the median one."""
+        i = min(max(int(floor((p[0] - self.ox) * self.ix)), 0), self.gx - 1)
+        j = min(max(int(floor((p[1] - self.oy) * self.iy)), 0), self.gy - 1)
+        k = min(max(int(floor((p[2] - self.oz) * self.iz)), 0), self.gz - 1)
+        return min(self.fine[i + self.gx * (j + self.gy * k)], self.cell)
+
+    @tack.func
+    def sample(self, p, first, stop, hint):
+        """The field at ``p``, found from the ray's last cell.
+
+        Parameters
+        ----------
+        p : vec3
+            The point, in the search's frame.
+        first, stop : int
+            The macrocell's levels, which a mesh does not use.
+        hint : int
+            The cell the ray's last sample was in, -1 for none.
+
+        Returns
+        -------
+        value : float
+            The field's value at ``p`` (0 where no cell holds it).
+        size : float
+            The size of the cell holding ``p``, else the smallest meeting its
+            macrocell.
+        valid : int
+            1 where a cell holds ``p``.
+        hint : int
+            The cell holding ``p``, else ``hint``.
+        """
+        # In the mesh's precision: the march's points are f32.
+        q = self.lo[0] - self.lo[0] + p
+        none = self.search.ncells
+        start = none
+        if hint >= 0:
+            start = hint
+        e, kind, pc, tet = self.search.find_from(q, start)
+        value = 0.0
+        size = self.miss_size(p)
+        valid = 0
+        out = hint
+        if e < none:
+            value = tack.f32(self.scalar(self.field.value(self.search, e, kind, pc, tet)))
+            size = self.size_of(e)
+            valid = 1
+            out = tack.i32(e)
+        return value, size, valid, out
+
+
+@tack.device_class
+class _MagnitudeSampler(MeshSampler):
+    """``MeshSampler`` of a vector field, rendered by its magnitude."""
+
+    @tack.func
+    def scalar(self, v):
+        return v.norm()
+
+
+# -- each cell's range ------------------------------------------------------------------
+
+@tack.kernel
+def _point_ranges(cells, values, lows, highs):
+    """Each cell's least and greatest point value."""
+    for e in range(lows.shape[0]):
+        v = values[cells.point_id(e, 0)]
+        low = v
+        high = v
+        for j in range(1, cells.num_points(e)):
+            w = values[cells.point_id(e, j)]
+            low = min(low, w)
+            high = max(high, w)
+        lows[e] = tack.f32(max(low, -HUGE))
+        highs[e] = tack.f32(min(high, HUGE))
+
+
+@tack.kernel
+def _point_magnitudes(cells, values, lows, highs):
+    """Each cell's bounds of a vector field's magnitude: at least the distance from
+    zero to the box of its points' components, at most its greatest point's."""
+    for e in range(lows.shape[0]):
+        v = values[cells.point_id(e, 0)]
+        least = v
+        most = v
+        high = v.norm()
+        for j in range(1, cells.num_points(e)):
+            w = values[cells.point_id(e, j)]
+            least = min(least, w)
+            most = max(most, w)
+            high = max(high, w.norm())
+        zero = v - v
+        lows[e] = tack.f32(min(max(zero, least), most).norm())
+        highs[e] = tack.f32(min(high, HUGE))
+
+
+@tack.kernel
+def _cell_ranges(values, lows, highs):
+    """Each cell's value, its least and greatest."""
+    for e in range(lows.shape[0]):
+        v = tack.f32(min(max(values[e], -HUGE), HUGE))
+        lows[e] = v
+        highs[e] = v
+
+
+@tack.kernel
+def _cell_magnitudes(values, lows, highs):
+    """Each cell's vector's magnitude, its least and greatest."""
+    for e in range(lows.shape[0]):
+        v = tack.f32(min(values[e].norm(), HUGE))
+        lows[e] = v
+        highs[e] = v
+
+
+# -- the macrocells ---------------------------------------------------------------------
+
+@tack.func
+def _span(a, b, origin, inverse, n):
+    """The macrocells ``[i0, i1]`` along one axis a box from ``a`` to ``b`` meets."""
+    i0 = min(max(int(floor((a - origin) * inverse - _PAD)), 0), n - 1)
+    i1 = min(max(int(floor((b - origin) * inverse + _PAD)), 0), n - 1)
+    return i0, i1
+
+
+@tack.kernel
+def _macro_ranges(lo, hi, clows, chighs, ox, oy, oz, ix, iy, iz, gx, gy, gz, lows, highs,
+                  fine):
+    """Per macrocell the range of the cells whose boxes meet it, and its smallest
+    cell's size."""
+    for e in range(clows.shape[0]):
+        a = lo[e]
+        b = hi[e]
+        size = tack.f32((b - a).norm() * _SIDE)
+        i0, i1 = _span(a[0], b[0], ox, ix, gx)
+        j0, j1 = _span(a[1], b[1], oy, iy, gy)
+        k0, k1 = _span(a[2], b[2], oz, iz, gz)
+        for k in range(k0, k1 + 1):
+            for j in range(j0, j1 + 1):
+                for i in range(i0, i1 + 1):
+                    m = i + gx * (j + gy * k)
+                    tack.atomic_min(lows, m, clows[e])
+                    tack.atomic_max(highs, m, chighs[e])
+                    tack.atomic_min(fine, m, size)
+
+
+@tack.kernel
+def _sub_ranges(lo, hi, clows, chighs, index, ox, oy, oz, mx, my, mz, gx, gy, gz, shift,
+                lows, highs):
+    """Per cell of each divided macrocell (``index``: its place among them, or -1;
+    ``1 << shift`` cells along each axis, x fastest) the range of the cells whose
+    boxes meet it."""
+    for e in range(clows.shape[0]):
+        a = lo[e]
+        b = hi[e]
+        i0, i1 = _span(a[0], b[0], ox, 1.0 / mx, gx)
+        j0, j1 = _span(a[1], b[1], oy, 1.0 / my, gy)
+        k0, k1 = _span(a[2], b[2], oz, 1.0 / mz, gz)
+        across = 1 << shift
+        sx = tack.f32(across) / mx
+        sy = tack.f32(across) / my
+        sz = tack.f32(across) / mz
+        for k in range(k0, k1 + 1):
+            for j in range(j0, j1 + 1):
+                for i in range(i0, i1 + 1):
+                    m = i + gx * (j + gy * k)
+                    place = index[m]
+                    if place >= 0:
+                        # From the macrocell's corner.
+                        cx = ox + tack.f32(i) * mx
+                        cy = oy + tack.f32(j) * my
+                        cz = oz + tack.f32(k) * mz
+                        si0, si1 = _span(a[0], b[0], cx, sx, across)
+                        sj0, sj1 = _span(a[1], b[1], cy, sy, across)
+                        sk0, sk1 = _span(a[2], b[2], cz, sz, across)
+                        base = place << (3 * shift)
+                        for sk in range(sk0, sk1 + 1):
+                            for sj in range(sj0, sj1 + 1):
+                                for si in range(si0, si1 + 1):
+                                    n = base + si + (sj << shift) + (sk << (2 * shift))
+                                    tack.atomic_min(lows, n, clows[e])
+                                    tack.atomic_max(highs, n, chighs[e])
+
+
+class MeshRenderer(VolumeRenderer):
+    """Renders a mesh's field as a volume.
+
+    Each sample is found in the mesh's cells by the dataset's cell search,
+    starting from the cell the ray's last sample was in, and the field is read
+    there; steps follow the local cell's size.
+
+    Parameters
+    ----------
+    data : tack.dataset.DataSet
+        The mesh: unstructured cells of any 3D shape, polyhedra, a structured
+        grid, or a curved geometry.
+    field : str
+        Name of a point or cell field, of any order the dataset reads by cell
+        id; a vector field is rendered by its magnitude.
+    macrocells : int, optional
+        Number of macrocells along the bounds' longest axis (default 128).
+
+    Raises
+    ------
+    ValueError
+        If the mesh has no cells, or its cells are not solids.
+    TypeError
+        If the cell search cannot serve the mesh, or the field cannot be read
+        by cell id.
+
+    Notes
+    -----
+    Opacity is given per median cell (``unit_distance`` of them); a cell's
+    size is its box's diagonal over the square root of 3. Hidden and refined
+    cells (a ghost layer's duplicates, ``tack.dataset.ghosts``) hold no
+    samples, so a ghost layer is drawn once.
+    """
+
+    def __init__(self, data, field, macrocells=128):
+        if data.num_cells == 0:
+            raise ValueError("a mesh with no cells has no volume to render")
+        if data.topology.dimension != 3:
+            raise ValueError(f"a volume is rendered from solid cells, not cells of "
+                             f"dimension {data.topology.dimension}")
+        self.data = data
+        self.name = field
+        source = data.fields[field]
+        device = data.device
+        with device:
+            locator = cached_locator(data)
+            search = by_id.mesh_search(data, locator, neighbors=True,
+                                       marks=masked_marks(data))
+            if search is None:
+                raise TypeError("the cell search cannot serve this mesh's cells or geometry")
+            values = by_id.field_by_id(data, source)
+            if values is None:
+                raise TypeError(f"field {field!r} cannot be read by cell id")
+            vector = bool(getattr(arrays.materialize(source.values), "_vector_n", None))
+            count = data.num_cells
+            clows = tack.empty((count,), tack.f32)
+            chighs = tack.empty((count,), tack.f32)
+            #: Whether the cells' ranges bound the field (a higher order's may not).
+            self.bounded = True
+            if isinstance(values, by_id._PointValues):
+                (_point_magnitudes if vector else _point_ranges)(search.cells, values.values,
+                                                                 clows, chighs)
+            elif isinstance(values, by_id._CellValues):
+                (_cell_magnitudes if vector else _cell_ranges)(values.values, clows, chighs)
+            else:
+                self.bounded = False
+                clows.fill(-3.0e38)
+                chighs.fill(3.0e38)
+            # A grid's search finds cells by arithmetic and keeps no boxes.
+            locator._boxes()
+            lo, hi = locator.lo, locator.hi
+            low = np.min(lo.numpy(), axis=0).astype(np.float64)
+            high = np.max(hi.numpy(), axis=0).astype(np.float64)
+            sizes = np.linalg.norm(hi.numpy() - lo.numpy(), axis=1) / math.sqrt(3.0)
+            cell = float(np.median(sizes))
+            finest = float(sizes[sizes > 0].min()) if (sizes > 0).any() else cell
+            span = np.maximum(high - low, 1e-30)
+            side = float(span.max()) / int(macrocells) * (1 + 1e-6)
+            dims = tuple(int(v) for v in np.maximum(np.ceil(span / side - 1e-9), 1))
+            grid = {"origin": tuple(float(v) for v in low), "size": (side,) * 3,
+                    "dims": dims}
+            total = int(np.prod(dims))
+            lows = tack.full((total,), 3.0e38, tack.f32)
+            highs = tack.full((total,), -3.0e38, tack.f32)
+            fine = tack.full((total,), 3.0e38, tack.f32)
+            _macro_ranges(lo, hi, clows, chighs, *grid["origin"], *(1.0 / side,) * 3, *dims,
+                          lows, highs, fine)
+            if self.bounded:
+                value_range = (float(clows.min()), float(chighs.max()))
+            else:
+                host = arrays.materialize(source.values).numpy()
+                host = np.linalg.norm(host, axis=-1) if vector else host
+                value_range = (float(host.min()), float(host.max()))
+            sampler = (_MagnitudeSampler if vector else MeshSampler)(search, values, lo, hi,
+                                                                     fine, grid, cell)
+        origin = tuple(float(v) for v in data.origin)
+        bounds = tuple(float(v) for pair in zip(low + origin, high + origin) for v in pair)
+        VolumeRenderer.__init__(self, sampler, bounds, cell, grid, lows, highs,
+                                value_range=value_range, device=device,
+                                sample_origin=origin)
+        #: The smallest cell, which bounds a ray's steps.
+        self.finest = finest
+        self._cells = (lo, hi, clows, chighs, fine)
+        self._divided = {}
+
+    def divided(self, shift):
+        """Divides the macrocells whose smallest cell is at most half a divided
+        cell; a divided cell no cell's box meets is empty, skipped wherever a
+        ray meets it.
+
+        Parameters
+        ----------
+        shift : int
+            The division's power of two.
+
+        Returns
+        -------
+        dict or None
+            As ``VolumeRenderer.divided``.
+        """
+        if shift not in self._divided:
+            lo, hi, clows, chighs, fine = self._cells
+            width = min(self.grid["size"]) / (1 << shift)
+            met = (self.lows.numpy() <= self.highs.numpy())
+            small = fine.numpy() <= width * (1 + 1e-6) / 2
+            chosen = np.flatnonzero(met & small)[:(1 << 17) - 1]
+            if not len(chosen):
+                self._divided[shift] = None
+                return None
+            index = np.full(len(met), -1, np.int32)
+            index[chosen] = np.arange(len(chosen), dtype=np.int32)
+            count = len(chosen) << (3 * shift)
+            with self.device:
+                sub_lows = tack.full((count,), 3.0e38, tack.f32)
+                sub_highs = tack.full((count,), -3.0e38, tack.f32)
+                _sub_ranges(lo, hi, clows, chighs, tack.array(index), *self.grid["origin"],
+                            *self.grid["size"], *self.grid["dims"], int(shift), sub_lows,
+                            sub_highs)
+            self._divided[shift] = {"index": index, "lows": sub_lows, "highs": sub_highs,
+                                    "shift": int(shift), "count": len(chosen)}
+        return self._divided[shift]

@@ -28,6 +28,9 @@ picture = renderer.render(view, (640, 480), table)  # (480, 640, 4) premultiplie
   cell across levels, continuous where levels meet, stored as bricks with a
   border so a sample is one table load and eight neighbouring reads
   (`Tents`; `CodedTents` keeps 16-bit codes)
+- **Meshes** -- `MeshRenderer`: unstructured cells of any 3D shape,
+  polyhedra, structured and curved grids; each sample found in the cells by
+  the dataset's cell search from the ray's last cell (`MeshSampler`)
 - **Any sampler** -- `VolumeRenderer` and `march`
 - **Frames** -- a view is a world-to-clip matrix (`perspective`, or `vtk_view`
   of a VTK camera); given a frame's depth buffer the rays end at its surfaces;

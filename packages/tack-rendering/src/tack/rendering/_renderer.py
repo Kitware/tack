@@ -235,6 +235,9 @@ class VolumeRenderer:
         self._open_upper = 0
         self.extent = self.bounds if extent is None else tuple(float(v) for v in extent)
         self.cell = float(cell)
+        #: The smallest cell, which bounds a ray's steps (``_most_steps``): ``cell``,
+        #: unless a subclass's cells are smaller than its unit (a mesh's median).
+        self.finest = self.cell
         self.grid = grid
         self.lows, self.highs = lows, highs
         self.device = tack.device(device) if isinstance(device, str) else (
@@ -357,7 +360,7 @@ class VolumeRenderer:
         axes) a skip into it and out of it, and within it out of each divided cell
         (``1 << shift`` along each axis), each re-entry possibly a short first step."""
         diagonal = float(np.linalg.norm(np.subtract(box[1::2], box[0::2])))
-        smallest = max(float(sample_distance) * self.cell, float(min_step))
+        smallest = max(float(sample_distance) * self.finest, float(min_step))
         if smallest <= 0.0:
             raise ValueError("sample_distance (or min_step) must be positive")
         samples = int(np.ceil(diagonal / smallest)) + 2

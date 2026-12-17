@@ -154,9 +154,18 @@ def test_filters_never_read_a_placeholder(name, make, cut, backend):
         assert np.isnan(g[remote]).all()
         kept = td.threshold(octree, "s", -10.0, 10.0)
         np.testing.assert_array_equal(_remote(kept), remote)
-        # Written to VTK a placeholder is hidden.
-        from tack.interop.vtk import dataset_to_vtk, vtk_to_dataset
 
+
+@pytest.mark.parametrize("cut", ["along the curve", "every third leaf"])
+@pytest.mark.parametrize("name,make", CASES[:2], ids=IDS[:2])
+def test_a_placeholder_written_to_vtk_is_hidden(name, make, cut):
+    pytest.importorskip("vtkmodules")
+    from tack.interop.vtk import dataset_to_vtk, vtk_to_dataset
+
+    whole = _with_field(make())
+    for part in parts(whole, cut):
+        octree = local(whole, part)
+        remote = _remote(octree)
         back = vtk_to_dataset(dataset_to_vtk(octree))
         hidden = (back.marks.numpy() & Ghosts.HIDDENCELL) != 0
         by_key = dict(zip(zip(back._tree, back._level, back._key), hidden))

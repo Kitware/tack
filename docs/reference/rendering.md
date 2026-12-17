@@ -14,7 +14,8 @@ any GPU backend, whichever holds the data.
 | End rays at a frame's surfaces | `render(..., depth=frame_depth)` | Rays stop at the depth buffer's surface |
 | Put the picture over a frame | `tr.blend(frame, picture)`, `render_over(frame, ...)` | u8 RGBA; `render_over` blends on the device |
 | Render one box of the volume | `render(..., region=(x0, x1, y0, y1, z0, z1))` | A fragment, to composite with others in depth order |
-| Keep each launch short, or give a render up | `render(..., round_ms=50)`, `render(..., stop=pressed)` | The same picture in bounded launches; `stop()` true gives the rest up (`interrupted`) |
+| Give a render up | `render(..., stop=pressed)` | `stop()` is asked between launches; true gives the rest up (`interrupted`) |
+| March in one launch | `render(..., round_ms=None)` | The same picture, with no wait between launches |
 | Render a hierarchy over MPI ranks | `tr.AMRRenderer(amr, "density")` on every rank, then `render(...)` on every rank | The picture on rank 0, `None` on the others |
 | Balance the ranks for a transfer function | `tr.AMRRenderer(amr, "density", balance=(table, lo, hi))`, or `rebalance(table, lo, hi)` | Regions cut by the cells the table shows |
 | Balance the ranks for a view | `renderer.rebalance(measured=True)` after a frame | Regions cut again by each rank's last march |
@@ -52,17 +53,18 @@ again for another table. A view adds what the table cannot tell, so
 `rebalance(measured=True)`, after a frame, scales each region's weight by what its
 rank's march took. Each rebalance moves boxes between ranks, once.
 
-**Rounds and interrupts.** By default a picture is one launch, every ray marched
-to its end. With `budget`, `round_ms` or `stop`, it is marched in rounds: each
-launch takes the rays still going at most `budget` steps each, the budget
-following the rounds' times toward `round_ms` milliseconds a launch, and the rays
-left are gathered between launches. A ray goes on from where the last launch left
-it, so the picture is the one launch's, bit for bit. A GPU that drives a display
-gives up a launch that holds it for seconds (on macOS, "Impacting
-Interactivity"); rounds keep every launch to a fraction of a second. `stop()` is
-asked before each round, so a still frame can be given up for a press: the rays
-keep what they gathered, and `interrupted` says so. On the p4 disk at 1280x800 on
-Metal, 50 ms rounds took 1.5 s where one launch took 1.7.
+**Rounds and interrupts.** A picture is marched in rounds: each launch takes the
+rays still going at most a budget of steps each, the budget following the rounds'
+times toward `round_ms` milliseconds a launch (50 by default), and the rays left
+are gathered between launches (about 1 ms on Metal). The first round's budget
+comes from the rate the renderer's last render managed, so a fast picture is a
+round or two. A ray goes on from where the last launch left it, so the picture is
+one launch's, bit for bit; `round_ms=None` marches every ray to its end in one
+launch. A GPU that drives a display gives up a launch that holds it for seconds
+(on macOS, "Impacting Interactivity"); rounds keep every launch to a fraction of a
+second. `stop()` is asked before each round, so a still frame can be given up for
+a press: the rays keep what they gathered, and `interrupted` says so. On the p4
+disk at 1280x800 on Metal, 50 ms rounds took 1.5 s where one launch took 1.7.
 
 **Meshes.** `MeshRenderer` finds each sample in the mesh's cells with the
 dataset's own cell search, the one advection uses: from the cell the ray's last

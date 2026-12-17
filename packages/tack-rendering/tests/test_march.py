@@ -89,25 +89,28 @@ def test_rounds_draw_the_one_launchs_picture(kind):
     bit for bit, with jitter and skipping too."""
     renderer = _renderers()[kind]
     options = {"jitter": 0.7, "divide": 2}
-    whole = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, **options)
+    whole = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, round_ms=None, **options)
     assert whole[..., 3].max() > 0.3 and renderer.timings["rounds"] == 1
-    for rounds in ({"budget": 1}, {"budget": 5}, {"round_ms": 1.0}):
+    for rounds in ({}, {"budget": 1}, {"budget": 5, "round_ms": None}, {"round_ms": 1.0}):
         got = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, **options, **rounds)
         np.testing.assert_array_equal(got, whole)
         assert not renderer.interrupted
-    renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=2)
+    renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=2, round_ms=None)
     assert renderer.timings["rounds"] > 5
 
 
 @pytest.mark.parametrize("kind", ["amr", "mesh"])
 def test_stop_gives_the_rest_up(kind):
-    """``stop`` is asked before each round: true before the first, the picture is
-    empty; after two rounds, each ray keeps what it gathered, no more than the whole
-    march gives; never, the whole picture."""
+    """``stop`` is asked before each round (before the one launch, without rounds):
+    true before the first, the picture is empty; after two rounds, each ray keeps
+    what it gathered, no more than the whole march gives; never, the whole
+    picture."""
     renderer = _renderers()[kind]
     whole = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0)
-    empty = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, stop=lambda: True)
-    assert renderer.interrupted and not empty.any()
+    for rounds in (50.0, None):
+        empty = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, stop=lambda: True,
+                                round_ms=rounds)
+        assert renderer.interrupted and not empty.any()
     asked = []
 
     def after_two():
@@ -129,3 +132,20 @@ def test_a_budget_is_a_positive_number_of_steps():
         renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=0)
     with pytest.raises(ValueError, match="round_ms"):
         renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, round_ms=0.0)
+
+
+def test_the_first_round_follows_the_last_renders_rate():
+    """Without a budget, a render's first round takes the steps the last render's
+    first round managed in the time asked (``_rate``, ray-steps a millisecond): a
+    rate that covers every ray's steps is one round; a slow one, many; and a render
+    measures it again."""
+    renderer = _renderers()["mesh"]
+    renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0)
+    assert renderer._rate is not None and renderer._rate > 0
+    renderer._rate = 1e15
+    renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0)
+    assert renderer.timings["rounds"] == 1
+    renderer._rate = 1e-9
+    renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0)
+    assert renderer.timings["rounds"] > 3
+    assert renderer._rate > 1e-9

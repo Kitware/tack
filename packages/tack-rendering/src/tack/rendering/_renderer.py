@@ -35,10 +35,11 @@ from tack.rendering._march import (
     visible,
 )
 
-#: The first round's budget, in steps a ray, where ``render`` is given none.
+#: The first round's budget, in steps a ray, where ``render`` is given none and the
+#: renderer has not yet measured a round.
 _FIRST_BUDGET = 8
-#: The milliseconds a round's launch aims at where only ``stop`` is given.
-_ROUND_MS = 15.0
+#: The milliseconds a round's launch aims at by default.
+ROUND_MS = 50.0
 
 __all__ = ["AMRRenderer", "VolumeRenderer", "blend", "perspective", "vtk_table", "vtk_view"]
 
@@ -258,6 +259,8 @@ class VolumeRenderer:
         self.truncated = 0
         #: Whether ``stop`` gave the last render up before every ray reached its end.
         self.interrupted = False
+        #: Ray-steps a millisecond the last first round took, for the next one's budget.
+        self._rate = None
         #: The last render's parts in ms: the rays and the tables (``rays_ms``), the
         #: march (``march_ms``), the read or the blend.
         self.timings = {}
@@ -280,10 +283,10 @@ class VolumeRenderer:
         return
 
     def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
-               min_step, jitter, divide, region, budget=None, round_ms=None, stop=None):
-        """The picture as a device array of ``w * h`` RGBA, marched in one launch, or
-        in rounds of bounded launches (``_rounds``) given ``budget``, ``round_ms``
-        or ``stop``."""
+               min_step, jitter, divide, region, budget=None, round_ms=ROUND_MS, stop=None):
+        """The picture as a device array of ``w * h`` RGBA, marched in rounds of
+        bounded launches (``_rounds``), or in one launch where ``budget`` and
+        ``round_ms`` are both ``None``."""
         t0 = time.perf_counter()
         w, h = (int(v) for v in size)
         count = w * h
@@ -358,11 +361,13 @@ class VolumeRenderer:
                          float(0.01 * self.cell), float(jitter), w, near, int(asked), most)
             rays = (starts, dirs, tmins, tmaxs, out, hints, steps_taken, fresh)
             t1 = time.perf_counter()
-            if budget is None and round_ms is None and stop is None:
-                march(self._marched, *rays, active, count, *arguments, most, truncated)
-                # The march timed by waiting for its picture alone.
-                out._buffer.synchronize()
-                rounds, interrupted = [1000 * (time.perf_counter() - t1)], False
+            if budget is None and round_ms is None:
+                rounds, interrupted = [], stop is not None and bool(stop())
+                if not interrupted:
+                    march(self._marched, *rays, active, count, *arguments, most, truncated)
+                    # The march timed by waiting for its picture alone.
+                    out._buffer.synchronize()
+                    rounds = [1000 * (time.perf_counter() - t1)]
             else:
                 rounds, interrupted = self._rounds(rays, active, count, arguments, most,
                                                    truncated, budget, round_ms, stop)
@@ -382,12 +387,16 @@ class VolumeRenderer:
     def _rounds(self, rays, active, count, arguments, most, truncated, budget, round_ms,
                 stop):
         """Marches ``rays`` in rounds: each launch takes the rays still going at most
-        ``budget`` steps each (from 8 where not given), following ``round_ms`` (15
-        where only ``stop`` is given) toward that many ms a launch; ``stop`` is asked
-        before each. Gives each round's ms and whether ``stop`` gave the rest up."""
-        if round_ms is None and budget is None:
-            round_ms = _ROUND_MS
-        steps = int(budget) if budget is not None else _FIRST_BUDGET
+        ``budget`` steps each, following ``round_ms`` toward that many ms a launch;
+        ``stop`` is asked before each. Without a ``budget`` the first round's comes
+        from the rate the last render's first round took (ray-steps a millisecond),
+        else 8 steps. Gives each round's ms and whether ``stop`` gave the rest up."""
+        if budget is not None:
+            steps = int(budget)
+        elif self._rate is not None:
+            steps = int(min(max(round_ms * self._rate / count, 1), most))
+        else:
+            steps = _FIRST_BUDGET
         if steps < 1:
             raise ValueError(f"a march's budget is at least one step, not {budget}")
         if round_ms is not None and not round_ms > 0:
@@ -402,6 +411,8 @@ class VolumeRenderer:
             # Waits for the launch: the count of the rays still going is read.
             active, n = going_on(rays[2], rays[3], rays[4], rays[6], active, n, most)
             took = 1000 * (time.perf_counter() - t)
+            if not rounds and round_ms is not None and budget is None:
+                self._rate = count * min(steps, most) / max(took, 0.01)
             rounds.append(took)
             if round_ms is not None:
                 # Toward round_ms a launch, at most doubling or halving a round: the
@@ -428,7 +439,7 @@ class VolumeRenderer:
 
     def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
                unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None,
-               budget=None, round_ms=None, stop=None):
+               budget=None, round_ms=ROUND_MS, stop=None):
         """Renders the volume seen through a view.
 
         Parameters
@@ -463,18 +474,19 @@ class VolumeRenderer:
             ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that box,
             the rays clipped to it (a fragment, to composite pieces in order).
         budget : int, optional
-            March in rounds, each ray at most this many steps a launch: every
-            launch is bounded, however long the rays (a GPU driving a display
-            gives up a launch that holds it for seconds). With ``round_ms``, the
-            first round's.
-        round_ms : float, optional
-            March in rounds, the budget following the rounds' times toward this
-            many milliseconds a launch (from 8 steps, or ``budget``).
+            The most steps a ray takes a launch: the first round's with
+            ``round_ms``, every round's without. By default the first round's
+            comes from the rate the renderer's last render took.
+        round_ms : float or None, optional
+            The milliseconds a launch aims at (default 50): the rays are marched
+            in rounds of bounded launches, the budget following the rounds'
+            times, so no launch holds a GPU that drives a display long enough
+            for its driver to give it up. ``None``, with no ``budget``, marches
+            every ray to its end in one launch.
         stop : callable, optional
-            March in rounds (of ``round_ms``, 15 by default), calling ``stop()``
-            before each: ``True`` gives the rest up, the rays keeping what they
-            gathered (``interrupted``), as for a press while a still frame
-            renders.
+            Asked before each round: ``True`` gives the rest up, the rays
+            keeping what they gathered (``interrupted``), as for a press while
+            a still frame renders.
 
         Returns
         -------
@@ -497,9 +509,9 @@ class VolumeRenderer:
         enters the compositor. Each rank asks its own ``stop``; one that agrees
         across ranks (rank 0's answer, broadcast) keeps their pictures alike.
 
-        Without ``budget``, ``round_ms`` and ``stop`` the march is one launch;
-        in rounds the picture is the same, bit for bit, at the cost of a wait
-        and a compaction of the rays still going each round.
+        In rounds the picture is one launch's, bit for bit, at the cost of a
+        wait and a compaction of the rays still going each round (about 1 ms
+        on Metal).
         """
         def read_local():
             out = self._march(view, size, table, lo, hi, depth, sample_distance, unit_distance,
@@ -589,7 +601,7 @@ class VolumeRenderer:
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
                           options.pop("min_step", 0.0), options.pop("jitter", 0.0),
                           options.pop("divide", 3), options.pop("region", None),
-                          options.pop("budget", None), options.pop("round_ms", None),
+                          options.pop("budget", None), options.pop("round_ms", ROUND_MS),
                           options.pop("stop", None))
         if options:
             raise TypeError(f"render_over got unexpected options {sorted(options)}")

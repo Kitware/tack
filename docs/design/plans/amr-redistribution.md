@@ -134,19 +134,22 @@ and the pictures composite in order (#701, D7 and D12).
 
 ## D5: `AMRRenderer` on the calls
 
-**Recommendation:** the renderer over ranks is `redistribute(amr, cuts)`, the ring,
-and a render of the rank's region.
+**Recommendation:** the renderer over ranks renders each rank's region of a `Cuts`,
+bringing what the region needs in one exchange (the ring); it does not call
+`redistribute`.
 
-- `cuts` is `amr.cuts` when the hierarchy carries one, else `kd_cuts(amr)`. A
-  hierarchy read with `partition="space"` renders without a move.
-- **The ring** is the renderer's: every other rank's box of any level that meets the
-  region grown by `_REACH` cells of its level (what a tent reads), its values and
-  its marks, sent once. It is what `region_boxes` moves now, and D6 uses it with each
-  rank's own boxes in place of the region.
+- `cuts` is `amr.cuts` when the hierarchy carries a region a rank, else
+  `kd_cuts(amr)`. A hierarchy read with `partition="space"` holds its region's boxes
+  already, and the ring brings only those near it.
+- **The ring** is every other rank's box of any level that meets the region grown by
+  `_REACH` cells of its level (what a tent reads), its values and its marks, sent
+  once from wherever it is. It is what `region_boxes` moves now. Redistributing first
+  would move most of the same boxes twice; `redistribute` is for the data a pipeline
+  keeps (D2, D4). D6 uses the ring with each rank's own boxes in place of a region.
 - `balance=` is `kd_cuts(amr, weights=visible_weights(...))`, and `rebalance` cuts
   again and redistributes: the same regions and moves as now.
-- `region_boxes` goes. Its masks are the boxes' own `REFINEDCELL` marks, and the
-  value range is gathered over every rank's boxes.
+- `region_boxes` stops cutting: it takes the regions, in level 0's cells, from the
+  `Cuts`, and keeps its exchange, masks and value range.
 - `renderer.cuts` is the `Cuts`, as `MeshRenderer.cuts` is, for geometry (D4).
 - The picture is the one now, bit for bit where the regions are the same.
 
@@ -231,7 +234,7 @@ step, where leaving them in place moves only a ring.
 2. `redistribute(amr, cuts, fields)` (D2) and `AMRDataSet.cuts`; any `Cuts` into a
    hierarchy, and meshes' results carrying `cuts` (D4).
 3. Readers: `partition=Cuts` (D3), AMReX and openPMD.
-4. `AMRRenderer` on the calls (D5): its ring, `region_boxes` retired,
+4. `AMRRenderer` on the calls (D5): regions from the `Cuts`, the ring as before,
    `renderer.cuts`.
 5. `AMRRenderer(mode="fragments")` (D6): the ring around each rank's own boxes,
    owned samples in the tents.

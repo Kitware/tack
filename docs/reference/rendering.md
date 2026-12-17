@@ -15,7 +15,10 @@ any GPU backend, whichever holds the data.
 | End rays at a frame's surfaces | `render(..., depth=frame_depth)` | Rays stop at the depth buffer's surface |
 | Put the picture over a frame | `tr.blend(frame, picture)`, `render_over(frame, ...)` | u8 RGBA; `render_over` blends on the device |
 | Render one box of the volume | `render(..., region=(x0, x1, y0, y1, z0, z1))` | A fragment, to composite with others in depth order |
-| Give a render up | `render(..., stop=pressed)` | `stop()` is asked between launches; true gives the rest up (`interrupted`) |
+| Give a render up | `render(..., stop=pressed)` | `stop()` is asked between launches; true gives the rest up (`interrupted`); over ranks, rank 0's stops every rank |
+| Keep to a frame time | `render(..., deadline_ms=100)` | The rays give up by then (`interrupted`), the last round sized to end on time |
+| Watch a picture refine | `render(..., progress=show, progress_ms=250)` | `show(picture)` with the picture so far, every `progress_ms` |
+| Composite each rank's own geometry first | `render_over(frame, ..., depth=depth, geometry_first=True)` over ranks | The nearest surface over every rank ends every rank's rays |
 | March in one launch | `render(..., round_ms=None)` | The same picture, with no wait between launches |
 | Render a hierarchy over MPI ranks | `tr.AMRRenderer(amr, "density")` on every rank, then `render(...)` on every rank | The picture on rank 0, `None` on the others |
 | Balance the ranks for a transfer function | `tr.AMRRenderer(amr, "density", balance=(table, lo, hi))`, or `rebalance(table, lo, hi)` | Regions cut by the cells the table shows |
@@ -35,9 +38,8 @@ domain is cut into one region a rank by a kd-tree, balanced by the boxes' cells,
 each box whole on the side of its centre: the regions `tack.io`'s readers deal the
 boxes by, so a hierarchy they read already has each region's boxes on its rank.
 Each rank receives, once, every box that reaches its region (its own and other
-ranks'), renders that region, and the ranks composite by direct send: each owns a
-band of the image's rows, composites what the others send it front to back in the
-tree's order for the view, and rank 0 gathers the bands. The value range (of the
+ranks'), renders that region, and the ranks composite in the tree's order for the
+view (the ordered compositor, below). The value range (of the
 cells a sample reaches: neither refined nor hidden) and the unit of opacity are the
 whole hierarchy's, so the picture is one process's up to where the samples fall
 along each ray (within 0.01 in the tests). A ray on an internal split plane belongs
@@ -66,6 +68,38 @@ launch. A GPU that drives a display gives up a launch that holds it for seconds
 second. `stop()` is asked before each round, so a still frame can be given up for
 a press: the rays keep what they gathered, and `interrupted` says so. On the p4
 disk at 1280x800 on Metal, 50 ms rounds took 1.5 s where one launch took 1.7.
+`deadline_ms` gives the rest up that many milliseconds after the render starts,
+sizing the last round to end by then at the last round's rate, and `progress` is
+handed the picture so far every `progress_ms`, the rays going on from where they
+were.
+
+Over ranks, a press is heard on rank 0, so rank 0's `stop` raises a flag
+(`tack.communication.Blocks.flag`) that every rank tests before each round, at the
+cost of one test of a posted receive: every rank stops within a round, and a rank
+done first keeps asking while it waits for the others. `interrupted` is then every
+rank's, the same on all. A deadline is less the last frame's compositing, so the
+frame is composited by then; a region that took too long comes out unfinished
+rather than holding the frame. Progressive pictures are composited at agreed times,
+the ranks still marching ending a round to join and the ones done joining with
+their finished pictures. Compositing itself is never given up part way.
+
+**The ordered compositor.** Every renderer over ranks composites through
+`tack.rendering._compositor.composite_ordered`, after IceT's: pictures travel
+sparse, as the tiles of 64 pixels that hold anything, and two sparse pictures
+composite without being made dense; the participants, in visibility order, go in
+radix-k groups of at most 8 a round (eight or fewer are one round, which is direct
+send), a count with a prime factor above 7 folding its remainder into its
+neighbours first; each part composites front to back as its members' parts arrive,
+joined by a fixed tree so the picture has the same bits every frame; the tiles are
+dealt to the parts in bit-reversed order, so every part samples the whole view; and
+rank 0 (or every rank) collects only the tiles that hold anything. Every step is a
+Tack kernel on the renderer's device. A rank's pieces at consecutive places are
+merged on the rank first, and pieces apart are participants of their own; a rank
+with none takes part with an empty picture. In z-buffer mode the nearest surface
+wins, which `render_over(..., geometry_first=True)` uses to composite every rank's
+own geometry, to every rank, before the march. On one machine's CPU (1280x800,
+2 to 16 ranks) it takes about what direct send by row bands took, 4 to 13 ms, and
+sends 25 to 50% fewer bytes.
 
 **Meshes.** `MeshRenderer` finds each sample in the mesh's cells with the
 dataset's own cell search, the one advection uses: from the cell the ray's last

@@ -126,6 +126,34 @@ def test_stop_gives_the_rest_up(kind):
     np.testing.assert_array_equal(full, whole)
 
 
+@pytest.mark.parametrize("kind", ["amr", "mesh"])
+def test_a_deadline_and_progressive_pictures(kind):
+    """A deadline already passed gives every round up; one far off changes nothing.
+    ``progress`` sees pictures that refine toward the whole one, which the render
+    still gives bit for bit; ``render_over``'s are blended over the frame."""
+    renderer = _renderers()[kind]
+    whole = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=2, round_ms=None)
+    empty = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, deadline_ms=0.0)
+    assert renderer.interrupted and not empty.any()
+    far = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, deadline_ms=1e6)
+    assert not renderer.interrupted
+    np.testing.assert_array_equal(far, whole)
+    shown = []
+    got = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=2, round_ms=None,
+                          progress=shown.append, progress_ms=0.0)
+    np.testing.assert_array_equal(got, whole)
+    assert len(shown) == renderer.timings["rounds"]
+    assert shown[0][..., 3].sum() < whole[..., 3].sum()
+    assert all((p[..., 3] <= q[..., 3] + 1e-6).all() for p, q in zip(shown, shown[1:]))
+    frame = np.full((_SIZE[1], _SIZE[0], 4), 40, np.uint8)
+    over = []
+    renderer.render_over(frame, _VIEW, _SIZE, _table(), 0.0, 1.0, budget=2, round_ms=None,
+                         progress=over.append, progress_ms=0.0)
+    assert over and over[0].dtype == np.uint8 and over[0].shape == frame.shape
+    with pytest.raises(ValueError, match="one process"):
+        renderer.render_over(frame, _VIEW, _SIZE, _table(), geometry_first=True)
+
+
 def test_a_budget_is_a_positive_number_of_steps():
     renderer = _renderers()["mesh"]
     with pytest.raises(ValueError, match="budget"):

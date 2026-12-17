@@ -27,6 +27,7 @@ overshoot its nodes, so its cells never hide a macrocell by their values.
 """
 
 import math
+import time
 
 import numpy as np
 
@@ -656,7 +657,8 @@ class MeshRenderer(VolumeRenderer):
         self.pieces = "over ranks"
 
     def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
-               min_step, jitter, divide, region, budget=None, round_ms=None, stop=None):
+               min_step, jitter, divide, region, budget=None, round_ms=None, stop=None,
+               deadline=None, between=None):
         if getattr(self, "_empty", False):
             # A region no cell reaches draws nothing, but still composites.
             w, h = (int(v) for v in size)
@@ -667,7 +669,7 @@ class MeshRenderer(VolumeRenderer):
             return out
         return VolumeRenderer._march(self, view, size, table, lo, hi, depth, sample_distance,
                                      unit_distance, min_step, jitter, divide, region, budget,
-                                     round_ms, stop)
+                                     round_ms, stop, deadline, between)
 
     def _by_regions(self, pieces, field, macrocells):
         """Each piece its own renderer, over its region of ``orderable``'s planes,
@@ -714,6 +716,9 @@ class MeshRenderer(VolumeRenderer):
         lo = self.range[0] if lo is None else lo
         hi = self.range[1] if hi is None else hi
         asked = options.pop("region", None)
+        deadline_ms = options.pop("deadline_ms", None)
+        progress = options.pop("progress", None)
+        started = time.perf_counter()
         w, h = (int(v) for v in size)
         picture = np.zeros((h, w, 4), np.float32)
         timings = {}
@@ -726,6 +731,13 @@ class MeshRenderer(VolumeRenderer):
                                for i, (a, b) in enumerate(zip(region, asked)))
                 if any(region[2 * a] >= region[2 * a + 1] for a in range(3)):
                     continue
+            if deadline_ms is not None:
+                # What is left of the frame's time, for this piece and the rest.
+                options["deadline_ms"] = max(
+                    deadline_ms - 1000 * (time.perf_counter() - started), 0.0)
+            if progress is not None:
+                options["progress"] = (lambda fragment, so_far=picture:
+                                       progress(so_far + (1.0 - so_far[..., 3:]) * fragment))
             fragment = part.render(view, size, table, lo, hi, depth, region=region, **options)
             # Front to back, premultiplied: what is behind shows through what is not
             # yet opaque.
@@ -747,6 +759,9 @@ class MeshRenderer(VolumeRenderer):
                                               **options)
         from tack.rendering._renderer import _frame_shape, blend
 
+        if options.pop("geometry_first", False):
+            raise ValueError("geometry_first composites the ranks' geometry; this is one "
+                             "process")
         _frame_shape("the frame", frame, size, 4)
         return blend(frame, self.render(view, size, table, lo, hi, depth, **options))
 

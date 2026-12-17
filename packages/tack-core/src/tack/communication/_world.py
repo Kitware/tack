@@ -19,8 +19,26 @@ _TAG = 7
 # a flag's word travels on its own tag, so neither meets another's payloads.
 _HEADER = 8
 _FLAG = 9
-# Between polls of a request that has not completed (arrivals, until_all).
+# Waiting for a request (arrivals, until_all): spin for this long, as a
+# compositor's partners answer within milliseconds and a sleep lasts a
+# millisecond or more on macOS whatever it asks, then sleep between polls.
+_SPIN_S = 0.005
 _POLL_S = 0.0002
+
+
+class _Patience:
+    """Paces a polling loop: no sleep for ``_SPIN_S``, then ``_POLL_S`` between polls,
+    and from the start again after any progress."""
+
+    def __init__(self):
+        self.since = time.perf_counter()
+
+    def progressed(self):
+        self.since = time.perf_counter()
+
+    def wait(self):
+        if time.perf_counter() - self.since > _SPIN_S:
+            time.sleep(_POLL_S)
 
 
 class World:
@@ -198,6 +216,7 @@ class World:
                 sends.append(comm.Isend(staged, dest=rank, tag=_TAG))
         waiting = sorted(partners)                     # for their headers
         arriving = []                                  # (requests, messages or staged)
+        patience = _Patience()
         try:
             yield from delivered
             while waiting or arriving:
@@ -215,8 +234,10 @@ class World:
                         arriving.remove(entry)
                         progressed = True
                         yield from finish()
-                if not progressed:
-                    time.sleep(_POLL_S)
+                if progressed:
+                    patience.progressed()
+                else:
+                    patience.wait()
         finally:
             # Closed early: take what is still coming, so no message is left for
             # the next exchange to meet.
@@ -267,12 +288,13 @@ class World:
                 poll()
             return
         request = self._comm.Ibarrier()
+        patience = _Patience()
         while True:
             if poll is not None:
                 poll()
             if request.Test():
                 return
-            time.sleep(_POLL_S)
+            patience.wait()
 
     def _flag(self, root):
         return Flag._made(self, root)

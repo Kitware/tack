@@ -286,6 +286,37 @@ on one Mac's CPU (2 threads each), 1280×800:
   them move more here; a ring of the boxes' parts within a tent's reach (as the AMR
   streamlines' halo is, #561) would be a shell a few cells deep, measured next.
 
+### Which mode, measured
+
+Measured on AMR-Wind (`plt255900`, 4 ranks, 1280×800; above) and the
+blunt fin (#701, step 9).
+
+| | Sorted (ordered) | Re-entrant (fragments) |
+|---|---|---|
+| What it takes | convex, orderable pieces: kd regions, octree boxes, a redistributed mesh | any partition |
+| Data moved | once: a redistribution or a region's ring (AMR-Wind in file order 682 MB, by space 43 MB) | meshes nothing (ghosts hidden); AMR a ring near the leaves (868 MB in file order, 52 by space) |
+| A frame, GPU | 30-50 ms, compositing a small part | 70-82 ms: compositing 43-45, a march of 22-29 ms over the rank's own boxes' box |
+| Accuracy | the same picture however the data was read or moved | within a step at each crossing (mean 0.0012, max 0.17 on AMR-Wind) |
+| Limits | none past the redistribution | 8 fragments a ray (more joined, counted); about 200 MB of records a rank at 1280×800 |
+
+**Guidance:**
+
+- **Post hoc, anything:** redistribute as it is read (a reader's `partition=`), then
+  composite sorted. The move is paid once and the frames after are the fastest and
+  exact.
+- **AMR and octrees, in situ or not:** sorted. Their regions or boxes order already,
+  and in situ an AMR region's ring moves no more than the fragments' ring does: a
+  simulation's own layout interleaves its small boxes over the ranks, so the field
+  moves about once either way.
+- **Meshes in situ, or meshes too large to move:** re-entrant. The only case where it
+  moves strictly less.
+
+**What would narrow the re-entrant cost,** in order of payoff: a merge on the device
+(each round now joins tiles on the host and launches several kernels a join);
+marching only the rank's own boxes rather than their box, which scattered layouts
+need most; fewer fragments, by joining those that touch across ranks in the first
+round.
+
 ## Not in this plan
 
 - **Splitting boxes at planes:** whole boxes keep the hierarchy's refinement.

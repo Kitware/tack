@@ -2,8 +2,7 @@
 
 **Status: proposed.** Issue [#700](https://github.com/Kitware/tack/issues/700), 2026-12-16.
 Steps 1 and 2, rounds (D9), pieces in one process (D6), `redistribute` and ranks
-(D7) are implemented on the branch `vis/mesh-volume-700` (results below);
-`boundary="split"` for geometry is not.
+(D7) are implemented on the branch `vis/mesh-volume-700` (results below).
 
 ## Summary
 
@@ -330,8 +329,16 @@ each region where it lands, as ParaView does.
 - On 2 and 3 MPI ranks, interleaved tetrahedra and a curvilinear grid's pieces give
   one process's picture of the whole mesh within 1e-7 for a constant field and
   7e-4 for a varying one, where regions restart their steps.
-- **Still to do:** `boundary="split"`, clipping cells at the cut planes, for geometry
-  drawn with the volume.
+- **Geometry: clipping planes** (berk, 2026-12-16). Geometry drawn with the volume
+  is redistributed with duplicates, as the volume is, and each rank draws it with
+  its region's planes between regions as the mapper's clipping planes
+  (`Cuts.clipping_planes`, normals into the region): no new cells, the GPU
+  discarding what lies outside the region.
+- `boundary="split"` is there too, for geometry going where nothing clips: each
+  region clipped by its interior planes in turn. A clip by the region's box placed
+  crossings wrongly near the box's edges (the box's function is not linear there):
+  a surface lost a quad's area at each corner of a region. Split solids and
+  surfaces measure the whole's, on one process and over 3 ranks.
 
 ## D8: the API
 
@@ -473,7 +480,7 @@ render removed.
 3. **Done:** rounds and interrupts (D9).
 4. **Done:** pieces in one process (D6).
 5. **Done:** `redistribute` and `kd_cuts` in `tack.dataset` (D7), cells to every
-   region they meet, over MPI ranks. `boundary="split"` for geometry still to do.
+   region they meet or split at the planes, over MPI ranks; `Cuts.clipping_planes`.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
 7. `searches` (D8), and CUDA, HIP and Level Zero runs.

@@ -249,6 +249,11 @@ on one Mac's CPU (2 threads each), 1280×800:
   a redistribution, does not hold for AMReX's layouts.
 - **The regions need no redistribution:** from file order, their one exchange (803
   MB) is about what `redistribute` moves (820 MB), and the frames are the same.
+- **Fragments stay** (berk, 2026-12-17): they are for in situ, where the data should
+  not be moved around; post hoc, a reader redistributes into kd regions as it reads
+  and everything after composites in order. The ring of whole boxes is what makes
+  them move more here; a ring of the boxes' parts within a tent's reach (as the AMR
+  streamlines' halo is, #561) would be a shell a few cells deep, measured next.
 
 ## Not in this plan
 

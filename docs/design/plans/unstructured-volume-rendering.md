@@ -652,6 +652,50 @@ in-situ case both matter:
   11 ms; 33-120 MB a frame with geometry folded in, against 102-4190 MB without;
   reaching it moves 54-86% of the nodes.
 
+### Outcome: the re-entrant compositor and fragments (step 9)
+
+As recommended, with these choices and one addition:
+
+- **Recording.** The shared march takes a `FragmentRecord` (a device-class template
+  whose `ON` constant compiles the recording away for every other renderer; `march`
+  stays public, with `record=`). A ray's open fragment lives in registers and is
+  written when it closes or the launch ends, so rounds and interrupts work as
+  before. Depths are along the ray's line in world units, from the origin's
+  projection, so every rank gives the same depth to the same point.
+- **Ends found between samples (the addition).** A rank's ray crosses other ranks'
+  cells as misses, whose steps grow to a cell, so it entered its own cells up to a
+  cell late while the rank it left ran up to a step past: on the blunt fin the
+  total opacity came out low and 800 pixels were off by 0.05. Now the march halves
+  the gap five times where a fragment begins after a miss, and where one ends at a
+  miss it blends the last sample again over the stretch up to the end found. One
+  process keeps its march as it was.
+- **Each piece a participant**, as in the ordered compositor, so an octree rank's
+  boxes in situ can be lists of their own. `_radix_kr` is shared by both
+  compositors: they differ in what a picture is and how two join.
+- **Sparse by tiles with CSR counts**, as recommended; merging writes into the most
+  room two lists can need and compacts when joins or drops left it short.
+
+Checked: in one process, 1 to 13 pieces' interleaved lists against a NumPy
+merge-and-blend within 1e-6, interlaced or not; over 2 and 3 MPI ranks,
+`MeshRenderer(mode="fragments")` of tetrahedra split by wavy surfaces (rays in and
+out of each rank's cells) and of curvilinear pieces with ghost layers, against one
+process within a step at each crossing (mean 4e-4 to 1.3e-3), no ray past the cap,
+and progressive pictures (which composite the records untidied, the open
+fragments being their last) ending in the whole picture bit for bit. All pieces on
+one rank give one process's picture within 1e-4.
+
+| Blunt fin, 8 pieces, CPU, 640×400 | Pixels off by 0.05 from steps of 0.1 | Mean | A picture |
+|---|---|---|---|
+| One process | 1292 | 0.00134 | 72-82 ms |
+| Redistributed, 2 / 4 ranks | 1284 / 1295 | 0.00137 / 0.00137 | 54-70 / 87-137 ms |
+| Fragments, 2 / 4 ranks | 168 / 383 | 0.00113 / 0.00135 | 119-180 / 131-167 ms |
+
+Against one process the fragments differed by more (800 pixels off by 0.05), all
+on rays grazing the grid's outside, where a sliver shorter than a step is caught
+or missed by where the samples fall; the halvings find where such a ray meets the
+grid, which is why the fragments are the closest to the finer march. They cost
+more: each rank marches the whole view, and five samples find each end.
+
 ### Outcome: interrupts over ranks (step 8)
 
 As recommended. Rank 0's `stop` raises the flag; every rank tests it before each
@@ -929,7 +973,7 @@ on every rank.
    blend and z-buffer; AMR and redistributed meshes on it (octrees once #698 lands,
    by the octree session); geometry first in `render_over`; interrupts, deadlines
    and progressive pictures over ranks.
-9. The re-entrant compositor and fragments (D10): the march records them,
+9. **Done:** the re-entrant compositor and fragments (D10): the march records them,
    `mode="fragments"`.
 10. CUDA, HIP and Level Zero runs.
 11. VTK over ranks (D12), in the interop: every rank's window rendered from rank

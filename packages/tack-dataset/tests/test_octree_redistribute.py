@@ -176,6 +176,39 @@ def test_a_leaf_a_plane_crosses_is_a_copy_in_the_other_regions(name, make):
         assert crossing > 0
 
 
+@pytest.mark.parametrize("name,make", CASES, ids=IDS)
+def test_the_ring_comes_with_the_leaves(name, make):
+    """Every leaf that touches, by a face, an edge or a corner, one a rank holds in
+    its regions (its own, or a copy of one crossing into them) is on that rank too:
+    the ring a reconstruction reads near the regions' edges, sent with the leaves
+    rather than probed for."""
+    whole = _with_field(make())
+    out = _redistributed(whole, "every third leaf")
+    cuts = out[0].cuts
+    leaf = np.flatnonzero(whole.is_leaf)
+    lo, hi = _world_boxes(whole)
+    lo, hi = lo[leaf], hi[leaf]
+    index = {(int(whole._tree[n]), int(whole._level[n]), int(whole._key[n])): i
+             for i, n in enumerate(leaf)}
+    d = whole.dimension
+    for rank, forest in enumerate(out):
+        marks = forest.marks.numpy()
+        held = forest.is_leaf & ((marks & _REMOTE) == 0)
+        here = np.zeros(len(leaf), bool)
+        for row in _rows(forest._tree[held], forest._level[held], forest._key[held]):
+            here[index[row]] = True
+        # What lies in the rank's regions: the leaves whose boxes overlap them.
+        inside = np.zeros(len(leaf), bool)
+        for k in regions_of(cuts, forest.world)[rank]:
+            box = np.asarray(cuts.regions[k])
+            inside |= np.all((lo[:, :d] < box[1::2][:d]) & (hi[:, :d] > box[::2][:d]), axis=1)
+        assert not (inside & ~here).any()
+        touching = np.zeros(len(leaf), bool)
+        for x, y in zip(lo[inside][:, :d], hi[inside][:, :d]):
+            touching |= np.all((lo[:, :d] <= y) & (hi[:, :d] >= x), axis=1)
+        assert not (touching & ~here).any()
+
+
 def _foreign_cuts(octree):
     """Cuts an octree did not make: planes at 37% of x and 61% of y across its roots'
     box, off any lattice, three regions."""

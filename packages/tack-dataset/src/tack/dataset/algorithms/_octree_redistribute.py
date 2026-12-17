@@ -14,11 +14,14 @@
 - **Leaves a plane crosses** (D3) go whole to every region they meet; a leaf
   belongs to the region its centre lies in (``Cuts.region_of``), and in the others it
   is marked ``DUPLICATECELL``.
-- **The move** (D4): each rank sends its own leaves (never placeholders or ghosts)
-  to the ranks holding the regions they meet, with their tree, level, key, whether
-  they are hidden and their fields; each rank's leaves make a local forest
-  (``partial``), its ghost ring is grown (``ghost_cells``), and the copies of D3 are
-  marked last, since the ring is grown from a forest without ghosts.
+- **The move** (D4): each rank sends its own leaves (never placeholders or ghosts),
+  with their tree, level, key, whether they are hidden and their fields, in one
+  exchange: to each rank whose regions they reach, and to each whose regions they
+  touch, as their ring. A region's reach is its box grown by how far the leaves
+  that cross into it stick out (one small ``all_reduce``), so every leaf touching
+  one it holds comes too: a superset of ``ghost_cells``' one-leaf ring, without
+  probing. Each rank makes its leaves one local forest (``partial``), owned where
+  the region holding their centre is its own, ``DUPLICATECELL`` elsewhere.
 
 Every point of the lattice, a plane or a leaf's face, is computed from the root line
 below it and a fraction of the root (``_at``): a dyadic fraction, so the same point
@@ -224,9 +227,46 @@ def _meets(cuts, lo, hi):
     return np.concatenate(leaves), np.concatenate(found)
 
 
+def _touching(cuts, low, high, lo, hi):
+    """For leaves of boxes ``lo``, ``hi`` (``(n, 3)``, world): every (leaf, region)
+    where the leaf's closed box touches the region's reach ``low[k]``, ``high[k]``, by
+    walking the cuts' tree past every subtree whose regions' reach it misses."""
+    if not cuts.tree:
+        hit = np.all((lo <= high[0]) & (hi >= low[0]), axis=1)
+        return np.flatnonzero(hit), np.zeros(int(hit.sum()), np.int64)
+    # Each subtree's reach: the union of its regions'.
+    reach = {}
+
+    def span(node):
+        if node < 0:
+            return low[-1 - node], high[-1 - node]
+        if node not in reach:
+            _, _, below, above = cuts.tree[node]
+            (a, b), (c, e) = span(below), span(above)
+            reach[node] = (np.minimum(a, c), np.maximum(b, e))
+        return reach[node]
+
+    span(0)
+    leaves, found = [], []
+    stack = [(0, np.arange(len(lo)))]
+    while stack:
+        node, which = stack.pop()
+        if not len(which):
+            continue
+        if node < 0:
+            leaves.append(which)
+            found.append(np.full(len(which), -1 - node, np.int64))
+            continue
+        for child in cuts.tree[node][2:]:
+            a, b = span(child)
+            stack.append((child, which[np.all((lo[which] <= b) & (hi[which] >= a), axis=1)]))
+    if not leaves:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    return np.concatenate(leaves), np.concatenate(found)
+
+
 def octree_redistribute(octree, cuts, names):
     """``td.redistribute`` of a rank's local forest: collective over ``octree.world``."""
-    from tack.dataset.algorithms.ghost_cells import ghost_cells
     from tack.dataset.octree import OctreeDataSet
 
     world = octree.world
@@ -258,25 +298,36 @@ def octree_redistribute(octree, cuts, names):
     lo += origin
     hi += origin
     owner = cuts.region_of((lo + hi) / 2) if len(own) else np.zeros(0, np.int64)
+    # Each region's reach: its box grown by the leaves that cross into it.
     leaf, region = _meets(cuts, lo, hi)
+    boxes = np.asarray(cuts.regions, np.float64)
+    low, high = boxes[:, ::2].copy(), boxes[:, 1::2].copy()
+    np.minimum.at(low, region, lo[leaf])
+    np.maximum.at(high, region, hi[leaf])
+    low = blocks.all_reduce({me: low}, op="min")
+    high = blocks.all_reduce({me: high}, op="max")
+    # Every leaf to each rank whose regions it reaches or touches (its ring), once a
+    # rank; owned there where that rank holds the region its centre lies in.
+    leaf, region = _touching(cuts, low, high, lo, hi)
     destination = rank_of[region]
-    # A leaf goes once to each rank, however many of its regions it meets there; it
-    # is a copy there unless that rank holds the region its centre lies in.
-    pairs = np.unique(np.stack([leaf, destination], axis=1), axis=0) if len(leaf) else \
-        np.zeros((0, 2), np.int64)
-    leaf, destination = pairs[:, 0], pairs[:, 1]
+    if len(leaf) and parts > world.size:
+        # A leaf reaching several of one rank's regions goes to it once.
+        pairs = np.sort(leaf * world.size + destination)
+        pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]
+        leaf, destination = pairs // world.size, pairs % world.size
     copy = rank_of[owner[leaf]] != destination
     hidden = (octree.marks.numpy()[own] & _HIDDEN) != 0
     values = {name: np.asarray(arrays.to_host(octree._field_values(name))) for name in names}
     outgoing = {me: {}}
     with octree.device:
         for rank in np.unique(destination):
-            sent = leaf[destination == rank]
+            chosen = destination == rank
+            sent = leaf[chosen]
             nodes = own[sent]
             message = {"tree": tack.array(octree._tree[nodes].astype(np.int64), tack.i64),
                        "level": tack.array(octree._level[nodes].astype(np.int64), tack.i64),
                        "key": tack.array(np.asarray(octree._key[nodes], np.uint64), tack.u64),
-                       "flags": tack.array((hidden[sent] * 1 + copy[destination == rank] * 2)
+                       "flags": tack.array((hidden[sent] * 1 + copy[chosen] * 2)
                                            .astype(np.uint8), tack.u8)}
             for name, v in values.items():
                 message["f:" + name] = _array(v[nodes])
@@ -289,27 +340,14 @@ def octree_redistribute(octree, cuts, names):
         got = parts_of[c]
         return np.concatenate(got) if got else np.zeros((0, *shape), dtype)
 
-    tree = joined("tree", np.int64)
-    level = joined("level", np.int64)
-    key = joined("key", np.uint64)
     flags = joined("flags", np.uint8)
-    fields = {name: joined("f:" + name, values[name].dtype, values[name].shape[1:])
-              for name in names}
-    units = {k: u for k, u in octree.units.items() if k in names}
-    # The region's leaves as a local forest, copies counted as its own, grown by its
-    # ring; then the copies marked.
-    forest = OctreeDataSet(octree.roots, tree, level, key, fields=fields,
-                           mask=(flags & 1) != 0, world=world, units=units, partial=True)
-    grown = ghost_cells(forest, fields=list(names))
-    duplicate = (grown.marks.numpy() & _DUPLICATE) != 0
-    copies = (flags & 2) != 0
-    if copies.any():
-        duplicate |= _matching(grown, tree[copies], level[copies], key[copies])
-    marks = grown.marks.numpy()
-    out = OctreeDataSet(grown.roots, grown._tree, grown._level, grown._key,
-                        fields={n: grown.fields[n] for n in names},
-                        mask=(marks & _HIDDEN) != 0, world=world, units=units,
-                        _ordered=True, _remote=(marks & _REMOTE) != 0, _duplicate=duplicate)
+    out = OctreeDataSet(octree.roots, joined("tree", np.int64), joined("level", np.int64),
+                        joined("key", np.uint64),
+                        fields={name: joined("f:" + name, values[name].dtype,
+                                             values[name].shape[1:]) for name in names},
+                        mask=(flags & 1) != 0, world=world,
+                        units={k: u for k, u in octree.units.items() if k in names},
+                        partial=True, _duplicate=(flags & 2) != 0)
     out.cuts = cuts
     return out
 
@@ -328,29 +366,3 @@ def _array(host):
         from tack.lang.types import from_numpy_dtype
         return tack.array(host, tack.vec(host.shape[1], from_numpy_dtype(host.dtype)))
     return tack.array(host)
-
-
-def _matching(octree, tree, level, key):
-    """Which of ``octree``'s nodes are among the nodes ``(tree, level, key)``: each
-    node packed into one int64 (its key, its level, its tree above them) where that
-    fits, else compared as rows."""
-    from tack.dataset.octree import _packing
-
-    keys = np.concatenate([np.asarray(key, np.uint64), octree._key]).view(np.int64)
-    levels = np.concatenate([np.asarray(level, np.int64), octree._level.astype(np.int64)])
-    trees = np.concatenate([np.asarray(tree, np.int64), octree._tree.astype(np.int64)])
-    inner = _packing(levels, keys)
-    outer = None if inner is None else _packing(trees, (levels << inner) | keys)
-    n = len(np.asarray(tree))
-    if outer is not None:
-        packed = (trees << outer) | (levels << inner) | keys
-        wanted = np.sort(packed[:n])
-        mine = packed[n:]
-        at = np.minimum(np.searchsorted(wanted, mine), max(len(wanted) - 1, 0))
-        return (wanted[at] == mine) if len(wanted) else np.zeros(len(mine), bool)
-    rows = np.stack([trees, levels, keys], axis=1)
-    _, inverse = np.unique(rows, axis=0, return_inverse=True)
-    inverse = inverse.reshape(-1)
-    hit = np.zeros(int(inverse.max()) + 1, bool)
-    hit[inverse[:n]] = True
-    return hit[inverse[n:]]

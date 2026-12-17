@@ -84,9 +84,10 @@ advection takes its pieces as one (unstructured cells of straight geometry on on
 device), so a ray crosses from piece to piece within a launch and each ghost cell
 is drawn once, by the piece that owns it; structured grids of straight geometry
 are first listed as hexahedra (a copy of their cells), since a curvilinear grid's
-pieces, cut by index ranges, overlap in space. On the blunt fin in four pieces the
-picture is the whole grid's, exactly, in 15 to 30% more time. Polyhedra and curved
-cells are each rendered over a region of their own, the leaves of planes that cut
+pieces, cut by index ranges, overlap in space; curved cells and fields of higher
+orders are joined by `redistribute` into one region. On the blunt fin in four
+pieces the picture is the whole grid's, exactly, in 15 to 30% more time. Polyhedra
+are each rendered over a region of their own, the leaves of planes that cut
 no piece's own cells' box (`orderable`), and composited front to back; pieces no
 such planes separate are refused.
 
@@ -106,8 +107,8 @@ each rank drawing its own and the pictures composited together, as ParaView's
 ordered compositing does: redistribute the geometry with the renderer's cuts and
 draw it with `renderer.cuts.clipping_planes(rank)` on its mapper (VTK's
 `AddClippingPlane`), which keeps each rank's drawing to its region with no new
-cells; or `boundary="split"`, which clips the cells at the planes. Polyhedra, curved cells and fields of a higher order are
-not redistributed yet (issue #700).
+cells; or `boundary="split"`, which clips the cells at the planes. Curved cells and fields of higher orders travel with
+their nodes; polyhedra are not redistributed yet (issue #700).
 
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each

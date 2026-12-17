@@ -309,6 +309,15 @@ def _pooled_median(facts):
                                    len(values) - 1)])
 
 
+def _polyhedral(piece):
+    """Whether ``piece`` has polyhedra, which ``redistribute`` does not carry."""
+    from tack.dataset.polyhedra import PolyhedralTopology
+
+    topology = piece.topology
+    return isinstance(topology, PolyhedralTopology) or getattr(topology, "has_polyhedra",
+                                                               False)
+
+
 def _straight_grids(pieces):
     """Whether ``pieces`` are structured grids of straight geometry on one device,
     which ``piece_set`` takes once their cells are listed."""
@@ -441,7 +450,8 @@ class MeshRenderer(VolumeRenderer):
     cell drawn once, by the piece that owns it. Structured grids of straight
     geometry are listed as unstructured hexahedra first (``extract_cells``, a
     copy of their cells), since a curvilinear grid's pieces, cut by index
-    ranges, overlap in space. Other pieces (polyhedra, curved cells) are each
+    ranges, overlap in space; curved cells and fields of higher orders are
+    joined by ``redistribute`` into one region. Polyhedra are each
     rendered over a region of their own, the regions the leaves of planes that
     cut no piece's own cells' box (``orderable``), and the pictures composited
     front to back; the opacity's unit and the value range are all the
@@ -484,6 +494,17 @@ class MeshRenderer(VolumeRenderer):
                         for piece in pieces])
                     pieces = list(cells)
                     made = piece_set(cells, pieces, [piece.fields[field] for piece in pieces])
+                if made is None and not any(_polyhedral(piece) for piece in pieces):
+                    # Curved cells and fields of higher orders: the pieces' own cells
+                    # redistributed into one region are one mesh, nodes and all.
+                    from tack.dataset import kd_cuts, redistribute
+
+                    together = PartitionedDataSet(pieces)
+                    joined = next(iter(redistribute(together, kd_cuts(together, parts=1),
+                                                    fields=[field])))
+                    self.pieces = "one mesh"
+                    self._build(joined, joined.fields[field], field, macrocells)
+                    return
                 if made is None:
                     self._by_regions(pieces, field, macrocells)
                     return

@@ -373,7 +373,10 @@ def test_stop_gives_up_every_piece_and_one_piece_is_its_mesh():
 def test_a_mesh_over_mpi_ranks(mpiexec):
     """Over 2 and 3 MPI ranks, pieces no planes order (interleaved, curvilinear) are
     redistributed into a region a rank and composited: one process's picture of the
-    whole mesh, exactly for a constant field (``_mesh_volume_mpi.py``)."""
+    whole mesh, exactly for a constant field. With ``mode="fragments"`` the cells stay
+    where they are (interlocking tetrahedra, curvilinear pieces with ghost layers),
+    within a step at each crossing, with no fragment past the cap, and progressive
+    pictures end in the whole one (``_mesh_volume_mpi.py``)."""
     import os
 
     script = os.path.join(os.path.dirname(__file__), "_mesh_volume_mpi.py")

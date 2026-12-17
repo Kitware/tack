@@ -42,3 +42,60 @@ def nearest(every):
         nearer = depth < z
         out[nearer], z[nearer] = picture[nearer], depth[nearer]
     return out, z
+
+
+def fragment_pieces(n, w, h, seed=0, cap=8):
+    """``n`` pieces' fragment lists ``(near, far, rgba)`` a pixel, as a march records
+    them (``cap`` a ray): every piece's fragments along a ray interleave with the
+    others' but never overlap or touch, some pixels with none."""
+    rng = np.random.default_rng(seed)
+    lists = [[[] for _ in range(w * h)] for _ in range(n)]
+    for p in range(w * h):
+        if rng.random() < 0.3:
+            continue
+        stretches = int(rng.integers(1, 2 * n + 2))
+        edges = np.sort(rng.uniform(0, 10, 2 * stretches))
+        for s in range(stretches):
+            owner = int(rng.integers(0, n))
+            if len(lists[owner][p]) == cap:
+                continue
+            alpha = float(rng.uniform(0.05, 0.7))
+            colour = rng.uniform(0, 1, 3) * alpha
+            lists[owner][p].append((edges[2 * s], edges[2 * s + 1], (*colour, alpha)))
+    return lists
+
+
+def recorded(lists, w, h, cap=8):
+    """A piece's lists as a march's ``FragmentRecord``."""
+    import tack
+    from tack.rendering._march import FragmentRecord
+
+    record = FragmentRecord.made(w * h, (0.0, 0.0, 0.0))
+    count = np.zeros(w * h, np.int32)
+    near = np.zeros(w * h * cap, np.float32)
+    far = np.zeros(w * h * cap, np.float32)
+    rgba = np.zeros((w * h * cap, 4), np.float32)
+    for p, fragments in enumerate(lists):
+        count[p] = len(fragments)
+        for m, (a, b, c) in enumerate(fragments):
+            near[p * cap + m], far[p * cap + m], rgba[p * cap + m] = a, b, c
+    record.count = tack.array(count)
+    record.near = tack.array(near)
+    record.far = tack.array(far)
+    record.rgba = tack.array(rgba, tack.vec4(tack.f32))
+    return record
+
+
+def merged(every, w, h, opaque=0.99):
+    """Every piece's fragments a pixel by depth, front to back, those behind an
+    opaque front dropped."""
+    out = np.zeros((h * w, 4))
+    for p in range(w * h):
+        fragments = sorted(f for lists in every for f in lists[p])
+        acc = np.zeros(4)
+        for _, _, c in fragments:
+            acc = acc + np.asarray(c) * (1 - acc[3])
+            if acc[3] >= opaque:
+                break
+        out[p] = acc
+    return out.reshape(h, w, 4)

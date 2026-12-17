@@ -364,13 +364,16 @@ class VolumeRenderer:
                          *self.grid["dims"], *self.grid["origin"], *self.grid["size"],
                          float(0.01 * self.cell), float(jitter), w, near, int(asked), most)
             rays = (starts, dirs, tmins, tmaxs, out, hints, steps_taken, fresh)
+            #: Where the march records fragments (``_record``), or None.
+            self._recording = self._record(count)
             t1 = time.perf_counter()
             if budget is None and round_ms is None:
                 rounds, interrupted = [], ((stop is not None and bool(stop()))
                                            or (deadline is not None
                                                and time.perf_counter() >= deadline))
                 if not interrupted:
-                    march(self._marched, *rays, active, count, *arguments, most, truncated)
+                    march(self._marched, *rays, active, count, *arguments, most, truncated,
+                          self._recording)
                     # The march timed by waiting for its picture alone.
                     out._buffer.synchronize()
                     rounds = [1000 * (time.perf_counter() - t1)]
@@ -390,6 +393,10 @@ class VolumeRenderer:
                           "volume's far side: their pictures are partial integrals",
                           RuntimeWarning, stacklevel=3)
         return out
+
+    def _record(self, count):
+        """Where a march of ``count`` rays records its fragments: nowhere (None), but
+        for a renderer whose pictures composite as fragments."""
 
     def _rounds(self, rays, active, count, arguments, most, truncated, budget, round_ms,
                 stop, deadline=None, between=None):
@@ -426,7 +433,8 @@ class VolumeRenderer:
                 if rate is not None:
                     # The last round to end by the deadline, at the last round's rate.
                     taken = min(taken, max(int(left * rate / n), 1))
-            march(self._marched, *rays, active, n, *arguments, taken, truncated)
+            march(self._marched, *rays, active, n, *arguments, taken, truncated,
+                  self._recording)
             before = n
             # Waits for the launch: the count of the rays still going is read.
             active, n = going_on(rays[2], rays[3], rays[4], rays[6], active, n, most)
@@ -558,7 +566,7 @@ class VolumeRenderer:
         started = time.perf_counter()
         march_args = (view, size, table, lo, hi, depth, sample_distance, unit_distance,
                       min_step, jitter, divide, region, budget, round_ms)
-        if getattr(self, "region", None) is None:
+        if not self._over_ranks_path():
             deadline = None if deadline_ms is None else started + deadline_ms / 1000
             between = None
             if progress is not None:
@@ -612,7 +620,7 @@ class VolumeRenderer:
             every = world._allgather(done)
             if all(every):
                 return True
-            picture = self._composited(view, size, out)
+            picture = self._composited(view, size, out, final=False)
             if root:
                 progress(picture)
             due[0] = max(due[0] + progress_ms / 1000, time.perf_counter())
@@ -655,8 +663,13 @@ class VolumeRenderer:
         self._composite_ms = self.timings["composite_ms"]
         return picture
 
-    def _composited(self, view, size, picture):
-        """Over ranks, every rank's picture composited front to back on rank 0."""
+    def _over_ranks_path(self):
+        """Whether ``render`` composites over ranks."""
+        return getattr(self, "region", None) is not None
+
+    def _composited(self, view, size, picture, final=True):
+        """Over ranks, every rank's picture composited front to back on rank 0
+        (``final``: the frame's, not a progressive one)."""
         from tack.rendering._ranks import composite, front_to_back, screen_rect
 
         t = time.perf_counter()
@@ -718,7 +731,7 @@ class VolumeRenderer:
             any rank), or ``geometry_first`` is given without a depth or in one
             process.
         """
-        if getattr(self, "region", None) is not None:
+        if self._over_ranks_path():
             from tack.dataset.partitioned import agree
 
             agree(self.world, _frame_shape, "the frame", frame, size, 4)

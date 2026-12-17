@@ -28,6 +28,7 @@ overshoot its nodes, so its cells never hide a macrocell by their values.
 
 import math
 import time
+import warnings
 
 import numpy as np
 
@@ -331,6 +332,45 @@ def _straight_grids(pieces):
                for p in pieces)
 
 
+def _one_mesh(data, pieces, field):
+    """Several pieces of one rank as one mesh and its field: joined as advection takes
+    them (``piece_set``), a straight curvilinear grid's as hexahedra first, curved
+    cells by ``redistribute`` into one region. Polyhedra that cannot be one mesh are
+    refused."""
+    from tack.dataset.algorithms._piece_set import piece_set
+    from tack.dataset.partitioned import PartitionedDataSet
+
+    made = piece_set(data, pieces, [piece.fields[field] for piece in pieces])
+    if made is None and _straight_grids(pieces):
+        cells = PartitionedDataSet([extract_cells(piece, np.arange(piece.num_cells),
+                                                  fields=[field]) for piece in pieces])
+        made = piece_set(cells, list(cells), [piece.fields[field] for piece in cells])
+    if made is None and not any(_polyhedral(piece) for piece in pieces):
+        from tack.dataset import kd_cuts, redistribute
+
+        together = PartitionedDataSet(pieces)
+        joined = next(iter(redistribute(together, kd_cuts(together, parts=1), fields=[field])))
+        return joined, joined.fields[field]
+    if made is None:
+        raise ValueError("this rank's pieces are polyhedra that cannot be one mesh; "
+                         "render them with mode='redistribute', or merge them")
+    return made[0], made[1]
+
+
+def _owned_marks(data):
+    """``data``'s cell marks with its ghost copies (``DUPLICATECELL``) hidden too, so
+    each cell is sampled on the rank that owns it alone; else ``masked_marks``."""
+    ghosts = data.ghosts
+    if ghosts is None or ghosts.cells is None:
+        return masked_marks(data)
+    cells = ghosts.cells.numpy()
+    if not (cells & int(Ghosts.DUPLICATECELL)).any():
+        return masked_marks(data)
+    hidden = np.where(cells & int(Ghosts.DUPLICATECELL), cells | int(Ghosts.HIDDENCELL), cells)
+    with data.device:
+        return tack.array(hidden.astype(cells.dtype), ghosts.cells.dtype)
+
+
 def _owned_box(piece):
     """The box of ``piece``'s own cells (not ``DUPLICATECELL``), in world
     coordinates, as ``(lo, hi)``: a ghost layer reaches into its neighbours'."""
@@ -426,12 +466,20 @@ class MeshRenderer(VolumeRenderer):
         id; a vector field is rendered by its magnitude.
     macrocells : int, optional
         Number of macrocells along the bounds' longest axis (default 128).
+    mode : str, optional
+        Over MPI ranks: ``"redistribute"`` (default), the cells moved into a
+        region a rank and the pictures composited in order; or ``"fragments"``,
+        the cells left where they are and each ray's stretches in each rank's
+        cells composited by depth (see Notes). In one process, either is the
+        same.
 
     Raises
     ------
     ValueError
         If the mesh has no cells, or its cells are not solids; or if pieces
-        that cannot be one mesh cannot be cut apart by planes either.
+        that cannot be one mesh cannot be cut apart by planes either; or
+        ``mode`` is neither; or, with ``"fragments"``, a rank's pieces are
+        polyhedra that cannot be one mesh.
     TypeError
         If the cell search cannot serve the mesh, or the field cannot be read
         by cell id.
@@ -468,17 +516,37 @@ class MeshRenderer(VolumeRenderer):
     elsewhere); the unit of opacity and the value range are every rank's.
     ``cuts`` holds the regions, so that geometry drawn with the volume can be
     distributed with them.
+
+    With ``mode="fragments"`` nothing moves: each rank renders its own cells
+    where they are (its pieces joined as one mesh, ghost cells left to the rank
+    that owns them) over the whole view, recording each stretch a ray spends in
+    them as a fragment, its near and far depths and its colour over it
+    (``FragmentRecord``, at most 8 a ray, more joined into the last and
+    counted in ``overflow``); a stretch ends where a sample finds no cell of
+    the rank's, or where the ray skips space its macrocells show empty. The
+    fragments of every rank are merged by depth a pixel and blended front to
+    back (``composite_reentrant``). For data too large to move, or that
+    changes every frame; a fragment's ends are as exact as a step.
     """
 
-    def __init__(self, data, field, macrocells=128):
+    def __init__(self, data, field, macrocells=128, mode="redistribute"):
         from tack.dataset.partitioned import PartitionedDataSet
 
+        if mode not in ("redistribute", "fragments"):
+            raise ValueError(f"mode is 'redistribute' or 'fragments', not {mode!r}")
+        #: How the pieces over ranks are composited (``"redistribute"``, ``"fragments"``).
+        self.mode = mode
         #: Pieces rendered each over its region (``_by_regions``), or None.
         self._parts = None
         self.region = None
+        #: Fragments over ranks: how many stretches joined the last past the cap.
+        self.overflow = 0
         if isinstance(data, PartitionedDataSet):
             if data.world.size > 1:
-                self._over_ranks(data, field, macrocells)
+                if mode == "fragments":
+                    self._fragments_over_ranks(data, field, macrocells)
+                else:
+                    self._over_ranks(data, field, macrocells)
                 return
             pieces = [piece for piece in data if piece.num_cells]
             if not pieces:
@@ -517,8 +585,9 @@ class MeshRenderer(VolumeRenderer):
         self.pieces = None
         self._build(data, data.fields[field], field, macrocells)
 
-    def _build(self, data, source, field, macrocells):
-        """The renderer of ``data``'s field ``source`` (named ``field``)."""
+    def _build(self, data, source, field, macrocells, marks=None):
+        """The renderer of ``data``'s field ``source`` (named ``field``), its cells'
+        marks ``marks`` (by default ``masked_marks``'s)."""
         if data.num_cells == 0:
             raise ValueError("a mesh with no cells has no volume to render")
         if data.topology.dimension != 3:
@@ -529,7 +598,8 @@ class MeshRenderer(VolumeRenderer):
         device = data.device
         with device:
             locator = cached_locator(data)
-            marks = masked_marks(data)
+            if marks is None:
+                marks = masked_marks(data)
             search = by_id.mesh_search(data, locator, neighbors=True, marks=marks)
             if search is None:
                 raise TypeError("the cell search cannot serve this mesh's cells or geometry")
@@ -626,23 +696,7 @@ class MeshRenderer(VolumeRenderer):
         else:
             self.data, self.name, self.device = local, field, device
             self.timings, self.truncated, self.interrupted, self._rate = {}, 0, False, None
-        # Every rank's unit of opacity (the median of the cells every rank owns),
-        # finest cell and range.
-        sizes = np.zeros(0)
-        if not self._empty:
-            lo, hi = self._cells[0].numpy(), self._cells[1].numpy()
-            marks = local.ghosts.cells.numpy() if local.ghosts is not None else None
-            own = (np.ones(len(lo), bool) if marks is None else
-                   (marks & (_MASKED_CELLS | int(Ghosts.DUPLICATECELL))) == 0)
-            sizes = np.sort(np.linalg.norm(hi[own] - lo[own], axis=1) / math.sqrt(3.0))
-        picked = sizes[np.linspace(0, len(sizes) - 1, min(_SIZES, len(sizes))).astype(int)] \
-            if len(sizes) else sizes
-        facts = blocks.all_gather({me: (picked, len(sizes), None if self._empty else (
-            self.finest, *self.range))})
-        self.cell = _pooled_median(facts)
-        known = [f[2] for f in facts if f[2] is not None]
-        self.finest = float(min(f[0] for f in known))
-        self.range = (float(min(f[1] for f in known)), float(max(f[2] for f in known)))
+        self._every_ranks(blocks, local)
         region = cuts.regions[world.rank]
         whole = np.array(cuts.regions)
         domain_hi = whole[:, 1::2].max(axis=0)
@@ -655,6 +709,105 @@ class MeshRenderer(VolumeRenderer):
         # A ray in a plane between regions belongs to the upper one.
         self._open_upper = sum(1 << a for a in range(3) if region[2 * a + 1] < domain_hi[a])
         self.pieces = "over ranks"
+
+    def _every_ranks(self, blocks, local):
+        """Every rank's unit of opacity (the median of the cells every rank owns),
+        finest cell and range, from this rank's ``local`` cells (collective)."""
+        me = blocks.local.start
+        sizes = np.zeros(0)
+        if not self._empty:
+            lo, hi = self._cells[0].numpy(), self._cells[1].numpy()
+            marks = (local.ghosts.cells.numpy() if local.ghosts is not None
+                     and local.ghosts.cells is not None else None)
+            own = (np.ones(len(lo), bool) if marks is None else
+                   (marks & (_MASKED_CELLS | int(Ghosts.DUPLICATECELL))) == 0)
+            sizes = np.sort(np.linalg.norm(hi[own] - lo[own], axis=1) / math.sqrt(3.0))
+        picked = sizes[np.linspace(0, len(sizes) - 1, min(_SIZES, len(sizes))).astype(int)] \
+            if len(sizes) else sizes
+        facts = blocks.all_gather({me: (picked, len(sizes), None if self._empty else (
+            self.finest, *self.range))})
+        self.cell = _pooled_median(facts)
+        known = [f[2] for f in facts if f[2] is not None]
+        if not known:
+            raise ValueError("a mesh with no cells has no volume to render")
+        self.finest = float(min(f[0] for f in known))
+        self.range = (float(min(f[1] for f in known)), float(max(f[2] for f in known)))
+
+    def _fragments_over_ranks(self, data, field, macrocells):
+        """This rank's own cells where they are, ghosts hidden, and the renderer of
+        them, its unit and range every rank's; the pictures composite as fragments."""
+        from tack import communication as tc
+
+        world = data.world
+        pieces = [piece for piece in data if piece.num_cells]
+        device = pieces[0].device if pieces else tack.get_default_device()
+        blocks = tc.Blocks([device], world)
+        local, source, marks = None, None, None
+
+        def joined():
+            if not pieces:
+                return None, None
+            if len(pieces) == 1:
+                return pieces[0], pieces[0].fields[field]
+            return _one_mesh(data, pieces, field)
+
+        from tack.dataset.partitioned import _agreed, _attempt
+
+        made, error, said = _attempt(joined)
+        _agreed(world._allgather(said), error)
+        local, source = made
+        if local is not None:
+            marks = _owned_marks(local)
+        self._empty = local is None or (
+            marks is not None and ((marks.numpy() & _MASKED_CELLS) != 0).all())
+        if not self._empty:
+            self._build(local, source, field, macrocells, marks=marks)
+        else:
+            self.data, self.name, self.device = local, field, device
+            self.timings, self.truncated, self.interrupted, self._rate = {}, 0, False, None
+            self.bounds = self.extent = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        self._every_ranks(blocks, local)
+        self.world = world
+        self.pieces = "fragments over ranks"
+        #: The last march's fragments (``FragmentRecord``), over ranks.
+        self._fragments = None
+
+    def _over_ranks_path(self):
+        return (self.mode == "fragments" and getattr(self, "world", None) is not None \
+            and self.world.size > 1) or VolumeRenderer._over_ranks_path(self)
+
+    def _record(self, count):
+        if self.pieces != "fragments over ranks" or self._empty:
+            return None
+        from tack.rendering._march import FragmentRecord
+
+        with self.device:
+            self._fragments = FragmentRecord.made(count, self.sample_origin)
+        return self._fragments
+
+    def _composited(self, view, size, picture, final=True):
+        if self.pieces != "fragments over ranks":
+            return VolumeRenderer._composited(self, view, size, picture, final)
+        from tack.rendering._compositor import composite_reentrant
+        from tack.rendering._ranks import screen_rect
+
+        t = time.perf_counter()
+        pieces = []
+        if not self._empty and self._fragments is not None:
+            pieces = [(self._fragments, screen_rect(view, size, self.bounds))]
+        stats = {}
+        out = composite_reentrant(self.world, pieces, size, self.device, stats=stats,
+                                  tidy=final)
+        if final and self._fragments is not None:
+            self.overflow = int(self._fragments.overflow.numpy()[0])
+            if self.overflow:
+                warnings.warn(f"{self.overflow} stretches of rays joined the last of their "
+                              f"{self._fragments.CAP} fragments: where another rank's lay "
+                              "between, the picture is approximate", RuntimeWarning,
+                              stacklevel=4)
+        self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
+        self.timings["composite"] = stats
+        return out
 
     def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
                min_step, jitter, divide, region, budget=None, round_ms=None, stop=None,

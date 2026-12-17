@@ -12,7 +12,13 @@ import pytest
 
 import tack
 from tack import communication as tc
-from tack.rendering._compositor import _factors, _schedule, _smooth, composite_ordered
+from tack.rendering._compositor import (
+    _factors,
+    _schedule,
+    _smooth,
+    composite_ordered,
+    composite_reentrant,
+)
 
 pytestmark = pytest.mark.quick
 
@@ -82,3 +88,22 @@ def test_over_mpi_ranks(mpiexec):
     for ranks in (2, 3):
         done = mpiexec(ranks, script)
         assert done.returncode == 0 and "ok" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 5, 9, 13])
+@pytest.mark.parametrize("interlace", [True, False])
+def test_reentrant_merges_every_pieces_fragments_by_depth(cpu, count, interlace):
+    """Each piece's fragments interleave with the others' along a ray: merged by
+    depth over radix-kr, the serial front-to-back blend of them all."""
+    w, h = 37, 23
+    every = cases.fragment_pieces(count, w, h, seed=count)
+    pieces = [(cases.recorded(lists, w, h), None) for lists in every]
+    stats = {}
+    got = composite_reentrant(tc.World(), pieces, (w, h), cpu, interlace=interlace, tile=16,
+                              stats=stats)
+    np.testing.assert_allclose(got, cases.merged(every, w, h), atol=1e-6)
+    assert stats["fragments"] == sum(len(f) for lists in every for f in lists)
+
+
+def test_reentrant_with_no_fragments(cpu):
+    assert not composite_reentrant(tc.World(), [], (8, 5), cpu).any()

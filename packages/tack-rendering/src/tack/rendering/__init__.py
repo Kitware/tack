@@ -30,7 +30,7 @@ VTK.
 """
 
 from tack.rendering._amr import CodedTents, Tents, amr_tents
-from tack.rendering._march import macro_words, march, sub_away, visible
+from tack.rendering._march import FragmentRecord, macro_words, march, sub_away, visible
 from tack.rendering._mesh import MeshRenderer, MeshSampler, orderable
 from tack.rendering._renderer import (
     AMRRenderer,
@@ -44,6 +44,7 @@ from tack.rendering._renderer import (
 __all__ = [
     "AMRRenderer",
     "CodedTents",
+    "FragmentRecord",
     "MeshRenderer",
     "MeshSampler",
     "Tents",

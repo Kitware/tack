@@ -144,6 +144,25 @@ draw it with `renderer.cuts.clipping_planes(rank)` on its mapper (VTK's
 cells; or `boundary="split"`, which clips the cells at the planes. Curved cells and fields of higher orders travel with
 their nodes; polyhedra are not redistributed yet (issue #700).
 
+**Fragments over MPI ranks.** Data too large to move, or that changes every frame,
+renders where it is: `MeshRenderer(pieces, field, mode="fragments")`. Each rank
+renders its own cells (its pieces joined as one mesh, its ghost copies left to the
+ranks that own them) over the whole view, and the march records each stretch a ray
+spends in them as a fragment (`FragmentRecord`): its near and far depths along the
+ray's line, the same on every rank, and its colour over it. A stretch ends where a
+sample finds no cell of the rank's, or where the ray skips space its macrocells
+show empty, since another rank's cells may be there; where it begins or ends
+between two samples, five halvings find the place, and its colour is counted up to
+it. At most 8 a ray; more join the last and are counted (`overflow`, with a
+warning). The re-entrant compositor (`_compositor.composite_reentrant`) merges
+each pixel's lists by depth over the same radix-k rounds, joining fragments that
+touch and dropping those behind an opaque front at every round, and blends each
+list front to back. On the blunt fin in eight pieces over 2 and 4 ranks it is
+closer to a march of steps a fifth as long than one process's picture is (168 and
+383 pixels off by 0.05, against 1292), since the halvings find where a grazing ray
+meets the grid; it takes 120 to 180 ms a picture against 55 to 140 redistributed
+(CPU, 640x400), each rank marching the whole view.
+
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each
 knowing the values its samples can take, and within the macrocells fine levels
@@ -167,3 +186,4 @@ overshoot its points, so its macrocells are skipped only where no cell meets the
         - MeshSampler
         - orderable
         - march
+        - FragmentRecord

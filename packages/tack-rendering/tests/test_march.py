@@ -3,6 +3,8 @@
 
 """The march's protocol with its sampler, apart from any one volume."""
 
+import itertools
+
 import numpy as np
 import pytest
 
@@ -144,7 +146,7 @@ def test_a_deadline_and_progressive_pictures(kind):
     np.testing.assert_array_equal(got, whole)
     assert len(shown) == renderer.timings["rounds"]
     assert shown[0][..., 3].sum() < whole[..., 3].sum()
-    assert all((p[..., 3] <= q[..., 3] + 1e-6).all() for p, q in zip(shown, shown[1:]))
+    assert all((p[..., 3] <= q[..., 3] + 1e-6).all() for p, q in itertools.pairwise(shown))
     frame = np.full((_SIZE[1], _SIZE[0], 4), 40, np.uint8)
     over = []
     renderer.render_over(frame, _VIEW, _SIZE, _table(), 0.0, 1.0, budget=2, round_ms=None,

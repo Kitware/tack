@@ -15,12 +15,16 @@ pieces planes can order -- volume rendering composited in order, as ParaView's
   holds the same tree, as VTK's ``vtkDIYKdTreeUtilities::GenerateCuts`` finds its
   cuts; no rank gathers every centre.
 - ``redistribute`` sends each cell to every region its box meets, with the points
-  it uses and its point and cell fields. A cell belongs to the region its box's
-  centre lies in; in the others it meets it is marked ``DUPLICATECELL``, as a ghost
-  layer is. Nothing is split: a renderer that clips its rays to its region samples
-  a copy only on its own side. The cells a region receives are one unstructured
-  mesh, its points not merged (a point several cells share across pieces is
-  several points at one position, with one value).
+  it uses and its point and cell fields. By default (``boundary="duplicate"``) a
+  cell belongs to the region its box's centre lies in, and in the others it meets
+  it is marked ``DUPLICATECELL``, as a ghost layer is; nothing is split, so a
+  renderer that clips its rays to its region samples a copy only on its own side.
+  With ``boundary="split"`` a cell is clipped at the cut planes instead
+  (``clip`` by the region's box), so each region holds only what lies in it: for
+  geometry drawn rather than marched, which nothing else confines to a region
+  (or draw the duplicates with ``Cuts.clipping_planes``). The cells a region
+  receives are one unstructured mesh, its points not merged (a point several cells
+  share across pieces is several points at one position, with one value).
 
 The selection and the assembly run on the host, and the exchange on the pieces'
 devices: it is set-up work, done once a dataset or time step.
@@ -96,6 +100,43 @@ class Cuts(NamedTuple):
         walk(0, np.arange(len(points)))
         return out
 
+    def clipping_planes(self, region):
+        """The planes that bound a region where it meets another.
+
+        Parameters
+        ----------
+        region : int
+            The region.
+
+        Returns
+        -------
+        list of tuple
+            ``(origin, normal)`` a face of the region's box that lies inside the
+            domain (the regions' whole box), its normal pointing into the region:
+            at most six. A mapper that keeps the side its clipping planes'
+            normals point to (VTK's ``vtkMapper::AddClippingPlane``) then draws
+            only the region's part of geometry redistributed with
+            ``boundary="duplicate"``.
+        """
+        box = np.asarray(self.regions[region], np.float64)
+        whole = np.asarray(self.regions, np.float64)
+        low, high = whole[:, ::2].min(axis=0), whole[:, 1::2].max(axis=0)
+        planes = []
+        for axis in range(3):
+            if box[2 * axis] > low[axis]:
+                origin = np.zeros(3)
+                origin[axis] = box[2 * axis]
+                normal = np.zeros(3)
+                normal[axis] = 1.0
+                planes.append((origin, normal))
+            if box[2 * axis + 1] < high[axis]:
+                origin = np.zeros(3)
+                origin[axis] = box[2 * axis + 1]
+                normal = np.zeros(3)
+                normal[axis] = -1.0
+                planes.append((origin, normal))
+        return planes
+
 
 def _field_kind(field):
     """``"points"`` or ``"cells"`` for a field ``redistribute`` carries, else None."""
@@ -146,10 +187,9 @@ def _host(piece, names, origin):
     topology = piece.topology
     geometry = piece.geometry
     if (not isinstance(topology, UnstructuredTopology) or topology.has_polyhedra
-            or not isinstance(geometry.space, H1) or geometry.space.order != 1
-            or (topology.dimension != 3 and piece.num_cells)):
-        raise NotImplementedError("redistribute takes solid shaped cells of straight "
-                                  "geometry, and structured grids (#700)")
+            or not isinstance(geometry.space, H1) or geometry.space.order != 1):
+        raise NotImplementedError("redistribute takes shaped cells of straight geometry, "
+                                  "and structured grids (#700)")
     types = arrays.materialize(topology.types).numpy().astype(np.uint8)
     offsets = arrays.materialize(topology.offsets).numpy().astype(np.int64)
     connectivity = arrays.materialize(topology.connectivity).numpy().astype(np.int64)
@@ -314,18 +354,19 @@ def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
     return Cuts(tree, regions)
 
 
-def redistribute(data, cuts=None, fields=None):
+def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     """Moves a partitioned mesh's cells into regions, each cell to every region it meets.
 
-    It is VTK's ``vtkRedistributeDataSetFilter`` with
-    ``ASSIGN_TO_ALL_INTERSECTING_REGIONS``.
+    It is VTK's ``vtkRedistributeDataSetFilter``, with
+    ``ASSIGN_TO_ALL_INTERSECTING_REGIONS`` (``"duplicate"``) or
+    ``SPLIT_BOUNDARY_CELLS`` (``"split"``).
 
     Parameters
     ----------
     data : PartitionedDataSet
         The pieces, in one process or over MPI ranks (collective): unstructured
-        solid cells of straight geometry, or structured grids (listed as
-        hexahedra).
+        shaped cells of straight geometry (solids, surfaces, lines), or
+        structured grids (listed as hexahedra).
     cuts : Cuts, optional
         The regions (``kd_cuts``'s, by default ``kd_cuts(data)``): region ``k``
         is the ``k``-th of the result's pieces, over every rank, the regions
@@ -333,20 +374,26 @@ def redistribute(data, cuts=None, fields=None):
     fields : sequence of str, optional
         The point and cell fields to carry (fields of order 1, or values on
         points or cells); every such field by default.
+    boundary : {"duplicate", "split"}, optional
+        What a cell that crosses a cut becomes: copied whole into every region
+        it meets, ``DUPLICATECELL`` where the region does not hold its box's
+        centre (default); or clipped at the cut planes (``clip`` by each
+        region's box), its parts in the regions that hold them, point fields
+        interpolated onto the new points.
 
     Returns
     -------
     PartitionedDataSet
         One piece a region of this rank's, in ``data``'s world: an unstructured
         mesh of the cells whose boxes meet the region, ``DUPLICATECELL`` where
-        the region does not hold the box's centre (``Cuts.region_of``), other
-        marks as they came; its points those its cells use, on the common
-        origin of the pieces.
+        the region does not hold the box's centre (``Cuts.region_of``), or their
+        parts in the region (``"split"``), other marks as they came; its points
+        those its cells use, on the common origin of the pieces.
 
     Raises
     ------
     ValueError
-        If there are fewer regions than ranks.
+        If there are fewer regions than ranks, or ``boundary`` is neither.
     NotImplementedError
         For polyhedra, curved geometry, cells that are not solids, or fields of
         a higher order (#700).
@@ -356,9 +403,14 @@ def redistribute(data, cuts=None, fields=None):
     Notes
     -----
     ``DUPLICATECELL`` cells of the input (a ghost layer) are left behind: each
-    cell is sent by the piece that owns it. Nothing is split at the cuts; a
-    region's cells reach past its box by up to a cell.
+    cell is sent by the piece that owns it. With ``"duplicate"`` nothing is
+    split at the cuts and a region's cells reach past its box by up to a cell;
+    with ``"split"``, a cell lying in a cut plane (a face of a surface) is in
+    both regions it bounds.
     """
+    if boundary not in ("duplicate", "split"):
+        raise ValueError(f"redistribute's boundary is 'duplicate' or 'split', not "
+                         f"{boundary!r}")
     world = data.world
     cuts = kd_cuts(data) if cuts is None else cuts
     parts = len(cuts.regions)
@@ -397,19 +449,28 @@ def redistribute(data, cuts=None, fields=None):
                     continue
                 types, offsets, connectivity, used, cells = _subset(
                     host.types, host.offsets, host.connectivity, meets)
+                points = host.points[used]
                 marks = host.marks[cells].copy()
-                marks[owner[cells] != k] |= int(Ghosts.DUPLICATECELL)
+                values = {name: (kind, values[used] if kind == "points" else values[cells])
+                          for name, (kind, values, _) in host.fields.items()}
+                if boundary == "split":
+                    clipped = _clipped(types, offsets, connectivity, points, marks, values,
+                                       [(o - origin, n) for o, n in cuts.clipping_planes(k)],
+                                       dtype)
+                    if clipped is None:
+                        continue
+                    types, offsets, connectivity, points, marks, values = clipped
+                else:
+                    marks[owner[cells] != k] |= int(Ghosts.DUPLICATECELL)
                 message = outgoing[int(mine[0])].setdefault(k, {})
                 prefix = f"{world.rank}.{p}."
                 message[prefix + "types"] = tack.array(types, tack.u8)
                 message[prefix + "offsets"] = tack.array(offsets, tack.i64)
                 message[prefix + "connectivity"] = tack.array(connectivity, tack.i64)
                 message[prefix + "points"] = tack.array(
-                    np.ascontiguousarray(host.points[used], dtype.numpy_dtype),
-                    tack.vec(3, dtype))
+                    np.ascontiguousarray(points, dtype.numpy_dtype), tack.vec(3, dtype))
                 message[prefix + "marks"] = tack.array(marks, tack.u8)
-                for name, (kind, values, _) in host.fields.items():
-                    chosen = values[used] if kind == "points" else values[cells]
+                for name, (kind, chosen) in values.items():
                     message[prefix + "f:" + name] = _sent(chosen)
     if hosts and not len(mine):
         raise ValueError("redistribute: a rank with cells has no region to send from")
@@ -419,6 +480,48 @@ def redistribute(data, cuts=None, fields=None):
         out.append(_assembled(received.get(int(k), {}), schema, dtype, origin, device,
                               data))
     return PartitionedDataSet(out, world)
+
+
+#: The name a cell's marks travel under through ``clip``, which keeps no ghost marks.
+_MARKS = "__redistribute_marks__"
+
+
+def _clipped(types, offsets, connectivity, points, marks, values, planes, dtype):
+    """Cells clipped to the inner side of each of ``planes`` (``(origin, normal)``, in the
+    points' frame), one plane at a time: ``(types, offsets, connectivity, points,
+    marks, values)`` of what is left, or ``None`` for nothing. A box's function (the
+    greatest of its faces' distances) is not linear along an edge near its corner,
+    and a clip by it placed crossings there wrongly: a surface lost a quad's area at
+    each corner of a region."""
+    from tack.dataset.algorithms.clip import clip
+    from tack.dataset.implicit import Plane
+
+    topology = UnstructuredTopology(tack.array(types, tack.u8), tack.array(offsets, tack.i64),
+                                    tack.array(connectivity, tack.i64),
+                                    num_points=len(points))
+    mesh = DataSet(topology, tack.array(np.ascontiguousarray(points, dtype.numpy_dtype),
+                                        tack.vec(3, dtype)), dtype=dtype)
+    for name, (kind, chosen) in values.items():
+        mesh.fields[name] = Field(H1(mesh, 1) if kind == "points" else Constant(mesh),
+                                  _sent(chosen))
+    mesh.fields[_MARKS] = Field(Constant(mesh), tack.array(marks.astype(np.int32), tack.i32))
+    out = mesh
+    for origin, normal in planes:
+        # The plane's function is positive on its normal's side, into the region.
+        out = clip(out, Plane(tuple(origin), tuple(normal)))
+        if not out.num_cells:
+            return None
+    if not isinstance(out.topology, UnstructuredTopology) or out.topology.has_polyhedra:
+        raise NotImplementedError("redistribute's split made polyhedra, which it does "
+                                  "not carry yet (#700)")
+    t = out.topology
+    return (arrays.materialize(t.types).numpy().astype(np.uint8),
+            arrays.materialize(t.offsets).numpy().astype(np.int64),
+            arrays.materialize(t.connectivity).numpy().astype(np.int64),
+            out.positions().astype(np.float64).reshape(-1, 3),
+            arrays.materialize(out.fields[_MARKS].values).numpy().astype(np.uint8),
+            {name: (kind, arrays.materialize(out.fields[name].values).numpy())
+             for name, (kind, _) in values.items()})
 
 
 def _sent(values):

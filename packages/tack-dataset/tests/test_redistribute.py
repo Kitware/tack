@@ -121,6 +121,47 @@ def test_cuts_cover_the_cells_and_order_them():
         assert all(box[2 * a] <= p[a] <= box[2 * a + 1] for a in range(3))
 
 
+def _measure(data):
+    """The cells' total length, area or volume."""
+    return float(td.integrate(data, fields=[]).measure)
+
+
+@pytest.mark.parametrize("surface", [False, True])
+def test_split_cuts_cells_at_the_planes(surface):
+    """``boundary="split"``: each region holds only what lies in it, no copies, and the
+    regions' measures add up to the whole's; a linear field's values are its own at
+    the new points. A surface (geometry) as a solid."""
+    whole, pieces = interleaved()
+    if surface:
+        whole = td.extract_surface(_mesh())
+        pieces = [td.extract_cells(whole, np.arange(k, whole.num_cells, 3)) for k in range(3)]
+    data = td.PartitionedDataSet(pieces)
+    cuts = td.kd_cuts(data, parts=3)
+    out = td.redistribute(data, cuts, boundary="split", fields=["f"])
+    total = 0.0
+    for k, piece in enumerate(out):
+        assert ((piece.ghosts.cells.numpy() & int(Ghosts.DUPLICATECELL)) == 0).all()
+        x = np.asarray(piece.positions(), np.float64) + np.asarray(piece.origin)
+        r = np.array(cuts.regions[k])
+        assert (x >= r[::2] - 1e-6).all() and (x <= r[1::2] + 1e-6).all()
+        assert np.allclose(piece.fields["f"].values.numpy(), _field(x), atol=1e-5)
+        total += _measure(piece)
+    assert total == pytest.approx(_measure(whole), rel=1e-5)
+
+
+def test_clipping_planes_bound_a_region_where_it_meets_another():
+    """A region's clipping planes are its faces inside the domain, normals inward:
+    every point of the region is on their inner side, the domain's faces left out."""
+    cuts = td.kd_cuts(td.PartitionedDataSet(interleaved()[1]), parts=4)
+    for k, region in enumerate(cuts.regions):
+        planes = cuts.clipping_planes(k)
+        assert 1 <= len(planes) <= 6
+        centre = np.array([(region[0] + region[1]) / 2, (region[2] + region[3]) / 2,
+                           (region[4] + region[5]) / 2])
+        for origin, normal in planes:
+            assert np.dot(centre - origin, normal) > 0
+
+
 def test_what_redistribute_refuses():
     """Polyhedra, and a field of another space, are not carried yet."""
     polyhedra = td.PartitionedDataSet([td.as_polyhedra(_mesh(4))])
@@ -128,6 +169,8 @@ def test_what_redistribute_refuses():
         td.redistribute(polyhedra, td.Cuts([], [(0, 1, 0, 1, 0, 1)]))
     with pytest.raises(KeyError):
         td.redistribute(td.PartitionedDataSet([_mesh(4)]), fields=["missing"])
+    with pytest.raises(ValueError, match="boundary"):
+        td.redistribute(td.PartitionedDataSet([_mesh(4)]), boundary="clip")
 
 
 def test_redistribute_over_mpi_ranks(mpiexec):

@@ -32,6 +32,9 @@ picture = renderer.render(view, (640, 480), table)  # (480, 640, 4) premultiplie
   polyhedra, structured and curved grids; each sample found in the cells by
   the dataset's cell search from the ray's last cell (`MeshSampler`)
 - **Any sampler** -- `VolumeRenderer` and `march`
+- **Rounds** -- `budget`, `round_ms` and `stop`: a picture in bounded
+  launches, each ray going on from where the last left it (the same picture,
+  bit for bit), given up between launches when `stop()` says so
 - **Frames** -- a view is a world-to-clip matrix (`perspective`, or `vtk_view`
   of a VTK camera); given a frame's depth buffer the rays end at its surfaces;
   `blend` and `render_over` put the picture over the frame; `region` renders

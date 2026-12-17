@@ -239,7 +239,7 @@ def test_render_over_blends_as_blend_does():
     assert np.abs(over.astype(int) - host).max() <= 1
     want = picture + (1 - picture[..., 3:]) * frame.astype(np.float32) / 255
     assert np.abs(host.astype(int) - np.round(want * 255)).max() <= 1
-    assert set(renderer.timings) == {"rays_ms", "march_ms", "blend_ms"}
+    assert set(renderer.timings) == {"rays_ms", "march_ms", "rounds", "rounds_ms", "blend_ms"}
 
 
 def test_a_volume_over_a_transparent_frame_keeps_its_opacity():

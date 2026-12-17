@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import tack
+import tack.dataset as td
 import tack.rendering as tr
 
 pytestmark = pytest.mark.quick
@@ -58,3 +59,73 @@ def test_a_sample_past_the_rays_end_shows_nothing():
     table = np.array([[1.0, 0.5, 0.25, 0.3]] * 2, np.float32)
     picture = renderer.render(view, (1, 1), table, 0.0, 1.0, sample_distance=1.0, divide=-1)
     assert picture[0, 0, 3] == 0.0
+
+
+def _renderers():
+    """An AMR hierarchy's renderer and a tetrahedral mesh's, of fields that show."""
+    from test_amr_volume import hierarchy
+
+    n = 9
+    mesh = td.tetrahedralize(td.uniform_grid((n, n, n), spacing=(1.0 / (n - 1),) * 3))
+    x = np.asarray(mesh.positions(), np.float64).reshape(-1, 3)
+    values = np.exp(-np.sum((x - 0.5) ** 2, axis=1) / 0.05).astype(np.float32)
+    mesh.fields["f"] = td.Field(td.H1(mesh, 1), tack.array(values))
+    return {"amr": tr.AMRRenderer(hierarchy(), "f"), "mesh": tr.MeshRenderer(mesh, "f")}
+
+
+_VIEW = tr.perspective((1.7, 1.3, 2.4), (0.5, 0.5, 0.5), (0, 1, 0), 35, 4 / 3, 0.2, 10.0)
+_SIZE = (48, 36)
+
+
+def _table():
+    x = np.linspace(0, 1, 64)
+    return np.stack([x, 1 - x, 0.5 + 0 * x, 0.02 + 0.3 * x], axis=1).astype(np.float32)
+
+
+@pytest.mark.parametrize("kind", ["amr", "mesh"])
+def test_rounds_draw_the_one_launchs_picture(kind):
+    """A march in rounds of a few steps a ray, or following a time a launch, takes
+    each ray on from where the last launch left it: the picture is the one launch's,
+    bit for bit, with jitter and skipping too."""
+    renderer = _renderers()[kind]
+    options = {"jitter": 0.7, "divide": 2}
+    whole = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, **options)
+    assert whole[..., 3].max() > 0.3 and renderer.timings["rounds"] == 1
+    for rounds in ({"budget": 1}, {"budget": 5}, {"round_ms": 1.0}):
+        got = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, **options, **rounds)
+        np.testing.assert_array_equal(got, whole)
+        assert not renderer.interrupted
+    renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=2)
+    assert renderer.timings["rounds"] > 5
+
+
+@pytest.mark.parametrize("kind", ["amr", "mesh"])
+def test_stop_gives_the_rest_up(kind):
+    """``stop`` is asked before each round: true before the first, the picture is
+    empty; after two rounds, each ray keeps what it gathered, no more than the whole
+    march gives; never, the whole picture."""
+    renderer = _renderers()[kind]
+    whole = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0)
+    empty = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, stop=lambda: True)
+    assert renderer.interrupted and not empty.any()
+    asked = []
+
+    def after_two():
+        asked.append(1)
+        return len(asked) > 2
+
+    part = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=2, stop=after_two)
+    assert renderer.interrupted and renderer.timings["rounds"] == 2
+    assert 0 < part[..., 3].sum() < whole[..., 3].sum()
+    assert (part[..., 3] <= whole[..., 3] + 1e-6).all()
+    full = renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, stop=lambda: False)
+    assert not renderer.interrupted
+    np.testing.assert_array_equal(full, whole)
+
+
+def test_a_budget_is_a_positive_number_of_steps():
+    renderer = _renderers()["mesh"]
+    with pytest.raises(ValueError, match="budget"):
+        renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, budget=0)
+    with pytest.raises(ValueError, match="round_ms"):
+        renderer.render(_VIEW, _SIZE, _table(), 0.0, 1.0, round_ms=0.0)

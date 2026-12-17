@@ -35,6 +35,7 @@ drawn there.
 import numpy as np
 
 import tack
+from tack.algorithms.scan import exclusive_scan
 
 __all__ = ["macro_words", "march", "ray_coefficients", "sub_away", "visible"]
 
@@ -150,27 +151,45 @@ def _leave(q, d, inv, lo, hi, m):
 
 
 @tack.kernel
-def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_step, unit, gx,
-          gy, gz, ox, oy, oz, mx, my, mz, skip, jitter, width, near, shift, most, truncated,
-          out):
-    """Marches each ray through the volume, writing its premultiplied colour and opacity.
+def march(sampler, starts, dirs, ts, tmaxs, colors, hints, steps_taken, fresh_rays, active,
+          n, tf, macro, lo, hi, factor, min_step, unit, gx, gy, gz, ox, oy, oz, mx, my, mz,
+          skip, jitter, width, near, shift, most, budget, truncated):
+    """Marches rays on through the volume, at most ``budget`` steps each.
 
     Each ray steps ``factor`` times the size ``sampler.sample`` gives, at
     least ``min_step``, sampled at each step's start. A ray leaves a block of
-    hidden macrocells in one step, ``skip`` past its face.
+    hidden macrocells in one step, ``skip`` past its face. A ray's state is
+    read at the start and written at the end, so a march that stops a ray
+    after ``budget`` steps goes on from there in the next: a render's
+    launches are bounded, and it can be given up between them.
 
     Parameters
     ----------
     sampler : device class
         The sampler, with ``sample(p, first, stop, hint)``.
     starts : tack.Array
-        Each ray's entry point (3-vectors).
+        Each ray's entry point (3-vectors); moved on, with ``ts`` and
+        ``tmaxs``, where a long ray is measured again from a point along it.
     dirs : tack.Array
         Each ray's direction (3-vectors).
-    tmins : tack.Array
-        Where each ray's march starts along it.
+    ts : tack.Array
+        Where each ray is along it (0 at its start); written.
     tmaxs : tack.Array
         Where each ray's march ends along it.
+    colors : tack.Array
+        Each ray's RGBA so far (4-vectors, zero at its start), premultiplied;
+        written.
+    hints : tack.Array
+        Each ray's hint for its next sample (i32, -1 at its start); written.
+    steps_taken : tack.Array
+        Each ray's steps so far, skips included (i32); written.
+    fresh_rays : tack.Array
+        1 where a ray's next step is its first, or its first back in what can
+        show, which jitter shortens (i32, 1 at its start); written.
+    active : tack.Array
+        The rays to march (i32 indices of the arrays above), the first ``n``.
+    n : int
+        How many of ``active`` to march.
     tf : tack.Array
         The transfer function's RGBA table (4-vectors) over ``[lo, hi]``.
     macro : tack.Array
@@ -205,18 +224,19 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
         The division level asked of ``near``, or -1 not to ask.
     most : int
         The most steps a ray takes, skips included.
+    budget : int
+        The most steps a ray takes in this march (``most`` for the whole ray).
     truncated : tack.Array
         A one-element ``i32`` counter of the rays stopped by ``most`` before
         their end, still not opaque.
-    out : tack.Array
-        Each ray's RGBA (4-vectors), written.
 
     Notes
     -----
     The renderer makes ``most`` enough for the whole volume at the smallest
     step.
     """
-    for k in range(starts.shape[0]):
+    for i in range(n):
+        k = active[i]
         p0 = starts[k]
         d = dirs[k]
         ix = _safe_inverse(d[0])
@@ -225,26 +245,28 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
         qx = p0[0] - ox
         qy = p0[1] - oy
         qz = p0[2] - oz
-        t = tmins[k]
+        t = ts[k]
         t1 = tmaxs[k]
-        r = 0.0
-        g = 0.0
-        b = 0.0
-        a = 0.0
-        steps = 0
+        so_far = colors[k]
+        r = so_far[0]
+        g = so_far[1]
+        b = so_far[2]
+        a = so_far[3]
+        steps = steps_taken[k]
+        limit = min(steps + budget, most)
         pixel = tack.i32(k)
         offset = jitter * _jitter(pixel % width, pixel // width)
-        fresh = 1
+        fresh = fresh_rays[k]
         scale = 1.0 / (hi - lo)
         first = 0
         stop = 0
-        hint = -1
-        while t < t1 and steps < most:
+        hint = hints[k]
+        while t < t1 and steps < limit:
             # On to the next point that can show. A loop of its own: the threads of a
             # GPU's group run in step, and this way they sample together, where one
             # skipping while another samples would make each wait for the other.
             seeking = 1
-            while seeking == 1 and t < t1 and steps < most:
+            while seeking == 1 and t < t1 and steps < limit:
                 steps += 1
                 mi = min(max(_cell(qx + d[0] * t, d[0], mx), 0), gx - 1)
                 mj = min(max(_cell(qy + d[1] * t, d[1], my), 0), gy - 1)
@@ -343,7 +365,44 @@ def march(sampler, starts, dirs, tmins, tmaxs, tf, macro, lo, hi, factor, min_st
                 t = nt
         if t < t1 and a < OPAQUE and steps >= most:
             tack.atomic_add(truncated, 0, 1)
-        out[k] = tack.vec4(r, g, b, a)
+        starts[k] = p0
+        ts[k] = t
+        tmaxs[k] = t1
+        colors[k] = tack.vec4(r, g, b, a)
+        hints[k] = hint
+        steps_taken[k] = steps
+        fresh_rays[k] = fresh
+
+
+@tack.kernel
+def _going(ts, tmaxs, colors, steps_taken, active, n, most, flags):
+    """1 for each of the first ``n`` rays of ``active`` a march left short of its end,
+    neither opaque nor out of steps."""
+    for i in range(n):
+        k = active[i]
+        flags[i] = 0
+        if ts[k] < tmaxs[k] and colors[k][3] < OPAQUE and steps_taken[k] < most:
+            flags[i] = 1
+
+
+@tack.kernel
+def _kept(active, flags, places, n, out):
+    for i in range(n):
+        if flags[i] == 1:
+            out[places[i]] = active[i]
+
+
+def going_on(ts, tmaxs, colors, steps_taken, active, n, most):
+    """The rays of ``active``'s first ``n`` a march left short of their end, in
+    order: ``(rays, count)``, ``rays`` a new array."""
+    flags = tack.empty((max(n, 1),), tack.i32)
+    places = tack.empty((max(n, 1),), tack.i32)
+    _going(ts, tmaxs, colors, steps_taken, active, n, int(most), flags)
+    count = int(exclusive_scan(flags, places, n))
+    rays = tack.empty((max(count, 1),), tack.i32)
+    if count:
+        _kept(active, flags, places, n, rays)
+    return rays, count
 
 
 # -- the rays ---------------------------------------------------------------------------

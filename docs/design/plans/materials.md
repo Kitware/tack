@@ -201,9 +201,22 @@ the cell's fields); `extract_material(data, materials, name)` is its pieces of o
 material; `material_interfaces(data, materials)` is the faces between pieces of
 different materials, each with its two materials (`material_pair`).**
 
-- **Interfaces come from the clip:** each cut face is between the two materials it
-  separates, so the interface needs no search for neighbours. Faces on the domain's
-  boundary are not interfaces.
+- **Interfaces come from the final partition, not from the cuts.** An interface is
+  every face two pieces of different materials share, once. A cut face alone would
+  miss two cases:
+  - **an interface on an existing face:** where A wins one cell's interior and B
+    its neighbour's, and the fractions tie on the face between them, neither
+    interior is cut, yet that face is an interface;
+  - **an earlier interface cut by a later material:** when C takes part of an
+    A-B interface's pieces, the surviving patches of A-B are what the final
+    pieces still share.
+
+  So the partition's faces are matched (their points merged, as `merge_points`
+  does, then each face found once by its sorted points), and a face between pieces
+  of two materials is an interface with its pair (`material_pair`). Faces on the
+  domain's boundary are not interfaces.
+- **On a seam between ranks** a shared face is the interface of the rank that owns
+  it (D11), so it is made once.
 - **Fields:** point fields are interpolated onto the pieces as clip does. Cell
   fields are carried, a material's own value where per-material values are given
   (D1).
@@ -227,6 +240,23 @@ extraction.**
     hexahedra (squares in 2D) with repeated corners, as VTK's dual grid makes them.
     Clip's hexahedron table has to give collapsed pieces of no volume there, not
     wrong ones; a test with a level jump through a mixed region decides it.
+- **Pieces belong to the input cells, not the dual cells.** A dual cell spans parts
+  of several input cells: the corners are the cells' centres, so in a uniform
+  region it holds an eighth (a quarter in 2D) of each of its eight (four), and
+  where levels meet, parts of cells of two levels. Each piece is therefore cut by
+  the input cells' faces inside its dual cell, which on a grid, a hierarchy or an
+  octree are axis-aligned planes (clip by a plane), and each part is credited to
+  the input cell it lies in.
+  - **What that gives:** each input cell's volume of each material, so its
+    `volume_error` (D3) and the iteration's correction are the cell's own, not a
+    dual cell's; each part carries its input cell's cell fields and per-material
+    values (D1).
+  - **The boundary's half-cell rim** (above) is split the same way: a mixed
+    boundary cell's rim is the part of its own cell the dual mesh does not reach,
+    given to its materials by the reconstruction of the dual cell next to it,
+    extended to the boundary.
+  - **Iteration over ranks:** the corrected fractions are cell values, so each
+    round refreshes the ghost layer (D11) before the next reconstruction.
 - **Over ranks:** see D11.
 
 ### D7. Fragments
@@ -237,14 +267,27 @@ of a material is at least a threshold (0.5 by default), `connected_components`
 threshold=0.5, fields=...)` gives each cell its fragment and a table of the
 fragments' properties.**
 
-- **Properties come from the cells, not the reconstruction:**
-  - volume is `sum(f * V)`;
-  - mass is `sum(f * rho * V)` with the material's density where given;
-  - centroid and the inertia tensor are moments of `f * V`;
-  - the extent is the cells' bounding box;
-  - material-weighted means are of other fields.
-
-  These are exact for the data. Only surface area needs the reconstruction (D3).
+- **What each property is, and how exact:**
+  - **Volume** `sum(f * V)` and **mass** `sum(f * rho * V)` (the material's
+    density where given) are exact for the data, over the fragment's cells. A
+    fragment is the cells at or above the threshold, so material in cells below it
+    is not counted; the table also gives the material's total in the fragment's
+    one-cell neighbourhood, so the difference can be seen.
+  - **Centroid and inertia tensor** are *estimates*: the fractions do not say
+    where in a cell its material is (the left and right halves of a cube both have
+    a fraction of 0.5). By default they are moments of `f * V` with each cell's
+    material spread evenly over the cell (its centroid and its own inertia,
+    exact for a uniform cell). On request (`moments="pieces"`) they are the
+    moments of the reconstructed pieces (D3), exact for the reconstruction, which
+    has its own error.
+  - **The inertia tensor** is geometric, of volume, unless a density is given;
+    then it is of mass. The table says which.
+  - **The extent** is the cells' bounding box (or the pieces', with
+    `moments="pieces"`).
+  - **Material-weighted means** of other fields are `sum(f * V * x) / sum(f * V)`,
+    exact for cell values.
+  - **Surface area** needs the reconstruction: the pieces' interfaces (D5) and
+    boundary faces.
 - **Sums by fragment without atomics:** sort by fragment, then `reduce_by_key`.
   Atomics a cell on a few large fragments were 28 s on CUDA for #639's sizes.
 - **Over ranks:** fragments join across ranks as `connected_components` does over
@@ -255,18 +298,42 @@ fragments' properties.**
 **Recommendation: fragments of consecutive steps correspond where they overlap,
 weighted by the overlapping volume of the material.**
 
-- **Matching:** on one mesh it is the cells two fragments share. On meshes that
-  change (AMR regridding, moving meshes) it is their cells' overlap in space,
-  through the box table or a locator.
+- **The overlap weight** of fragment `a` at one step and `b` at the next:
+  - **on one mesh**, `sum(V * min(f_a, f_b))` over the cells both hold, `f` each
+    step's fraction: an upper bound on the material they share, since the
+    fractions do not say where in a cell it is (0.5 in a cell at both steps may be
+    the same half or the other one);
+  - **on meshes that change** (AMR regridding, octrees refined or coarsened),
+    `sum(I * min(f_c, f_d))` over each pair of overlapping cells, `c` of `a` (old)
+    and `d` of `b` (new), `I` their intersection's volume and `f_c`, `f_d` their
+    fractions, each cell's material taken as spread evenly over it. On one mesh
+    (`c` = `d`, `I` = `V`) it is the weight above. The intersections are exact for
+    nested lattices (boxes and octree leaves meet in whole cells of the finer one),
+    and through a locator for moving meshes.
 - **Events** follow from the bipartite graph of overlaps:
   - one to one continues;
   - one to many is a split;
   - many to one is a merge;
   - none to one is a birth;
   - one to none is a death.
+- **Track ids,** inherited along the strongest edge:
+  - a fragment takes the id of its predecessor with the largest overlap weight,
+    and that predecessor gives its id to that successor alone (its successor with
+    the largest weight, for a split);
+  - every other successor of a split, and a birth, gets a new id, recording its
+    parent;
+  - a merge keeps the id of the predecessor with the largest weight; the others
+    end, recording what they merged into;
+  - many to many is resolved edge by edge in decreasing weight, each id and each
+    successor taken once;
+  - **ties** break by a key every rank and numbering sees alike: the fragment's
+    lowest cell in a global order (its lowest global cell id, or its lowest leaf
+    in pre-order on a hierarchy or octree), never a local index;
+  - new ids are given in that same order, so a run's ids do not depend on cell
+    enumeration or on the number of ranks.
 - **The result:** a track graph (nodes are a step's fragments, edges their
-  overlaps) and each fragment's track id, carried through the temporal series as
-  `Trajectories` carries particle ids (#606).
+  overlaps and weights) and each fragment's track id, carried through the temporal
+  series as `Trajectories` carries particle ids (#606).
 
 ### D9. Merge trees
 
@@ -290,8 +357,22 @@ fields:**
 - **its surface:** the closed boundary of its pieces (interfaces and domain faces),
   points merged, watertight;
 - **its volume:** its pieces as an unstructured mesh, tetrahedralized on request;
-- **its resampling onto a mesh another code gives:** fractions and conserved
-  quantities moved conservatively (`voxelize`'s means), other fields by `probe`.
+- **its resampling onto a mesh another code gives,** in two kinds, named for what
+  they are:
+  - **approximate resampling** (`voxelize`'s means): each target cell sampled at
+    points inside it. Fast, but not conservative: a fragment thinner than the
+    samples' spacing can transfer nothing.
+  - **conservative remapping,** its own algorithm: each source cell's material and
+    conserved quantities divided among the target cells by their overlap volume,
+    so every material's total is the same on both sides.
+    - **Axis-aligned sources onto images** (grids, hierarchies, octree leaves):
+      the overlaps are box intersections, exact, from the cells' extents.
+    - **Unstructured sources** onto images: each source cell clipped by the
+      target's planes (clip by a plane, axis by axis), the parts' volumes the
+      overlaps.
+    - **Other targets** (an unstructured mesh another code gives) are not in this
+      plan: they need a general polyhedral intersection.
+  - Other fields go by `probe` in both kinds.
 
 Quality volume meshing (Delaunay, advancing front) is not Tack's. The watertight
 surface is the input a mesher takes.
@@ -349,6 +430,25 @@ cell made twice.**
   - Interfaces are watertight: open edges only on the domain's boundary.
   - Volume errors are reported per cell. Material totals from the fractions are
     exact.
+- **Pieces credited to input cells (D6):** on a hierarchy and an octree, each input
+  cell's material volumes from its parts sum to its volume, and match a
+  reconstruction on the cells directly where the two agree; checked at a mixed
+  cell on the domain's boundary (the rim) and across a coarse-fine transition.
+- **Interfaces on existing faces (D5):** two cells whose fractions tie on their
+  shared face give that face, once, as an interface, also when the face is a seam
+  between ranks; a third material cutting an earlier interface leaves exactly its
+  surviving patches.
+- **Fragment moments (D7):** one cell at fraction 0.5 gives the same volume and the
+  same estimated centroid (its centre) whichever half holds the material, and the
+  table marks the centroid an estimate. The same half-cube meshed by two cells
+  (fractions 1 and 0) gives x-centroid 0.25 by both kinds of moments; on a finer
+  mesh of a sphere, the pieces' moments converge to the sphere's.
+- **Tracking (D8):** permuting the cells, or running on 1, 2 and 3 ranks, gives
+  the same tracks and ids; scheduled splits, merges and a tie give the ids the
+  rules say.
+- **Conservative remapping (D10):** a fragment remapped onto a target image
+  shifted by a fraction of a cell, covering the source, keeps every material's
+  total to rounding; `voxelize` on the same thin fragment reports what it loses.
 - **Over ranks:** on 2 and 3 ranks, for meshes in pieces, hierarchies and octrees,
   the pieces and interfaces are one process's, cell for cell. A seam through a
   mixed region shows no crack: the interfaces' open edges are only on the domain's
@@ -374,7 +474,8 @@ cell made twice.**
 Each step a pull request:
 
 1. **Materials and fragments** (D1, D7): fragments with their properties, on meshes,
-   pieces and hierarchies. The quickest value, built on #639.
+   pieces and hierarchies, with D7's statement of what is exact and what is
+   estimated. The quickest value, built on #639.
 2. **Reconstruction on meshes and grids** (D2, D3, D5): `reconstruct_materials`,
    `extract_material`, `material_interfaces`, over pieces on ranks too (D11).
 3. **On hierarchies and octrees** (D6, D11), through the dual mesh. For octrees

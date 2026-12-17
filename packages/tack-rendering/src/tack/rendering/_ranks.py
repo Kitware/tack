@@ -273,49 +273,54 @@ def region_boxes(amr, field, device, regions):
 
 def own_ring(amr, field, device):
     """What a rank renders its own boxes from, where they are (collective): ``(levels,
-    value_range, owned)``, as ``ring`` gives them, each box any rank holds within
-    ``_REACH`` cells of its level of one of this rank's own boxes (of any level),
-    and ``owned`` this rank's boxes among them."""
-    scale = _scales(amr)
-    every = [amr.boxes(level) for level in range(amr.num_levels)]
-    owner, _ = _owners(amr)
-    extents = [every[level] * scale[level] for level in range(amr.num_levels)]
-    own = [np.concatenate([extents[level][owner[level] == rank].reshape(-1, 2, 3)
-                           for level in range(amr.num_levels)]) for rank in range(amr.world.size)]
+    value_range, owned)``, as ``ring`` gives them: its own boxes, and of every other
+    rank's box within a tent's reach of one of its leaves (a cell of its own boxes no
+    finer box covers) the part within ``_REACH`` cells of that box's level of the
+    own box; ``owned`` this rank's boxes among them."""
+    from tack.dataset.algorithms._amr_advection import _Boxes, _finest, _halo_pairs
+
+    nlevels = amr.num_levels
+    every = [amr.boxes(level) for level in range(nlevels)]
+    placed = list(amr)
+    boxes = [box for _, box in placed]
+    every_box = amr.__dict__.get("_advection_boxes")
+    if every_box is None:
+        dtype = boxes[0].dtype if boxes else tack.f32
+        every_box = amr._advection_boxes = _Boxes(amr, boxes, placed, dtype, device)
+    owner = every_box.owner
+    scale, level_of, lo, hi = _finest(amr)
+    # Pairs (own box, another rank's box) near a leaf of the own box, by the levels'
+    # bins on the device: grown by the reach in level 0's cells, the most a tent of any
+    # level reaches.
+    widths = [_REACH * int(scale[0].max() // scale[level].max()) for level in range(nlevels)]
+    with device:
+        first, second = _halo_pairs(amr, owner, widths, every_box.search)
+    # Each pair's part of the other box: within the reach in that box's level's cells.
+    s2 = scale[level_of[second]]
+    meet_lo = np.maximum(lo[first] - _REACH * s2, lo[second]) // s2
+    meet_hi = -(-np.minimum(hi[first] + _REACH * s2, hi[second]) // s2)
+    # The search reached in level 0's cells; a finer box it found may lie past the
+    # reach in its own cells.
+    met = np.all(meet_lo < meet_hi, axis=1)
+    first, second = first[met], second[met]
+    meet_lo, meet_hi = meet_lo[met], meet_hi[met]
+    keys, at = np.unique(owner[first] * len(owner) + second, return_inverse=True)
+    part_lo = np.full((len(keys), 3), np.iinfo(np.int64).max, np.int64)
+    part_hi = np.full((len(keys), 3), np.iinfo(np.int64).min, np.int64)
+    np.minimum.at(part_lo, at, meet_lo)
+    np.maximum.at(part_hi, at, meet_hi)
+    rank_of, box_of = keys // len(owner), keys % len(owner)
+    starts = np.concatenate([[0], np.cumsum([len(b) for b in every])])
+    owned_by = [np.asarray(owner[starts[level]:starts[level + 1]]) for level in range(nlevels)]
 
     def needed(rank, level):
-        if not len(own[rank]):
-            return np.zeros(0, np.int64), np.zeros((0, 2, 3), np.int64)
-        grow = _REACH * scale[level]
-        blo, bhi = extents[level][:, 0], extents[level][:, 1]
-        olo, ohi = own[rank][:, 0], own[rank][:, 1]
-        # The rank's own boxes grown by the reach, in this level's cells (whole cells).
-        glo = np.floor(olo / scale[level]).astype(np.int64) - _REACH
-        ghi = np.ceil(ohi / scale[level]).astype(np.int64) + _REACH
-        boxes = every[level]
-        near = np.zeros(len(blo), bool)
-        wlo = boxes[:, 0].copy()
-        whi = boxes[:, 1].copy()
-        found_lo = np.full((len(blo), 3), np.iinfo(np.int64).max, np.int64)
-        found_hi = np.full((len(blo), 3), np.iinfo(np.int64).min, np.int64)
-        # A box meets one of the rank's own grown by its level's reach; its window is
-        # the box of those meetings. In chunks, so the comparisons stay a few million
-        # at a time.
-        step = max(1, 4_000_000 // max(len(olo), 1))
-        for a in range(0, len(blo), step):
-            hit = np.all((blo[a:a + step, None] < ohi[None] + grow)
-                         & (bhi[a:a + step, None] > olo[None] - grow), axis=2)
-            near[a:a + step] = hit.any(axis=1)
-            lo = np.maximum(boxes[a:a + step, None, 0], glo[None])
-            hi = np.minimum(boxes[a:a + step, None, 1], ghi[None])
-            big, small = np.iinfo(np.int64).max, np.iinfo(np.int64).min
-            found_lo[a:a + step] = np.where(hit[..., None], lo, big).min(axis=1)
-            found_hi[a:a + step] = np.where(hit[..., None], hi, small).max(axis=1)
-        ids = np.flatnonzero(near)
-        mine_here = owner[level][ids] == rank
-        windows = np.stack([np.where(mine_here[:, None], wlo[ids], found_lo[ids]),
-                            np.where(mine_here[:, None], whi[ids], found_hi[ids])], axis=1)
-        return ids, windows
+        own = np.flatnonzero(owned_by[level] == rank)
+        here = (rank_of == rank) & (box_of >= starts[level]) & (box_of < starts[level + 1])
+        ids = np.concatenate([own, box_of[here] - starts[level]])
+        windows = np.concatenate([every[level][own],
+                                  np.stack([part_lo[here], part_hi[here]], axis=1)])
+        order = np.argsort(ids, kind="stable")
+        return ids[order], windows[order]
 
     return ring(amr, field, device, needed)
 

@@ -334,10 +334,14 @@ def _as_dataset(vtk_data, device=None, world=None):
         device = tack.device(device)
     if _native_octree(vtk_data):
         octree = vtk_data.dataset
-        if device is not None and octree.device != device:
-            raise ValueError(f"a vtkTackOctreeGrid stays on its device ({octree.device}): "
-                             f"make the octree on {device}")
-        return octree
+        if device is None or octree.device == device:
+            return octree
+        # Moved once for this octree and device, as a VTK dataset's copies are.
+        moved = getattr(vtk_data, "_tack_moved", None)
+        if moved is None or moved[0] is not octree or moved[1] != device:
+            moved = (octree, device, octree.to_device(device))
+            vtk_data._tack_moved = moved
+        return moved[2]
     if isinstance(vtk_data, vtkOverlappingAMR):
         return _as_hierarchy(vtk_data, device, world)
     if isinstance(vtk_data, vtkPartitionedDataSet):

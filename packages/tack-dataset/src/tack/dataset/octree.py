@@ -396,6 +396,43 @@ class OctreeDataSet:
         return _FieldView(self, {n: self.fields[n] for n in names},
                           {n: u for n, u in self.units.items() if n in names})
 
+    def to_device(self, device):
+        """Gives this octree on another device.
+
+        Parameters
+        ----------
+        device : str or tack.Device
+            The device.
+
+        Returns
+        -------
+        OctreeDataSet
+            This octree itself if it is already there, else a copy: its roots, nodes
+            (trees, levels, keys and marks, placeholders and ghosts included) and
+            fields copied there, with the same units and ``world``. What is derived
+            from the structure (``geometry``, ``children``, ``face_neighbours``,
+            ...) is derived there afresh, not copied. A view (``with_fields``)
+            gives a plain octree with the view's fields.
+        """
+        from tack.runtime.dispatch import as_device, backend_of
+
+        target = as_device(backend_of(device))
+        if target._backend.memory_domain == self.device._backend.memory_domain:
+            return self
+        out = object.__new__(OctreeDataSet)
+        out.roots = self.roots.to_device(target)
+        out.dimension = self.dimension
+        out.world = self.world
+        out._tree, out._level, out._key = self._tree, self._level, self._key
+        out.tree, out.level, out.key, out.marks = (
+            a.to_device(target) for a in (self.tree, self.level, self.key, self.marks))
+        out.fields = {name: values.to_device(target) for name, values in self.fields.items()}
+        out.units = dict(self.units)
+        out._geometry = None
+        out._carried_keys = None
+        out._topology = {}
+        return out
+
     # -- what it holds ---------------------------------------------------
 
     @property

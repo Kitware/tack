@@ -199,3 +199,27 @@ def test_a_mesh_filter_refuses_tacks_octree():
         assert algorithm.GetExecutive().Update() == 0
     finally:
         vtkDataObject.SetGlobalWarningDisplay(shown)
+
+
+def test_a_filters_device_moves_tacks_octree_once():
+    """A filter given another device runs there on Tack's octree moved, once: a rerun
+    reads the same copy."""
+    from test_dataset_devices import _SecondCPU
+
+    from tack.runtime import dispatch
+
+    second = dispatch.as_device(_SecondCPU())
+    octree, name = _octree()
+    native = vtkTackOctreeGrid(octree)
+    up = ta.AverageUp(device=second)
+    up.SetInputDataObject(native)
+    up.Update()
+    assert up.error is None
+    out = up.GetOutputDataObject(0).dataset
+    assert out.device == second
+    np.testing.assert_array_equal(out.fields[name].numpy(),
+                                  td.average_up(octree).fields[name].numpy())
+    moved = native._tack_moved[2]
+    up.Modified()
+    up.Update()
+    assert native._tack_moved[2] is moved

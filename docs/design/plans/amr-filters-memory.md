@@ -128,7 +128,9 @@ frame in `tack.dataset`):
 ### D1. Five rules for filters over a hierarchy
 
 Every filter that takes an `AMRDataSet` follows these rules, the octree plan's D5
-with one more for the hierarchy's layout:
+with one more for the hierarchy's layout. They are the rules every filter holds to,
+in the companion plan for images, curvilinear grids and meshes
+(`filters-memory.md`, #720, its D1):
 
 1. **Sized by counts, never by bounds.** A filter that keeps some cells or points
    counts them first, in batches where a count per entity would itself be large (the
@@ -141,14 +143,21 @@ with one more for the hierarchy's layout:
    when it writes them, not gathered beforehand.
 4. **The narrowest type that holds it:** u8 flags, i32 ids and offsets where the count
    fits (`id_dtype`), and the field's own precision.
-5. **Nothing cached on the hierarchy.** What makes a second call faster belongs in an
-   object the caller holds and passes again (`locator=` for advection and probing),
-   or is made again each call where that is cheap.
+5. **Nothing cached on the hierarchy but search structures.** Derived topology and
+   geometry are made for a call and dropped.
+   - **The exception:** a search structure (advection's boxes and halo layout, a box
+     table) is kept, since advection, streamlines and probing are run again on the
+     same data (berk, 2026-12-17). It must be sized by the hierarchy and counted by
+     `tack.memory_info`, and one call must free it.
 
 *Recommended.* Each step's pull request reruns `studies/amr_memory` on AMR-Wind for
 the filters it touches and reports their peaks against this plan's table.
 
 ### D2. Kept cells counted first (`extract_cells`, `threshold`, `mask`, `extract_geometry`)
+
+*Moved:* every kind of data takes this path, so the companion plan owns it (#720, its
+D6), and a hierarchy gets the fix with the rest. What follows is what it costs on a
+hierarchy.
 
 `_extract._keep_cells` sizes six arrays by every cell or point: the cells' sizes,
 their slots and starts, the points used, their new ids, and `without_hidden`'s copy
@@ -231,17 +240,18 @@ box, and nothing per cell is stored.
 
 Expected: near zero.
 
-### D8. Advection reads velocity in place; its caches move into the locator
+### D8. Advection reads velocity in place; its search structures kept, sized
 
 It copies velocity into a joined array (448 MB). It sends halos of marks and values
-sized at 481 MB. It leaves 54 MB on the hierarchy for the next call.
+sized at 481 MB. It leaves 54 MB on the hierarchy for the next call. That last is a
+search structure, which D1 allows.
 
 *Recommended:*
 - velocity is read through the box set's views or tables;
 - the halo is a box's faces' cells, sized by them (the 481 MB is to be broken down
   in the step, which may show it already is);
-- what is kept between calls lives in the `locator=` object, which `advect` and
-  `streamlines` already take, made by a function the caller calls once.
+- what is kept between calls stays on the hierarchy as a search structure under D1's
+  exception, counted by `tack.memory_info` and freed by one call.
 
 ### D9. Owned ids and point flags counted first (`entropy`, `mask_points`, `extract_points`)
 
@@ -266,8 +276,8 @@ hierarchy after `ghost_cells`, `contour`, `average_down`, `extract_surface` and
 
 *Recommended:*
 - the table sized by boxes, not by the domain's bins;
-- made each call where that costs a few ms (to be measured), else held in an object
-  the caller keeps, as D8's locator.
+- kept only where they are a search structure reused across calls (D1's exception),
+  else made each call (the cost in ms to be measured).
 
 ### D12. Output-sized filters, later
 
@@ -302,6 +312,6 @@ rest stand.
 4. D5, finite differences on one field.
 5. D6, `average_down`.
 6. D7, `integrate`.
-7. D8, advection, with its locator.
+7. D8, advection's copies and halos.
 8. D10 and D11, `voxelize` and the box tables.
 9. D12.

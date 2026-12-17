@@ -1,8 +1,8 @@
 # Volume rendering of unstructured meshes
 
 **Status: proposed.** Issue [#700](https://github.com/Kitware/tack/issues/700), 2026-12-16.
-Steps 1 and 2 and rounds (D9) are implemented on the branch `vis/mesh-volume-700`
-(results below); steps 3 and 4 are not started.
+Steps 1 and 2, rounds (D9) and pieces in one process (D6) are implemented on the
+branch `vis/mesh-volume-700` (results below); ranks (D7) are not started.
 
 ## Summary
 
@@ -233,6 +233,26 @@ specific to the renderer.
 - **Not:** merging the pieces (`merge_pieces`). It costs 0.94 s on the blunt fin's
   six pieces, and it doesn't take curved cells.
 
+**Outcome:** one change. A curvilinear grid cut by index ranges (`split`) has pieces
+whose boxes overlap in space, since the cuts follow the curved grid lines: the blunt
+fin in four pieces had no planes, and was refused. Structured grids of straight
+geometry are now listed as unstructured hexahedra first (`extract_cells`, a copy of
+their cells and points) and joined by `piece_set` as one mesh. Rendering by regions
+is left to polyhedra and curved cells.
+- The blunt fin in four pieces with a ghost layer, curvilinear and tetrahedralized,
+  renders the whole grid's picture exactly, in 15 to 30% more time on Metal at
+  1280×800 (73-80 against 63-76 ms; 129-136 against 100-108 ms): a ray crossing
+  from piece to piece searches the bins, as the pieces' faces are not linked. The
+  prototype's four pieces took twice the single mesh's time.
+- The unit of opacity, the finest cell and the default range are those of the cells
+  a sample can reach: the joined mesh's hidden ghost copies had moved a curvilinear
+  grid's median cell by 2%.
+- Polyhedral pieces render by regions within a step of the whole mesh where the
+  regions meet, and exactly for a constant field; overlapping ones are refused.
+- **Follow-ups:** `piece_set` taking structured pieces without the copy (advection
+  gains too), and linking the faces pieces share, so a crossing walks rather than
+  searching the bins.
+
 ## D7: pieces over MPI ranks
 
 **Recommendation:**
@@ -327,7 +347,8 @@ render removed.
 
 - Proxies for moving frames (D9).
 - Ray migration and redistribution over ranks (D7).
-- Extending `piece_set` (D6).
+- Extending `piece_set` to structured pieces without a copy, polyhedra and curved
+  cells, and linking pieces' shared faces (D6).
 - A step along the ray, by the cell's thickness there (D4).
 - A VTK volume mapper calling `MeshRenderer`. `tack.rendering` imports no VTK; a
   mapper belongs in the interop and is its own change.
@@ -351,10 +372,12 @@ render removed.
 - **Rounds (D9):** the one launch's picture bit for bit, on AMR and a mesh, at
   budgets of 1 and 5 steps and following 1 ms a launch; `stop` before the first
   round, after two, and never. **Done.**
-- **Pieces:** the blunt fin's six processor pieces, as one set, against the merged
-  mesh within 1/255, with the ghost cells counted once.
-- **Not orderable:** the disk in 4 pieces made by cell centres is refused, in one
-  process and over ranks.
+- **Pieces:** pieces with a ghost layer, as one set, against the whole mesh, the ghost
+  cells counted once. **Done:** tetrahedral and curvilinear pieces exactly the whole
+  mesh's picture (the blunt fin in four, and the tests'); polyhedral pieces by
+  regions within a step where regions meet.
+- **Not orderable:** overlapping polyhedral pieces are refused in one process
+  (**done**); the disk in 4 pieces made by cell centres, over ranks.
 - **Ranks:** the blunt fin and its mirror on 2 MPI ranks against one process within
   1/255, at a sample distance of 0.1.
 - **Every backend:** CPU, Metal, CUDA, HIP and Level Zero (f32). **CPU and Metal
@@ -380,6 +403,6 @@ render removed.
 2. **Done:** `MeshRenderer` over one piece (D1, D3 to D5, D8), with the walk in
    `find_from` (D2) and the doubling through misses (D4).
 3. **Done:** rounds and interrupts (D9).
-4. Pieces in one process (D6).
+4. **Done:** pieces in one process (D6).
 5. Ranks, orderable partitions (D7).
 6. `searches` (D8), and CUDA, HIP and Level Zero runs.

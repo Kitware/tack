@@ -254,6 +254,7 @@ class _Comgr:
 _lock = threading.Lock()
 _comgr = None
 _loaded = False
+_missing_header = None  # Why a loaded comgr was disabled, if it was.
 
 
 def _load():
@@ -280,10 +281,11 @@ def comgr():
 
 def _turn_off(header):
     """Compile through hipRTC for the rest of the process, saying why once."""
-    global _comgr, _loaded
+    global _comgr, _loaded, _missing_header
     with _lock:
         if _comgr is None:
             return
+        _missing_header = header
         _comgr, _loaded = None, True
     warnings.warn(
         f"Tack's HIP backend: comgr cannot find {header!r}, which Tack's "

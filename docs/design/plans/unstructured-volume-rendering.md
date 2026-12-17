@@ -44,6 +44,10 @@ The decisions:
   over ranks.
 - **D11:** what `tack.communication` needs for compositing: exchanges between known
   partners, messages as they arrive, and a flag one rank raises for all.
+- **D12:** the compositors in VTK's WebGPU renderer over ranks: every rank renders
+  its own geometry, and the compositor runs in the external volume mapper's
+  post-rasterization step, called on every rank. On WebGPU it is the only
+  compositor, for geometry as well as volume.
 
 ## Where things stand
 
@@ -496,6 +500,10 @@ compositors, shared by every renderer, each made as fast as IceT's
 - **Z-buffer:** per pixel the nearest depth and its colour, the lowest rank on a
   tie; commutative, so any pairing. Geometry first: the composited depth then goes
   to every rank (its parts gathered sparse to all), for every ray to end there.
+  It is needed only where the geometry is not cut by the volume's regions: geometry
+  redistributed by the same cuts and clipped to them needs none, and the re-entrant
+  compositor takes geometry as opaque fragments, so there it is a choice for speed
+  (D12). It also composites frames of geometry alone.
 
 ### The re-entrant compositor
 
@@ -620,6 +628,104 @@ compositing.
   rank receives nothing; a flag raised, and one never raised, closed without a
   request left over; `until_all` polling while a rank is slow.
 
+## D12: the compositors in VTK's WebGPU renderer, over ranks
+
+Tack's pictures reach a VTK scene through `vtkWebGPUExternalVolumeMapper`
+(`TackVolumeMapper` in the interop,
+[#699](https://github.com/Kitware/tack/pull/699)). After the renderer's
+rasterization pass, it reads the depth the opaque geometry left, calls
+`RenderImage`, and blends the picture it is handed over the viewport. Over ranks
+([#703](https://github.com/Kitware/tack/pull/703)), only rank 0 has a window
+today. It draws all the geometry and sends its view and depth to the other ranks
+through `Frames`, and the other ranks run Tack alone. That breaks once the geometry
+is distributed too, since a surface on rank 3 must hide rank 1's volume behind it.
+VTK's own parallel compositing (`RenderingParallel`'s `vtkSynchronizedRenderers`,
+ParaView's IceT passes) is OpenGL's alone: it reads and writes the frame through
+`vtkOpenGLRenderWindow` and refuses any other renderer. So on WebGPU, D10's
+compositors are the only ones, for volume and geometry alike, and none is needed
+beside them.
+
+**Recommendation:** every rank renders its own geometry in a VTK window of its own,
+and the compositor runs inside the external mapper's post-rasterization step, called
+on every rank.
+
+- **Every rank renders.** Rank 0's window drives. Before each frame it sends its
+  camera, its window size and the request to render (`Frames` carries this), and
+  each other rank renders an offscreen WebGPU window of its own geometry and
+  volume.
+  - Every rank uses rank 0's clipping range, found from the bounds of the visible
+    props over all ranks. Each rank must not reset its own, because a depth in
+    [0, 1] means nothing unless the near and far planes are the same everywhere.
+    ParaView does the same.
+- **Where the compositor runs:** in `RenderImage`, on every rank. Each rank has
+  rasterized its own opaque geometry, and nothing has drawn on top of it yet. Higher
+  layers, 2D actors and annotations draw after it, on rank 0 alone, as ParaView
+  draws them after IceT.
+- **Ordered (D7, D10).** Each rank's geometry is redistributed by the renderer's
+  cuts and clipped to its region (`Cuts.clipping_planes` as the mapper's clipping
+  planes, which `vtkWebGPUPolyDataMapper` supports). Within its region, a rank's
+  local depth is then the whole scene's depth.
+  - Each rank marches its region up to that depth, puts the volume over its own
+    geometry's colour (premultiplied; alpha 1 where a surface is), and the pieces
+    blend in kd order.
+  - Nothing is composited before the march.
+  - VTK's `vtkRedistributeDataSetFilter` takes the regions as explicit cuts
+    (`SetExplicitCuts`), for geometry that goes through VTK's own pipeline.
+- **Re-entrant (D10, `mode="fragments"`).** Geometry stays where it is. Each rank's
+  geometry is one opaque fragment a pixel, `(z, z, colour)` with alpha 1, added to
+  that pixel's list.
+  - The merge already drops what lies behind an opaque fragment, so a surface on
+    one rank hides another rank's volume behind it when their lists meet.
+  - Correctness needs no composite first. A rank's rays then run past surfaces
+    other ranks hold, and each list carries one fragment more.
+  - **Geometry first** (D10's z-buffer mode, its depth to every rank) is then a
+    choice for speed, not correctness: every ray ends at the nearest surface over
+    all ranks. It is worth it where surfaces hide much of the volume, and the
+    renderer decides from the last frame's measured times.
+- **Frames with geometry and no volume** have no mapper to run the compositor. An
+  observer of the render window's `EndEvent` reads the frame and its depth
+  (`vtkWebGPURenderWindow`'s `GetPixelData`, `GetZbufferData`), runs the z-buffer
+  mode, and writes the result on rank 0 (`SetPixelData`). The geometry of every view
+  goes through one compositor this way, volume or not.
+- **Collective, so never skipped.** `RenderImage` must run on every rank every
+  frame, so that every rank enters the compositor, a rank with no pieces this frame
+  included.
+  - The mapper's bounds are those over all ranks (`SetBounds`). Frustum culling
+    and an empty local part then never skip it.
+  - A rank's error is agreed before the compositor (`_attempt`, `_agreed`), as
+    `render` does now.
+- **What `vtkWebGPUExternalVolumeMapper` gains**, a small VTK change:
+  - The viewport's colour after rasterization (`GetColor()` beside `GetDepth()`,
+    with `NeedsColor` beside `NeedsDepth`).
+  - A mode in which `SetImage` replaces the viewport rather than blending over it.
+    Rank 0's picture already holds its own geometry. Opaque surfaces composite to
+    alpha 1, so blending gives the same answer today, but replacing does not depend
+    on it.
+- **The picture's size.** The mapper stretches a picture smaller than the viewport
+  over it, which is how moving frames keep up (D9). The compositor then moves that
+  smaller picture, so a moving frame's composite shrinks with its march.
+- **Interrupts (D10).** Rank 0's `stop` is the interactor's: a press during
+  `RenderImage` raises the flag, and the frame composites what the rounds have
+  reached. `deadline_ms` is the window's desired update rate.
+
+**Limits.**
+- **Translucent geometry** is rasterized before the mapper runs, so it would be
+  taken as opaque. Depth peeling or fragments of its own would be needed. This is
+  not in this plan, and IceT does not do it over ranks either.
+- **Readback.** The colour and depth cross to the host and on to the renderer's
+  device: at 1920×1080, 8 MB of f32 depth and 8 MB of u8 RGBA a rank a frame, against
+  marches of milliseconds to tens of milliseconds. Sharing WebGPU's textures with
+  Tack's device (Metal, CUDA, Vulkan interop) is for later, measured first.
+
+**Validation.**
+- On 2 and 3 MPI ranks (CPU), a scene of a volume and a surface spread over every
+  rank, in each mode, against the same scene in one process, within the steps'
+  restart.
+- A surface on one rank in front of another rank's volume hides it.
+- A frame with no volume composites the geometry alone.
+- A rank with nothing visible still takes part, and the frame does not deadlock.
+- Re-entrant with geometry first against without: the same picture.
+
 ## Not in this plan
 
 - Proxies for moving frames (D9).
@@ -628,7 +734,9 @@ compositing.
   cells, and linking pieces' shared faces (D6).
 - A step along the ray, by the cell's thickness there (D4).
 - A VTK volume mapper calling `MeshRenderer`. `tack.rendering` imports no VTK; a
-  mapper belongs in the interop and is its own change.
+  mapper belongs in the interop and is its own change (`TackVolumeMapper`, #699,
+  taking `MeshRenderer` beside `OctreeRenderer` and `AMRRenderer`). D12 says what
+  the compositors owe it.
 
 ## Validation
 
@@ -727,3 +835,7 @@ compositing.
 9. The re-entrant compositor and fragments (D10): the march records them,
    `mode="fragments"`.
 10. CUDA, HIP and Level Zero runs.
+11. VTK over ranks (D12), in the interop: every rank's window rendered from rank
+    0's camera and clipping range, the compositors in `TackVolumeMapper.RenderImage`
+    and in a render-window observer for frames without a volume, and VTK's external
+    mapper handing over its colour and replacing on rank 0.

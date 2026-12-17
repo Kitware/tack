@@ -365,6 +365,9 @@ class OctreeDataSet:
         self._geometry = None
         self._carried_keys = None
         self._topology = {}          # what `_octree_topology` derives, made once
+        #: The cuts this rank's part was redistributed by (``td.redistribute``, a
+        #: ``Cuts``; its regions those ``regions_of`` gives this rank), or None.
+        self.cuts = None
 
     def with_fields(self, names):
         """Gives this octree with the fields ``names`` alone, sharing its structure.

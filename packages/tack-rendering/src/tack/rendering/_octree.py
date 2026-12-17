@@ -880,11 +880,10 @@ class OctreeRenderer(VolumeRenderer):
         _agreed(self.world._allgather(said), error)
         if spans:
             self.range = (min(a for a, _ in spans), max(b for _, b in spans))
-        kd = getattr(octree, "_kd", None)
-        if kd is not None:
+        if getattr(octree, "cuts", None) is not None:
             # Redistributed into kd regions (td.redistribute): its regions are its
             # fragments, ordered by the cuts' tree.
-            self._mine, self._paths = _region_fragments(*kd, self.world)
+            self._mine, self._paths = _region_fragments(octree.cuts, self.world)
         else:
             self._mine = _fragments(octree, finest)
             self._paths = self.world._allgather([path for _, path in self._mine])
@@ -1069,11 +1068,13 @@ def _fragments(octree, finest=None):
             for rank, box, path in _visibility_tree(every) if rank == world.rank]
 
 
-def _region_fragments(cuts, mine, world):
+def _region_fragments(cuts, world):
     """The fragments of an octree redistributed into kd regions (``td.redistribute``):
     this rank's regions, ``(box, path)`` each as ``_fragments`` gives them, and every
-    rank's paths, the regions shared out to the ranks in order as ``redistribute``
-    shares them."""
+    rank's paths, the regions shared out to the ranks as ``redistribute`` shares
+    them (``regions_of``)."""
+    from tack.dataset.algorithms._octree_redistribute import regions_of
+
     paths = {}
     stack = [(0, [])] if cuts.tree else []
     if not cuts.tree:
@@ -1086,11 +1087,10 @@ def _region_fragments(cuts, mine, world):
         axis, position, below, above = cuts.tree[node]
         stack.append((below, [*path, (int(axis), float(position), 0)]))
         stack.append((above, [*path, (int(axis), float(position), 1)]))
-    shares = np.array_split(np.arange(len(cuts.regions)), world.size)
-    if [int(k) for k in shares[world.rank]] != list(mine):
-        raise ValueError("the octree's regions are not this rank's share of its cuts")
-    every = [[paths[int(k)] for k in share] for share in shares]
-    return [(tuple(float(v) for v in cuts.regions[k]), paths[k]) for k in mine], every
+    shares = regions_of(cuts, world)
+    every = [[paths[k] for k in share] for share in shares]
+    return [(tuple(float(v) for v in cuts.regions[k]), paths[k])
+            for k in shares[world.rank]], every
 
 
 def _own_boxes(octree, finest):

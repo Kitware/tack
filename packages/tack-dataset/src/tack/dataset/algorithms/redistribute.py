@@ -472,9 +472,11 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     leaves whose boxes meet this rank's regions, made a local forest (its
     placeholders ``REMOTECELL``), grown by its one-leaf ghost ring
     (``ghost_cells``). A leaf belongs to the region its centre lies in; a copy of
-    it in another region is ``DUPLICATECELL``, as the ring's leaves are. It
-    carries its cuts and regions, which ``OctreeRenderer`` renders as its
-    fragments. Only ``"duplicate"``: a leaf is never split.
+    it in another region is ``DUPLICATECELL``, as the ring's leaves are. Its
+    ``cuts`` are the cuts it was given, any ``Cuts`` (a leaf's centre decides
+    where it belongs, on a lattice or off it); ``OctreeRenderer`` renders this
+    rank's regions of them as its fragments. Only ``"duplicate"``: a leaf is never
+    split.
     """
     from tack.dataset.algorithms._cell_nodes import add_nodes
     from tack.dataset.octree import OctreeDataSet

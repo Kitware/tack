@@ -18,7 +18,7 @@ from test_octree_local import CUTS, _with_field, local, parts
 from test_octree_topology import CASES, IDS, _boxes
 
 import tack.dataset as td
-from tack.dataset.algorithms._octree_redistribute import _at, _lattice
+from tack.dataset.algorithms._octree_redistribute import _at, _lattice, regions_of
 from tack.dataset.ghosts import Ghosts
 
 pytestmark = pytest.mark.quick
@@ -120,7 +120,7 @@ def test_each_leaf_belongs_to_the_region_its_centre_is_in(name, make, cut):
     hidden."""
     whole = _with_field(make())
     out = _redistributed(whole, cut)
-    cuts = out[0]._kd[0]
+    cuts = out[0].cuts
     leaf = np.flatnonzero(whole.is_leaf)
     lo, hi = _world_boxes(whole)
     region = cuts.region_of((lo[leaf] + hi[leaf]) / 2)
@@ -149,7 +149,7 @@ def test_a_leaf_a_plane_crosses_is_a_copy_in_the_other_regions(name, make):
     ``DUPLICATECELL`` copy, with its owner's value; the ring's ghosts beside it."""
     whole = _with_field(make())
     out = _redistributed(whole, "along the curve")
-    cuts = out[0]._kd[0]
+    cuts = out[0].cuts
     leaf = np.flatnonzero(whole.is_leaf)
     lo, hi = _world_boxes(whole)
     d = whole.dimension
@@ -163,7 +163,7 @@ def test_a_leaf_a_plane_crosses_is_a_copy_in_the_other_regions(name, make):
         held = {(int(t), int(lv), int(k)): float(v) for t, lv, k, v in
                 zip(forest._tree[copies], forest._level[copies], forest._key[copies],
                     forest.fields["s"].numpy()[copies])}
-        for k in forest._kd[1]:
+        for k in regions_of(cuts, forest.world)[rank]:
             box = np.asarray(cuts.regions[k])
             meets = np.all((lo[leaf, :d] < box[1::2][:d]) & (hi[leaf, :d] > box[::2][:d]),
                            axis=1)
@@ -176,12 +176,67 @@ def test_a_leaf_a_plane_crosses_is_a_copy_in_the_other_regions(name, make):
         assert crossing > 0
 
 
+def _foreign_cuts(octree):
+    """Cuts an octree did not make: planes at 37% of x and 61% of y across its roots'
+    box, off any lattice, three regions."""
+    from tack.dataset.algorithms.redistribute import Cuts
+
+    dims, axes, origin = _lattice(octree)
+    lo = [axes[a][0] + origin[a] for a in range(3)]
+    hi = [axes[a][-1] + origin[a] for a in range(3)]
+    x = lo[0] + 0.37 * (hi[0] - lo[0])
+    y = lo[1] + 0.61 * (hi[1] - lo[1])
+    return Cuts([(0, x, -1, 1), (1, y, -2, -3)],
+                [(lo[0], x, lo[1], hi[1], lo[2], hi[2]),
+                 (x, hi[0], lo[1], y, lo[2], hi[2]),
+                 (x, hi[0], y, hi[1], lo[2], hi[2])])
+
+
+@pytest.mark.parametrize("name,make", CASES, ids=IDS)
+def test_cuts_it_did_not_make(name, make):
+    """Any ``Cuts`` redistributes an octree (a mesh's, another octree's): planes off
+    the lattice cross leaves of every level, each copied where it reaches and owned
+    where its centre lies, every leaf once."""
+    whole = _with_field(make())
+    cuts = _foreign_cuts(whole)
+
+    def run(world):
+        part = local(whole, parts(whole, "along the curve")[world.rank], world)
+        return td.redistribute(part, cuts)
+
+    out = _run(3, run)
+    assert all(forest.cuts == cuts for forest in out)
+    leaf = np.flatnonzero(whole.is_leaf)
+    lo, hi = _world_boxes(whole)
+    owner = cuts.region_of((lo[leaf] + hi[leaf]) / 2)
+    copies = 0
+    seen = set()
+    for rank, forest in enumerate(out):
+        marks = forest.marks.numpy()
+        own = forest.is_leaf & ((marks & (_REMOTE | _DUPLICATE)) == 0)
+        rows = _rows(forest._tree[own], forest._level[own], forest._key[own])
+        expected = {(int(whole._tree[n]), int(whole._level[n]), int(whole._key[n]))
+                    for n in leaf[owner == rank]}
+        assert rows == expected
+        seen |= rows
+        box = np.asarray(cuts.regions[rank])
+        d = whole.dimension
+        reaching = leaf[np.all((lo[leaf, :d] < box[1::2][:d]) & (hi[leaf, :d] > box[::2][:d]),
+                               axis=1) & (owner != rank)]
+        held = forest.is_leaf & ((marks & _DUPLICATE) != 0)
+        assert _rows(whole._tree[reaching], whole._level[reaching], whole._key[reaching]) <= \
+            _rows(forest._tree[held], forest._level[held], forest._key[held])
+        copies += len(reaching)
+    assert len(seen) == len(leaf) and copies > 0
+
+
 @pytest.mark.parametrize("cut", CUTS)
 def test_more_regions_than_ranks(cut):
     """Six regions on three ranks: two each, in order, every leaf still once."""
     whole = _with_field(CASES[1][1]())
     out = _redistributed(whole, cut, cuts_parts=6)
-    assert [forest._kd[1] for forest in out] == [[0, 1], [2, 3], [4, 5]]
+    assert regions_of(out[0].cuts, out[0].world) == [[0, 1], [2, 3], [4, 5]]
+    assert all(forest.cuts == out[0].cuts for forest in out)
     own = set()
     for forest in out:
         marks = forest.marks.numpy()

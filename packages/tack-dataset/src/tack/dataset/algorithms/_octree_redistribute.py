@@ -33,7 +33,7 @@ from tack import arrays
 from tack import communication as tc
 from tack.dataset.ghosts import Ghosts
 
-__all__ = ["octree_kd_cuts", "octree_redistribute"]
+__all__ = ["octree_kd_cuts", "octree_redistribute", "regions_of"]
 
 _REMOTE = int(Ghosts.REMOTECELL)
 _DUPLICATE = int(Ghosts.DUPLICATECELL)
@@ -310,8 +310,15 @@ def octree_redistribute(octree, cuts, names):
                         fields={n: grown.fields[n] for n in names},
                         mask=(marks & _HIDDEN) != 0, world=world, units=units,
                         _ordered=True, _remote=(marks & _REMOTE) != 0, _duplicate=duplicate)
-    out._kd = (cuts, [int(k) for k in shares[world.rank]])
+    out.cuts = cuts
     return out
+
+
+def regions_of(cuts, world):
+    """The regions of ``cuts`` a rank of ``world`` holds once redistributed: every
+    rank's, in order, as ``redistribute`` shares them out (``array_split``)."""
+    return [[int(k) for k in share]
+            for share in np.array_split(np.arange(len(cuts.regions)), world.size)]
 
 
 def _array(host):

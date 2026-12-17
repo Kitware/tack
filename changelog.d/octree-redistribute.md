@@ -7,6 +7,7 @@
   same planes whatever partition it started from.
 - Each leaf goes whole to every region it meets and belongs to the region its centre
   lies in; in other regions it is a `DUPLICATECELL` copy. Each rank's regions become
-  one local forest, grown by its ghost ring.
+  one local forest, grown by its ghost ring, carrying its `cuts`. Any `Cuts` will
+  do, on the lattice or off it.
 - `OctreeRenderer` renders a redistributed octree's regions as its fragments, one a
   region, ordered by the cuts' tree.

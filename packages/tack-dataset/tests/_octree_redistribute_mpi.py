@@ -31,7 +31,7 @@ def main():
     own = moved.is_leaf & ((marks & (Ghosts.REMOTECELL | Ghosts.DUPLICATECELL)) == 0)
     rows = sorted(zip(moved._tree[own].tolist(), moved._level[own].tolist(),
                       moved._key[own].tolist()))
-    gathered = world._allgather((cuts, rows, moved._kd[1]))
+    gathered = world._allgather((moved.cuts, rows, None))
     if world.rank == 0:
         assert all(c == cuts for c, _, _ in gathered)
         every = [row for _, mine, _ in gathered for row in mine]
@@ -39,7 +39,6 @@ def main():
         expected = sorted(zip(whole._tree[leaf].tolist(), whole._level[leaf].tolist(),
                               whole._key[leaf].tolist()))
         assert sorted(every) == expected, (len(every), len(expected))
-        assert [k for _, _, k in gathered] == [[r] for r in range(world.size)]
         print(f"ok: {world.size} ranks", flush=True)
 
 

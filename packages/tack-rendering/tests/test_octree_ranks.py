@@ -214,6 +214,50 @@ def test_nearer_fragments_cover_farther_ones(cut, backend):
     assert np.abs(picture - expected).max() < 0.02
 
 
+@pytest.mark.parametrize("regions", [None, 6])
+@pytest.mark.parametrize("mode", ["corners", "tents", "leaf"])
+def test_a_redistributed_octree_renders_its_regions(mode, regions, backend):
+    """Redistributed into kd regions (``td.redistribute``), each rank renders its
+    regions as its fragments, one a region, and the picture is one process's, as
+    in place."""
+    whole = octree()
+    table = _ramp_table()
+    one = tr.OctreeRenderer(whole, "f", mode)
+    lo, hi = one.range
+    step = 0.05 if mode == "leaf" else 0.1
+    expected = one.render(VIEW, SIZE, table, lo, hi, sample_distance=step)
+
+    def body(part):
+        moved = td.redistribute(part, td.kd_cuts(part, regions))
+        renderer = tr.OctreeRenderer(moved, "f", mode)
+        return renderer.render(VIEW, SIZE, table, sample_distance=step), \
+            renderer.timings["fragments"]
+
+    out = _over_ranks(whole, "along the curve", body, grow=False)
+    picture = out[0][0]
+    assert [o[1] for o in out] == [1 if regions is None else 2] * 3
+    assert np.abs(picture - expected).max() < 0.02
+    assert np.abs(picture - expected).mean() < 5e-4
+
+
+def test_redistributed_and_in_place_give_one_picture(backend):
+    """The same forest rendered in place and redistributed: the same picture, up to
+    where the steps fall."""
+    whole = octree()
+    table = _ramp_table()
+
+    def body(part):
+        here = tr.OctreeRenderer(td.ghost_cells(part), "f")
+        moved = tr.OctreeRenderer(td.redistribute(part), "f")
+        return (here.render(VIEW, SIZE, table, sample_distance=0.1),
+                moved.render(VIEW, SIZE, table, sample_distance=0.1))
+
+    in_place, redistributed = _over_ranks(whole, "every third leaf", body, grow=False)[0]
+    assert in_place[..., 3].max() > 0.05
+    assert np.abs(in_place - redistributed).max() < 0.02
+    assert np.abs(in_place - redistributed).mean() < 5e-4
+
+
 def test_one_opacity_unit_across_ranks():
     """The finest leaf of any rank sets the opacity's unit: a rank holding only coarse
     leaves does not draw its trees lighter."""

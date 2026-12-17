@@ -287,13 +287,14 @@ def _device(data):
     return first.device if first is not None else tack.get_default_device()
 
 
-def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
+def kd_cuts(data, parts=None, fields=None, sample=SAMPLE, level=None):
     """Cuts a partitioned mesh's domain into regions of about as many cells each.
 
     Parameters
     ----------
-    data : PartitionedDataSet
-        The pieces, in one process or over MPI ranks (collective).
+    data : PartitionedDataSet or OctreeDataSet
+        The pieces, in one process or over MPI ranks (collective); or a rank's
+        part of an octree (its own leaves; a ghost ring is left out).
     parts : int, optional
         How many regions (default the world's ranks).
     fields : sequence of str, optional
@@ -301,6 +302,10 @@ def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
         take the same pieces alike.
     sample : int, optional
         Each rank's centres a split samples, at most (default 4096).
+    level : int, optional
+        For an octree, the level whose lattice the planes lie on (default
+        ``min(2, finest)``, a quarter root): a leaf that fine or finer never
+        crosses a plane. Unused for meshes.
 
     Returns
     -------
@@ -321,6 +326,14 @@ def kd_cuts(data, parts=None, fields=None, sample=SAMPLE):
     axis, at the quantile of the sampled centres that shares the cells as the
     parts are shared: ``parts // 2`` regions below, the rest above.
     """
+    from tack.dataset.octree import OctreeDataSet
+
+    if isinstance(data, OctreeDataSet):
+        from tack.dataset.algorithms._octree_redistribute import octree_kd_cuts
+
+        # Planes on a lattice, shared by leaf counts from every rank's histograms
+        # (plan octree-redistribution.md, D2).
+        return octree_kd_cuts(data, parts, level)
     parts = data.world.size if parts is None else int(parts)
     if parts < 1:
         raise ValueError(f"kd_cuts makes at least one region, not {parts}")
@@ -402,10 +415,13 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
 
     Parameters
     ----------
-    data : PartitionedDataSet
+    data : PartitionedDataSet or OctreeDataSet
         The pieces, in one process or over MPI ranks (collective): unstructured
         shaped cells (solids, surfaces, lines) of an ``H1`` geometry of any order,
-        or structured grids (listed as hexahedra).
+        or structured grids (listed as hexahedra). Or a rank's part of an octree,
+        without its ghost ring: its leaves go whole to every region they meet,
+        and the result is the rank's regions as one local forest with its ring
+        (see Notes).
     cuts : Cuts, optional
         The regions (``kd_cuts``'s, by default ``kd_cuts(data)``): region ``k``
         is the ``k``-th of the result's pieces, over every rank, the regions
@@ -451,9 +467,27 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     split at the cuts and a region's cells reach past its box by up to a cell;
     with ``"split"``, a cell lying in a cut plane (a face of a surface) is in
     both regions it bounds.
+
+    An octree (plan ``octree-redistribution.md``) gives an ``OctreeDataSet``: the
+    leaves whose boxes meet this rank's regions, made a local forest (its
+    placeholders ``REMOTECELL``), grown by its one-leaf ghost ring
+    (``ghost_cells``). A leaf belongs to the region its centre lies in; a copy of
+    it in another region is ``DUPLICATECELL``, as the ring's leaves are. It
+    carries its cuts and regions, which ``OctreeRenderer`` renders as its
+    fragments. Only ``"duplicate"``: a leaf is never split.
     """
     from tack.dataset.algorithms._cell_nodes import add_nodes
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        from tack.dataset.algorithms._octree_redistribute import octree_redistribute
+        from tack.dataset.algorithms.octrees import _names
+
+        if boundary != "duplicate":
+            raise ValueError("an octree's leaves are never split: redistribute takes "
+                             "boundary='duplicate' for an octree")
+        return octree_redistribute(data, kd_cuts(data) if cuts is None else cuts,
+                                   _names(data, fields))
     if boundary not in ("duplicate", "split"):
         raise ValueError(f"redistribute's boundary is 'duplicate' or 'split', not "
                          f"{boundary!r}")

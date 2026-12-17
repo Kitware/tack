@@ -41,3 +41,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [AMR filters that need neighbours](amr-neighbour-filters.md) | [#580](https://github.com/Kitware/tack/issues/580) | Proposed |
 | [AMR box sets over per-box arrays](box-set-tables.md) | [#583](https://github.com/Kitware/tack/issues/583) | Proposed |
 | [Octrees: filters, distributed forests and rendering](octrees.md) | [#498](https://github.com/Kitware/tack/issues/498) | Proposed |
+| [Filters' working memory: images, curvilinear grids and meshes](filters-memory.md) | [#720](https://github.com/Kitware/tack/issues/720) | Proposed |

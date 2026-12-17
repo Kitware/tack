@@ -13,5 +13,3 @@
 - `histogram` and `project_along` of an octree over ranks add every rank's sums
   in rank order (agreeing with one rank's to rounding; counts exactly), and
   `project_along` gives every rank the whole projection.
-- `connected_components` and `deposit` of an octree over several ranks raise
-  `NotImplementedError` rather than answer for one rank's part.

@@ -17,6 +17,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.dataset import _octree_topology as ot
+from tack.dataset.ghosts import Ghosts
 
 _SUM = tack.constant(0, tack.i32)
 _MIN = tack.constant(1, tack.i32)
@@ -75,12 +76,28 @@ def _up(octree, values, op):
         _child_reduce(nodes, number, table, octree.dimension, op, values)
 
 
+def _routed(octree, x, values):
+    """The points ``x`` (and their ``values``) of every rank that this rank's own
+    visible leaves hold: each sent to the rank whose leaf holds it, a point no
+    rank's visible leaf holds dropped, as one process drops it (collective)."""
+    from tack import communication as tc
+
+    blocks = tc.Blocks([octree.device], octree.world)
+    g = blocks.local.start
+    mine = Ghosts.HIDDENCELL | Ghosts.REMOTECELL | Ghosts.DUPLICATECELL
+
+    def holds(gid, y):
+        return (arrays.to_host(octree._found(y, mine)) >= 0).astype(np.int64)
+
+    routing = tc.Routing(blocks, {g: x}, {g: octree._box()}, holds)
+    sent = None if values is None else {g: {"value": values}}
+    y, moved = routing.send(sent)[g]
+    return np.asarray(y, np.float64).reshape(-1, 3), None if values is None else moved["value"]
+
+
 def octree_deposit(data, octree, field, reduce, per_volume):
     """``data``'s points deposited onto ``octree``'s visible leaves: the octree with
     a field ``deposit``, one value a node."""
-    if octree.world.size > 1:
-        raise NotImplementedError("deposit onto an octree over ranks sends each point to the rank "
-                                  "whose leaf holds it: not made yet")
     from tack.algorithms import argsort, gather, reduce_by_key, unique
     from tack.dataset import units
     from tack.dataset.algorithms.deposit import _check_piece
@@ -99,6 +116,14 @@ def octree_deposit(data, octree, field, reduce, per_volume):
     dtype = _compute_type(octree.device, tack.f32) if counted or per_volume or reduce == "mean" \
         else arrays.dtype_of(f.values)
     nodes = octree.num_nodes
+    over_ranks = octree.world.size > 1
+    values = None if counted else arrays.materialize(_point_values(f.values, n))
+    if values is not None and values.device != octree.device:
+        values = values.to_device(octree.device)
+    if over_ranks:
+        # Each point to the rank whose own visible leaf holds it, with its value.
+        x, values = _routed(octree, x, values)
+        n = len(x)
     with octree.device:
         found = octree._found(x)                        # -1 outside, or in a hidden leaf
         counts = tack.zeros((nodes,), tack.i64)
@@ -110,18 +135,24 @@ def octree_deposit(data, octree, field, reduce, per_volume):
             distinct, many = unique(keys)
             _scatter(distinct, many.astype(tack.i64), counts)
             if not counted:
-                values = arrays.materialize(_point_values(f.values, n))
-                if values.device != octree.device:
-                    values = values.to_device(octree.device)
                 op = "sum" if reduce in ("sum", "mean") else reduce
                 _, reduced = reduce_by_key(keys, gather(values, order).astype(dtype), op=op)
                 _scatter(distinct, reduced, acc)
         if nodes:
             _up(octree, counts, _SUM)
-            if counted:
-                acc = counts.astype(dtype)
-            else:
+            if not counted:
                 _up(octree, acc, {"sum": _SUM, "mean": _SUM, "min": _MIN, "max": _MAX}[reduce])
+    if over_ranks:
+        # A node several ranks' leaves fill: every rank's, in child order (collective).
+        from tack.dataset.algorithms.octrees import _SplitSums
+
+        split = _SplitSums(octree)
+        counts = split(counts)
+        if not counted:
+            acc = split(acc, "sum" if reduce in ("sum", "mean") else reduce)
+    with octree.device:
+        if nodes and counted:
+            acc = counts.astype(dtype)
         if counted and not per_volume:
             out = counts
         else:

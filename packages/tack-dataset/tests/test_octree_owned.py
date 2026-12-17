@@ -201,17 +201,78 @@ def test_sums_across_trees_are_the_wholes_to_rounding(name, make, backend):
                                    rtol=1e-4, atol=1e-6)
 
 
-def test_what_needs_more_than_a_ring_is_refused_over_ranks():
-    whole = _balanced(2)
+def _hidden_above(octree):
+    """``octree`` with a field ``s``, a product of waves, and its leaves where it is
+    below 0.25 hidden: islands of visible leaves, many regions."""
+    c = octree.centers()
+    s = np.sin(5 * c[:, 0] + 0.3) * np.sin(4 * c[:, 1] + 0.7)
+    if octree.dimension == 3:
+        s = s * np.sin(4 * c[:, 2] + 0.5)
+    leaf = octree.is_leaf
+    hidden = leaf & (s < 0.25)
+    return td.OctreeDataSet(octree.roots, octree._tree, octree._level, octree._key,
+                            fields={"s": s}, mask=hidden)
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("name,make", OCTREES, ids=OCTREE_IDS)
+def test_the_ranks_regions_are_the_wholes(name, make, cut, backend):
+    """Connected components over ranks: each rank's own leaves and ghosts carry the
+    region one process gives them, numbered alike, however the ranks are cut."""
+    whole = _hidden_above(make())
+    regions = td.connected_components(whole).fields["region"].numpy()
+    expected = dict(zip(_named(whole, range(whole.num_nodes)), regions))
+    assert len(np.unique(regions[regions >= 0])) > 1
 
     def body(grown):
-        with pytest.raises(NotImplementedError, match="over ranks"):
-            td.connected_components(grown)
-        points = td.point_cloud(np.array([[0.5, 0.5, 0.0]]))
-        with pytest.raises(NotImplementedError, match="over ranks"):
-            td.deposit(points, grown)
-        return True
-    assert all(_over_ranks(whole, "along the curve", body, size=2))
+        out = td.connected_components(grown)
+        marks = out.marks.numpy()
+        shown = out.is_leaf & ((marks & (Ghosts.HIDDENCELL | Ghosts.REMOTECELL)) == 0)
+        return dict(zip(_named(out, np.flatnonzero(shown)),
+                        out.fields["region"].numpy()[shown]))
+
+    for got in _over_ranks(whole, cut, body):
+        assert got and all(v == expected[k] for k, v in got.items())
+
+
+@pytest.mark.parametrize("reduce", ["count", "sum", "mean", "min", "max"])
+@pytest.mark.parametrize("name,make", [c for c in OCTREES if "3D" in c[0]],
+                         ids=[c[0] for c in OCTREES if "3D" in c[0]])
+def test_deposits_over_ranks_are_the_wholes(name, make, reduce, backend):
+    """Points dealt to the ranks without regard to their leaves: each goes to the rank
+    whose own leaf holds it, and the deposits on each rank's leaves and the nodes it
+    holds are one process's: counts, least and greatest exactly, sums to rounding."""
+    whole = _field(make())
+    lo, side = (np.asarray(a.numpy()) for a in whole.geometry())
+    box_lo, box_hi = lo.min(axis=0), (lo + side).max(axis=0)
+    rng = np.random.default_rng(4)
+    x = box_lo + rng.random((3000, 3)) * (box_hi - box_lo) + np.asarray(whole.origin)
+    w = rng.random(3000).astype(np.float32)
+
+    def deposited(octree, points):
+        cloud = td.point_cloud(points[0])
+        cloud.fields["w"] = td.Field(td.H1(cloud.topology), tack.array(points[1]))
+        field = None if reduce == "count" else "w"
+        return td.deposit(cloud, octree, field, reduce=reduce)
+
+    one = deposited(whole, (x, w))
+    expected = dict(zip(_named(one, range(one.num_nodes)), one.fields["deposit"].numpy()))
+
+    def body(grown):
+        r, size = grown.world.rank, grown.world.size
+        out = deposited(grown, (x[r::size], w[r::size]))
+        held = _held(out)
+        return dict(zip(_named(out, np.flatnonzero(held)), out.fields["deposit"].numpy()[held]))
+
+    for got in _over_ranks(whole, "along the curve", body):
+        assert got
+        keys = list(got)
+        a = np.array([got[k] for k in keys], np.float64)
+        b = np.array([expected[k] for k in keys], np.float64)
+        if reduce in ("count", "min", "max"):
+            np.testing.assert_array_equal(a, b)
+        else:
+            np.testing.assert_allclose(a, b, rtol=1e-5, equal_nan=True)
 
 
 def test_seams_by_ownership_across_mpi_ranks(mpiexec):

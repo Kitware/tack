@@ -321,7 +321,10 @@ class _SplitSums:
         return [(int(t), int(lv), int(k)) for t, lv, k in
                 zip(o._tree[nodes], o._level[nodes], o._key[nodes])]
 
-    def __call__(self, sums):
+    def __call__(self, sums, op="sum"):
+        """``sums`` with every split node this rank holds made whole: its children's
+        in child order, added, or with ``op`` ``"min"``/``"max"`` their least or
+        greatest, NaN (nothing) left out, as ``deposit``'s ``_child_reduce``."""
         o = self.octree
         host = np.array(_host(sums)) if o.num_nodes else np.zeros(0)
         dtype = host.dtype.type if host.size else np.float64
@@ -335,9 +338,19 @@ class _SplitSums:
             if key in found:
                 return found[key]
             t, lv, k = key
-            acc = dtype(0.0)
-            for j in range(1 << self.d):
-                acc = acc + total((t, lv + 1, (k << self.d) | j))
+            children = [total((t, lv + 1, (k << self.d) | j)) for j in range(1 << self.d)]
+            if op == "sum":
+                acc = dtype(0)
+                for v in children:
+                    acc = acc + v
+            else:
+                acc = children[0]
+                for v in children:
+                    if v == v:                          # not NaN
+                        if acc != acc:
+                            acc = v
+                        else:
+                            acc = min(acc, v) if op == "min" else max(acc, v)
             found[key] = acc
             return acc
 

@@ -566,8 +566,12 @@ several ranks share add every rank's leaves in the order one rank adds them, so
 they too are the whole's to the bit; a node `limit_depth` makes a leaf belongs to
 the rank holding its first leaf. Sums across trees (`histogram`, `project_along`,
 `statistics`) are added rank by rank, so they agree with one rank's to rounding,
-and counts exactly. `connected_components` and `deposit` refuse an octree over
-several ranks for now.
+and counts exactly. `connected_components` joins each rank's regions across the
+seams (the component holding a ghost here is the one holding that leaf on its
+owner) and numbers them as one process does, by their lowest leaf; `deposit` sends
+each point to the rank whose own leaf holds it, and a node several ranks' leaves
+fill gets every rank's, as `average_up` does: counts, least and greatest exactly,
+sums to rounding.
 
 ## Counting and weighting
 

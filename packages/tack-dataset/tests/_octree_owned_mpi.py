@@ -19,6 +19,7 @@ from test_octree_local import local, parts
 
 import tack.dataset as td
 from tack import communication as tc
+from tack.dataset.ghosts import Ghosts
 
 
 def main():
@@ -40,6 +41,18 @@ def main():
         held = case._held(up)
         for k, v in zip(case._named(up, np.flatnonzero(held)), up.fields["s"].numpy()[held]):
             assert v == expected[k] or (np.isnan(v) and np.isnan(expected[k])), k
+        # Regions over ranks: the whole's, on every rank's own leaves and ghosts.
+        islands = case._hidden_above(whole)
+        regions = td.connected_components(islands).fields["region"].numpy()
+        expected = dict(zip(case._named(islands, range(islands.num_nodes)), regions))
+        part = td.ghost_cells(local(islands, parts(islands, "along the curve", world.size)
+                                    [world.rank], world))
+        out = td.connected_components(part)
+        marks = out.marks.numpy()
+        shown = out.is_leaf & ((marks & (Ghosts.HIDDENCELL | Ghosts.REMOTECELL)) == 0)
+        for k, v in zip(case._named(out, np.flatnonzero(shown)),
+                        out.fields["region"].numpy()[shown]):
+            assert v == expected[k], k
     done = comm.gather(True, root=0)
     if comm.rank == 0 and all(done):
         print(f"ok: {comm.size} ranks", flush=True)

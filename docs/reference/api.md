@@ -404,6 +404,8 @@ says what it guarantees.
 
 ::: tack.communication.Blocks
 
+::: tack.communication.Flag
+
 ::: tack.communication.Plan
 
 ::: tack.communication.Routing

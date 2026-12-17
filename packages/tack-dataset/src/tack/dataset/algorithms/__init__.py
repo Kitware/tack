@@ -56,6 +56,15 @@ from tack.dataset.algorithms.mask_points import mask_points
 from tack.dataset.algorithms.merge_pieces import merge_pieces
 from tack.dataset.algorithms.merge_points import merge_points
 from tack.dataset.algorithms.net_flux import net_flux
+from tack.dataset.algorithms.octrees import (
+    Histogram,
+    average_up,
+    axis_slice,
+    extract_box,
+    histogram,
+    limit_depth,
+    project_along,
+)
 from tack.dataset.algorithms.outliers import outliers
 from tack.dataset.algorithms.perot import perot
 from tack.dataset.algorithms.point_elevation import point_elevation
@@ -63,6 +72,7 @@ from tack.dataset.algorithms.point_ids import point_ids
 from tack.dataset.algorithms.point_normals import point_normals
 from tack.dataset.algorithms.probe import probe
 from tack.dataset.algorithms.project import project
+from tack.dataset.algorithms.redistribute import Cuts, kd_cuts, redistribute
 from tack.dataset.algorithms.remove_ghosts import remove_ghosts
 from tack.dataset.algorithms.shrink import shrink
 from tack.dataset.algorithms.slice import slice, slice_plane
@@ -87,9 +97,11 @@ from tack.dataset.algorithms.warp import warp
 
 __all__ = [
     "CellGeometry",
+    "Cuts",
     "EdgeKind",
     "FaceGeometry",
     "FlowQuantities",
+    "Histogram",
     "Integrals",
     "ParticleStatus",
     "Statistics",
@@ -97,6 +109,8 @@ __all__ = [
     "as_polygons",
     "as_polyhedra",
     "average_down",
+    "average_up",
+    "axis_slice",
     "boundary_faces",
     "cell_centers",
     "cell_geometry",
@@ -116,6 +130,7 @@ __all__ = [
     "dual_grid",
     "edge_lengths",
     "entropy",
+    "extract_box",
     "extract_cells",
     "extract_edges",
     "extract_extent",
@@ -133,11 +148,14 @@ __all__ = [
     "glyphs",
     "gradients",
     "halo_catalog",
+    "histogram",
     "implicit_values",
     "integrate",
     "interpolate",
     "isovolume",
     "jump",
+    "kd_cuts",
+    "limit_depth",
     "log_values",
     "magnitude",
     "mask",
@@ -152,6 +170,8 @@ __all__ = [
     "point_normals",
     "probe",
     "project",
+    "project_along",
+    "redistribute",
     "remove_ghosts",
     "shrink",
     "slice",

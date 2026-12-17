@@ -979,7 +979,11 @@ on every rank.
    and progressive pictures over ranks.
 9. **Done:** the re-entrant compositor and fragments (D10): the march records them,
    `mode="fragments"`.
-10. CUDA, HIP and Level Zero runs.
+10. **Done:** CUDA, HIP, Level Zero and Metal runs (2026-12-17, at `3aae842f`): the
+    compositors within 1.5e-7 of NumPy's on every GPU, fragments recorded by the march
+    as on the CPU, rounds, deadlines and progress, and the rendering tests with each
+    GPU the default device (153 to 156 passed); a 164k-tetrahedron mesh at 1280×800 in
+    29 to 51 ms on the discrete GPUs, 236 on Metal, 826 on the CPU (PR #704).
 11. VTK over ranks (D12), in the interop: every rank's window rendered from rank
     0's camera and clipping range, the compositors in `TackVolumeMapper.RenderImage`
     and in a render-window observer for frames without a volume, and VTK's external

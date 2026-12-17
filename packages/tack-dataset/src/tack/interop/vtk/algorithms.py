@@ -315,6 +315,12 @@ def _converted(vtk_data):
     return vtk_to_dataset(vtk_data, dtype=None, copy=False, polyhedral=polyhedral)
 
 
+def _native_octree(data):
+    """Whether ``data`` is a ``vtkTackOctreeGrid`` (by its data type: VTK 9.7.1 has no
+    Python data objects, and no such type)."""
+    return hasattr(data, "IsDataType") and data.IsDataType("vtkTackOctreeGrid")
+
+
 def _as_dataset(vtk_data, device=None, world=None):
     """``vtk_to_dataset(vtk_data, dtype=None, copy=False)``, the same Tack dataset for
     the same VTK dataset unchanged (each piece of a ``vtkPartitionedDataSet``);
@@ -326,6 +332,12 @@ def _as_dataset(vtk_data, device=None, world=None):
 
     if isinstance(device, str):
         device = tack.device(device)
+    if _native_octree(vtk_data):
+        octree = vtk_data.dataset
+        if device is not None and octree.device != device:
+            raise ValueError(f"a vtkTackOctreeGrid stays on its device ({octree.device}): "
+                             f"make the octree on {device}")
+        return octree
     if isinstance(vtk_data, vtkOverlappingAMR):
         return _as_hierarchy(vtk_data, device, world)
     if isinstance(vtk_data, vtkPartitionedDataSet):
@@ -804,8 +816,10 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     whole; on port 0 of any other filter it runs box by box unless ``BY_BOX``
     is false, and anywhere else one is refused. ``OCTREE_PORTS`` are the ports
     that take a ``vtkHyperTreeGrid``, the Tack function given the
-    ``OctreeDataSet``; the output is then ``OCTREE_OUTPUT``'s type, an octree by
-    default.
+    ``OctreeDataSet``, and a ``vtkTackOctreeGrid`` (Tack's octree as it is); the
+    output is then ``OCTREE_OUTPUT``'s type, an octree by default: a
+    ``vtkHyperTreeGrid`` for one, a ``vtkTackOctreeGrid`` for the other, so a chain
+    of Tack's octree filters never converts.
     """
 
     OUTPUT = "vtkUnstructuredGrid"
@@ -971,6 +985,7 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkOverlappingAMR")
         if port in self.OCTREE_PORTS:
             info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkHyperTreeGrid")
+            info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkTackOctreeGrid")
         required = self.INPUTS if self.REQUIRED_INPUTS is None else self.REQUIRED_INPUTS
         if port >= required:
             info.Set(vtkAlgorithm.INPUT_IS_OPTIONAL(), 1)
@@ -1008,6 +1023,13 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             # A hierarchy, unless the filter makes a type of its own.
             return vtkOverlappingAMR if self.OUTPUT is None else getattr(dm, self.OUTPUT)
         if isinstance(input, dm.vtkHyperTreeGrid):
+            return getattr(dm, self.OCTREE_OUTPUT)
+        if _native_octree(input):
+            # Tack's octree in gives Tack's octree out: no conversion between filters.
+            if self.OCTREE_OUTPUT == "vtkHyperTreeGrid":
+                from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+                return vtkTackOctreeGrid
             return getattr(dm, self.OCTREE_OUTPUT)
         if isinstance(input, vtkPartitionedDataSet):
             return vtkPartitionedDataSet
@@ -1191,6 +1213,12 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         result = self.execute(self._dataset(vtk_data, self.device))
         if isinstance(result, AMRDataSet):
             return _amr_output(vtk_data, result)
+        if _native_octree(vtk_data) and self.OCTREE_OUTPUT == "vtkHyperTreeGrid":
+            from tack.dataset import OctreeDataSet
+            from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+            if isinstance(result, OctreeDataSet):
+                return vtkTackOctreeGrid(result)
         out = dataset_to_vtk(result, copy=False)
         return _as_polydata(out) if self._gives_polydata(vtk_data) else out
 
@@ -1787,6 +1815,10 @@ class ConnectedComponents(_Whole):
 
         result = self.execute(self._dataset(vtk_data, self.device))
         if isinstance(result, OctreeDataSet):
+            if _native_octree(vtk_data):
+                from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+                return vtkTackOctreeGrid(result)
             return dataset_to_vtk(result, copy=False)
         return _arrays_onto(vtk_data, result, ["region", "point_region"], keep=True)
 
@@ -3917,7 +3949,8 @@ class DualGrid(TackAlgorithm):
 
         if not isinstance(data, (AMRDataSet, OctreeDataSet)):
             raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR) or an octree "
-                            f"(vtkHyperTreeGrid), not a {type(data).__name__}")
+                            f"(vtkHyperTreeGrid, vtkTackOctreeGrid), not a "
+                            f"{type(data).__name__}")
         return super().compute(data)
 
 
@@ -5007,8 +5040,8 @@ class _Octree(TackAlgorithm):
         from tack.dataset import OctreeDataSet
 
         if not isinstance(data, OctreeDataSet):
-            raise TypeError(f"{type(self).__name__} takes an octree (vtkHyperTreeGrid), not a "
-                            f"{type(data).__name__}")
+            raise TypeError(f"{type(self).__name__} takes an octree (vtkHyperTreeGrid, "
+                            f"vtkTackOctreeGrid), not a {type(data).__name__}")
         return self._function()(data, **self.arguments())
 
 
@@ -5169,8 +5202,8 @@ class Histogram(TackAlgorithm):
         self._run_world = self._world()
         data = self._dataset(self.GetInputData(inInfo, 0, 0), self.device)
         if not isinstance(data, OctreeDataSet):
-            raise TypeError(f"Histogram takes an octree (vtkHyperTreeGrid), not a "
-                            f"{type(data).__name__}")
+            raise TypeError(f"Histogram takes an octree (vtkHyperTreeGrid, vtkTackOctreeGrid), "
+                            f"not a {type(data).__name__}")
         arguments = self.arguments()
         result = self._function()(data, **arguments)
         two = isinstance(arguments["by"], (tuple, list))

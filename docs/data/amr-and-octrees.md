@@ -516,6 +516,14 @@ it. Every filter that reads cell data works on the leaves.
 `vtk_to_dataset` reads a `vtkHyperTreeGrid` with branching factor 2, and
 `dataset_to_vtk` writes one back, a mask as hidden cells.
 
+In a VTK pipeline an octree can also travel as it is:
+`tack.interop.vtk.octree_data.vtkTackOctreeGrid(octree)` (on VTK builds with
+`vtkPythonDataObject`) holds the `OctreeDataSet` itself. Tack's octree filters
+take it and give it, so a chain of them never converts; given a
+`vtkHyperTreeGrid` they give one, as before. It describes itself to VTK (its
+visible leaves, arrays, bounds and ranges), and `vtkExternalDataToDataObject`
+makes it a `vtkHyperTreeGrid` for VTK's own filters, views and writers.
+
 ### A rank's part of a forest
 
 A simulation spread over MPI ranks cuts its leaves to balance the work: whole

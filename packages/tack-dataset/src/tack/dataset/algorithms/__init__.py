@@ -63,6 +63,7 @@ from tack.dataset.algorithms.point_ids import point_ids
 from tack.dataset.algorithms.point_normals import point_normals
 from tack.dataset.algorithms.probe import probe
 from tack.dataset.algorithms.project import project
+from tack.dataset.algorithms.redistribute import Cuts, kd_cuts, redistribute
 from tack.dataset.algorithms.remove_ghosts import remove_ghosts
 from tack.dataset.algorithms.shrink import shrink
 from tack.dataset.algorithms.slice import slice, slice_plane
@@ -87,6 +88,7 @@ from tack.dataset.algorithms.warp import warp
 
 __all__ = [
     "CellGeometry",
+    "Cuts",
     "EdgeKind",
     "FaceGeometry",
     "FlowQuantities",
@@ -138,6 +140,7 @@ __all__ = [
     "interpolate",
     "isovolume",
     "jump",
+    "kd_cuts",
     "log_values",
     "magnitude",
     "mask",
@@ -152,6 +155,7 @@ __all__ = [
     "point_normals",
     "probe",
     "project",
+    "redistribute",
     "remove_ghosts",
     "shrink",
     "slice",

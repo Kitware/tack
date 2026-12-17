@@ -606,6 +606,56 @@ def _one_shape(found):
 
 # ── The search ──────────────────────────────────────────────────────
 
+@tack.func
+def _beyond(kind, pc):
+    """The local face (the shapes' order, ``shapes._HEXAHEDRON_FACES`` and the
+    rest, which ``CellLocator.cell_neighbors`` numbers) that coordinates ``pc``
+    lie farthest beyond, in a tetrahedron, hexahedron, voxel or wedge; -1 for
+    another shape."""
+    face = -1
+    if kind == shapes.HEXAHEDRON or kind == shapes.VOXEL:
+        # 0 and 1 are r = 0 and r = 1, 2 and 3 s, 4 and 5 t.
+        worst = -pc[0]
+        face = 0
+        for axis in range(3):
+            if -pc[axis] > worst:
+                worst = -pc[axis]
+                face = 2 * axis
+            if pc[axis] - 1.0 > worst:
+                worst = pc[axis] - 1.0
+                face = 2 * axis + 1
+    elif kind == shapes.TETRA:
+        # s = 0, r + s + t = 1, r = 0, t = 0.
+        worst = -pc[1]
+        face = 0
+        if pc[0] + pc[1] + pc[2] - 1.0 > worst:
+            worst = pc[0] + pc[1] + pc[2] - 1.0
+            face = 1
+        if -pc[0] > worst:
+            worst = -pc[0]
+            face = 2
+        if -pc[2] > worst:
+            worst = -pc[2]
+            face = 3
+    elif kind == shapes.WEDGE:
+        # t = 0, t = 1, s = 0, r + s = 1, r = 0.
+        worst = -pc[2]
+        face = 0
+        if pc[2] - 1.0 > worst:
+            worst = pc[2] - 1.0
+            face = 1
+        if -pc[1] > worst:
+            worst = -pc[1]
+            face = 2
+        if pc[0] + pc[1] - 1.0 > worst:
+            worst = pc[0] + pc[1] - 1.0
+            face = 3
+        if -pc[0] > worst:
+            worst = -pc[0]
+            face = 4
+    return face
+
+
 @tack.device_class
 class _MeshSearch:
     """A point's cell by the locator's cell bins (``CellLocator.cell_bins``, of one
@@ -616,10 +666,13 @@ class _MeshSearch:
     #: time (the tests compare the two, bit for bit).
     PREVIOUS_CELL = 1
 
-    #: 1 (an instance's, compiled in): ``find_from`` tries the given cell's face
-    #: neighbours (``neighbors``, ``CellLocator.cell_neighbors``) before the bins.
+    #: 1 (an instance's, compiled in): ``find_from`` walks from the given cell
+    #: across its faces (``neighbors``, ``CellLocator.cell_neighbors``) before the
+    #: bins.
     NEIGHBORS = 0
     MAX_FACES = 6
+    #: The most cells ``find_from``'s walk tries past the given one.
+    WALK = 8
 
     #: 1 (an instance's, compiled in): a curved geometry, whose cells ``curved``
     #: locates through their groups' views (``_CurvedCells``).
@@ -696,10 +749,17 @@ class _MeshSearch:
         (whose coordinates collapse at the apex), surfaces, polygons and
         polylines, the bins are searched.
 
-        With ``NEIGHBORS``, the hint's face neighbours are tried next, by the same
-        rule: a point that left its cell is mostly in one across a face (78% of
-        the misses on the ONERA M6, 43-49% on the aneurysm), which a few cells'
-        tests find where the bins test 50-100."""
+        With ``NEIGHBORS``, a walk from the hint goes on, by the same rule: from a
+        cell that does not hold ``p``, across the face ``p``'s coordinates there
+        lie farthest beyond (``_beyond``), at most ``WALK`` cells, stopping at
+        the boundary, a hidden cell, a pyramid or a point Newton's method does
+        not place. A point that left its cell is mostly in one across a face
+        (78% of the misses on the ONERA M6, 43-49% on the aneurysm), which the
+        walk reaches in one cell's test where the bins test 50-100, and one
+        across an edge or a corner, or a few cells on, in a few more. Trying the
+        six neighbours in turn instead cost a curved cell's Newton each: on a
+        curved disk of order-4 fields a volume's samples took three times the
+        walk's."""
         e = self.ncells
         kind = 0
         pc = p - p
@@ -711,14 +771,24 @@ class _MeshSearch:
                 e, kind, pc, tet = self._well_inside_fan(p, hint)
         if (self.PREVIOUS_CELL == 1 and self.cells.NO_REFERENCE != 1 and hint < self.ncells
                 and (self.cells.NO_REFERENCE == 0 or self.cells.fanned(hint) == 0)):
-            e, kind, pc = self._well_inside(p, hint)
-            if self.NEIGHBORS == 1 and e == self.ncells:
-                for k in range(self.MAX_FACES):
-                    f = self.neighbors[self.MAX_FACES * hint + k]
-                    if f >= 0 and not self._left_out(f):
-                        e, kind, pc = self._well_inside(p, f)
-                        if e < self.ncells:
-                            break
+            c = hint
+            hops = 0
+            walking = 1
+            while walking == 1:
+                walking = 0
+                ckind, cpc, converged, inside = self._located(p, c)
+                if converged == 1 and inside == 1:
+                    e = c
+                    kind = ckind
+                    pc = cpc
+                elif self.NEIGHBORS == 1 and converged == 1 and hops < self.WALK:
+                    face = _beyond(ckind, cpc)
+                    if face >= 0:
+                        f = self.neighbors[self.MAX_FACES * c + face]
+                        if f >= 0 and not self._left_out(f):
+                            c = f
+                            hops += 1
+                            walking = 1
         if e == self.ncells:
             e, kind, pc, tet = self.find(p)
         return e, kind, pc, tet
@@ -767,9 +837,10 @@ class _MeshSearch:
         return found, kind, pc, t
 
     @tack.func
-    def _well_inside(self, p, e):
-        """``(e, kind, pc)`` if solid cell ``e`` holds ``p`` by ``WELL_INSIDE``,
-        else ``(ncells, 0, 0)``."""
+    def _located(self, p, e):
+        """``(kind, pc, converged, inside)``: solid cell ``e``'s type, ``p``'s
+        coordinates there, whether Newton's method placed it, and whether it lies
+        inside by ``WELL_INSIDE``."""
         pts = tack.local_array_like(self.lo, 24)
         kind = self.cells.cell_type(e)
         pc = p - p
@@ -800,6 +871,13 @@ class _MeshSearch:
         elif (self.kinds.PRESENT & 16) != 0 and kind == shapes.VOXEL:
             pc, converged = self.voxel.world_to_parametric(pts, p)
             inside = self.voxel.is_inside(pc, -shapes.WELL_INSIDE)
+        return kind, pc, converged, inside
+
+    @tack.func
+    def _well_inside(self, p, e):
+        """``(e, kind, pc)`` if solid cell ``e`` holds ``p`` by ``WELL_INSIDE``,
+        else ``(ncells, 0, 0)``."""
+        kind, pc, converged, inside = self._located(p, e)
         found = self.ncells
         if converged == 1 and inside == 1:
             found = e

@@ -66,11 +66,17 @@ def dual_grid(amr, fields=None):
     does not crack where levels meet, which is what ``contour`` of a hierarchy's
     cell field runs on (making only the dual cells its values cross).
 
+    Of an ``OctreeDataSet``, it is VTK's hyper tree grid dual: a point at each
+    visible leaf's centre (point ``c`` the ``c``-th leaf, in the nodes' order),
+    and a hexahedron (a quad in 2D) about each corner inside the domain, of the
+    leaves around it, its corners repeated where a coarser leaf is around the
+    corner more than once. Built from each node's neighbourhood, with no search.
+
     Parameters
     ----------
-    amr : AMRDataSet
+    amr : AMRDataSet or OctreeDataSet
         The hierarchy: image boxes along the axes in 3D, on one device a rank.
-        Over MPI ranks the call is collective.
+        Over MPI ranks the call is collective. Or an octree, 2D or 3D.
     fields : sequence of str or tuple, optional
         The cell fields to carry, by key (a name, or a name and its space, as
         ``("u", td.Constant)``); every cell field by default.
@@ -99,6 +105,13 @@ def dual_grid(amr, fields=None):
         axes of one element type, origin and unit, or on more than one device a
         rank.
     """
+    from tack.dataset.octree import OctreeDataSet
+
+    if isinstance(amr, OctreeDataSet):
+        from tack.dataset.algorithms._octree_dual import octree_dual_grid
+        from tack.dataset.algorithms.octrees import _names
+
+        return octree_dual_grid(amr, _names(amr, fields))
     from tack.dataset.algorithms._amr_dual import dual_mesh
 
     return dual_mesh(amr, _cell_names(amr, fields))

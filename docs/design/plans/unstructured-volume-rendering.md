@@ -1,6 +1,8 @@
 # Volume rendering of unstructured meshes
 
 **Status: proposed.** Issue [#700](https://github.com/Kitware/tack/issues/700), 2026-12-16.
+Steps 1 and 2 and rounds (D9) are implemented on the branch `vis/mesh-volume-700`
+(results below); steps 3 and 4 are not started.
 
 ## Summary
 
@@ -19,20 +21,23 @@ from cell to cell, a search kernel, and a compositor. The port keeps its measure
 lessons, not its code:
 
 - a hint per ray;
+- a walk from the last cell across the face a point lies beyond;
 - empty space skipped by the cells' boxes;
 - the opacity unit taken from the median cell;
-- pieces handed rays across the faces they share.
+- pieces handed rays across the faces they share;
+- launches bounded, and a still given up between them.
 
 The decisions:
 
 - **D1:** a sampler for the shared march, rather than the prototype's march.
-- **D2:** a hint per ray, carried by the march.
-- **D3:** one launch, with the search inline, rather than rounds.
+- **D2:** a hint per ray, carried by the march, and a walk from it.
+- **D3:** the search inline in the march, rather than a kernel of its own.
 - **D4:** step size, opacity unit, and empty space.
 - **D5:** which meshes and fields it takes.
 - **D6:** pieces in one process.
 - **D7:** pieces over MPI ranks.
 - **D8:** the API.
+- **D9:** rounds of bounded launches, and interrupts, for every renderer.
 
 ## Where things stand
 
@@ -72,6 +77,8 @@ The decisions:
   - The rounds have a long tail: about 54 rounds of about 6 ms on the disk, the last
     30 carrying 1 to 5 rays. That puts a floor of 200 to 300 ms under any picture
     size.
+  - Still frames go in rounds of about 15 ms, which a press gives up; moving frames
+    come from the field resampled onto an image.
   - Disk in 4 pieces, one process: within 1/255 of the single mesh, but 3.1 against
     1.46 s, because each round runs the pieces' launches one after another.
   - Blunt fin and its mirror on 2 ranks (2.02M cells): 164 to 170 ms, against 204
@@ -92,7 +99,10 @@ walk and search kernel are not ported.
 - **Against:** the prototype is measured and the port is not. Validation measures
   the port against it on the same data (the blunt fin, the disk, the mirror).
 
-## D2: a hint per ray
+**Outcome:** as recommended. On the blunt fin the port is twice the prototype's
+speed; on the disk, the same, once the search walks (D2).
+
+## D2: a hint per ray, and a walk from it
 
 A sample's cell is mostly the last sample's cell or a face neighbour of it.
 `find_from` tests a few cells there, where the bins test 50 to 100. That needs the
@@ -111,28 +121,37 @@ from -1 ("none").
   protocol to document and test, for a package nobody has used yet.
 - #695 adds `OctreeTents.sample`. Whichever lands second takes the new signature.
 
-## D3: one launch, with the search inline
+**Outcome:** as recommended (AMR's pictures bit for bit), and one change found by
+measuring. `find_from` tried the hint's six face neighbours in turn, then the bins.
+In a curved cell each try is a Newton solve on the cell's own map, and a point
+across an edge or a corner, or several cells on after a skip, missed all seven: on
+the disk, 32% of the samples went to the bins, and the port took twice the
+prototype's time. `find_from` now walks, as the prototype did: from a cell that
+does not hold the point, across the face the point's coordinates there lie farthest
+beyond, up to 8 cells. A cell is still taken only where it holds the point well
+inside, so the answers are the bins', bit for bit (advection's tests, on every
+shape), and advection's `neighbors=True` walks too. On the disk the samples going to
+the bins fell to 14%, nearly all of them points no cell holds.
 
-**Recommendation:** each ray marches in one launch, as AMR's rays do. A sample whose
-hint misses calls `find` (the bins) inside the march kernel.
+## D3: the search inline in the march
+
+**Recommendation:** each sample's search runs inside the march kernel, as AMR's
+samples do. A sample whose hint misses calls `find` (the bins) there, rather than
+pausing for a search kernel of its own.
 
 - **For:**
-  - There are no rounds, so there is no tail: the 200 to 300 ms floor goes.
-  - The host does not wait between rounds, and no rays are compacted.
+  - No round waits on searches, so there is no tail: the 200 to 300 ms floor goes.
+  - No rays are compacted for a search.
 - **Against:** the prototype moved its search into a kernel of its own because it
   "made every ray pay for its registers" in the march kernel. That measurement was
   not recorded.
-- **Measure it.** Step 2 times the one launch against the prototype on the blunt
-  fin and the disk, on Metal and CUDA:
-  - If the one launch is within 20% of the prototype's march time without the
-    tail, keep it.
-  - If not, the fallback is rounds inside `MeshRenderer`: a ray that misses its
-    hint pauses, a search kernel finds the cells, and the march goes on.
-    Recommendation for that case: check how many rays are paused every few rounds,
-    not every round, which is the follow-up the demo notes asked for.
-- **Out of scope:** interrupting a still and resampled proxies for moving frames,
-  which the prototype has for the trame app. They are the same for every renderer,
-  so they belong in their own change.
+- **Measure it,** against the prototype on the blunt fin and the disk; if the
+  inline search costs more than 20%, rays that miss their hint pause for a search
+  kernel instead.
+
+**Outcome:** kept. The inline search is not what cost the disk: the port was as slow
+on the CPU, which has no register pressure, and the walk (D2) closed the gap.
+Bounded launches came back for another reason (D9), with the search still inline.
 
 ## D4: step size, opacity unit, and empty space
 
@@ -150,19 +169,34 @@ hint misses calls `find` (the bins) inside the march kernel.
 - **Macrocells:** 128 along the longest axis. Each one's range is the union of the
   ranges of the cells whose boxes meet it.
   - A cell's range is the range of its point values (or its cell value). That is a
-    bound for linear cells and constants.
+    bound for linear cells and constants. A vector field's magnitude is bounded by
+    the distance from zero to the box of its points' components, and its greatest
+    point's.
   - For a field of higher order the nodal range is not a bound. Overshoot could hide
     a visible value. So a macrocell any such cell meets is never skipped by value,
     only by coverage, until fields can give bounds.
 - **Holes:** a divided macrocell that no cell's box meets has an empty range, so it
   is skipped as AMR's empty space is. This is the prototype's `covered` grid, in the
-  form main already has (`divided`).
-- **Misses inside boxes:** a sample no cell holds returns `valid` 0 and keeps the
-  normal step. Each such step is a bin search.
-  - The prototype doubled the step through misses and bisected back to the mesh's
-    edge. Bisecting needs the march to step back, which it doesn't do.
-  - Left for later. Validation counts the misses, as the prototype did (111k of
-    265k searches).
+  form main already has (`divided`). Macrocells are divided where their smallest
+  cell is at most half a divided cell, as AMR's are.
+- **Misses inside boxes:** a sample no cell holds returns `valid` 0. Its step is the
+  smallest cell meeting its macrocell, doubled for each miss in a row (the hint
+  counts them, negative), up to the median cell. A ray then comes back into the mesh
+  within one step of the boundary, as at any boundary, with no bisecting back.
+
+**Outcome:** as recommended.
+- The prototype's padded nodal ranges (a quarter of the spread past the nodes, a
+  guess rather than a bound) made no measurable difference on the disk, so none is
+  taken.
+- Dividing every macrocell a cell meets cut the disk's searches that find nothing
+  from 688k to 251k but took no less time, so the rule stays AMR's.
+- Doubling through misses took about 5% off the disk.
+- **A difference that remains:** the prototype stepped by the cell's box along the
+  ray (the least of each axis' extent over the ray's travel along it), up to 1.7
+  times the port's step in a cube seen at an angle; thin cells crossed across their
+  thickness took short steps. The port takes more samples at one `sample_distance`
+  and is more accurate for it (below). A step along the ray needs the ray's
+  direction in the sampler: a follow-up, for boundary layers.
 
 ## D5: which meshes and fields
 
@@ -170,8 +204,9 @@ hint misses calls `find` (the bins) inside the march kernel.
 specific to the renderer.
 
 - **Meshes:** unstructured meshes of any 3D shape, polyhedra, curvilinear and image
-  grids, and curved geometry. Pyramids work but always search the bins, which is a
-  known cost to note, not a refusal.
+  grids, and curved geometry, each sampled in its own cells (a polyhedron in its
+  fan's tetrahedra, as the dataset interpolates it). Pyramids work but always search
+  the bins, which is a known cost to note, not a refusal.
 - **Fields:**
   - Point fields are interpolated in the cell; cell fields are constant in it.
   - Higher orders go through `field_by_id`'s views (the disk's order-4 L2 field).
@@ -180,6 +215,8 @@ specific to the renderer.
   shapes.
 - **Masks:** hidden and duplicate cells are left out (`with_masks`), so a ghost
   layer is not counted twice.
+
+**Outcome:** as recommended.
 
 ## D6: pieces in one process
 
@@ -224,7 +261,8 @@ specific to the renderer.
 - `data` is a `DataSet` or a `PartitionedDataSet`. The partitioned dataset's `world`
   says whether the pieces span ranks.
 - `render` and `render_over` are `VolumeRenderer`'s: the view, size, table, `lo` and
-  `hi`, depth, `sample_distance`, `unit_distance`, `jitter`, `divide` and `region`.
+  `hi`, depth, `sample_distance`, `unit_distance`, `jitter`, `divide`, `region`, and
+  D9's `round_ms`, `budget` and `stop`.
 - `MeshRenderer.searches` reports how many samples the last render searched by the
   bins and how many found nothing, as the prototype reported. Validation compares
   them.
@@ -233,47 +271,115 @@ specific to the renderer.
 - **Docs:** `docs/reference/rendering.md`, the README's "What's here", and a
   changelog entry.
 
+**Outcome:** as recommended, for one `DataSet` (steps 3 and 4 take the rest).
+`searches` is not done: `find_from` does not say when it went to the bins, so the
+counts above came from a counting copy of the search. Counting in the search itself
+is a small change to `tack.dataset`, still recommended.
+
+## D9: rounds of bounded launches, and interrupts, for every renderer
+
+The march was one launch a picture. A GPU that drives a display gives up a launch
+that holds it for seconds: on macOS, the disk at steps of 0.05 in one launch failed
+with "Impacting Interactivity". And a still frame could not be given up for a press,
+as the prototype's could.
+
+**Recommendation:** the shared march goes in rounds, for every renderer (AMR, mesh,
+and octree once it is on the new protocol).
+
+- **Each ray's state lives in arrays** (where it is, its colour so far, its hint, its
+  steps, whether its next step is a first), read at a launch's start and written at
+  its end. A launch marches a list of rays, each at most a budget of steps; the rays
+  still going are counted and gathered between launches (about 1 ms on Metal). A ray
+  goes on from where the last launch left it, so the picture is one launch's, bit for
+  bit.
+- **`round_ms`, 50 by default:** the budget follows the rounds' times toward that
+  many milliseconds a launch, at most doubling or halving a round, with no cap: the
+  prototype's capped budget made its tail. `round_ms=None` (with no `budget`) is one
+  launch, as before.
+- **The first round's budget** comes from the rate the renderer's last first round
+  managed (ray-steps a millisecond), so a fast picture is one round; the first render
+  starts from 8 steps a ray.
+- **`budget`** sets the steps a ray takes a launch: the first round's with
+  `round_ms`, every round's without.
+- **`stop`** is asked before each round (before the one launch, without rounds):
+  true gives the rest up, the rays keeping what they gathered, and `interrupted`
+  says so. Over ranks, each rank asks its own; one that agrees across ranks (rank 0's
+  answer, broadcast) keeps their pictures alike.
+- **Out of scope:** proxies for moving frames (the prototype's resampled image), the
+  same for every renderer and their own change.
+
+**Outcome:** as recommended.
+
+| Metal | One launch | Default rounds |
+|---|---|---|
+| AMR test hierarchy, 640×400 | 2.1–2.8 ms | 2.7–3.4 ms, 1 round |
+| AMR test hierarchy, 1280×800 | 3.4–3.5 ms | 3.9–4.0 ms, 1 round |
+| Blunt fin, 640×400 | 19.5–22.6 ms | 19.9–23.3 ms, 1 round |
+| Blunt fin, 1280×800 | 59–96 ms | 57–71 ms, 1 round |
+| p4 disk, 1280×800 | 1.67–1.77 s | 1.48–1.55 s, about 35 rounds |
+| p4 disk at steps of 0.05, 1280×800 | killed by the driver | 11.7 s, 127 rounds of at most 141 ms |
+
+Starting every render from 8 steps a ray cost a fast picture three or four rounds
+(the blunt fin at 640×400 took 28 ms against 20), which the rate from the last
+render removed.
+
 ## Not in this plan
 
-- Interrupting a render, and proxies for moving frames (D3).
+- Proxies for moving frames (D9).
 - Ray migration and redistribution over ranks (D7).
 - Extending `piece_set` (D6).
+- A step along the ray, by the cell's thickness there (D4).
 - A VTK volume mapper calling `MeshRenderer`. `tack.rendering` imports no VTK; a
   mapper belongs in the interop and is its own change.
-- Doubling the step through misses (D4).
 
 ## Validation
 
-- **Against AMR:** the cell field of an image of 32³ cells, rendered by
+- **Against AMR:** the cell field of an image of 16³ cells, rendered by
   `AMRRenderer` (one level, tents), and the hexahedra of its dual grid (the cell
   centres as points), rendered by `MeshRenderer`. These are the same trilinear
-  function sampled at the same steps, so the pictures should agree within 1/255.
-- **An exact integral:** a constant transfer function over a tetrahedralized box,
-  against the closed form of the absorption along each ray.
-- **Shapes:** tetrahedra, hexahedra, wedges, pyramids, polyhedra, a curvilinear
-  grid, and the curved disk. Each against a sample distance of 0.02 (convergence),
-  and the blunt fin and the disk against the prototype at the same step with no
+  function sampled at the same steps. **Done:** within 1.8e-7, with and without
   jitter.
-- **Holes:** the blunt fin's body stays empty, and the misses and searches are
-  counted against the prototype's.
+- **An exact integral:** a constant transfer function, against the closed form of
+  the absorption along each ray. **Done** on an image, a curvilinear grid,
+  tetrahedra, polyhedra, and a three-level hierarchy's dual mesh (hexahedra, wedges,
+  pyramids and tetrahedra where levels meet): within 2e-4 everywhere.
+- **Shapes and fields:** vector fields by their magnitude, cell fields constant in
+  their cells, skipping against no skipping. **Done.**
+- **Holes and hidden cells:** a mesh with a slab removed, and one with half its cells
+  hidden, against the lengths in what is left, within a step at each boundary inside
+  the volume. **Done.**
+- **Rounds (D9):** the one launch's picture bit for bit, on AMR and a mesh, at
+  budgets of 1 and 5 steps and following 1 ms a launch; `stop` before the first
+  round, after two, and never. **Done.**
 - **Pieces:** the blunt fin's six processor pieces, as one set, against the merged
   mesh within 1/255, with the ghost cells counted once.
 - **Not orderable:** the disk in 4 pieces made by cell centres is refused, in one
   process and over ranks.
 - **Ranks:** the blunt fin and its mirror on 2 MPI ranks against one process within
   1/255, at a sample distance of 0.1.
-- **Every backend:** CPU, Metal, CUDA, HIP and Level Zero (f32).
-- **The hint (D2):** AMR's and the octree's existing pictures are unchanged bit for
-  bit.
-- **Timings,** against the prototype on Metal and CUDA: the blunt fin half (186 ms),
-  the disk (1.46 s), and the mirror on 2 ranks (164 to 170 ms). Each reports samples,
-  searches and march time, and this decides D3.
+- **Every backend:** CPU, Metal, CUDA, HIP and Level Zero (f32). **CPU and Metal
+  done;** CUDA, HIP and Level Zero not yet run.
+- **The hint (D2):** AMR's existing pictures are unchanged bit for bit. **Done.**
+- **Against the prototype,** on Metal, the same view, transfer function and step
+  (0.5), no jitter, the prototype's and the port's runs interleaved. **Done:**
+
+  | | Prototype | Port |
+  |---|---|---|
+  | Blunt fin, curvilinear, 1280×800 | 229–287 ms | 111–134 ms |
+  | p4 disk (order-2 geometry, order-4 field), 1280×800 | 1.73–1.99 s | 1.58–1.86 s |
+  | p4 disk, against steps of 0.05 (mean error) | 0.0128 | 0.0091 |
+
+  The disk's error is mostly where its steps fall on the transfer function's narrow
+  shells; the port's steps are shorter (D4). Before the walk (D2) the port took
+  3.8 to 4.2 s on the disk.
 
 ## Order
 
-1. The hint in the march's protocol (D2). AMR's and the octree's samplers pass it
-   through, and their pictures don't change.
-2. `MeshRenderer` over one piece (D1, D3 to D5, D8), with the timings that decide
-   D3.
-3. Pieces in one process (D6).
-4. Ranks, orderable partitions (D7).
+1. **Done:** the hint in the march's protocol (D2). AMR's sampler passes it through,
+   and its pictures don't change.
+2. **Done:** `MeshRenderer` over one piece (D1, D3 to D5, D8), with the walk in
+   `find_from` (D2) and the doubling through misses (D4).
+3. **Done:** rounds and interrupts (D9).
+4. Pieces in one process (D6).
+5. Ranks, orderable partitions (D7).
+6. `searches` (D8), and CUDA, HIP and Level Zero runs.

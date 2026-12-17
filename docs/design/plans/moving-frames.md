@@ -1,6 +1,6 @@
 # Moving frames: a proxy for every volume renderer
 
-**Status:** Proposed. **Issue:** [#711](https://github.com/Kitware/tack/issues/711).
+**Status:** Proposed; steps 1 and 2 done. **Issue:** [#711](https://github.com/Kitware/tack/issues/711).
 **Date:** 2026-12-17.
 
 ## Summary
@@ -146,6 +146,21 @@ the data and field to probe (`_proxy_source()`):
   (Deep Water Impact, by the octree session): the proxy's making, a moving frame, a
   still frame, and how far apart they are; on one machine's CPU and on a GPU.
 - **GPUs:** CUDA, HIP, Level Zero and Metal.
+
+## Outcome so far (steps 1 and 2)
+
+On `vis/moving-frames-711` (`fa41629f`, stacked on #710), as recommended:
+`VolumeRenderer` holds the machinery and `MeshRenderer` and `AMRRenderer` supply their
+data and field as given.
+
+- **One process:** the proxy's values are `probe`'s at its centres; a moving frame is
+  within a mean of 2e-4 of the still one on the tests' hierarchy and mesh. AMR-Wind
+  (`velocityx`, 1280×800, the CPU): a moving frame 36-40 ms against 112-318 ms
+  still, the proxy made in 0.7 s, within a mean of 0.003 of the still picture (thin
+  features up to 0.82 at a pixel).
+- **Over ranks:** on 2 and 3 MPI ranks, AMR and meshes, regions and fragments alike,
+  rank 0's moving picture is one process's bit for bit, and the other ranks get
+  `None` without a message.
 
 ## Not in this plan
 

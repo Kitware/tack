@@ -2274,3 +2274,42 @@ def test_an_octree_contour_and_dual_grid_in_a_pipeline():
     grid = dual.GetOutputDataObject(0)
     assert dual.error is None and isinstance(grid, vtkUnstructuredGrid)
     assert grid.GetNumberOfCells() == td.dual_grid(octree).num_cells > 0
+
+
+def _hyper_tree_grid_with_velocity():
+    """The random hyper tree grid with a vector cell field ``v``, a swirl of the cells'
+    centres, and the octree it was made from."""
+    octree = vtk_to_dataset(_hyper_tree_grid(), dtype=tack.f64)
+    c = octree.centers()
+    v = np.stack([-c[:, 1] + 0.3 * c[:, 2] ** 2, c[:, 0] * c[:, 2], 0.5 * c[:, 0] ** 2], axis=1)
+    octree.fields["v"] = tack.array(v, tack.vec3(tack.f64))
+    return dataset_to_vtk(octree), octree
+
+
+def test_gradients_and_flow_quantities_of_a_hyper_tree_grid():
+    """Gradients of an octree's vector field, then flow quantities of them: each a
+    vtkHyperTreeGrid with the new fields, the Tack functions' values; the gradient
+    named by ``name``."""
+    from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid
+
+    htg, octree = _hyper_tree_grid_with_velocity()
+    gradients = ta.Gradients(field="v", name="grad_v")
+    gradients.SetInputDataObject(htg)
+    flow = ta.FlowQuantities(gradient="grad_v")
+    flow.SetInputConnection(gradients.GetOutputPort())
+    flow.Update()
+    assert gradients.error is None and flow.error is None
+    out = flow.GetOutputDataObject(0)
+    assert isinstance(out, vtkHyperTreeGrid)
+    ours = vtk_to_dataset(out, dtype=tack.f64)
+    expected = td.flow_quantities(td.gradients(octree, "v"), "gradient")
+    for name in ("divergence", "vorticity", "q_criterion"):
+        a, b = _by_node(ours, name), _by_node(expected, name)
+        assert a.keys() == b.keys() and len(a)
+        np.testing.assert_allclose(np.array([a[k] for k in a], float),
+                                   np.array([b[k] for k in a], float), atol=1e-12,
+                                   equal_nan=True)
+    a = _by_node(ours, "grad_v")
+    b = _by_node(td.gradients(octree, "v"), "gradient")
+    np.testing.assert_allclose(np.array([a[k] for k in a], float),
+                               np.array([b[k] for k in a], float), atol=1e-12, equal_nan=True)

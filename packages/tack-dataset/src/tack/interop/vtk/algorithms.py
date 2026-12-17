@@ -1357,6 +1357,10 @@ class _FieldAlgorithm(TackAlgorithm):
         return out
 
     def _unit(self, vtk_data):
+        from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid
+
+        if isinstance(vtk_data, vtkHyperTreeGrid) or _native_octree(vtk_data):
+            return self._octree_unit(vtk_data)
         data = self._dataset(vtk_data, self.device)
         if isinstance(vtk_data, vtkPartitionedDataSet):
             # Iterating a partitioned dataset gives its non-empty partitions, the
@@ -1384,6 +1388,26 @@ class _FieldAlgorithm(TackAlgorithm):
         if kept is not None:
             # The output is a new object over the same arrays: the same Tack dataset.
             _remember(output, kept[1][None])
+
+    #: Of an octree, the fields the function adds that take the filter's ``name``.
+    OCTREE_NAMED = ()
+
+    def _octree_unit(self, vtk_data):
+        """Of an octree (a ``vtkHyperTreeGrid`` or a ``vtkTackOctreeGrid``): the octree
+        the function gives, its input with the new fields, of the input's kind."""
+        from tack.interop.vtk import dataset_to_vtk
+
+        result = self._function()(self._dataset(vtk_data, self.device), **self.arguments())
+        name = self._output_name() if self.OCTREE_NAMED else None
+        renamed = {old: name for old in self.OCTREE_NAMED if name and old != name}
+        if renamed:
+            result.fields = {renamed.get(n, n): v for n, v in result.fields.items()}
+            result.units = {renamed.get(n, n): u for n, u in result.units.items()}
+        if _native_octree(vtk_data):
+            from tack.interop.vtk.octree_data import vtkTackOctreeGrid
+
+            return vtkTackOctreeGrid(result)
+        return dataset_to_vtk(result)
 
     def _with_fields(self, block, piece):
         """A new VTK dataset of ``block``'s structure and arrays, and the fields
@@ -1989,7 +2013,9 @@ class Gradients(_FieldAlgorithm):
     """Runs ``td.gradients`` in a VTK pipeline.
 
     It gives the gradient of ``field`` as a new array ``name``, on the cells (or
-    the points, ``at="points"``). Its VTK counterpart is ``vtkGradientFilter``.
+    the points, ``at="points"``). Its VTK counterpart is ``vtkGradientFilter``. Of
+    an octree (a ``vtkHyperTreeGrid`` or ``vtkTackOctreeGrid``), the octree with
+    the gradient at its leaves, as ``vtkHyperTreeGridGradient`` gives it.
 
     Parameters
     ----------
@@ -2008,6 +2034,8 @@ class Gradients(_FieldAlgorithm):
 
     FUNCTION = "gradients"
     FIELDS = ("field",)
+    OCTREE_PORTS = (0,)
+    OCTREE_NAMED = ("gradient",)
 
     field = Parameter(None, "the field")
     at = Parameter("cells", "cells or points")
@@ -2934,7 +2962,8 @@ class FlowQuantities(_FieldAlgorithm):
     """Runs ``td.flow_quantities`` in a VTK pipeline.
 
     It gives ``divergence``, ``vorticity`` and ``q_criterion`` from a velocity's
-    ``gradient`` field. VTK's ``vtkGradientFilter`` computes them too.
+    ``gradient`` field. VTK's ``vtkGradientFilter`` computes them too. Of an octree
+    (a ``vtkHyperTreeGrid`` or ``vtkTackOctreeGrid``), the octree with the three.
 
     Parameters
     ----------
@@ -2951,6 +2980,7 @@ class FlowQuantities(_FieldAlgorithm):
 
     FUNCTION = "flow_quantities"
     FIELDS = ("gradient",)
+    OCTREE_PORTS = (0,)
 
 
 _SPACES = {"points": "H1", "cells": "Constant"}

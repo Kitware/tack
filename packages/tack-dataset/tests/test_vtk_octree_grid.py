@@ -223,3 +223,23 @@ def test_a_filters_device_moves_tacks_octree_once():
     up.Modified()
     up.Update()
     assert native._tack_moved[2] is moved
+
+
+def test_gradients_and_flow_quantities_of_tacks_octree():
+    """The same of Tack's octree: vtkTackOctreeGrid through both, the fields the
+    Tack functions give."""
+    from test_vtk_algorithms import _hyper_tree_grid_with_velocity
+
+    _, octree = _hyper_tree_grid_with_velocity()
+    gradients = ta.Gradients(field="v")
+    gradients.SetInputDataObject(vtkTackOctreeGrid(octree))
+    flow = ta.FlowQuantities(gradient="gradient")
+    flow.SetInputConnection(gradients.GetOutputPort())
+    flow.Update()
+    assert gradients.error is None and flow.error is None
+    out = flow.GetOutputDataObject(0)
+    assert out.IsDataType("vtkTackOctreeGrid")
+    expected = td.flow_quantities(td.gradients(octree, "v"), "gradient")
+    for name in ("gradient", "divergence", "vorticity", "q_criterion"):
+        np.testing.assert_array_equal(out.dataset.fields[name].numpy(),
+                                      expected.fields[name].numpy())

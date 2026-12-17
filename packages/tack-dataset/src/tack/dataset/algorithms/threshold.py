@@ -61,9 +61,14 @@ def threshold(data, field, lower, upper, all_points=True, fields=None, subdivisi
     Of an ``AMRDataSet`` (``field`` by name), it runs over the box set: every
     box at once, refined cells left out.
 
+    Of an ``OctreeDataSet`` (``field`` by name), the trees are kept and the
+    leaves whose value is not in the range (NaN included) are hidden
+    (``HIDDENCELL``), as ``vtkHyperTreeGridThreshold`` masks them: an octree, not
+    a mesh of the kept leaves.
+
     Parameters
     ----------
-    data : DataSet or AMRDataSet
+    data : DataSet, AMRDataSet or OctreeDataSet
         The dataset.
     field : Field or str or tuple
         A scalar field on the points or cells, or its key.
@@ -92,11 +97,12 @@ def threshold(data, field, lower, upper, all_points=True, fields=None, subdivisi
 
     Returns
     -------
-    DataSet or PartitionedDataSet
+    DataSet, PartitionedDataSet or OctreeDataSet
         The cells kept. Through subdivision,
         ``PartitionedDataSet([whole, part])``: the cells kept whole and the
         threshold of the sub-cells. Of an ``AMRDataSet``, one dataset; over MPI
-        ranks a ``PartitionedDataSet`` of one a rank.
+        ranks a ``PartitionedDataSet`` of one a rank. Of an ``OctreeDataSet``,
+        the octree with leaves hidden.
 
     Raises
     ------
@@ -107,7 +113,15 @@ def threshold(data, field, lower, upper, all_points=True, fields=None, subdivisi
         If the field is not scalar, or not on the points or cells.
     """
     from tack.dataset.amr import AMRDataSet
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        if not all_points or subdivision is not None or tolerance is not None or \
+                level is not None or level_field:
+            raise ValueError("an octree's threshold takes the field, its range and fields= "
+                             "alone: its values are on its nodes")
+        from tack.dataset.algorithms.octrees import _threshold
+        return _threshold(data, field, lower, upper, fields)
     if isinstance(data, AMRDataSet):
         from tack.dataset.box_set import box_set, field_keys
         from tack.dataset.partitioned import PartitionedDataSet

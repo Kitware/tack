@@ -9,7 +9,10 @@ sampling step, and 1 where data contributes at ``p``, 0 in empty space. One marc
 (``march``) draws any sampler, skipping what the transfer function cannot show by
 macrocells and, finer, by divided macrocells. ``VolumeRenderer`` holds a sampler and its macrocells;
 ``AMRRenderer`` makes them from an ``AMRDataSet``'s cell field, sampled by tent
-basis functions across levels (``Tents``), continuous where levels meet.
+basis functions across levels (``Tents``), continuous where levels meet;
+``OctreeRenderer`` from an ``OctreeDataSet``'s, by the same tents of its leaves
+(``OctreeTents``), or trilinear in their values at each leaf's corners
+(``corner_values``).
 
 A picture is premultiplied RGBA for a view (a world-to-clip matrix: ``perspective``,
 or ``vtk_view`` of a ``vtkCamera``), to blend over a frame drawn with that view
@@ -30,6 +33,7 @@ VTK.
 
 from tack.rendering._amr import CodedTents, Tents, amr_tents
 from tack.rendering._march import macro_words, march, sub_away, visible
+from tack.rendering._octree import OctreeRenderer, OctreeTents, corner_values
 from tack.rendering._renderer import (
     AMRRenderer,
     VolumeRenderer,
@@ -42,10 +46,13 @@ from tack.rendering._renderer import (
 __all__ = [
     "AMRRenderer",
     "CodedTents",
+    "OctreeRenderer",
+    "OctreeTents",
     "Tents",
     "VolumeRenderer",
     "amr_tents",
     "blend",
+    "corner_values",
     "macro_words",
     "march",
     "perspective",

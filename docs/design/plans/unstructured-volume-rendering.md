@@ -669,9 +669,13 @@ As recommended, with these choices and one addition:
   the gap five times where a fragment begins after a miss, and where one ends at a
   miss it blends the last sample again over the stretch up to the end found. One
   process keeps its march as it was.
-- **Each piece a participant**, as in the ordered compositor, so an octree rank's
-  boxes in situ can be lists of their own. `_radix_kr` is shared by both
-  compositors: they differ in what a picture is and how two join.
+- **Each piece a participant**, as in the ordered compositor, for pieces of a rank
+  that cannot be one mesh. Octrees do not need this path: an octree rank's boxes
+  are disjoint and axis-aligned, so they are always orderable once a box is cut
+  where planes interlock (#698's `_visibility_tree`; none of xRAGE's boxes on Deep
+  Water Impact needed a cut), and in situ they composite in the ordered compositor,
+  several participants a rank. `_radix_kr` is shared by both compositors: they
+  differ in what a picture is and how two join.
 - **Sparse by tiles with CSR counts**, as recommended; merging writes into the most
   room two lists can need and compacts when joins or drops left it short.
 

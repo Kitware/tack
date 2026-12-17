@@ -12,7 +12,7 @@
   the same plane. The result is a ``Cuts``, the meshes' type, so geometry is cut by
   the same planes.
 - **Leaves a plane crosses** (D3) go whole to every region they meet; a leaf
-  belongs to the region its centre lies in (``Cuts.region_of``), and in the others it
+  belongs to the region its centre lies in (as ``Cuts.region_of`` has it), and in the others it
   is marked ``DUPLICATECELL``.
 - **The move** (D4): each rank sends its own leaves (never placeholders or ghosts),
   with their tree, level, key, whether they are hidden and their fields, in one
@@ -35,6 +35,7 @@ import tack
 from tack import arrays
 from tack import communication as tc
 from tack.dataset.ghosts import Ghosts
+from tack.dataset.octree import _unkey
 
 __all__ = ["octree_kd_cuts", "octree_redistribute", "regions_of"]
 
@@ -75,6 +76,118 @@ def _at(lines, root, numerator, shift):
     out[inside] = lines[r] + (lines[np.minimum(r + 1, len(lines) - 1)] - lines[r]) * \
         (numerator[inside] / scale)
     return out
+
+
+@tack.kernel
+def _leaf_boxes(nodes, tree, level, key, nx, ny, dimension, finest, lo, size):
+    # Each node's box on the finest level's lattice over the whole root grid: its
+    # lower corner (three i64 a node; z 0 in 2D) and its side.
+    for c in range(nodes.shape[0]):
+        n = nodes[c]
+        lv = tack.i64(level[n])
+        i, j, m = _unkey(key[n], lv, dimension)
+        shift = tack.i64(finest) - lv
+        t = tree[n]
+        lo[3 * c] = ((t % nx) << tack.i64(finest)) + (tack.i64(i) << shift)
+        lo[3 * c + 1] = (((t // nx) % ny) << tack.i64(finest)) + (tack.i64(j) << shift)
+        if dimension == 3:
+            lo[3 * c + 2] = ((t // (nx * ny)) << tack.i64(finest)) + (tack.i64(m) << shift)
+        else:
+            lo[3 * c + 2] = tack.i64(0)
+        size[c] = tack.i64(1) << shift
+
+
+@tack.kernel
+def _owners(lo, size, axis, ceil1, floor1, ceil2, below, above, owner, meets):
+    # Each leaf's owner, the region its centre lies in (a centre on a plane is above
+    # it), and how many regions its open box overlaps, by the cuts' tree: a plane at
+    # p is below a box from lo when lo < ceil(p), above it when lo + size > floor(p),
+    # and a centre is below when 2 lo + size < ceil(2 p).
+    for c in range(size.shape[0]):
+        s = size[c]
+        node = tack.i32(0)
+        while node >= 0:
+            a = axis[node]
+            if 2 * lo[3 * c + a] + s < ceil2[node]:
+                node = below[node]
+            else:
+                node = above[node]
+        owner[c] = -1 - node
+        stack = tack.local_array(tack.i32, 128)
+        stack[0] = tack.i32(0)
+        top = 1
+        k = 0
+        while top > 0:
+            top -= 1
+            p = stack[top]
+            if p < 0:
+                k += 1
+            else:
+                a = axis[p]
+                x = lo[3 * c + a]
+                if x < ceil1[p]:
+                    stack[top] = below[p]
+                    top += 1
+                if x + s > floor1[p]:
+                    stack[top] = above[p]
+                    top += 1
+        meets[c] = tack.i32(k)
+
+
+@tack.kernel
+def _touching(lo, size, dimension, below, above, reach_lo, reach_hi, write, offsets, counts,
+              out):
+    # The regions whose reach each leaf's closed box touches, by the cuts' tree,
+    # past every subtree whose regions' reach it misses (``reach_lo``, ``reach_hi``:
+    # for each node and side, the union of the reach of its regions there, rounded
+    # inward to the lattice). Run twice: to count (``write`` 0, to ``counts``) and,
+    # after a scan, to write them from ``offsets[c]``.
+    for c in range(size.shape[0]):
+        s = size[c]
+        at = tack.i64(0)
+        if write == 1:
+            at = offsets[c]
+        stack = tack.local_array(tack.i32, 128)
+        stack[0] = tack.i32(0)
+        top = 1
+        k = tack.i64(0)
+        while top > 0:
+            top -= 1
+            p = stack[top]
+            if p < 0:
+                if write == 1:
+                    out[at + k] = -1 - p
+                k += 1
+            else:
+                for side in range(2):
+                    b = 6 * p + 3 * side
+                    hit = 1
+                    for a in range(dimension):
+                        x = lo[3 * c + a]
+                        if x > reach_hi[b + a] or x + s < reach_lo[b + a]:
+                            hit = 0
+                    if hit == 1:
+                        if side == 0:
+                            stack[top] = below[p]
+                        else:
+                            stack[top] = above[p]
+                        top += 1
+        if write == 0:
+            counts[c] = k
+
+
+def _plane_lattice(axes, origin, finest):
+    """A world position along an axis on the finest lattice (relative to the root
+    grid): an integer where it is a lattice point, to within rounding, else the
+    fraction."""
+    def at(a, position):
+        lines = axes[a]
+        x = position - origin[a]
+        i = int(np.clip(np.searchsorted(lines, x, side="right") - 1, 0, len(lines) - 2))
+        v = (i + (x - lines[i]) / (lines[i + 1] - lines[i])) * float(1 << finest)
+        r = round(v)
+        return float(r) if abs(v - r) < 1e-6 else v
+    return at
 
 
 def _deinterleave(key, level, dimension):
@@ -203,13 +316,10 @@ def _attach(tree, parent, child):
         tree[node][slot] = child
 
 
-def _meets(cuts, lo, hi):
-    """For leaves of boxes ``lo``, ``hi`` (``(n, 3)``, world): every (leaf, region)
-    whose boxes overlap, by walking the cuts' tree (a box with a face on a plane is
-    on one side of it)."""
+def _meets_lattice(tree, plane, lo, hi):
+    """For boxes ``lo``, ``hi`` on the lattice (``(n, 3)``): every (box, region) whose
+    open boxes overlap, by the cuts' ``tree`` and its planes ``plane`` on the lattice."""
     leaves, found = [], []
-    if not cuts.tree:
-        return np.arange(len(lo)), np.zeros(len(lo), np.int64)
     stack = [(0, np.arange(len(lo)))]
     while stack:
         node, which = stack.pop()
@@ -219,50 +329,38 @@ def _meets(cuts, lo, hi):
             leaves.append(which)
             found.append(np.full(len(which), -1 - node, np.int64))
             continue
-        axis, position, below, above = cuts.tree[node]
-        stack.append((below, which[lo[which, axis] < position]))
-        stack.append((above, which[hi[which, axis] > position]))
+        axis, _, below, above = tree[node]
+        stack.append((below, which[lo[which, axis] < plane[node]]))
+        stack.append((above, which[hi[which, axis] > plane[node]]))
     if not leaves:
         return np.zeros(0, np.int64), np.zeros(0, np.int64)
     return np.concatenate(leaves), np.concatenate(found)
 
 
-def _touching(cuts, low, high, lo, hi):
-    """For leaves of boxes ``lo``, ``hi`` (``(n, 3)``, world): every (leaf, region)
-    where the leaf's closed box touches the region's reach ``low[k]``, ``high[k]``, by
-    walking the cuts' tree past every subtree whose regions' reach it misses."""
-    if not cuts.tree:
-        hit = np.all((lo <= high[0]) & (hi >= low[0]), axis=1)
-        return np.flatnonzero(hit), np.zeros(int(hit.sum()), np.int64)
-    # Each subtree's reach: the union of its regions'.
-    reach = {}
+def _subtree_reach(tree, low, high):
+    """For each node of the cuts' ``tree`` and each side, the union of the reach
+    (``low``, ``high``: each region's, ``(parts, 3)`` on the lattice) of its regions
+    there, rounded inward to lattice integers: ``(6 * nodes,)`` i64 each, lower and
+    upper."""
+    spans = {}
 
-    def span(node):
-        if node < 0:
-            return low[-1 - node], high[-1 - node]
-        if node not in reach:
-            _, _, below, above = cuts.tree[node]
+    def span(child):
+        if child < 0:
+            return low[-1 - child], high[-1 - child]
+        if child not in spans:
+            _, _, below, above = tree[child]
             (a, b), (c, e) = span(below), span(above)
-            reach[node] = (np.minimum(a, c), np.maximum(b, e))
-        return reach[node]
+            spans[child] = (np.minimum(a, c), np.maximum(b, e))
+        return spans[child]
 
-    span(0)
-    leaves, found = [], []
-    stack = [(0, np.arange(len(lo)))]
-    while stack:
-        node, which = stack.pop()
-        if not len(which):
-            continue
-        if node < 0:
-            leaves.append(which)
-            found.append(np.full(len(which), -1 - node, np.int64))
-            continue
-        for child in cuts.tree[node][2:]:
+    out_lo = np.zeros((len(tree), 2, 3), np.int64)
+    out_hi = np.zeros((len(tree), 2, 3), np.int64)
+    for node, (_, _, below, above) in enumerate(tree):
+        for side, child in enumerate((below, above)):
             a, b = span(child)
-            stack.append((child, which[np.all((lo[which] <= b) & (hi[which] >= a), axis=1)]))
-    if not leaves:
-        return np.zeros(0, np.int64), np.zeros(0, np.int64)
-    return np.concatenate(leaves), np.concatenate(found)
+            out_lo[node, side] = np.ceil(a)
+            out_hi[node, side] = np.floor(b)
+    return out_lo.reshape(-1), out_hi.reshape(-1)
 
 
 def octree_redistribute(octree, cuts, names):
@@ -283,54 +381,94 @@ def octree_redistribute(octree, cuts, names):
         rank_of[share] = rank
     blocks = tc.Blocks([octree.device], world)
     me = blocks.local.start
+    from tack.algorithms import gather
+
     d = octree.dimension
     dims, axes, origin = _lattice(octree)
+    finest = int(blocks.all_reduce({me: octree.finest}, op="max"))
+    at = _plane_lattice(axes, origin, finest)
     own = _own_leaves(octree)
-    root, coords, lv = _places(octree, own, dims)
-    lo = np.empty((len(own), 3))
-    hi = np.empty((len(own), 3))
-    for a in range(3):
-        if a < d:
-            lo[:, a] = _at(axes[a], root[:, a], coords[:, a], lv)
-            hi[:, a] = _at(axes[a], root[:, a], coords[:, a] + 1, lv)
-        else:
-            lo[:, a] = hi[:, a] = axes[a][0]
-    lo += origin
-    hi += origin
-    owner = cuts.region_of((lo + hi) / 2) if len(own) else np.zeros(0, np.int64)
-    # Each region's reach: its box grown by the leaves that cross into it.
-    leaf, region = _meets(cuts, lo, hi)
-    boxes = np.asarray(cuts.regions, np.float64)
-    low, high = boxes[:, ::2].copy(), boxes[:, 1::2].copy()
-    np.minimum.at(low, region, lo[leaf])
-    np.maximum.at(high, region, hi[leaf])
+    n = len(own)
+    # The cuts on the lattice: each plane's ceiling, floor and doubled ceiling, the
+    # regions' boxes, and the tree as arrays (one region: a tree of one plane past
+    # the domain, every leaf below it).
+    tree = cuts.tree or [(0, np.inf, -1, -1)]
+    plane = np.array([at(a, p) if np.isfinite(p) else float(dims[a] << finest)
+                      for a, p, _, _ in tree])
+    boxes = np.array([[at(a, r[2 * a]) if a < d else 0.0 for a in range(3)] +
+                      [at(a, r[2 * a + 1]) if a < d else 1.0 for a in range(3)]
+                      for r in cuts.regions])
+    with octree.device:
+        nodes = tack.array(own.astype(np.int64), tack.i64)
+        lo = tack.empty((3 * n,), tack.i64)
+        size = tack.empty((n,), tack.i64)
+        axis = tack.array(np.array([a for a, _, _, _ in tree], np.int32), tack.i32)
+        below = tack.array(np.array([b for _, _, b, _ in tree], np.int32), tack.i32)
+        above = tack.array(np.array([b for _, _, _, b in tree], np.int32), tack.i32)
+        owner = tack.empty((n,), tack.i32)
+        meets = tack.empty((n,), tack.i32)
+        if n:
+            _leaf_boxes(nodes, octree.tree, octree.level, octree.key, dims[0], dims[1], d,
+                        finest, lo, size)
+            _owners(lo, size, axis, tack.array(np.ceil(plane).astype(np.int64), tack.i64),
+                    tack.array(np.floor(plane).astype(np.int64), tack.i64),
+                    tack.array(np.ceil(2 * plane).astype(np.int64), tack.i64), below, above,
+                    owner, meets)
+    owner = owner.numpy().astype(np.int64)
+    # Each region's reach: its box grown by the leaves crossing into it (those that
+    # meet more than one region: few), the same on every rank.
+    low, high = boxes[:, :3].copy(), boxes[:, 3:].copy()
+    crossing = np.flatnonzero(meets.numpy() > 1)
+    if len(crossing):
+        corner = lo.numpy().reshape(-1, 3)[crossing].astype(np.float64)
+        side = size.numpy()[crossing].astype(np.float64)
+        leaf, region = _meets_lattice(tree, plane, corner, corner + side[:, None])
+        np.minimum.at(low, region, corner[leaf])
+        np.maximum.at(high, region, (corner + side[:, None])[leaf])
     low = blocks.all_reduce({me: low}, op="min")
     high = blocks.all_reduce({me: high}, op="max")
-    # Every leaf to each rank whose regions it reaches or touches (its ring), once a
-    # rank; owned there where that rank holds the region its centre lies in.
-    leaf, region = _touching(cuts, low, high, lo, hi)
+    reach_lo, reach_hi = _subtree_reach(tree, low, high)
+    # Every leaf to each rank whose regions' reach it touches (its ring), once a
+    # rank; owned there where that rank holds the region of its centre.
+    with octree.device:
+        reach_lo = tack.array(reach_lo, tack.i64)
+        reach_hi = tack.array(reach_hi, tack.i64)
+        counts = tack.empty((n,), tack.i64)
+        if n:
+            _touching(lo, size, d, below, above, reach_lo, reach_hi, 0, counts, counts,
+                      counts)
+        number = counts.numpy()
+        offsets = np.concatenate(([0], np.cumsum(number)[:-1])).astype(np.int64)
+        total = int(number.sum())
+        found = tack.empty((max(total, 1),), tack.i32)
+        if n:
+            _touching(lo, size, d, below, above, reach_lo, reach_hi, 1,
+                      tack.array(offsets, tack.i64), counts, found)
+    region = found.numpy()[:total].astype(np.int64)
+    leaf = np.repeat(np.arange(n), number)
     destination = rank_of[region]
-    if len(leaf) and parts > world.size:
+    if total and parts > world.size:
         # A leaf reaching several of one rank's regions goes to it once.
         pairs = np.sort(leaf * world.size + destination)
         pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]
         leaf, destination = pairs // world.size, pairs % world.size
     copy = rank_of[owner[leaf]] != destination
     hidden = (octree.marks.numpy()[own] & _HIDDEN) != 0
-    values = {name: np.asarray(arrays.to_host(octree._field_values(name))) for name in names}
+    flags = (hidden[leaf] * 1 + copy * 2).astype(np.uint8)
+    order = np.argsort(destination, kind="stable")
+    ranks, starts = np.unique(destination[order], return_index=True)
+    ends = np.append(starts[1:], len(order))
+    values = {name: octree._field_values(name) for name in names}
     outgoing = {me: {}}
     with octree.device:
-        for rank in np.unique(destination):
-            chosen = destination == rank
-            sent = leaf[chosen]
-            nodes = own[sent]
-            message = {"tree": tack.array(octree._tree[nodes].astype(np.int64), tack.i64),
-                       "level": tack.array(octree._level[nodes].astype(np.int64), tack.i64),
-                       "key": tack.array(np.asarray(octree._key[nodes], np.uint64), tack.u64),
-                       "flags": tack.array((hidden[sent] * 1 + copy[chosen] * 2)
-                                           .astype(np.uint8), tack.u8)}
+        for rank, first, last in zip(ranks, starts, ends):
+            chosen = order[first:last]
+            where = tack.array(own[leaf[chosen]].astype(np.int64), tack.i64)
+            message = {"tree": gather(octree.tree, where), "level": gather(octree.level, where),
+                       "key": gather(octree.key, where),
+                       "flags": tack.array(flags[chosen], tack.u8)}
             for name, v in values.items():
-                message["f:" + name] = _array(v[nodes])
+                message["f:" + name] = gather(v, where)
             outgoing[me][int(rank)] = message
     received = blocks.exchange(outgoing)[me]
     parts_of = {c: [np.asarray(arrays.to_host(m[c])) for m in received.values()]
@@ -343,8 +481,11 @@ def octree_redistribute(octree, cuts, names):
     flags = joined("flags", np.uint8)
     out = OctreeDataSet(octree.roots, joined("tree", np.int64), joined("level", np.int64),
                         joined("key", np.uint64),
-                        fields={name: joined("f:" + name, values[name].dtype,
-                                             values[name].shape[1:]) for name in names},
+                        fields={name: joined("f:" + name,
+                                             arrays.dtype_of(values[name]).numpy_dtype,
+                                             (arrays.width_of(values[name]),)
+                                             if arrays.width_of(values[name]) else ())
+                                for name in names},
                         mask=(flags & 1) != 0, world=world,
                         units={k: u for k, u in octree.units.items() if k in names},
                         partial=True, _duplicate=(flags & 2) != 0)

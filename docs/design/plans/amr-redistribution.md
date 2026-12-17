@@ -272,6 +272,14 @@ on one Mac's CPU (2 threads each), 1280×800:
   ms, 540,000 to 870,000 fragments), and the setup's 47-58 s is the ring's search
   on the host (every box against every rank's own, in Python), to move to
   `_box_pairs` on the device.
+- **The ring near leaves** (`a7fdaa9f`): the pairs the AMR streamlines' halo finds
+  (`_halo_pairs`, on the device, near the own box's leaves), each other box's part
+  within two of its cells of the own box. Fragments moved 52 MB by space and 868 MB
+  in file order (4 CPU ranks), against 186 and 1,288 MB with whole own boxes' shells
+  and 43 and 682 MB for the regions; the same pictures. On mustafar's GPU (4 ranks
+  sharing it) the setup is 6.2 s by space and 13.3 s in file order (from 47 and
+  58), and a frame 70-82 ms: a march of 22-29 ms and a composite of 43-45 ms, now
+  most of the frame.
 - **Fragments stay** (berk, 2026-12-17): they are for in situ, where the data should
   not be moved around; post hoc, a reader redistributes into kd regions as it reads
   and everything after composites in order. The ring of whole boxes is what makes

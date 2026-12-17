@@ -834,11 +834,13 @@ class OctreeRenderer(VolumeRenderer):
     it from its part of the forest and calls ``render`` together (plan D12). Each
     part needs its ghost ring (``tack.dataset.ghost_cells``): corners and tents
     near its edge read the leaves across it, and a sample on a face it shares
-    with another rank's leaves is in theirs, as in one process. A rank renders a fragment for each of its boxes: the largest nodes of
-    the domain's hierarchy (the root grid bisected, then each tree's nodes) whose
-    leaves are all its own, so the ranks' boxes tile the domain and the
-    hierarchy orders them for any view. Each fragment is marched over its own
-    pixels alone, and the fragments composite by direct send
+    with another rank's leaves is in theirs, as in one process. A rank renders a
+    fragment for each of its boxes, which follow its own partition: its whole roots
+    merged into boxes, and in a root it shares, the largest nodes whose leaves are
+    all its own (a partition by runs of roots gives each rank a few). A tree of axis
+    planes over every rank's boxes, made once, orders them for any view, a box cut
+    in two only where no plane separates it from the others. Each fragment is
+    marched over its own pixels alone, and the fragments composite by direct send
     (``tack.rendering._ranks.composite_fragments``): no data moves between frames.
     The opacity unit and the value range are the whole forest's. ``render`` gives
     the picture on rank 0 and ``None`` on the others; it agrees with one
@@ -878,7 +880,7 @@ class OctreeRenderer(VolumeRenderer):
         _agreed(self.world._allgather(said), error)
         if spans:
             self.range = (min(a for a, _ in spans), max(b for _, b in spans))
-        self._mine = _fragments(octree)
+        self._mine = _fragments(octree, finest)
         self._paths = self.world._allgather([path for _, path in self._mine])
         self.region = "ranks"
 
@@ -1035,93 +1037,190 @@ def _cropped(view, size, rect):
     return crop @ np.asarray(view, np.float64)
 
 
-def _fragments(octree):
-    """This rank's boxes: the largest nodes of the domain's hierarchy whose leaves are
-    all its own (neither placeholders nor ghosts). The hierarchy bisects the root
-    grid (the longest side of a block of roots, at its middle) down to single roots,
-    then splits each tree's nodes at their centres, along x, then y, then z. Each as
-    ``(box, path)``: its world box ``(x0, x1, y0, y1, z0, z1)`` and the splits down
-    to it, ``(axis, plane, side)``, side 0 below the plane."""
+def _fragments(octree, finest=None):
+    """This rank's fragments, collective over the octree's ranks: ``(box, path)`` each,
+    its world box ``(x0, x1, y0, y1, z0, z1)`` and the splits of the visibility tree
+    over every rank's boxes down to it, ``(axis, plane, side)``, side 0 below the
+    plane (``_places`` orders them for a view). The boxes follow each rank's own
+    partition (``_own_boxes``), cut only where no plane separates them
+    (``_visibility_tree``). ``finest``, the deepest level over every rank, is
+    gathered when not given."""
+    world = octree.world
+    if finest is None:
+        finest = max(world._allgather(octree.finest if octree.num_nodes else 0))
+    every = world._allgather(_own_boxes(octree, finest))
     nx, ny, nz = (int(m) - 1 for m in octree.roots.topology.point_dims)
     axes = _root_axes(octree.roots)
     origin = np.asarray(octree.origin, np.float64)
     o = [float(axes[a][0] + origin[a]) for a in range(3)]
-    s = [float(axes[a][1] - axes[a][0]) for a in range(3)]
+    s = [float(axes[a][1] - axes[a][0]) / (1 << finest) for a in range(3)]
+
+    def at(axis, v):
+        return o[axis] + v * s[axis]
+
+    return [(tuple(at(i // 2, v) for i, v in enumerate(box)),
+             [(axis, at(axis, plane), side) for axis, plane, side in path])
+            for rank, box, path in _visibility_tree(every) if rank == world.rank]
+
+
+def _own_boxes(octree, finest):
+    """Boxes covering exactly the leaves this process owns (neither placeholders nor
+    ghosts), on the lattice of level ``finest`` (a root ``1 << finest`` units a side):
+    ``(i0, i1, j0, j1, k0, k1)`` each, half open. The roots whose leaves are all its
+    own merge into boxes (runs along x, then rows along y, then planes along z, as a
+    partition by runs of roots makes at most a few of); in a root shared with other
+    ranks, the largest nodes whose leaves are all its own."""
+    nx, ny, nz = (int(m) - 1 for m in octree.roots.topology.point_dims)
     leaf = octree.is_leaf
     marks = octree.marks.numpy()
     level = octree._level
     whole = leaf & ((marks & _FOREIGN) == 0)            # all its leaves this rank's
     some = whole.copy()
-    number, table = topology.children(octree)
-    number = number.numpy()
-    table = table.numpy().reshape(-1, 8)
+    if octree.num_nodes and not leaf.all():
+        number, table = topology.children(octree)
+        number = number.numpy()
+        table = table.numpy().reshape(-1, 8)
     for lv in range(octree.finest - 1, -1, -1):
         nodes = np.flatnonzero(~leaf & (level == lv))
         if len(nodes):
             kids = table[number[nodes] - 1]
             whole[nodes] = whole[kids].all(axis=1)
             some[nodes] = some[kids].any(axis=1)
-    root = np.full(nx * ny * nz, -1, np.int64)
     level0 = np.flatnonzero(level == 0)
-    root[octree._tree[level0]] = level0
-    grid_whole = np.zeros(nx * ny * nz, bool)
-    grid_some = np.zeros(nx * ny * nz, bool)
-    present = root >= 0
-    grid_whole[present] = whole[root[present]]
-    grid_some[present] = some[root[present]]
+    roots = octree._tree[level0].astype(np.int64)
+    full = np.zeros(nx * ny * nz, bool)
+    full[roots[whole[level0]]] = True
+    one = 1 << finest
+    out = [tuple(v * one for v in box) for box in _merged(full.reshape(nz, ny, nx))]
 
-    def summed(flags):
-        # Prefix sums over the root grid (z, y, x), a zero layer before each axis.
-        out = np.zeros((nz + 1, ny + 1, nx + 1), np.int64)
-        out[1:, 1:, 1:] = flags.reshape(nz, ny, nx).cumsum(0).cumsum(1).cumsum(2)
-        return out
-
-    sum_whole, sum_some = summed(grid_whole), summed(grid_some)
-
-    def count(table_, lo, hi):
-        (i0, j0, k0), (i1, j1, k1) = lo, hi
-        return int(table_[k1, j1, i1] - table_[k0, j1, i1] - table_[k1, j0, i1]
-                   - table_[k1, j1, i0] + table_[k0, j0, i1] + table_[k0, j1, i0]
-                   + table_[k1, j0, i0] - table_[k0, j0, i0])
-
-    out = []
-
-    def node(n, lo, side, path):
+    def node(n, lo, side):
         if whole[n]:
-            out.append((tuple(v for a in range(3) for v in (lo[a], lo[a] + side[a])), path))
+            out.append(tuple(v for a in range(3) for v in (lo[a], lo[a] + side)))
             return
         if leaf[n] or not some[n]:
             return
-        half = [v / 2 for v in side]
-        centre = [lo[a] + half[a] for a in range(3)]
+        half = side // 2
         kids = table[number[n] - 1]
         for j in range(8):
-            bits = (j & 1, (j >> 1) & 1, (j >> 2) & 1)
-            node(int(kids[j]), [lo[a] + bits[a] * half[a] for a in range(3)], half,
-                 path + [(a, centre[a], bits[a]) for a in range(3)])
+            node(int(kids[j]), [lo[a] + ((j >> a) & 1) * half for a in range(3)], half)
 
-    def block(lo, hi, path):
-        cells = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
-        if not count(sum_some, lo, hi):
-            return
-        if count(sum_whole, lo, hi) == cells:
-            out.append((tuple(v for a in range(3) for v in (o[a] + lo[a] * s[a],
-                                                            o[a] + hi[a] * s[a])), path))
-            return
-        if cells == 1:
-            t = lo[0] + nx * (lo[1] + ny * lo[2])
-            node(int(root[t]), [o[a] + lo[a] * s[a] for a in range(3)], s, path)
-            return
-        a = int(np.argmax([hi[b] - lo[b] for b in range(3)]))
-        mid = lo[a] + (hi[a] - lo[a]) // 2
-        below, above = list(hi), list(lo)
-        below[a], above[a] = mid, mid
-        plane = o[a] + mid * s[a]
-        block(lo, below, [*path, (a, plane, 0)])
-        block(above, hi, [*path, (a, plane, 1)])
-
-    block([0, 0, 0], [nx, ny, nz], [])
+    for n, t in zip(level0[some[level0] & ~whole[level0]], roots[some[level0] & ~whole[level0]]):
+        t = int(t)
+        node(int(n), [(t % nx) * one, (t // nx % ny) * one, (t // (nx * ny)) * one], one)
     return out
+
+
+def _merged(full):
+    """The cells of a boolean ``(nz, ny, nx)`` grid as boxes ``(i0, i1, j0, j1, k0,
+    k1)``: runs along x, merged into rectangles along y where the next row has the
+    same run, those into boxes along z where the next plane has the same rectangle."""
+    nz, ny, nx = full.shape
+    boxes, open_boxes = [], {}
+    for k in range(nz + 1):
+        rects = set()
+        if k < nz and full[k].any():
+            open_rects = {}
+            for j in range(ny + 1):
+                runs = set()
+                if j < ny and full[k, j].any():
+                    d = np.diff(np.concatenate(([0], full[k, j].view(np.int8), [0])))
+                    runs = set(zip(np.flatnonzero(d == 1).tolist(),
+                                   np.flatnonzero(d == -1).tolist()))
+                for run in [r for r in open_rects if r not in runs]:
+                    rects.add((*run, open_rects.pop(run), j))
+                for run in runs:
+                    open_rects.setdefault(run, j)
+        for rect in [r for r in open_boxes if r not in rects]:
+            boxes.append((*rect, open_boxes.pop(rect), k))
+        for rect in rects:
+            open_boxes.setdefault(rect, k)
+    return sorted(boxes)
+
+
+def _visibility_tree(every):
+    """A tree of axis planes over every rank's boxes (``every[rank]``, disjoint
+    integer boxes ``(i0, i1, j0, j1, k0, k1)``), the same on every rank: each node
+    splits its boxes by the plane, among those crossing none, that halves them most
+    evenly; where no plane crosses none (boxes interlocked as a pinwheel), by the
+    plane crossing fewest, those boxes cut in two there. ``[(rank, box, path)]``, a
+    leaf each, ``path`` the splits down to it, ``(axis, plane, side)``, side 0 below.
+    Any view orders the leaves front to back by their paths (``_places``)."""
+    items = [(rank, tuple(int(v) for v in box)) for rank, mine in enumerate(every)
+             for box in mine]
+    out = []
+    stack = [(items, [])]
+    while stack:
+        items, path = stack.pop()
+        if len(items) == 1:
+            out.append((items[0][0], items[0][1], path))
+            continue
+        if not items:
+            continue
+        boxes = np.array([box for _, box in items], np.int64)
+        axis, plane = _separating(boxes)
+        if axis is None:
+            axis, plane = _cutting(boxes)
+        below, above = [], []
+        for rank, box in items:
+            lo, hi = box[2 * axis], box[2 * axis + 1]
+            if hi <= plane:
+                below.append((rank, box))
+            elif lo >= plane:
+                above.append((rank, box))
+            else:
+                cut = list(box)
+                cut[2 * axis + 1] = plane
+                below.append((rank, tuple(cut)))
+                cut = list(box)
+                cut[2 * axis] = plane
+                above.append((rank, tuple(cut)))
+        stack.append((above, [*path, (axis, plane, 1)]))
+        stack.append((below, [*path, (axis, plane, 0)]))
+    return out
+
+
+def _separating(boxes):
+    """The axis plane crossing none of ``boxes`` (``(n, 6)``) with boxes on both sides
+    that halves them most evenly (the lower axis on a tie): ``(axis, plane)``, or
+    ``(None, None)``."""
+    n = len(boxes)
+    best = None
+    for axis in range(3):
+        lo, hi = boxes[:, 2 * axis], boxes[:, 2 * axis + 1]
+        order = np.argsort(lo, kind="stable")
+        lo_sorted = lo[order]
+        reach = np.maximum.accumulate(hi[order])
+        # A plane at the k-th lowest start crosses nothing when every box starting
+        # before it ends by it.
+        k = np.flatnonzero(reach[:-1] <= lo_sorted[1:]) + 1
+        if len(k):
+            i = int(np.argmin(np.abs(2 * k - n)))
+            score = abs(2 * int(k[i]) - n)
+            if best is None or score < best[0]:
+                best = (score, axis, int(lo_sorted[k[i]]))
+    return (None, None) if best is None else best[1:]
+
+
+def _cutting(boxes):
+    """The axis plane, at a face of one of ``boxes`` strictly inside their bounds,
+    crossing fewest of them, most evenly on a tie: ``(axis, plane)``."""
+    n = len(boxes)
+    best = None
+    for axis in range(3):
+        lo, hi = boxes[:, 2 * axis], boxes[:, 2 * axis + 1]
+        planes = np.unique(np.concatenate((lo, hi)))
+        planes = planes[(planes > lo.min()) & (planes < hi.max())]
+        if not len(planes):
+            continue
+        starts = np.searchsorted(np.sort(lo), planes, side="left")     # lo < plane
+        ends = np.searchsorted(np.sort(hi), planes, side="right")      # hi <= plane
+        crossing = starts - ends
+        balance = np.abs(starts + ends - n)
+        i = int(np.lexsort((balance, crossing))[0])
+        score = (int(crossing[i]), int(balance[i]))
+        if best is None or score < best[0]:
+            best = (score, axis, int(planes[i]))
+    return best[1:]
 
 
 def _places(paths, view):

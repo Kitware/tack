@@ -31,7 +31,7 @@ from test_octree_volume import (
 import tack.dataset as td
 import tack.rendering as tr
 from tack.dataset.ghosts import Ghosts
-from tack.rendering._octree import _fragments
+from tack.rendering._octree import _fragments, _places, _visibility_tree
 
 pytestmark = pytest.mark.quick
 
@@ -67,6 +67,84 @@ def test_the_ranks_boxes_tile_the_domain(cut):
         inside = ((centres[part][:, None, :] > mine[None, :, ::2]) &
                   (centres[part][:, None, :] < mine[None, :, 1::2])).all(axis=2)
         assert (inside.sum(axis=1) == 1).all()
+
+
+def test_a_rank_of_whole_roots_renders_a_box_of_them():
+    """Fragments follow the partition: ranks holding slabs of whole roots, which a
+    bisection of the root grid would cut into many nodes, render one box each."""
+    whole = octree(levels=2)
+    leaf = np.flatnonzero(whole.is_leaf)
+    z = whole._tree[leaf] // 4                          # the roots' plane, 2 x 2 x 2
+
+    def run(world):
+        part = td.ghost_cells(local(whole, leaf[z == world.rank], world))
+        return _fragments(part)
+
+    out = _run(2, run)
+    assert [len(mine) for mine in out] == [1, 1]
+    assert [box for box, _ in out[0]] == [(0.0, 1.0, 0.0, 1.0, 0.0, 0.5)]
+
+
+def _pinwheel():
+    """Five boxes no axis plane separates (four around a centre, extruded along z),
+    dealt to two ranks, and a third's box beside them."""
+    return [[(0, 2, 0, 1, 0, 2), (1, 2, 1, 2, 0, 2), (0, 1, 1, 3, 0, 2)],
+            [(2, 3, 0, 2, 0, 2), (1, 3, 2, 3, 0, 2)],
+            [(3, 5, 0, 3, 0, 2)]]
+
+
+def _disjoint(rng, count):
+    """``count`` disjoint random boxes on a 12^3 lattice, dealt to three ranks."""
+    taken = np.zeros((12, 12, 12), bool)
+    every = [[], [], []]
+    while sum(map(len, every)) < count:
+        lo = rng.integers(0, 11, 3)
+        hi = np.minimum(lo + rng.integers(1, 5, 3), 12)
+        if not taken[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]].any():
+            taken[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = True
+            every[int(rng.integers(0, 3))].append(
+                tuple(int(v) for a in range(3) for v in (lo[a], hi[a])))
+    return every
+
+
+@pytest.mark.parametrize("seed", [None, 0, 1, 2])
+def test_the_visibility_tree_orders_any_boxes(seed):
+    """The tree over every rank's boxes cuts a box only where no plane separates it
+    (a pinwheel), its leaves tile each rank's boxes, and every view orders them
+    front to back: where the eye is on one box's side of every plane between two,
+    that one comes first."""
+    rng = np.random.default_rng(seed)
+    every = _pinwheel() if seed is None else _disjoint(rng, 40)
+    tree = _visibility_tree(every)
+    count = sum(map(len, every))
+    if seed is None:
+        assert count < len(tree) <= count + 2             # the pinwheel cut once or twice
+    for rank, mine in enumerate(every):
+        leaves = np.array([box for r, box, _ in tree if r == rank])
+        volume = (leaves[:, 1::2] - leaves[:, ::2]).prod(axis=1).sum()
+        mine = np.array(mine)
+        assert volume == (mine[:, 1::2] - mine[:, ::2]).prod(axis=1).sum()
+        assert all(((mine[:, ::2] <= b[::2]) & (b[1::2] <= mine[:, 1::2])).all(1).any()
+                   for b in leaves)
+    boxes = np.array([box for _, box, _ in tree], float)
+    paths = [[] for _ in every]
+    keys = []
+    for rank, _, path in tree:
+        keys.append((rank, len(paths[rank])))
+        paths[rank].append(path)
+    for _ in range(20):
+        eye = rng.uniform(-5, 17, 3)
+        up = (0, 0, 1) if np.linalg.norm(np.cross(eye - 6, (0, 0, 1))) > 1 else (0, 1, 0)
+        view = tr.perspective(eye, (6, 6, 6), up, 40, 1.0, 0.1, 100.0)
+        places = _places(paths, view)
+        place = np.array([places[key] for key in keys])
+        for a in range(len(boxes)):
+            for b in range(len(boxes)):
+                below = boxes[a, 1::2] <= boxes[b, ::2]       # a below b along an axis
+                above = boxes[a, ::2] >= boxes[b, 1::2]
+                a_side = np.where(below, eye < boxes[a, 1::2], eye > boxes[a, ::2])
+                if (below | above).any() and a_side[below | above].all():
+                    assert place[a] < place[b]
 
 
 @pytest.mark.parametrize("mode", ["corners", "tents", "leaf"])

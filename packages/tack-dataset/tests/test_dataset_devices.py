@@ -537,3 +537,34 @@ def test_every_algorithm_takes_fields_of_implicit_values(name, make):
             for key in want.fields:
                 np.testing.assert_array_equal(have.fields[key].values.numpy(),
                                               want.fields[key].values.numpy())
+
+
+def test_an_octree_moves_with_everything_and_computes_the_same(second):
+    """An octree, and a rank's part of one (placeholders marked), moved to another
+    device: its nodes, marks and fields there, what it derives made there, and its
+    filters giving the same there; a view (``with_fields``) a plain octree."""
+    from test_octree_local import local, parts
+    from test_octree_topology import _without_a_tree
+
+    here = tack.device("cpu")
+    whole = _without_a_tree(3)
+    part = local(whole, parts(whole, "along the curve", 3)[1])
+    for octree in (whole, part):
+        moved = octree.to_device(second)
+        assert moved is not octree and moved.device == second
+        for values in (moved.tree, moved.level, moved.key, moved.marks,
+                       *moved.fields.values()):
+            assert values._device.memory_domain == ("cpu", 1)
+        np.testing.assert_array_equal(moved.marks.numpy(), octree.marks.numpy())
+        np.testing.assert_array_equal(moved.key.numpy(), octree.key.numpy())
+        np.testing.assert_array_equal(moved.fields["rho"].numpy(), octree.fields["rho"].numpy())
+        assert all(_on(second, a) for a in moved.geometry())
+        assert _on(second, moved.children().children)
+        up, there = td.average_up(octree), td.average_up(moved)
+        assert _on(second, there.fields["rho"])
+        np.testing.assert_array_equal(there.fields["rho"].numpy(), up.fields["rho"].numpy())
+        assert moved.to_device(second) is moved and octree.to_device(here) is octree
+    whole.fields["twice"] = tack.array(whole.fields["rho"].numpy() * 2)
+    view = whole.with_fields(["twice"]).to_device(second)
+    assert type(view) is td.OctreeDataSet and list(view.fields) == ["twice"]
+    assert whole.device == here and "rho" in whole.fields

@@ -25,7 +25,9 @@ boxes before exchange, including children outside the receiving region's halo.
 its region projects (``screen_rect``); the image's rows are dealt to the ranks in
 bands, each rank sends each band's owner its part of that band, each owner composites
 what it receives front to back, and rank 0 gathers the bands. Every message goes
-through ``tack.communication``."""
+through ``tack.communication``. ``composite_fragments`` takes any number of fragments
+a rank (the octree renderer's boxes), each with its place in one order of every
+rank's; ``composite`` is its case of one region a rank."""
 
 
 import numpy as np
@@ -125,32 +127,53 @@ def composite(world, picture, rect, order, size, device):
     """The ranks' pictures composited, on rank 0 (``None`` on the others): ``picture``
     this rank's ``(h, w, 4)`` premultiplied RGBA, nonzero only in ``rect`` (its
     region's ``screen_rect``), ``order`` the regions (one a rank) nearest first."""
+    r0, r1, c0, c1 = rect
+    place = {region: k for k, region in enumerate(order)}[world.rank]
+    return composite_fragments(world, [(place, picture[r0:r1, c0:c1], rect)], size, device)
+
+
+def composite_fragments(world, fragments, size, device):
+    """The ranks' fragments composited front to back, on rank 0 (``None`` on the
+    others), by direct send: each rank owns a band of the image's rows, receives
+    every fragment's part of it, and composites them in their places.
+
+    ``fragments`` is this rank's ``(place, picture, rect)``: ``place`` the fragment's
+    in one order of every rank's, nearest first; ``picture`` its premultiplied RGBA
+    over ``rect`` alone (``(row1 - row0, col1 - col0, 4)``); ``rect`` its pixels
+    ``(row0, row1, col0, col1)``, half open, row 0 at the top. A rank may have any
+    number, none included, and every rank calls it."""
     w, h = (int(v) for v in size)
     me, n = world.rank, world.size
     blocks = tc.Blocks([device], world)
     bands = _bands(h, n)
-    r0, r1, c0, c1 = rect
     outgoing = {me: {}}
     with device:
         for rank, (b0, b1) in enumerate(bands):
-            a, z = max(r0, b0), min(r1, b1)
-            if a >= z or c0 >= c1:
-                continue
-            part = np.ascontiguousarray(picture[a:z, c0:c1], np.float32).reshape(-1, 4)
-            outgoing[me][rank] = {"rect": tack.array(np.array([a, z, c0, c1], np.int64),
-                                                     tack.i64),
-                                  "rgba": tack.array(part, tack.vec4(tack.f32))}
+            message = {}
+            for place, picture, (r0, r1, c0, c1) in fragments:
+                a, z = max(r0, b0), min(r1, b1)
+                if a >= z or c0 >= c1:
+                    continue
+                part = np.ascontiguousarray(picture[a - r0:z - r0], np.float32).reshape(-1, 4)
+                k = len(message) // 2
+                message[f"rect{k}"] = tack.array(np.array([a, z, c0, c1, place], np.int64),
+                                                 tack.i64)
+                message[f"rgba{k}"] = tack.array(part, tack.vec4(tack.f32))
+            if message:
+                outgoing[me][rank] = message
     received = blocks.exchange(outgoing)[me]
     b0, b1 = bands[me]
-    rank_of_region = {region: k for k, region in enumerate(order)}
+    parts = []
+    for message in received.values():
+        for k in range(len(message) // 2):
+            fa, fz, fc0, fc1, place = (int(v) for v in message[f"rect{k}"].numpy())
+            parts.append((place, fa, fz, fc0, fc1, message[f"rgba{k}"]))
     with device:
         band = tack.zeros(((b1 - b0) * w,), tack.vec4(tack.f32))
-        for source in sorted(received, key=lambda s: rank_of_region[s]):
-            message = received[source]
-            fa, fz, fc0, fc1 = (int(v) for v in message["rect"].numpy())
+        for _, fa, fz, fc0, fc1, rgba in sorted(parts, key=lambda part: part[0]):
             rows, cols = fz - fa, fc1 - fc0
             if rows and cols:
-                _under(band, message["rgba"], fa - b0, fc0, cols, rows, cols, w)
+                _under(band, rgba, fa - b0, fc0, cols, rows, cols, w)
         gathered = blocks.exchange({me: {0: {"band": band}}})[me]
     if me != 0:
         return None

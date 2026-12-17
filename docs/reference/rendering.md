@@ -16,6 +16,10 @@ any GPU backend, whichever holds the data.
 | Render a hierarchy over MPI ranks | `tr.AMRRenderer(amr, "density")` on every rank, then `render(...)` on every rank | The picture on rank 0, `None` on the others |
 | Balance the ranks for a transfer function | `tr.AMRRenderer(amr, "density", balance=(table, lo, hi))`, or `rebalance(table, lo, hi)` | Regions cut by the cells the table shows |
 | Balance the ranks for a view | `renderer.rebalance(measured=True)` after a frame | Regions cut again by each rank's last march |
+| Render an octree's cell field | `tr.OctreeRenderer(octree, "density").render(view, (w, h), table)` | As for AMR; `reconstruction="tents"` or `"leaf"` for the exact tents or each leaf's value |
+| Render an octree over MPI ranks | each rank's part grown by `td.ghost_cells`, then `tr.OctreeRenderer(part, "density")` and `render(...)` on every rank | The picture on rank 0, `None` on the others |
+| Make an octree's corner values once | `tr.corner_values(octree, "density", "pressure")` | Per field 8 values a node, to pass as `corners=` |
+| Draw a volume in a VTK scene (WebGPU) | `TackVolumeMapper(field="density")` from `tack.interop.vtk.volume`, its input a `vtkTackOctreeGrid`, `vtkHyperTreeGrid`, `vtkTackAMRDataSet` or `vtkOverlappingAMR` | A `vtkVolume` VTK draws with its geometry, Tack marching the rays |
 | Render your own field | `tr.VolumeRenderer(sampler, bounds, cell, grid, lows, highs)` | A renderer of any device class with `sample(p, first, stop)` |
 
 **AMR hierarchies.** Every active cell (one no finer box covers) is a tent
@@ -50,6 +54,43 @@ again for another table. A view adds what the table cannot tell, so
 `rebalance(measured=True)`, after a frame, scales each region's weight by what its
 rank's march took. Each rebalance moves boxes between ranks, once.
 
+**Octrees.** `OctreeRenderer` samples an `OctreeDataSet`'s leaves, found by a
+descent from the root cell holding the point. Its default reconstruction,
+`"corners"`, evaluates the leaves' tents (as AMR's: each visible leaf a tent about
+its centre twice its size wide, the value their weighted mean) once at each leaf's
+eight corners (`corner_values`), and a sample is trilinear in its leaf: equal to
+the tents at the corners, continuous across faces of equal leaves, and one
+descent and eight values a sample. `"tents"` evaluates the tents at every sample
+(a descent per level and per cell around the point, so several times slower, up
+to 15 levels), and `"leaf"` takes each leaf's own value. In a 2:1 balanced octree
+(no leaf touching one more than a level coarser across a face, edge or corner, as
+xRAGE's and RAMSES's) the corner values are made in one pass from each leaf's 26
+neighbours, two fields at once; in any other the tents of every level are
+evaluated at each corner. `chunk=` makes them in launches of that many nodes, so a
+viewer keeps drawing meanwhile. Hidden leaves show nothing with corners and leaf
+values; with tents, a visible neighbour's tent reaches half its size into one.
+
+**An octree over MPI ranks.** Each rank holds its part of the forest, grown by its
+ghost ring (`td.ghost_cells`), and every rank makes the renderer and calls `render`
+together. No data moves: a rank renders a fragment for each of its boxes, the
+largest nodes of the domain's hierarchy (the root grid bisected, then each tree's
+nodes) whose leaves are all its own, marched over the box's pixels alone. The boxes
+of all ranks tile the domain, and the hierarchy orders them front to back for any
+view, so the fragments composite by direct send as the AMR renderer's regions do.
+The opacity unit (the finest leaf of any rank) and the value range are the whole
+forest's, and the picture agrees with one process's up to where the steps fall.
+
+**In a VTK scene.** `tack.interop.vtk.volume.TackVolumeMapper` is a VTK volume
+mapper for VTK's WebGPU renderer (VTK master's `vtkWebGPUExternalVolumeMapper`): VTK
+draws the opaque geometry, the mapper reads the depth it left, `OctreeRenderer` or
+`AMRRenderer` marches the rays to it on Tack's device, and VTK blends the picture
+over the frame. The volume property's color and scalar opacity functions are the
+transfer function (over the color function's range), and its scalar opacity unit
+distance, in world units, the opacity's unit. The renderer, with its corner values,
+is kept between frames until the input, its modification time, the field or the
+reconstruction changes. It works in one process; over ranks, use the renderers
+directly.
+
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each
 knowing the values its samples can take, and within the macrocells fine levels
@@ -61,6 +102,9 @@ reach by cells `1 << divide` to a side.
       members:
         - AMRRenderer
         - VolumeRenderer
+        - OctreeRenderer
+        - OctreeTents
+        - corner_values
         - perspective
         - vtk_view
         - vtk_table

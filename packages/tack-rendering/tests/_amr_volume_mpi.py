@@ -277,6 +277,37 @@ def check_cuts(world):
         print(f"ok: cuts, {world.size} ranks", flush=True)
 
 
+def check_fragments(world):
+    """``mode="fragments"``: boxes dealt round-robin stay where they are, each rank's
+    rays recording their stretches in its own boxes' cells; one process's picture
+    within a step at each crossing, no ray past the cap, and progressive pictures
+    ending in the whole picture bit for bit (#707)."""
+    for name, field, table in (("blobs", case._blobs, case._ramp_table()),
+                               ("constant", case._constant, case._flat_table(0.05))):
+        ranks = tr.AMRRenderer(hierarchy(world, field), "f", mode="fragments")
+        alone = tr.AMRRenderer(hierarchy(tc.World(), field), "f") if world.rank == 0 else None
+        worst = 0.0
+        for eye, up in VIEWS:
+            view = tr.perspective(eye, (0.5, 0.5, 0.5), up, 40, 4 / 3, 0.05, 10.0)
+            got = ranks.render(view, case.SIZE, table, 0.0, 1.0, unit_distance=4.0)
+            assert ranks.overflow == 0, (name, ranks.overflow)
+            if world.rank == 0:
+                want = alone.render(view, case.SIZE, table, 0.0, 1.0, unit_distance=4.0)
+                d = np.abs(got - want)
+                assert d.max() < 0.05 and d.mean() < 2e-3, (name, d.max(), d.mean())
+                worst = max(worst, float(d.max()))
+    options = {"unit_distance": 4.0, "budget": 3, "round_ms": None}
+    plain = ranks.render(view, case.SIZE, table, 0.0, 1.0, **options)
+    shown = []
+    got = ranks.render(view, case.SIZE, table, 0.0, 1.0, progress=shown.append,
+                       progress_ms=0.0, **options)
+    if world.rank == 0:
+        assert len(shown) > 1
+        np.testing.assert_array_equal(got, plain)
+        print(f"ok: fragments, {world.size} ranks, largest difference {worst:.2g}, "
+              f"{len(shown)} progressive pictures", flush=True)
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
@@ -285,6 +316,7 @@ def main():
     check_interrupts(world)
     check_geometry_first(world)
     check_cuts(world)
+    check_fragments(world)
     if world.size == 2:
         check_refined_halo(world)
     for name, field, table in (("blobs", case._blobs, case._ramp_table()),

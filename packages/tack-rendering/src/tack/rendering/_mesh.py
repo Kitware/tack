@@ -28,7 +28,6 @@ overshoot its nodes, so its cells never hide a macrocell by their values.
 
 import math
 import time
-import warnings
 
 import numpy as np
 
@@ -769,60 +768,9 @@ class MeshRenderer(VolumeRenderer):
         self._every_ranks(blocks, local)
         self.world = world
         self.pieces = "fragments over ranks"
+        self._fragmenting = True
         #: The last march's fragments (``FragmentRecord``), over ranks.
         self._fragments = None
-
-    def _over_ranks_path(self):
-        return (self.mode == "fragments" and getattr(self, "world", None) is not None \
-            and self.world.size > 1) or VolumeRenderer._over_ranks_path(self)
-
-    def _record(self, count):
-        if self.pieces != "fragments over ranks" or self._empty:
-            return None
-        from tack.rendering._march import FragmentRecord
-
-        with self.device:
-            self._fragments = FragmentRecord.made(count, self.sample_origin)
-        return self._fragments
-
-    def _composited(self, view, size, picture, final=True):
-        if self.pieces != "fragments over ranks":
-            return VolumeRenderer._composited(self, view, size, picture, final)
-        from tack.rendering._compositor import composite_reentrant
-        from tack.rendering._ranks import screen_rect
-
-        t = time.perf_counter()
-        pieces = []
-        if not self._empty and self._fragments is not None:
-            pieces = [(self._fragments, screen_rect(view, size, self.bounds))]
-        stats = {}
-        out = composite_reentrant(self.world, pieces, size, self.device, stats=stats,
-                                  tidy=final)
-        if final and self._fragments is not None:
-            self.overflow = int(self._fragments.overflow.numpy()[0])
-            if self.overflow:
-                warnings.warn(f"{self.overflow} stretches of rays joined the last of their "
-                              f"{self._fragments.CAP} fragments: where another rank's lay "
-                              "between, the picture is approximate", RuntimeWarning,
-                              stacklevel=4)
-        self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
-        self.timings["composite"] = stats
-        return out
-
-    def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
-               min_step, jitter, divide, region, budget=None, round_ms=None, stop=None,
-               deadline=None, between=None):
-        if getattr(self, "_empty", False):
-            # A region no cell reaches draws nothing, but still composites.
-            w, h = (int(v) for v in size)
-            with self.device:
-                out = tack.zeros((w * h,), tack.vec4(tack.f32))
-            self.timings = {"rays_ms": 0.0, "march_ms": 0.0, "rounds": 0, "rounds_ms": []}
-            self.truncated, self.interrupted = 0, False
-            return out
-        return VolumeRenderer._march(self, view, size, table, lo, hi, depth, sample_distance,
-                                     unit_distance, min_step, jitter, divide, region, budget,
-                                     round_ms, stop, deadline, between)
 
     def _by_regions(self, pieces, field, macrocells):
         """Each piece its own renderer, over its region of ``orderable``'s planes,

@@ -52,6 +52,17 @@ hierarchy, including children outside the receiving rank's region. Every rank
 calls `render` with the same view and picture size. A rank with no input boxes
 uses its configured default device.
 
+**AMR in place.** `AMRRenderer(amr, field, mode="fragments")` cuts no region: each
+rank renders its own boxes where they are, from them and a ring of other ranks' boxes
+within a tent's reach, sent once. The ring's cells take part in the tents, but a
+sample is data only where the finest active cell holding it is in one of the rank's
+own boxes, so the ranks' samples partition the hierarchy; the march records each
+stretch as a fragment and every rank's are merged by depth, as for meshes (below).
+For a hierarchy a simulation spread along its own curve, which redistributing would
+move nearly whole every step. On the tests' hierarchy dealt box by box over 3 ranks,
+it is one process's picture within 0.025 (a step at each crossing), against 0.002
+for the regions.
+
 By default the regions balance the boxes' cells, but what a rank marches depends on
 what the transfer function shows: a region whose values the table hides costs little.
 `balance=(table, lo, hi)` weighs instead each active cell the table can show, by its

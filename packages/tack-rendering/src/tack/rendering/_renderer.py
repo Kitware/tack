@@ -290,9 +290,16 @@ class VolumeRenderer:
         """The picture as a device array of ``w * h`` RGBA, marched in rounds of
         bounded launches (``_rounds``), or in one launch where ``budget`` and
         ``round_ms`` are both ``None``; ``deadline`` (a ``time.perf_counter()``) and
-        ``between`` (called with the picture after each round) as ``_rounds``."""
+        ``between`` (called with the picture after each round) as ``_rounds``. A rank
+        with nothing to march over ranks (``_empty``) draws nothing, and composites."""
         t0 = time.perf_counter()
         w, h = (int(v) for v in size)
+        if getattr(self, "_empty", False):
+            with self.device:
+                out = tack.zeros((w * h,), tack.vec4(tack.f32))
+            self.timings = {"rays_ms": 0.0, "march_ms": 0.0, "rounds": 0, "rounds_ms": []}
+            self.truncated, self.interrupted = 0, False
+            return out
         count = w * h
         f32 = np.float32
         table = transfer_table(table)
@@ -396,7 +403,14 @@ class VolumeRenderer:
 
     def _record(self, count):
         """Where a march of ``count`` rays records its fragments: nowhere (None), but
-        for a renderer whose pictures composite as fragments."""
+        for a renderer whose pictures composite as fragments (``_fragmenting``)."""
+        if not getattr(self, "_fragmenting", False) or getattr(self, "_empty", False):
+            return None
+        from tack.rendering._march import FragmentRecord
+
+        with self.device:
+            self._fragments = FragmentRecord.made(count, self.sample_origin)
+        return self._fragments
 
     def _rounds(self, rays, active, count, arguments, most, truncated, budget, round_ms,
                 stop, deadline=None, between=None):
@@ -665,11 +679,14 @@ class VolumeRenderer:
 
     def _over_ranks_path(self):
         """Whether ``render`` composites over ranks."""
-        return getattr(self, "region", None) is not None
+        return getattr(self, "region", None) is not None or getattr(self, "_fragmenting", False)
 
     def _composited(self, view, size, picture, final=True):
         """Over ranks, every rank's picture composited front to back on rank 0
-        (``final``: the frame's, not a progressive one)."""
+        (``final``: the frame's, not a progressive one); or, for a renderer of
+        fragments (``_fragmenting``), every rank's fragments merged by depth."""
+        if getattr(self, "_fragmenting", False):
+            return self._fragments_composited(view, size, final)
         from tack.rendering._ranks import composite, front_to_back, screen_rect
 
         t = time.perf_counter()
@@ -677,6 +694,32 @@ class VolumeRenderer:
         order = front_to_back(self.tree, view, *self._lattice)
         stats = {}
         out = composite(self.world, picture, rect, order, size, self.device, stats)
+        self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
+        self.timings["composite"] = stats
+        return out
+
+    def _fragments_composited(self, view, size, final):
+        """Every rank's last march's fragments, merged by depth, on rank 0
+        (``composite_reentrant``); the records left untidied while the march goes on
+        (``final`` false). A rank with nothing to march takes part without any."""
+        from tack.rendering._compositor import composite_reentrant
+        from tack.rendering._ranks import screen_rect
+
+        t = time.perf_counter()
+        record = getattr(self, "_fragments", None)
+        pieces = []
+        if not getattr(self, "_empty", False) and record is not None:
+            pieces = [(record, screen_rect(view, size, self.bounds))]
+        stats = {}
+        out = composite_reentrant(self.world, pieces, size, self.device, stats=stats,
+                                  tidy=final)
+        if final and record is not None:
+            #: Fragments over ranks: how many stretches joined the last past the cap.
+            self.overflow = int(record.overflow.numpy()[0])
+            if self.overflow:
+                warnings.warn(f"{self.overflow} stretches of rays joined the last of their "
+                              f"{record.CAP} fragments: where another rank's lay between, "
+                              "the picture is approximate", RuntimeWarning, stacklevel=4)
         self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
         self.timings["composite"] = stats
         return out
@@ -835,13 +878,18 @@ class AMRRenderer(VolumeRenderer):
     balance : tuple of (numpy.ndarray, float, float), optional
         Over MPI ranks, a transfer function ``(table, lo, hi)`` to balance the
         regions by (see Notes); by default they balance the boxes' cells.
+    mode : str, optional
+        Over MPI ranks: ``"redistribute"`` (default), each rank rendering a kd
+        region and the pictures composited in order; or ``"fragments"``, each
+        rank rendering its own boxes where they are and the rays' stretches
+        composited by depth (see Notes). In one process, either is the same.
 
     Raises
     ------
     ValueError
         If the hierarchy is not 3D, has ghost layers or boxes off its
-        lattice, ``bits`` is neither 16 nor 32, or ``balance`` is given in
-        one process.
+        lattice, ``bits`` is neither 16 nor 32, ``balance`` is given in
+        one process or with ``mode="fragments"``, or ``mode`` is neither.
     TypeError
         If a box is not an image, or the field is not a scalar cell field.
     NotImplementedError
@@ -863,12 +911,31 @@ class AMRRenderer(VolumeRenderer):
     whose region the table mostly hides takes more of the domain.
     ``rebalance`` cuts the regions again for another table, moving boxes
     between ranks once.
+
+    With ``mode="fragments"`` no region is cut: each rank renders its own boxes
+    where they are, from them and a ring of other ranks' boxes within a tent's
+    reach (``_ranks.own_ring``), its rays over its own boxes' box. A sample is
+    data only where the finest active cell holding it is in one of the rank's
+    own boxes, so the ranks' samples partition the hierarchy; the march records
+    each stretch as a fragment, and every rank's are merged by depth
+    (``composite_reentrant``), as ``MeshRenderer(mode="fragments")`` does. For
+    a hierarchy a simulation spread by its own balancing, not by kd regions.
     """
 
-    def __init__(self, amr, field, macrocells=64, bits=32, keep=None, balance=None):
+    def __init__(self, amr, field, macrocells=64, bits=32, keep=None, balance=None,
+                 mode="redistribute"):
+        if mode not in ("redistribute", "fragments"):
+            raise ValueError(f"mode is 'redistribute' or 'fragments', not {mode!r}")
         self.world = amr.world
+        #: How the ranks' pictures composite (``"redistribute"``, ``"fragments"``).
+        self.mode = mode
         if amr.world.size > 1:
             self._made = (amr, field, macrocells, bits)
+            if mode == "fragments":
+                if balance is not None or keep is not None:
+                    raise ValueError("balance and keep are for mode='redistribute'")
+                self._fragments_over_ranks(amr, field, macrocells, bits)
+                return
             self._over_ranks(amr, field, macrocells, bits, keep, balance)
             return
         if balance is not None:
@@ -944,7 +1011,8 @@ class AMRRenderer(VolumeRenderer):
             a frame was rendered, or neither ``table`` nor ``measured`` is given.
         """
         if getattr(self, "region", None) is None:
-            raise ValueError("rebalance is for a hierarchy over MPI ranks")
+            raise ValueError("rebalance is for a hierarchy over MPI ranks, in "
+                             "mode='redistribute'")
         from tack.rendering._ranks import box_extents, measured_weights
 
         amr, field, macrocells, bits = self._made
@@ -973,6 +1041,49 @@ class AMRRenderer(VolumeRenderer):
             weights = visible_weights(amr, field, table, self.range[0] if lo is None else lo,
                                       self.range[1] if hi is None else hi)
         self._over_ranks(amr, field, macrocells, bits, None, weights=weights)
+
+    def _fragments_over_ranks(self, amr, field, macrocells, bits):
+        """This rank's own boxes where they are, with the ring their tents read, and
+        the renderer of them; the unit and range every rank's."""
+        from tack.rendering._amr import OwnedCodedTents, OwnedTents, _hierarchy_of
+        from tack.rendering._ranks import lattices, own_ring
+
+        if amr.dimension != 3:
+            raise ValueError("the AMR volume renderer takes a 3D hierarchy")
+        if amr.layers:
+            raise ValueError("the AMR volume renderer takes boxes without ghost layers")
+        if bits not in (16, 32):
+            raise ValueError(f"bits is 16 or 32, not {bits}")
+        spacings, origin = lattices(amr)
+        mine = next(iter(amr), None)
+        device = mine[1].device if mine is not None else tack.get_default_device()
+        levels, value_range, owned = own_ring(amr, field, device)
+        self.region = None
+        self._fragmenting = True
+        self._fragments = None
+        self.overflow = 0
+        self._empty = not levels or not any(flags.any() for flags in owned)
+        if self._empty:
+            self.device, self.range = device, value_range
+            self.cell = float(spacings[-1].min())
+            self.timings, self.truncated, self.interrupted, self._rate = {}, 0, False, None
+            self.bounds = self.extent = (0.0,) * 6
+            return
+        from tack.dataset._kd import scales
+
+        scale = scales(amr.ratios, amr.num_levels)
+        own = np.concatenate([np.stack([lo[flags], hi[flags]], axis=1) * scale[level]
+                              for level, ((lo, hi, _, _), flags) in enumerate(zip(levels, owned))
+                              if flags.any()])
+        bounds = (own[:, 0].min(axis=0), own[:, 1].max(axis=0))
+        with device:
+            hierarchy, host = _hierarchy_of(levels, amr.ratios, spacings, origin, bounds)
+            hierarchy.box_owned = tack.array(np.concatenate(owned).astype(np.int32))
+            tents = OwnedTents(hierarchy) if bits == 32 else OwnedCodedTents(hierarchy,
+                                                                            value_range)
+        # The unit of opacity is the whole hierarchy's finest cell, as over regions.
+        self._made_from(tents, hierarchy, host, value_range, device, macrocells, bits,
+                        cell=float(spacings[-1].min()))
 
     def _over_ranks(self, amr, field, macrocells, bits, keep, balance=None, weights=None):
         from tack.dataset.algorithms.redistribute import kd_cuts

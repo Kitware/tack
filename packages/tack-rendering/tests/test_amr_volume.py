@@ -1072,13 +1072,14 @@ def test_ranks_composite_to_one_processs_picture(mpiexec, backend):
     deadline gives a frame up, and progressive pictures end in the whole one. Each
     rank's own geometry, composited first, hides the volume as one scene's does. The
     regions are the hierarchy's kd cuts (``renderer.cuts``), and a hierarchy
-    redistributed into them renders the same picture."""
+    redistributed into them renders the same picture. With ``mode="fragments"``
+    the boxes stay where they are, within a step at each crossing."""
     import os
 
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script, backend)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 29, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 30, run.stdout + run.stderr
 
 
 def test_kd_regions_cut_the_domain_by_weight():
@@ -1198,3 +1199,14 @@ def test_balance_weights_need_no_f64():
         assert (weights > hidden).any()
     finally:
         tack.set_default_device("cpu")
+
+
+def test_fragments_mode_in_one_process_and_what_it_refuses():
+    """In one process either mode is the one picture; a mode not known, and balance
+    with fragments over ranks, are refused (#707)."""
+    amr = hierarchy()
+    a = tr.AMRRenderer(amr, "f").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+    b = tr.AMRRenderer(amr, "f", mode="fragments").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+    np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError, match="mode is"):
+        tr.AMRRenderer(amr, "f", mode="pieces")

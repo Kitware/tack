@@ -530,8 +530,9 @@ class Tents:
             at += table.size
             made += count
         values = tack.empty((made * int(PADDED) ** 3,), tack.f32)
-        _fill_bricks(hierarchy, tack.array(np.concatenate(slots).astype(np.int32).reshape(-1)),
-                     values)
+        slots = tack.array(np.concatenate(slots).astype(np.int32).reshape(-1))
+        _fill_bricks(hierarchy, slots, values)
+        self._bricks_filled(hierarchy, slots, len(values))
         self.values = values
         self.levels = tack.array(levels.reshape(-1))
         self.sizes = tack.array(sizes.reshape(-1))
@@ -539,6 +540,10 @@ class Tents:
         self.ox, self.oy, self.oz = hierarchy.ox, hierarchy.oy, hierarchy.oz
         self.coarse = float(spacing[0].min())
         self.nlevels = int(hierarchy.nlevels)
+
+    def _bricks_filled(self, hierarchy, slots, count):
+        """Called once the bricks' ``count`` cells are laid out by ``slots`` (each
+        brick's level and first cell): ``_Owned`` keeps a flag a cell."""
 
     @tack.func
     def value(self, n):
@@ -797,6 +802,72 @@ class Tents:
 
 
 @tack.kernel
+def _fill_owned(hierarchy, slots, out):
+    """Each brick cell's box's ``box_owned`` (1 for this rank's own box), 0 in none."""
+    for n in range(out.shape[0]):
+        m = tack.i32(n)
+        s = m // (PADDED * PADDED * PADDED)
+        local = m - s * (PADDED * PADDED * PADDED)
+        box = hierarchy.find(slots[4 * s], slots[4 * s + 1] + local % PADDED,
+                             slots[4 * s + 2] + (local // PADDED) % PADDED,
+                             slots[4 * s + 3] + local // (PADDED * PADDED))
+        flag = 0
+        if box >= 0:
+            flag = hierarchy.box_owned[box]
+        out[n] = tack.u8(flag)
+
+
+class _Owned:
+    """Tents of one rank's own boxes and a ring of other ranks' around them
+    (``AMRRenderer(mode="fragments")`` over ranks): the ring's cells take part in the
+    tents, but a sample is data only where the finest active cell holding it is in
+    one of this rank's own boxes, so every rank's samples partition the hierarchy.
+    ``owned`` holds a flag a brick cell, from ``hierarchy.box_owned``."""
+
+    def _bricks_filled(self, hierarchy, slots, count):
+        owned = tack.empty((count,), tack.u8)
+        _fill_owned(hierarchy, slots, owned)
+        self.owned = owned
+
+    @tack.func
+    def owned_at(self, level, p):
+        """1 where the cell of ``level`` holding ``p`` is in one of this rank's own
+        boxes, else 0."""
+        s = 4 * level
+        i = int(floor((p[0] - self.ox) * self.sizes[s]))
+        j = int(floor((p[1] - self.oy) * self.sizes[s + 1]))
+        k = int(floor((p[2] - self.oz) * self.sizes[s + 2]))
+        out = 0
+        at = self.brick_of(level, i, j, k)
+        if at >= 0:
+            out = tack.i32(self.owned[at + self.within(level, i, j, k)])
+        return out
+
+    @tack.func
+    def sample(self, p, first, stop, hint):
+        """As ``Tents.sample``, valid only where the finest active cell holding ``p``
+        is this rank's own."""
+        num = 0.0
+        den = 0.0
+        size = self.coarse
+        own = 0
+        for wide in range(first, stop):
+            level = tack.i32(wide)
+            n, d, holds = self.level_sum(level, p)
+            num += n
+            den += d
+            if holds == 1:
+                size = self.sizes[4 * level + 3]
+                own = self.owned_at(level, p)
+        out = 0.0
+        reached = 0
+        if den > 0.0 and own == 1:
+            out = num / den
+            reached = 1
+        return out, size, reached, hint
+
+
+@tack.kernel
 def _encode(values, lo, step, codes):
     for n in range(values.shape[0]):
         v = values[n]
@@ -990,3 +1061,13 @@ def _hierarchy_at(hierarchy, ps, values, sizes):
         value, size, _ = hierarchy.sample(ps[n])
         values[n] = value
         sizes[n] = size
+
+
+@tack.device_class
+class OwnedTents(_Owned, Tents):
+    """``Tents`` of one rank's own boxes and a ring (``_Owned``)."""
+
+
+@tack.device_class
+class OwnedCodedTents(_Owned, CodedTents):
+    """``CodedTents`` of one rank's own boxes and a ring (``_Owned``)."""

@@ -38,7 +38,7 @@ from tack.rendering._amr import _cell_scalars, _cell_values, _masked_cells
 from tack.rendering._march import _table_range, _transfer, transfer_table
 
 __all__ = ["box_extents", "composite", "front_to_back", "kd_regions", "measured_weights",
-           "region_boxes", "screen_rect", "visible_weights"]
+           "own_ring", "region_boxes", "ring", "screen_rect", "visible_weights"]
 
 #: How far a region reaches for the cells whose tents meet it, in cells of each level.
 _REACH = 2
@@ -241,11 +241,8 @@ def region_boxes(amr, field, device, regions):
     received from its owner wherever it is (the ring). The value range covers all
     sampled cells across the ranks."""
     world = amr.world
-    me = world.rank
-    nlevels = amr.num_levels
     scale = _scales(amr)
-    every = [amr.boxes(level) for level in range(nlevels)]
-    owner, mine = _owners(amr)
+    every = [amr.boxes(level) for level in range(amr.num_levels)]
 
     def needed(rank, level):
         rlo, rhi = (np.asarray(v, np.float64) for v in regions[rank])
@@ -262,6 +259,52 @@ def region_boxes(amr, field, device, regions):
             f"region {empty[0]} of the domain, {tuple(int(v) for v in regions[empty[0]][0])} "
             f"to {tuple(int(v) for v in regions[empty[0]][1])} in level 0's cells, has no "
             f"box near it: level 0 covers too little of the domain for {world.size} ranks")
+    levels, value_range, _ = ring(amr, field, device, needed)
+    return regions[world.rank], levels, value_range
+
+
+def own_ring(amr, field, device):
+    """What a rank renders its own boxes from, where they are (collective): ``(levels,
+    value_range, owned)``, as ``ring`` gives them, each box any rank holds within
+    ``_REACH`` cells of its level of one of this rank's own boxes (of any level),
+    and ``owned`` this rank's boxes among them."""
+    scale = _scales(amr)
+    every = [amr.boxes(level) for level in range(amr.num_levels)]
+    owner, _ = _owners(amr)
+    extents = [every[level] * scale[level] for level in range(amr.num_levels)]
+    own = [np.concatenate([extents[level][owner[level] == rank].reshape(-1, 2, 3)
+                           for level in range(amr.num_levels)]) for rank in range(amr.world.size)]
+
+    def needed(rank, level):
+        if not len(own[rank]):
+            return np.zeros(0, np.int64)
+        grow = _REACH * scale[level]
+        blo, bhi = extents[level][:, 0], extents[level][:, 1]
+        olo, ohi = own[rank][:, 0], own[rank][:, 1]
+        near = np.zeros(len(blo), bool)
+        # A box meets one of the rank's own grown by its level's reach: in chunks, so
+        # the comparisons stay a few million at a time.
+        step = max(1, 4_000_000 // max(len(olo), 1))
+        for a in range(0, len(blo), step):
+            hit = np.all((blo[a:a + step, None] < ohi[None] + grow)
+                         & (bhi[a:a + step, None] > olo[None] - grow), axis=2)
+            near[a:a + step] = hit.any(axis=1)
+        return np.flatnonzero(near)
+
+    return ring(amr, field, device, needed)
+
+
+def ring(amr, field, device, needed):
+    """The boxes each rank needs (``needed(rank, level)``, indices into
+    ``amr.boxes(level)``), sent once from their owners (collective): ``(levels,
+    value_range, owned)``, per level this rank's as ``(lo, hi, values, masked)`` in
+    ``amr.boxes(level)``'s order, the range of every rank's sampled cells, and per
+    level which of them are this rank's own."""
+    world = amr.world
+    me = world.rank
+    nlevels = amr.num_levels
+    every = [amr.boxes(level) for level in range(nlevels)]
+    owner, mine = _owners(amr)
 
     # Read each source box once and classify it against every child box.
     # Share only the range and validation outcome in this collective.
@@ -317,7 +360,7 @@ def region_boxes(amr, field, device, regions):
             held[(int(level), int(g))] = (values[at:at + n],
                                           None if marks is None else marks[at:at + n])
             at += n
-    levels = []
+    levels, owned = [], []
     for level in range(nlevels):
         ids = needed(me, level)
         if not len(ids):
@@ -325,7 +368,8 @@ def region_boxes(amr, field, device, regions):
         levels.append((every[level][ids, 0], every[level][ids, 1],
                        [held[(level, int(g))][0] for g in ids],
                        [held[(level, int(g))][1] for g in ids]))
-    return regions[me], levels, value_range
+        owned.append(owner[level][ids] == me)
+    return levels, value_range, owned
 
 
 def lattices(amr):

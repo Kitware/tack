@@ -54,7 +54,7 @@ def flow_quantities(data, gradient, level=None):
 
     Parameters
     ----------
-    data : DataSet or AMRDataSet
+    data : DataSet, AMRDataSet or OctreeDataSet
         The dataset.
     gradient : Field or str or tuple
         The gradient (``gradients`` of a 3-vector field: 9 values per entity),
@@ -65,8 +65,9 @@ def flow_quantities(data, gradient, level=None):
 
     Returns
     -------
-    FlowQuantities
-        ``(divergence, vorticity, q_criterion)``, in the gradient's space.
+    FlowQuantities or OctreeDataSet
+        ``(divergence, vorticity, q_criterion)``, in the gradient's space. Of an
+        octree, the octree with them as fields of those names.
 
     Raises
     ------
@@ -80,9 +81,15 @@ def flow_quantities(data, gradient, level=None):
     Of an ``AMRDataSet``, it runs over the box set (``amr.box_set()``, or
     one ``level``'s): every box at once, each box's own, bit for bit; a field
     result is on the set, which ``amr.with_field`` puts on the boxes.
+
+    Of an ``OctreeDataSet``, the gradient is its field by name (``gradients`` of
+    one gives it, ``gradient``), and the result is the octree with the three.
     """
     from tack.dataset.box_set import over_box_set
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        return _octree_flow_quantities(data, gradient, level)
     data = over_box_set(data, [gradient] if isinstance(gradient, str) else [], level)
     gradient = _field(data, gradient)
     if width_of(gradient.values) != 9:
@@ -98,3 +105,33 @@ def flow_quantities(data, gradient, level=None):
     return FlowQuantities(Field(gradient.space, divergence, unit),
                           Field(gradient.space, vorticity, unit),
                           Field(gradient.space, q, units.derived((unit, 2))))
+
+
+def _octree_flow_quantities(octree, gradient, level):
+    """``flow_quantities`` of an ``OctreeDataSet``: the octree with ``divergence``,
+    ``vorticity`` and ``q_criterion`` from its 9-value field ``gradient``."""
+    from tack.dataset.algorithms.octrees import _with
+
+    if not isinstance(gradient, str):
+        raise TypeError("flow_quantities of an OctreeDataSet takes the gradient by name")
+    if level is not None:
+        raise ValueError("an octree's flow quantities are over every level")
+    g = octree._field_values(gradient)
+    if width_of(g) != 9:
+        raise TypeError("flow_quantities takes the gradient of a 3-vector field (9 values)")
+    n = octree.num_nodes
+    dtype = arrays.dtype_of(g)
+    with octree.device:
+        divergence = tack.empty((n,), dtype)
+        vorticity = tack.empty((n,), tack.vec(3, dtype))
+        q = tack.empty((n,), dtype)
+        if n:
+            _flow_quantities(materialize(g), divergence, vorticity, q)
+    out = _with(octree, list(octree.fields))
+    out.fields = {**out.fields, "divergence": divergence, "vorticity": vorticity,
+                  "q_criterion": q}
+    unit = octree.units.get(gradient)
+    if unit is not None:
+        out.units = {**out.units, "divergence": unit, "vorticity": unit,
+                     "q_criterion": units.derived((unit, 2))}
+    return out

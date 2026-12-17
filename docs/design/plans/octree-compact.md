@@ -25,8 +25,12 @@ The tree costs 0.7 bytes a node. On Deep Water Impact it:
 - **renders** the same pictures, bit for bit, faster, in a third to a sixteenth of
   the memory.
 
-This plan makes that layout `OctreeDataSet`'s storage, rebuilds the octree stack
-on it, and renders with a combination that needs no more memory than the octree:
+Filters today also allocate for the worst case and cache what they derive: one
+contour of Deep Water Impact allocates 23 GB for a 30 MB surface and leaves 6.5 GB
+on the octree.
+
+This plan makes that layout `OctreeDataSet`'s storage, holds filters to four
+rules for their working memory (D5), rebuilds the octree stack on it, and renders with a combination that needs no more memory than the octree:
 a direct march of the leaves while the camera moves, tents when it stops.
 
 ## What the study measured
@@ -168,9 +172,48 @@ filter on the same octree, and the largest part of today's memory.
 
 *Recommended.*
 
+#### D5. Filters' working memory: sized by counts, per refined node by rank, nothing cached
+
+Every filter on the octree follows four rules:
+
+- **Arrays are sized by counts, never by bounds.** A filter that keeps some of a
+  level's nodes reads the count back (once a level, nine reads on Deep Water
+  Impact) and sizes the next level's arrays by it, not by every node of the level.
+- **What only refined nodes need is indexed by rank.** A refined node's count of
+  refined nodes before it is its index into such an array: a subtree's value range,
+  for example, for 11.2M refined nodes instead of 93.6M. A leaf's range is its value.
+- **The field's type, not a wider one.** Ranges of an `f32` field are `f32`; node
+  numbers are `i32` (D2).
+- **Nothing is cached on the octree.** Positions travel with a descent (each node
+  of a frontier carries its place to its children), so they exist only for the
+  nodes a filter keeps.
+
+Today's contour (#688) is why. On Deep Water Impact (the CPU), one `td.contour`
+makes 1.6M to 2.2M triangles, 30 to 40 MB, and allocates at its peak:
+
+| Array | MB | Bytes a node | Why |
+|---|---:|---:|---|
+| The descent's next frontier: 27 neighbours (`i32`) a node | 9,191 | 98 | Sized for every node of the next level |
+| The active leaves' rows | 8,896 | 95 | Sized for all 82M leaves; 1M to 2M are active |
+| `geometry()`: each node's corner and size, `vec3` `f64` | 4,492 | 48 | Cached by the first call |
+| Subtree value ranges | 1,497 | 16 | `f64` on the CPU, for an `f32` field |
+| Subtree ends, twice | 1,497 | 16 | `i64`, made twice |
+| Topology (`root_rows`, children, levels) | 1,240 | 13 | Cached |
+| The next frontier's flags (`i64`) | 681 | 7 | Sized as the frontier |
+
+That is 21 to 23 GB allocated for a 374 MB field. Resident memory rose from 6.4 GB
+to 16.0 GB only because the CPU never touches the frontier's unwritten pages; a GPU
+commits them, more than a 16 GB card holds. 6.5 GB (69 bytes a node) stays cached
+on the octree after the call. Under the four rules the same contour needs the
+ranges of the refined nodes (90 MB) and a frontier of the nodes near the surface (a
+few hundred MB), and keeps nothing.
+
+*Recommended.* Each step's pull request reports its filters' peak allocation on
+Deep Water Impact (Validation).
+
 ### Rendering
 
-#### D5. One sampler over the compact forest, three reconstructions
+#### D6. One sampler over the compact forest, three reconstructions
 
 The sampler finds the leaf by the walk down (D1) and gives leaf values, corners or
 tents, as `OctreeTents` does today. Macrocells take their value and level ranges
@@ -181,7 +224,7 @@ corners are asked for. Corners are 16-bit codes over the value range by default,
 
 *Recommended.*
 
-#### D6. While the camera moves, the leaves marched directly; when it stops, tents
+#### D7. While the camera moves, the leaves marched directly; when it stops, tents
 
 The default needs nothing beyond the octree:
 
@@ -203,7 +246,7 @@ sends nothing a frame: which one, open question 1.
 
 ### The work in flight
 
-#### D7. Rebuild the open pull requests on the new storage before they merge
+#### D8. Rebuild the open pull requests on the new storage before they merge
 
 #685 to #698 (the nine steps), #699 (VTK), #703 (follow-ups), #709 (kd
 redistribution) and #713 (moving frames) are open and unreviewed. They are redone
@@ -224,8 +267,10 @@ on main, and every filter would be written twice.
 3. **Faster tents**: within one leaf every sample walks to the same neighbours. A
    direct march that gathers a leaf's tents once could bring a still frame well
    under a second.
-4. **Positions' memory**: 16 bytes a node while a neighbour-heavy filter runs is the
-   peak. A filter that goes a level at a time needs only two levels' worth.
+4. **Positions' memory**: a filter that needs every node's position (the dual
+   grid of the whole octree, gradients of every leaf) builds them top down at 16
+   bytes a node (D3); one that goes a level at a time needs two levels' worth. Which
+   filters can do the latter is settled filter by filter.
 5. **Codes and outliers**: codes divide the whole value range evenly; a table over
    a narrow band of a field with outliers sees coarse steps. Codes over the table's
    range would need corners again per table.
@@ -235,8 +280,9 @@ on main, and every filter would be written twice.
 - **Bit for bit with today**: every filter's output, and every picture, on the
   random hyper tree grids of #686 to #688 and on the octrees of the existing tests,
   against the open pull requests' versions (which compute what VTK does).
-- **Memory**: bytes a node of the octree and of each renderer on Deep Water Impact,
-  reported in each step's pull request.
+- **Memory**: bytes a node of the octree and of each renderer, and each filter's
+  peak allocation (a hook on Tack's allocator, as the contour's above was measured)
+  and what it leaves behind, on Deep Water Impact, in each step's pull request.
 - **Speed**: each filter against today's and VTK's, as #686 to #688 reported, on
   the CPU and on Metal, CUDA, HIP and Level Zero.
 - **Ranks**: the thread world and `mpiexec -n 2` and `-n 3`, as #691 to #698 do.
@@ -245,16 +291,16 @@ on main, and every filter would be written twice.
 
 1. **Storage** (D1 to D4): `OctreeDataSet` in level order, built on the device,
    `tree`/`level`/`key` and the topology computed on demand; VTK's hyper tree grid
-   both ways.
+   both ways. Every later step follows D5.
 2. **Octree to octree** (#686): `average_up`, `limit_depth`, `axis_slice`,
    `extract_box`, `threshold`.
 3. **Exact cell data** (#687): slice, connected components, deposit,
    `project_along`, histogram.
 4. **Dual grid, contour, gradients** (#688), with positions and neighbourhoods
-   built top down.
+   carried down the descent, and the contour's frontier sized by its counts (D5).
 5. **Local forests and the ring** (#691, #692).
 6. **Seams and reductions over ranks** (#694).
-7. **Rendering** (#695, D5, D6): the sampler, the direct march, codes.
+7. **Rendering** (#695, D6, D7): the sampler, the direct march, codes.
 8. **Over ranks** (#698), **VTK interop** (#699), **follow-ups** (#703).
 9. **kd redistribution** (#709) and **moving frames** (#713).
 

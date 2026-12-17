@@ -48,6 +48,9 @@ The decisions:
   its own geometry, and the compositor runs in the external volume mapper's
   post-rasterization step, called on every rank. On WebGPU it is the only
   compositor, for geometry as well as volume.
+- **D13:** what fragments cost each rank in memory, kept small for in situ, where
+  memory is tight: a record sized to the fragments a rank makes, counted by a first
+  march, rather than eight slots for every ray.
 
 ## Where things stand
 
@@ -901,6 +904,48 @@ on every rank.
 - A rank with nothing visible still takes part, and the frame does not deadlock.
 - Re-entrant with geometry first against without: the same picture.
 
+## D13: fragments' memory, for in situ
+
+**Why:** fragments mode is for in situ, where the data stays where the simulation put
+it and the simulation holds most of each rank's memory. What rendering adds there
+matters more than how fast it is (berk, 2026-12-17). Today each rank reserves a
+record of `CAP` (8) fragments for every ray of the view: a count and an open flag
+(8 bytes) and per slot a near and far depth and an RGBA (24 bytes), so 200 bytes a
+ray, about 205 MB at 1280×800, on every rank, whatever its data covers. AMR-Wind's
+4 ranks recorded 640,000 to 870,000 fragments between them, about 5 MB a rank: the
+record reserves some 40 times what is used. On top of it come the march's ray state
+(positions, directions, lengths, hints: about 60 MB at that size, as in sorted
+mode), the picture, the compositor's packed lists and merge buffers, and for a
+hierarchy the ring of neighbours' boxes.
+
+**Recommendation:** measure, then cut, largest first.
+
+1. **Measure each rank's peak** in fragments mode on AMR-Wind and the blunt fin, by
+   part (record, ray state, lists, merge, ring), from the device's allocations.
+2. **A record sized by a first march.** A first march only counts each ray's
+   fragments (the record's `ON` as a third state, counting, compiled as recording is);
+   a scan of the counts gives each ray's first slot and the total; the second march
+   records into exactly that many. Every fragment is kept (no `CAP`, no joined
+   stretches past it), and rays that never reach the rank's data cost their count
+   alone (4 bytes). The cost is a second march (22 to 29 ms on AMR-Wind's GPU runs),
+   which in situ is the right trade. A pool rays draw slots from, sized from the
+   last frame, avoids the second march but must redo a frame that overflows; it
+   stays a fallback, if the second march proves too dear.
+3. **Free as soon as done:** the ray state before compositing, the record once it is
+   packed into the compositor's lists.
+4. **The compositor's peak bounded:** merge by runs of tiles, so the merge buffers
+   are a run's, not the whole picture's.
+5. **Half-precision colour** (16 bytes a fragment, not 24), only if the measurements
+   say the record still dominates, and only with its error measured.
+
+**Not changed:** sorted mode, whose ray state and picture are already what any march
+needs, and the pictures the modes give.
+
+**Tests:** fragments mode gives the same pictures as before, bit for bit where no ray
+had more than `CAP` fragments (and where some did, the same as regions mode or
+better); a ray with more than eight fragments keeps them all; each rank's peak, in
+the measurements above, falls as each step lands, reported in the PR.
+
 ## Not in this plan
 
 - Proxies for moving frames (D9).
@@ -1019,3 +1064,5 @@ on every rank.
     0's camera and clipping range, the compositors in `TackVolumeMapper.RenderImage`
     and in a render-window observer for frames without a volume, and VTK's external
     mapper handing over its colour and replacing on rank 0.
+12. Fragments' memory (D13): each rank's peak measured by part, then the record sized
+    by a counting march, freeing early and a bounded merge, measured again.

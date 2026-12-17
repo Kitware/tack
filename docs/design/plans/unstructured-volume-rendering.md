@@ -450,7 +450,29 @@ render removed.
   pictures composited against one process within 1/255 at a sample distance of 0.1,
   a constant field exactly. **Done** on test meshes (interleaved tetrahedra, a
   curvilinear grid's pieces): within 7e-4 at 0.25, and 1e-7 for a constant field.
-  The blunt fin and the disk on several ranks, not yet run.
+  **Done** on the blunt fin, MPI on one Mac's CPU (8 threads shared among the
+  ranks), 640×400, against the same pieces on one rank:
+
+  | Case | Ranks | Cells a rank | Still | Against 1 rank |
+  |---|---|---|---|---|
+  | 37k cells, 6 pieces with a ghost layer | 1 | 43,989 (one mesh) | 64-75 ms | |
+  | | 2 | 19,282-19,406 | 59-109 ms | mean 2.3e-4, max 0.11 |
+  | | 4 | 8,649-11,718 | 84-93 ms | mean 3.3e-4, max 0.13 |
+  | the same at steps of 0.05 | 4 | | 379-384 ms | mean 4e-5, max 0.012 |
+  | 1.0M cells (refined 3x), 8 pieces | 1 | 1,073,975 | 160-422 ms | |
+  | | 2 | 510,942-511,872 | 135-260 ms | mean 1.8e-4, max 0.05 |
+  | | 4 | 259,470-268,770 | 213-270 ms | mean 2.5e-4, max 0.06 |
+  | 300k cells and its mirror (orderable) | 1 | 599,664 | 167-171 ms | |
+  | | 2 | 303,676 each | 161-243 ms | mean 9e-5, max 0.13 |
+
+  - The differences are where each region's steps start: at steps of 0.05 they fall
+    to a mean of 4e-5 and 0.04% of pixels over 1/255.
+  - The mirror's planes order it, so each rank keeps its half and 3,844 cells copied
+    across the plane; the interleaved pieces move.
+  - No speedup is to be had here: the ranks share the one machine's 8 threads, so
+    they add no compute, only compositing. Scaling needs a node a rank.
+  - The disk cannot run over ranks yet: `redistribute` refuses its curved geometry and
+    order-4 field.
 - **Ranks:** the blunt fin and its mirror on 2 MPI ranks (orderable: nothing moves)
   against one process within 1/255, at a sample distance of 0.1.
 - **Geometry with the cuts:** a surface split at the cuts and drawn on each rank,

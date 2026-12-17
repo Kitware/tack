@@ -93,19 +93,24 @@ test:frank-rocm-7.2:
     ROCM: "7.2"
     HIP_PYTHON: "7.2.0.*"
 
-# NVIDIA GPU (CUDA), pinned to an A100 (driver R580, CUDA 13.0): an image newer
-# than the driver's CUDA would outrun it. The 12.x entries check the older NVRTCs
-# (Tack warns on them). x86_64-nvidiagpu gave a Tesla T4, which failed 238 tests
-# with CUDA_ERROR_UNKNOWN. Others: nvidia-h100, ...
+# NVIDIA GPU (CUDA), on the two architectures CUDA 13 supports that most users
+# have: an A100 (sm_80, driver R580, CUDA 13.0) and an H100 (sm_90). An image
+# newer than the node driver's CUDA would outrun it, so 13.0.2 is the newest; the
+# 12.x entries check the older NVRTCs (Tack warns on them), on the A100 alone.
+# x86_64-nvidiagpu gave a Tesla T4, which failed 238 tests with
+# CUDA_ERROR_UNKNOWN, and CUDA 13 dropped the P100's sm_60, so the parts are named.
 test:frank-cuda:
   extends: [.gpu-test]
   tags:
-    - nvidia-a100
+    - $GPU
   image:
     name: nvidia/cuda:$CUDA-devel-ubuntu24.04
   parallel:
     matrix:
-      - CUDA: ["12.6.3", "12.9.1", "13.0.2"]
+      - GPU: nvidia-a100
+        CUDA: ["12.6.3", "12.9.1", "13.0.2"]
+      - GPU: nvidia-h100
+        CUDA: "13.0.2"
   variables:
     DEVICE: cuda
     BACKEND: cuda

@@ -349,18 +349,18 @@ each region where it lands, as ParaView does.
 - `render` and `render_over` are `VolumeRenderer`'s: the view, size, table, `lo` and
   `hi`, depth, `sample_distance`, `unit_distance`, `jitter`, `divide`, `region`, and
   D9's `round_ms`, `budget` and `stop`.
-- `MeshRenderer.searches` reports how many samples the last render searched by the
-  bins and how many found nothing, as the prototype reported. Validation compares
-  them.
 - **Name:** "mesh" for any mesh of cells, beside `AMRRenderer` and
   `OctreeRenderer`.
 - **Docs:** `docs/reference/rendering.md`, the README's "What's here", and a
   changelog entry.
 
-**Outcome:** as recommended, for one `DataSet` (steps 3 and 4 take the rest).
-`searches` is not done: `find_from` does not say when it went to the bins, so the
-counts above came from a counting copy of the search. Counting in the search itself
-is a small change to `tack.dataset`, still recommended.
+**Outcome:** as recommended. A count of the samples that went to the bins
+(`searches`, as the prototype reported) was dropped (berk, 2026-12-16): it changes
+no picture, and would cost every sample an atomic and `find_from` a report of its
+path. For a performance investigation, count as the disk's was counted: a copy of
+the search class whose `find` adds to a counter (`tack.atomic_add`) before searching,
+and a sampler whose `sample` counts the samples, swapped into the renderer
+(`renderer._marched`).
 
 ## D9: rounds of bounded launches, and interrupts, for every renderer
 
@@ -483,4 +483,4 @@ render removed.
    region they meet or split at the planes, over MPI ranks; `Cuts.clipping_planes`.
 6. **Done:** ranks (D7): each region rendered where it lands and composited in kd
    order; an orderable partition's own planes; the cuts exposed for geometry.
-7. `searches` (D8), and CUDA, HIP and Level Zero runs.
+7. CUDA, HIP and Level Zero runs.

@@ -208,3 +208,22 @@ def test_local_forests_across_mpi_ranks(mpiexec):
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
         assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_rows_packed_or_not_give_the_same_sets(large):
+    """A local forest's set operations on (tree, key) rows: packed into one int64 a row
+    where they fit, compared as rows where they do not, with the same results."""
+    from tack.dataset.octree import _packing, _rows_absent, _unique_rows
+
+    rng = np.random.default_rng(3)
+    scale = 1 << 40 if large else 1000
+    rows = rng.integers(0, 50, (400, 2)) * scale
+    present = np.concatenate([rows[::3], rng.integers(0, 50, (100, 2)) * scale])
+    assert (_packing(rows[:, 0], rows[:, 1]) is None) == large
+    unique = _unique_rows(rows[:, 0], rows[:, 1])
+    np.testing.assert_array_equal(unique, np.unique(rows, axis=0))
+    absent = _rows_absent(unique, np.unique(present, axis=0))
+    expected = np.array(sorted(set(map(tuple, unique.tolist()))
+                               - set(map(tuple, present.tolist()))), np.int64).reshape(-1, 2)
+    np.testing.assert_array_equal(absent, expected)

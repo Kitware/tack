@@ -954,10 +954,44 @@ def _check_ancestors(tree, level, key, d):
                          "refined node all its children")
 
 
+def _packing(*columns):
+    """The shift that packs two nonnegative int64 columns' rows into one int64 each
+    (the first column above it), or None where they do not fit in 63 bits."""
+    first, second = columns
+    if not len(first):
+        return 0
+    if min(int(first.min()), int(second.min())) < 0:
+        return None
+    shift = int(second.max()).bit_length()
+    return shift if shift + int(first.max()).bit_length() <= 63 else None
+
+
+def _unique_rows(first, second):
+    """The unique rows ``(first, second)`` (int64 columns) as ``(m, 2)``, in order of the
+    first column, then the second: packed into one int64 each where they fit, which
+    sorts a column rather than rows."""
+    first = np.asarray(first, np.int64)
+    second = np.asarray(second, np.int64)
+    shift = _packing(first, second)
+    if shift is None:
+        return np.unique(np.stack([first, second], axis=1), axis=0)
+    packed = np.unique((first << shift) | second)
+    return np.stack([packed >> shift, packed & ((np.int64(1) << shift) - 1)], axis=1)
+
+
 def _rows_absent(rows, present):
     """The rows of ``rows`` (unique, ``(m, 2)`` int64) not among ``present`` (``(k, 2)``)."""
     if not len(present) or not len(rows):
         return rows
+    both = np.concatenate([present, rows])
+    shift = _packing(both[:, 0], both[:, 1])
+    if shift is not None:
+        # One int64 a row: a sorted search rather than a sort of rows.
+        known = np.sort((present[:, 0] << shift) | present[:, 1])
+        wanted = (rows[:, 0] << shift) | rows[:, 1]
+        at = np.minimum(np.searchsorted(known, wanted), len(known) - 1)
+        out = rows[known[at] != wanted]
+        return out[np.lexsort((out[:, 1], out[:, 0]))]
     both = np.concatenate([present, rows])
     order = np.lexsort((both[:, 1], both[:, 0]))
     ranked = both[order]
@@ -992,8 +1026,7 @@ def _with_ancestors(tree, level, key, fields, d):
     for lv in range(top, 0, -1):
         here = np.concatenate([lv_level == lv for lv_level in levels])
         all_tree, all_key = np.concatenate(trees), np.concatenate(keys)
-        parents = np.unique(np.stack([all_tree[here], (all_key[here] >> np.uint64(d))
-                                      .astype(np.int64)], axis=1), axis=0)
+        parents = _unique_rows(all_tree[here], (all_key[here] >> np.uint64(d)).astype(np.int64))
         above = np.concatenate(levels) == lv - 1
         present = np.stack([all_tree[above], all_key[above].astype(np.int64)], axis=1)
         new = _rows_absent(parents, present)
@@ -1026,8 +1059,7 @@ def _completed(tree, level, key, fields, mask, remote, duplicate, d):
     children = np.arange(2 ** d, dtype=np.uint64)
     for lv in range(1, top + 1):
         here = level == lv
-        parents = np.unique(np.stack([tree[here], (key[here] >> np.uint64(d)).astype(np.int64)],
-                                     axis=1), axis=0)
+        parents = _unique_rows(tree[here], (key[here] >> np.uint64(d)).astype(np.int64))
         if not len(parents):
             continue
         every = np.stack([np.repeat(parents[:, 0], 2 ** d),

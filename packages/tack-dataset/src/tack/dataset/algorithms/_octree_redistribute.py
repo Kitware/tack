@@ -324,15 +324,26 @@ def _array(host):
 
 
 def _matching(octree, tree, level, key):
-    """Which of ``octree``'s nodes are among the nodes ``(tree, level, key)``."""
-    def rows(t, lv, k):
-        return np.stack([np.asarray(t, np.int64), np.asarray(lv, np.int64),
-                         np.asarray(k, np.uint64).view(np.int64)], axis=1)
+    """Which of ``octree``'s nodes are among the nodes ``(tree, level, key)``: each
+    node packed into one int64 (its key, its level, its tree above them) where that
+    fits, else compared as rows."""
+    from tack.dataset.octree import _packing
 
-    wanted = rows(tree, level, key)
-    mine = rows(octree._tree, octree._level, octree._key)
-    _, inverse = np.unique(np.concatenate([wanted, mine]), axis=0, return_inverse=True)
+    keys = np.concatenate([np.asarray(key, np.uint64), octree._key]).view(np.int64)
+    levels = np.concatenate([np.asarray(level, np.int64), octree._level.astype(np.int64)])
+    trees = np.concatenate([np.asarray(tree, np.int64), octree._tree.astype(np.int64)])
+    inner = _packing(levels, keys)
+    outer = None if inner is None else _packing(trees, (levels << inner) | keys)
+    n = len(np.asarray(tree))
+    if outer is not None:
+        packed = (trees << outer) | (levels << inner) | keys
+        wanted = np.sort(packed[:n])
+        mine = packed[n:]
+        at = np.minimum(np.searchsorted(wanted, mine), max(len(wanted) - 1, 0))
+        return (wanted[at] == mine) if len(wanted) else np.zeros(len(mine), bool)
+    rows = np.stack([trees, levels, keys], axis=1)
+    _, inverse = np.unique(rows, axis=0, return_inverse=True)
     inverse = inverse.reshape(-1)
     hit = np.zeros(int(inverse.max()) + 1, bool)
-    hit[inverse[:len(wanted)]] = True
-    return hit[inverse[len(wanted):]]
+    hit[inverse[:n]] = True
+    return hit[inverse[n:]]

@@ -26,10 +26,11 @@ combustion. Their analysts need a family of filters around that, not one:
 
 This plan settles how materials are given (D1), how the fractions become continuous
 (D2), which reconstruction (D3, D4), what comes out (D5), how hierarchies and
-octrees are handled (D6), and how fragments (D7), tracking (D8), merge trees (D9) and
-remeshing (D10) build on them. It works on every data model Tack has: unstructured
-and structured meshes, pieces over MPI ranks, AMR hierarchies (including leaves-only
-block octrees, [#640](https://github.com/Kitware/tack/issues/640)) and octrees
+octrees are handled (D6), and how fragments (D7), tracking (D8), merge trees (D9)
+and remeshing (D10) build on them, and how it runs over MPI ranks (D11). It works on
+every data model Tack has: unstructured and structured meshes, pieces over MPI
+ranks, AMR hierarchies (including leaves-only block octrees,
+[#640](https://github.com/Kitware/tack/issues/640)) and octrees
 ([#517](https://github.com/Kitware/tack/pull/517)).
 
 ## Where things stand
@@ -44,6 +45,16 @@ block octrees, [#640](https://github.com/Kitware/tack/issues/640)) and octrees
   values, continuous across boxes and levels, with no averaging.
 - **`connected_components`** of meshes, pieces over ranks, and hierarchies with
   `within` a field's range ([#639](https://github.com/Kitware/tack/pull/639)).
+- **Octrees** (#498, PRs [#685](https://github.com/Kitware/tack/pull/685) to
+  [#703](https://github.com/Kitware/tack/pull/703)): an octree's dual grid and its
+  crack-free contour ([#688](https://github.com/Kitware/tack/pull/688)), a rank's
+  part with its one-leaf ghost ring ([#692](https://github.com/Kitware/tack/pull/692)),
+  output by ownership over ranks, so the ranks' cells together are the whole's
+  ([#694](https://github.com/Kitware/tack/pull/694)), and `connected_components`
+  over ranks ([#703](https://github.com/Kitware/tack/pull/703)).
+- **Leaves-only hierarchies** (#640) have a plan of their own,
+  [#696](https://github.com/Kitware/tack/pull/696), which completes them into nested
+  ones.
 - **Sums by region without atomics:** a sort and `reduce_by_key`, as #639's
   `min_size` does; `segment_reduce`; `integrate`.
 - **Time:** temporal series, and `Trajectories` joining particles by id over steps
@@ -126,6 +137,16 @@ weighting is a choice to measure).**
   its cell's, unchanged. Averaging blurs a thin feature that the cell values hold.
 - **A grid's dual** is the image of its cell centres, flying edges' input; a
   hierarchy's dual is #612's.
+- **Unstructured meshes have no exact point value.** A point's fractions are the
+  mean of its cells', so a layer one cell thick is blurred into its neighbours, and
+  a material present in one cell alone can vanish from every point, leaving no
+  piece of it. This is VisIt's behaviour, accepted here; the thin-layer and
+  thin-sheet validation measures what it loses, against the same shapes on a grid.
+  - **Considered:** a volume-weighted mean (measured, D2's choice); the mesh's own
+    dual (each cell's centre a point, the dual cells polyhedra), which would carry
+    the fractions exactly as on grids, at the cost of a polyhedral mesh as large as
+    the original's points, recorded, not planned.
+  - **Iteration (D3)** recovers volume where the mean lost it, per cell.
 
 ### D3. Which reconstruction
 
@@ -138,6 +159,13 @@ found by clipping the piece by their difference.**
   through whole, which is most of a large mesh.
 - **The pieces are clip's cells** (hexahedra, wedges, pyramids, tetrahedra; zoo
   cells, hence the "Z"): no tetrahedralization, so few cells.
+- **Which cells:** what clip cuts, so whatever it takes.
+  - **Shapes with a table:** triangles and quadrilaterals in 2D; tetrahedra,
+    hexahedra, wedges and pyramids, and meshes mixing them.
+  - **Polyhedra:** a mixed polyhedron is cut into polyhedra, as clip cuts them.
+  - **Curved cells and higher-order fields:** through subdivision, as clip cuts
+    them, so the pieces are linear where a cell is mixed.
+  - **Refused:** polygonal and polyline meshes, which clip refuses.
 - **Guarantees:** no gaps, no overlaps, continuous across cells.
 - **No volume accuracy per cell.** Each piece's volume against its fraction is
   reported (`volume_error` a cell), so an analysis can see where the reconstruction
@@ -191,7 +219,15 @@ extraction.**
 - **The domain's boundary:** the dual mesh stops half a cell inside it (#557, D4).
   For extraction, the half-cell rim is each boundary cell's material by its
   fractions, so a material's volume reaches the boundary.
-- **Leaves-only hierarchies** come completed (#640) and need nothing here.
+- **Leaves-only hierarchies** come completed (#640, plan #696) and need nothing here.
+- **Octrees have their dual grid** (#688): the crack-free contour's, every leaf's
+  centre a point. Step 3 for octrees is the clip on its mixed dual cells and the
+  boundary rim above.
+  - **To check in step 3:** where levels meet, an octree's dual cells are
+    hexahedra (squares in 2D) with repeated corners, as VTK's dual grid makes them.
+    Clip's hexahedron table has to give collapsed pieces of no volume there, not
+    wrong ones; a test with a level jump through a mixed region decides it.
+- **Over ranks:** see D11.
 
 ### D7. Fragments
 
@@ -260,6 +296,32 @@ fields:**
 Quality volume meshing (Delaunay, advancing front) is not Tack's. The watertight
 surface is the input a mesher takes.
 
+### D11. Over MPI ranks
+
+**Recommendation: each rank reconstructs what it owns, from point values that agree
+on every rank, so the ranks' pieces together are one process's partition, with no
+cell made twice.**
+
+- **Meshes and grids, as pieces:** a point's mean (D2) needs every cell around it,
+  so each piece first grows one layer of ghost cells (`ghost_cells`). A rank then
+  reconstructs its own cells alone, never a ghost.
+  - **The means must be the same bits on both sides of a seam,** or the two ranks
+    cut a shared face at slightly different places and leave a crack. So a point's
+    mean adds its cells in an order every rank sees alike: by their global ids,
+    not by a rank's local numbering.
+  - A grid's dual (D2) needs its neighbours' cell centres for the dual cells across
+    a seam: the same one layer of ghost cells gives them.
+- **Hierarchies:** the dual mesh over ranks, as the crack-free contour does it
+  (#558's D6): each rank holds the boxes within reach of its own, and makes the
+  dual cells its own leaves own.
+- **Octrees:** each rank's part with its ghost ring (#692); a mixed dual cell is
+  the rank's whose own leaf owns it (#694's rule: the finest leaf around its
+  corner, the lowest place on a tie).
+- **What comes out:** pieces, extracted materials and interfaces are each made by
+  the rank that owns their cell, so nothing is duplicated. An interface face on a
+  seam is made once, by its cell's owner.
+- **Fragments** join across ranks as D7 says.
+
 ## Not in this plan
 
 - **Volume-accurate smooth reconstruction** (Anderson et al.'s active interfaces),
@@ -287,6 +349,12 @@ surface is the input a mesher takes.
   - Interfaces are watertight: open edges only on the domain's boundary.
   - Volume errors are reported per cell. Material totals from the fractions are
     exact.
+- **Over ranks:** on 2 and 3 ranks, for meshes in pieces, hierarchies and octrees,
+  the pieces and interfaces are one process's, cell for cell. A seam through a
+  mixed region shows no crack: the interfaces' open edges are only on the domain's
+  boundary, as in one process.
+- **Unstructured against grids:** the same thin layers and sheets on a grid and on
+  its tetrahedralization, the volume lost by the mean (D2) reported.
 - **PLIC:** each cell's cut volume equals its fraction to rounding, and its planes
   are VTK's `vtkYoungsMaterialInterface`'s.
 - **Fragments:** a known set of spheres gives that many fragments, with their
@@ -308,8 +376,10 @@ Each step a pull request:
 1. **Materials and fragments** (D1, D7): fragments with their properties, on meshes,
    pieces and hierarchies. The quickest value, built on #639.
 2. **Reconstruction on meshes and grids** (D2, D3, D5): `reconstruct_materials`,
-   `extract_material`, `material_interfaces`.
-3. **On hierarchies and octrees** (D6), through the dual mesh.
+   `extract_material`, `material_interfaces`, over pieces on ranks too (D11).
+3. **On hierarchies and octrees** (D6, D11), through the dual mesh. For octrees
+   the dual grid, ghost ring and ownership exist (#688, #692, #694); what is new is
+   the clip on mixed dual cells, with the check of D6.
 4. **PLIC** (D4).
 5. **Tracking** (D8).
 6. **Merge trees** (D9).

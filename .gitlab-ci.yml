@@ -47,11 +47,11 @@ test:frank-rocm:
   tags:
     - amd-mi210
   image:
-    name: rocm/dev-ubuntu-24.04:7.2.4
+    name: rocm/dev-ubuntu-24.04:7.2
   variables:
     DEVICE: hip
     EXTRA: hip
-    PIN: "hip-python~=7.2.0"
+    PIN: "hip-python==7.2.0.*"
     UV_NO_SYNC: "1"
     # TODO fix: these expect a "cpu" array device in their report, and read hip:0.
     PYTEST_ARGS: "--deselect packages/tack-core/tests/test_inspect_template.py::test_the_report_tells_constants_from_run_time_values --deselect packages/tack-core/tests/test_inspect_template.py::test_held_objects_are_described_under_their_path --deselect packages/tack-core/tests/test_inspect_template.py::test_arrays_say_their_layout_and_element --deselect packages/tack-core/tests/test_inspect_template.py::test_implicit_arrays_are_described_as_what_they_hold"

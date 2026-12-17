@@ -251,16 +251,24 @@ class OctreeDataSet:
     key : array_like of int
         Each node's Morton key at its level: integer coordinates in the tree
         interleaved, x lowest. Every node's ancestors must be among the
-        nodes.
+        nodes, unless ``partial``.
     fields : dict of str to array_like, optional
         Names to one value per node (cell data), in the order the nodes are
         given.
     mask : array_like, optional
         One per node, nonzero hides it (``HIDDENCELL``).
     world : tack.communication.World, optional
-        Where other ranks' trees are, for reductions; this process by default.
+        Where the other ranks' parts of the forest are, for reductions; this
+        process by default.
     units : dict, optional
         Each field's shared unit or ordered component units, by name.
+    partial : bool, optional
+        Whether the nodes are this rank's part of a forest whose other parts
+        other ranks hold, as a simulation cuts its leaves (default false). The
+        missing ancestors are made, their fields NaN (integers 0), and a
+        refined node's missing children become placeholder leaves marked
+        ``REMOTECELL`` (and ``HIDDENCELL``): no value, never counted, never in
+        any filter's output. Every filter then sees whole octs.
 
     Raises
     ------
@@ -277,7 +285,7 @@ class OctreeDataSet:
     """
 
     def __init__(self, roots, tree, level, key, fields=None, mask=None, world=None,
-                 units=None):
+                 units=None, partial=False, _ordered=False, _remote=None, _duplicate=None):
         from tack.dataset.topology import StructuredTopology
 
         if not isinstance(roots.topology, StructuredTopology) or \
@@ -307,15 +315,41 @@ class OctreeDataSet:
         if len(key) and (key >> (d * level).astype(np.uint64)).any():
             raise ValueError("a key holds dimension bits a level: one is too large for its "
                              "level")
-        order = _preorder(tree, level, key, d)
-        self._tree, self._level, self._key = tree[order], level[order], key[order]
-        _check_ancestors(self._tree, self._level, self._key, d)
+        # ``_remote``: which nodes are other ranks' placeholders (a filter keeping a
+        # local forest's); ``partial`` makes them.
+        remote = None if _remote is None else \
+            np.asarray(arrays.to_host(_remote) if isinstance(_remote, tack.Array) else _remote,
+                       bool).reshape(-1)
+        # ``_duplicate``: which nodes are ghosts, other ranks' leaves (``ghost_cells``).
+        duplicate = None if _duplicate is None else \
+            np.asarray(arrays.to_host(_duplicate) if isinstance(_duplicate, tack.Array)
+                       else _duplicate, bool).reshape(-1)
+        if mask is not None:
+            mask = np.asarray(arrays.to_host(mask) if isinstance(mask, tack.Array) else mask
+                              ).reshape(-1) != 0
+        if partial:
+            tree, level, key, fields, mask, remote, duplicate = _completed(
+                tree, level, key, fields or {}, mask, remote, duplicate, d)
+        if _ordered:
+            # A filter's nodes: a subset of an octree's in pre-order that keeps every
+            # kept node's parent and all its siblings (`limit_depth`, `extract_box`),
+            # so in pre-order and whole already.
+            order = np.arange(len(tree))
+            self._tree, self._level, self._key = tree, level, key
+        else:
+            order = _preorder(tree, level, key, d)
+            self._tree, self._level, self._key = tree[order], level[order], key[order]
+            # A completed part (``partial``) has every parent and every refined node's
+            # children by construction: only a node given twice is left to refuse.
+            _check_ancestors(self._tree, self._level, self._key, d, parents=not partial)
         leaf = _leaves(self._tree, self._level, self._key, d)
         marks = np.where(leaf, 0, Ghosts.REFINEDCELL).astype(np.uint8)
         if mask is not None:
-            mask = np.asarray(arrays.to_host(mask) if isinstance(mask, tack.Array) else mask
-                              ).reshape(-1)
-            marks[np.asarray(mask[order] != 0)] |= Ghosts.HIDDENCELL
+            marks[np.asarray(mask[order])] |= Ghosts.HIDDENCELL
+        if remote is not None:
+            marks[np.asarray(remote[order])] |= Ghosts.HIDDENCELL | Ghosts.REMOTECELL
+        if duplicate is not None:
+            marks[np.asarray(duplicate[order])] |= Ghosts.DUPLICATECELL
         device = roots.device
         with device:
             self.tree = tack.array(self._tree, tack.i64)
@@ -332,6 +366,40 @@ class OctreeDataSet:
                       for name, unit in (units or {}).items()}
         self._geometry = None
         self._carried_keys = None
+        self._topology = {}          # what `_octree_topology` derives, made once
+        #: The cuts this rank's part was redistributed by (``td.redistribute``, a
+        #: ``Cuts``; its regions those ``regions_of`` gives this rank), or None.
+        self.cuts = None
+
+    def with_fields(self, names):
+        """Gives this octree with the fields ``names`` alone, sharing its structure.
+
+        The view's fields and their units are its own; everything else is the
+        octree's. What is derived from the structure (``geometry``, ``children``,
+        ``face_neighbours``, ...) is made once for the octree and all its views,
+        on whichever is asked first.
+
+        Parameters
+        ----------
+        names : iterable of str
+            The fields to keep.
+
+        Returns
+        -------
+        OctreeDataSet
+            A view of this octree.
+
+        Raises
+        ------
+        KeyError
+            If a name is not one of the octree's fields.
+        """
+        names = list(names)
+        missing = [n for n in names if n not in self.fields]
+        if missing:
+            raise KeyError(f"no such fields: {', '.join(map(repr, missing))}")
+        return _FieldView(self, {n: self.fields[n] for n in names},
+                          {n: u for n, u in self.units.items() if n in names})
 
     # -- what it holds ---------------------------------------------------
 
@@ -383,6 +451,59 @@ class OctreeDataSet:
     def __repr__(self):
         return (f"OctreeDataSet({self.num_trees} trees, {self.num_nodes} nodes, "
                 f"{int(self.is_leaf.sum())} leaves, {self.dimension}D)")
+
+    # -- topology ----------------------------------------------------------
+
+    def parents(self):
+        """Gives each node's parent, made once.
+
+        Returns
+        -------
+        tack.Array
+            An i64 array, one entry a node: the parent's index in the nodes'
+            order, -1 at a root.
+        """
+        from tack.dataset import _octree_topology
+
+        return _octree_topology.parents(self)
+
+    def children(self):
+        """Gives each refined node's children, made once.
+
+        Returns
+        -------
+        OctreeChildren
+            ``(number, children)``: ``number`` (i32, one a node) numbers the
+            refined nodes from 1, meaningless at a leaf; ``children`` (i32, shape
+            ``(refined nodes, 2^d)``) holds each refined node's children in key
+            order, so node ``n``'s child at octant ``j`` (its bits x lowest) is
+            ``children[number[n] - 1, j]``. A node's first child is always the
+            next node, ``n + 1``.
+        """
+        from tack.dataset import _octree_topology
+
+        number, table = _octree_topology.children(self)
+        return _octree_topology.OctreeChildren(
+            number, table.reshape((len(table) >> self.dimension, 1 << self.dimension)))
+
+    def face_neighbours(self):
+        """Gives each node's neighbour across each of its faces, made once.
+
+        Face ``f`` is on axis ``f // 2``, its upper side when ``f`` is odd. The
+        neighbour is the node of the same level there, or the coarser leaf that
+        holds the place, or -1 beyond the roots. A node's neighbours are never
+        finer than itself: a refined neighbour's children are its children's
+        neighbours.
+
+        Returns
+        -------
+        tack.Array
+            An i32 array of shape ``(num_nodes, 2 * dimension)``.
+        """
+        from tack.dataset import _octree_topology
+
+        return _octree_topology.face_neighbours(self).reshape(
+            (self.num_nodes, 2 * self.dimension))
 
     def geometry(self):
         """Gives each node's lower corner and sides, relative to ``origin``, made once.
@@ -550,9 +671,10 @@ class OctreeDataSet:
                                                   fields=kept, sets=dict(target.sets))))
         return PartitionedDataSet(out, world=where.world) if many else out[0]
 
-    def _found(self, x):
+    def _found(self, x, skip=Ghosts.HIDDENCELL | Ghosts.DUPLICATECELL):
         """The leaf holding each point of ``x`` (``(n, 3)`` f64 host, relative to
-        ``origin``), or -1: a device array."""
+        ``origin``), or -1 (none, or a leaf with a mark of ``skip``: by default a
+        hidden leaf or a ghost): a device array."""
         from tack.dataset.locator import _TOLERANCE
 
         dtype = _compute_type(self.device, self.roots.dtype)
@@ -565,7 +687,7 @@ class OctreeDataSet:
                 axes, plane = self._axes(dtype)
                 _find_leaves(points, *axes, nx, ny, nz, self.dimension, plane, _TOLERANCE,
                              self.tree, self.level, self._carried(), self.finest, self.marks,
-                             int(Ghosts.HIDDENCELL), 1.0, found)
+                             int(skip), 1.0, found)
         return found
 
     def _probed(self, x, names):
@@ -641,7 +763,8 @@ class OctreeDataSet:
     # -- construction from cells ----------------------------------------
 
     @classmethod
-    def from_cells(cls, roots, level, position, fields=None, world=None, units=None):
+    def from_cells(cls, roots, level, position, fields=None, world=None, units=None,
+                   partial=False):
         """Makes an octree of cells given by level and position, as RAMSES readers give them.
 
         The cells are whole octs: every refined cell's children. Each cell's tree
@@ -663,6 +786,10 @@ class OctreeDataSet:
             Where other ranks' trees are.
         units : dict, optional
             Each field's shared unit or ordered component units, by name.
+        partial : bool, optional
+            Whether the cells are this rank's part of a forest other ranks hold
+            the rest of: their octs' missing cells become ``REMOTECELL``
+            placeholders, as the constructor makes them.
 
         Returns
         -------
@@ -672,8 +799,8 @@ class OctreeDataSet:
         Raises
         ------
         ValueError
-            If the cells do not make whole octs within the roots, as the
-            constructor checks them.
+            If the cells do not make whole octs within the roots (unless
+            ``partial``), as the constructor checks them.
         """
         level = np.asarray(level, np.int64).reshape(-1)
         position = np.asarray(position, np.float64).reshape(-1, 3) - np.asarray(roots.origin)
@@ -693,19 +820,20 @@ class OctreeDataSet:
                                   (1 << level) - 1).astype(np.int64)
         key = _interleave(index, d)
         tree, level, key, fields = _with_ancestors(tree, level, key, fields or {}, d)
-        return cls(roots, tree, level, key, fields=fields, world=world, units=units)
+        return cls(roots, tree, level, key, fields=fields, world=world, units=units,
+                   partial=partial)
 
     # -- reductions ------------------------------------------------------
 
     def _selected(self, level):
         """Which nodes a reduction reads: the leaves, or the nodes of ``level``, less
-        the hidden ones."""
+        the hidden ones and the ghosts (another rank's, counted there)."""
         marks = self.marks.numpy()
         if level is None:
             chosen = (marks & Ghosts.REFINEDCELL) == 0
         else:
             chosen = self._level == int(level)
-        return chosen & ((marks & Ghosts.HIDDENCELL) == 0)
+        return chosen & ((marks & (Ghosts.HIDDENCELL | Ghosts.DUPLICATECELL)) == 0)
 
     def _statistics(self, name, weights, level):
         from tack.dataset.algorithms.statistics import _array_moments, _merged, _summary
@@ -779,6 +907,12 @@ def _preorder(tree, level, key, d):
     finest = int(level.max())
     carried = key << (d * (finest - level)).astype(np.uint64)
     secondary = (carried << np.uint64(5)) | level.astype(np.uint64)
+    trees = int(tree.max()).bit_length() if len(tree) else 0
+    if trees + d * finest + 5 <= 64:
+        # One value a node, tree above key above level: one sort, where the nodes
+        # are distinct (a node given twice is refused after).
+        return _runs_sorted((tree.astype(np.uint64) << np.uint64(d * finest + 5)) | secondary,
+                            argsort=True)
     order = np.argsort(secondary, kind="stable")
     return order[np.argsort(tree[order], kind="stable")]
 
@@ -794,9 +928,9 @@ def _leaves(tree, level, key, d):
     return leaf
 
 
-def _check_ancestors(tree, level, key, d):
-    """Refuse a node given twice, a node whose parent is not among the nodes, and a
-    refined node without all its children. The nodes are in pre-order, so this
+def _check_ancestors(tree, level, key, d, parents=True):
+    """Refuse a node given twice, and (with ``parents``) a node whose parent is not
+    among the nodes, and a refined node without all its children. The nodes are in pre-order, so this
     takes native arrays and no search over codes: a node twice is two neighbours,
     and a node's parent, if given, is the last node before it one level up (any
     node of that level in between would sit inside the parent's run)."""
@@ -804,6 +938,8 @@ def _check_ancestors(tree, level, key, d):
     if n > 1 and ((tree[1:] == tree[:-1]) & (level[1:] == level[:-1]) &
                   (key[1:] == key[:-1])).any():
         raise ValueError("a node is given twice")
+    if not parents:
+        return
     parent = np.full(n, -1, np.int64)
     missing = 0
     by_level = [np.flatnonzero(level == lv) for lv in range(int(level.max()) + 1)] if n else []
@@ -831,10 +967,64 @@ def _check_ancestors(tree, level, key, d):
                          "refined node all its children")
 
 
+def _runs_sorted(values, argsort=False):
+    """``values`` sorted (or their sorting order): by a merge of their runs where
+    they are a few sorted runs (a forest read in pre-order, or parts that arrive in
+    their senders' pre-order), else by NumPy's default sort, which a merge sort
+    would lose to on values in no order."""
+    few = len(values) < 2 or np.count_nonzero(values[1:] < values[:-1]) < 64
+    kind = "stable" if few else None
+    return np.argsort(values, kind=kind) if argsort else np.sort(values, kind=kind)
+
+
+def _distinct(sorted_values):
+    """Sorted values, each once."""
+    if len(sorted_values) < 2:
+        return sorted_values
+    return sorted_values[np.concatenate(([True], sorted_values[1:] != sorted_values[:-1]))]
+
+
+def _packing(*columns):
+    """The shift that packs two nonnegative int64 columns' rows into one int64 each
+    (the first column above it), or None where they do not fit in 63 bits."""
+    first, second = columns
+    if not len(first):
+        return 0
+    if min(int(first.min()), int(second.min())) < 0:
+        return None
+    shift = int(second.max()).bit_length()
+    return shift if shift + int(first.max()).bit_length() <= 63 else None
+
+
+def _unique_rows(first, second):
+    """The unique rows ``(first, second)`` (int64 columns) as ``(m, 2)``, in order of the
+    first column, then the second: packed into one int64 each where they fit, which
+    sorts a column rather than rows."""
+    first = np.asarray(first, np.int64)
+    second = np.asarray(second, np.int64)
+    shift = _packing(first, second)
+    if shift is None:
+        return np.unique(np.stack([first, second], axis=1), axis=0)
+    packed = np.sort((first << shift) | second)
+    if len(packed):
+        # Sorted, then each value once: faster than np.unique's hash on many values.
+        packed = packed[np.concatenate(([True], packed[1:] != packed[:-1]))]
+    return np.stack([packed >> shift, packed & ((np.int64(1) << shift) - 1)], axis=1)
+
+
 def _rows_absent(rows, present):
     """The rows of ``rows`` (unique, ``(m, 2)`` int64) not among ``present`` (``(k, 2)``)."""
     if not len(present) or not len(rows):
         return rows
+    both = np.concatenate([present, rows])
+    shift = _packing(both[:, 0], both[:, 1])
+    if shift is not None:
+        # One int64 a row, each side's rows distinct (nodes are): a merge of two
+        # sorted columns rather than a sort of rows.
+        known = (present[:, 0] << shift) | present[:, 1]
+        wanted = (rows[:, 0] << shift) | rows[:, 1]
+        out = rows[~np.isin(wanted, known, assume_unique=True, kind="sort")]
+        return out[np.lexsort((out[:, 1], out[:, 0]))]
     both = np.concatenate([present, rows])
     order = np.lexsort((both[:, 1], both[:, 0]))
     ranked = both[order]
@@ -869,8 +1059,7 @@ def _with_ancestors(tree, level, key, fields, d):
     for lv in range(top, 0, -1):
         here = np.concatenate([lv_level == lv for lv_level in levels])
         all_tree, all_key = np.concatenate(trees), np.concatenate(keys)
-        parents = np.unique(np.stack([all_tree[here], (all_key[here] >> np.uint64(d))
-                                      .astype(np.int64)], axis=1), axis=0)
+        parents = _unique_rows(all_tree[here], (all_key[here] >> np.uint64(d)).astype(np.int64))
         above = np.concatenate(levels) == lv - 1
         present = np.stack([all_tree[above], all_key[above].astype(np.int64)], axis=1)
         new = _rows_absent(parents, present)
@@ -889,6 +1078,113 @@ def _with_ancestors(tree, level, key, fields, d):
                       host.dtype)
         filled[name] = np.concatenate([host, pad])
     return tree, level, key, filled
+
+
+def _completion_packed(tree, level, key, d):
+    """A part's missing ancestors and placeholders, ``((tree, level, key),
+    (tree, level, key))``, level by level on one int64 a node (its tree above its
+    key), or None where that does not fit. Each level's nodes are sorted once (by
+    merging runs, where they come in pre-order), so a level's parents come sorted:
+    their repeats are neighbours, and what is missing is a merge of two sorted
+    columns."""
+    top = int(level.max()) if len(level) else 0
+    if not len(level) or int(tree.max()).bit_length() + d * top > 62:
+        return None if len(level) else (([],) * 3, ([],) * 3)
+    tree = np.asarray(tree, np.int64)
+    key = np.asarray(key, np.uint64).view(np.int64)
+    present = {}
+    for lv in range(top + 1):
+        here = level == lv
+        present[lv] = _runs_sorted((tree[here] << (d * lv)) | key[here])
+    ancestors, placeholders = ([], [], []), ([], [], [])
+
+    def unpacked(codes, lv, out):
+        out[0].append(codes >> (d * lv))
+        out[1].append(np.full(len(codes), lv, np.int64))
+        out[2].append((codes & ((np.int64(1) << (d * lv)) - 1)).astype(np.uint64))
+
+    for lv in range(top, 0, -1):
+        parents = _distinct(present[lv] >> d)
+        missing = parents[~np.isin(parents, present[lv - 1], assume_unique=True, kind="sort")]
+        if len(missing):
+            unpacked(missing, lv - 1, ancestors)
+            present[lv - 1] = np.sort(np.concatenate([present[lv - 1], missing]), kind="stable")
+    corners = np.arange(2 ** d, dtype=np.int64)
+    for lv in range(1, top + 1):
+        parents = _distinct(present[lv] >> d)
+        every = ((parents[:, None] << d) | corners).reshape(-1)
+        new = every[~np.isin(every, present[lv], assume_unique=True, kind="sort")]
+        if len(new):
+            unpacked(new, lv, placeholders)
+    return ancestors, placeholders
+
+
+def _completed(tree, level, key, fields, mask, remote, duplicate, d):
+    """A rank's part of a forest made whole (``partial``): its nodes, their missing
+    ancestors (fields NaN, integers 0) and each refined node's missing children as
+    placeholders (fields likewise, hidden and remote); ``mask``, ``remote`` and
+    ``duplicate`` extended to them (``None`` where not given and none is made)."""
+    n = len(key)
+    packed = _completion_packed(tree, level, key, d)
+    if packed is not None:
+        ancestors, placeholders = packed
+        made = sum(len(t) for t in placeholders[0])
+        added = sum(len(t) for t in ancestors[0])
+        tree, level, key = (np.concatenate([given, *above, *below]).astype(given.dtype)
+                            for given, above, below in
+                            zip((tree, level, key), ancestors, placeholders))
+        if added + made:
+            filled = {}
+            for name, values in fields.items():
+                host = np.asarray(arrays.to_host(values) if isinstance(values, tack.Array)
+                                  else values)
+                pad = np.full((added + made, *host.shape[1:]),
+                              np.nan if host.dtype.kind == "f" else 0, host.dtype)
+                filled[name] = np.concatenate([host, pad])
+            fields = filled
+        with_ancestors = n + added
+        trees = None
+    else:
+        tree, level, key, fields = _with_ancestors(tree, level, key, fields, d)
+        trees, levels, keys = [tree], [level], [key]
+    top = int(level.max()) if len(level) and trees is not None else 0
+    children = np.arange(2 ** d, dtype=np.uint64)
+    for lv in range(1, top + 1):
+        here = level == lv
+        parents = _unique_rows(tree[here], (key[here] >> np.uint64(d)).astype(np.int64))
+        if not len(parents):
+            continue
+        every = np.stack([np.repeat(parents[:, 0], 2 ** d),
+                          ((parents[:, 1].astype(np.uint64)[:, None] << np.uint64(d)) | children)
+                          .reshape(-1).astype(np.int64)], axis=1)
+        present = np.stack([tree[here], key[here].astype(np.int64)], axis=1)
+        new = _rows_absent(every, present)
+        if len(new):
+            trees.append(new[:, 0].astype(np.int64))
+            levels.append(np.full(len(new), lv, np.int64))
+            keys.append(new[:, 1].astype(np.uint64))
+    if trees is not None:
+        made = sum(len(t) for t in trees[1:])
+        with_ancestors = len(key)
+    if trees is not None and made:
+        tree, level, key = (np.concatenate(a) for a in (trees, levels, keys))
+        filled = {}
+        for name, values in fields.items():
+            host = np.asarray(arrays.to_host(values) if isinstance(values, tack.Array) else values)
+            pad = np.full((made, *host.shape[1:]), np.nan if host.dtype.kind == "f" else 0,
+                          host.dtype)
+            filled[name] = np.concatenate([host, pad])
+        fields = filled
+    total = len(key)
+    if mask is not None:
+        mask = np.concatenate([mask, np.zeros(total - n, bool)])
+    if duplicate is not None:
+        duplicate = np.concatenate([duplicate, np.zeros(total - n, bool)])
+    if made or remote is not None:
+        given = remote if remote is not None else np.zeros(n, bool)
+        remote = np.concatenate([given, np.zeros(with_ancestors - n, bool),
+                                 np.ones(made, bool)])
+    return tree, level, key, fields, mask, remote, duplicate
 
 
 def _reordered(values, order, device, n, name):
@@ -947,3 +1243,38 @@ def _root_cells(roots):
     lo = np.stack([m.reshape(-1) for m in mesh_lo[::-1]], axis=1)
     size = np.stack([m.reshape(-1) for m in mesh_size[::-1]], axis=1)
     return lo, size
+
+
+class _FieldView(OctreeDataSet):
+    """An octree's view with fields of its own (``OctreeDataSet.with_fields``).
+
+    Its ``fields`` and ``units`` are its own; every other attribute is its octree's,
+    read there and set there, so what is derived from the structure and kept on the
+    octree (``_geometry``, ``_topology``, ...) is made once for the octree and its
+    views. A copy of a view is a plain octree (``__copy__``), so what a filter sets
+    on its copy stays its own.
+    """
+
+    def __init__(self, base, fields, units):
+        base = base.__dict__.get("_base", base)     # a view of a view: of the octree
+        self.__dict__.update(_base=base, fields=fields, units=units)
+
+    def __getattr__(self, name):
+        base = self.__dict__.get("_base")
+        if base is None:                             # being made (copy, pickle)
+            raise AttributeError(name)
+        return getattr(base, name)
+
+    def __setattr__(self, name, value):
+        if name in ("fields", "units"):
+            self.__dict__[name] = value
+        else:
+            setattr(self.__dict__["_base"], name, value)
+
+    def __copy__(self):
+        # A plain octree: the octree's attributes as they are (its nodes, what it
+        # has derived so far), the view's fields.
+        out = object.__new__(OctreeDataSet)
+        out.__dict__.update(self.__dict__["_base"].__dict__)
+        out.fields, out.units = dict(self.fields), dict(self.units)
+        return out

@@ -39,9 +39,12 @@ def slice(data, function, merge_points=True, fields=None, value=0.0, subdivision
     boxes stacked into one structured grid, the boxes a ``Plane`` cannot cut
     left out; each box's cut as box by box gives it.
 
+    Of an ``OctreeDataSet`` the function is a ``Plane``, and the cut is
+    ``slice_plane``'s: a polygon a visible leaf.
+
     Parameters
     ----------
-    data : DataSet or AMRDataSet
+    data : DataSet, AMRDataSet or OctreeDataSet
         The dataset.
     function : implicit function
         ``tack.dataset.implicit``'s.
@@ -78,7 +81,10 @@ def slice(data, function, merge_points=True, fields=None, value=0.0, subdivision
     ------
     ValueError
         If ``level`` or ``level_field`` is given for a dataset that is not an
-        ``AMRDataSet``.
+        ``AMRDataSet``, or an octree is not 3D or is given parameters a
+        plane's cut of its leaves has no use for.
+    NotImplementedError
+        If an octree's function is not a ``Plane``.
 
     Notes
     -----
@@ -89,7 +95,15 @@ def slice(data, function, merge_points=True, fields=None, value=0.0, subdivision
     from tack.dataset.algorithms.contour import _of_hierarchy
     from tack.dataset.amr import AMRDataSet
     from tack.dataset.box_set import BoxSetTopology
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        if not isinstance(function, Plane):
+            raise NotImplementedError("an octree is sliced by a Plane (td.Plane) alone, as "
+                                      "polygons of its leaves")
+        return slice_plane(data, (function.ox, function.oy, function.oz),
+                           (function.nx, function.ny, function.nz), merge_points, fields, value,
+                           subdivision, tolerance, exact, level, level_field)
     if isinstance(data, AMRDataSet):
         return _of_hierarchy(
             lambda d, fields: slice(d, function, merge_points, fields, value, subdivision,
@@ -139,9 +153,15 @@ def slice_plane(data, origin, normal, merge_points=True, fields=None, value=0.0,
     an ``L2`` geometry -- so the cut is the cells' own. Of an ``AMRDataSet``,
     it is ``slice`` of one.
 
+    Of a 3D ``OctreeDataSet``, whose values are its leaves', the cut is each
+    visible leaf's box's section by the plane: a polygon of 3 to 6 vertices
+    with the leaf's values, as ``vtkHyperTreeGridPlaneCutter`` cuts without
+    its dual. ``value``, ``fields=`` and ``merge_points`` apply (``merge_points``
+    joins the corners leaves share); the other parameters do not.
+
     Parameters
     ----------
-    data : DataSet or AMRDataSet
+    data : DataSet, AMRDataSet or OctreeDataSet
         The dataset.
     origin : sequence of float
         A point of the plane.
@@ -180,10 +200,15 @@ def slice_plane(data, origin, normal, merge_points=True, fields=None, value=0.0,
     ------
     ValueError
         If ``level`` or ``level_field`` is given for a dataset that is not an
-        ``AMRDataSet``.
+        ``AMRDataSet``, or an octree is not 3D or is given parameters a
+        plane's cut of its leaves has no use for.
     """
     from tack.dataset.amr import AMRDataSet
+    from tack.dataset.octree import OctreeDataSet
 
+    if isinstance(data, OctreeDataSet):
+        return _octree_slice(data, origin, normal, merge_points, fields, value, subdivision,
+                             tolerance, exact, level, level_field)
     if isinstance(data, AMRDataSet):
         from tack.dataset.algorithms.contour import _of_hierarchy
 
@@ -201,3 +226,22 @@ def slice_plane(data, origin, normal, merge_points=True, fields=None, value=0.0,
         tolerance = units.magnitude(tolerance, distance_unit, "slice_plane's tolerance")
     return slice(data, plane, merge_points=merge_points, fields=fields,
                  value=value, subdivision=subdivision, tolerance=tolerance, exact=exact)
+
+
+def _octree_slice(octree, origin, normal, merge_points, fields, value, subdivision, tolerance,
+                  exact, level, level_field):
+    """``slice_plane`` of an ``OctreeDataSet``: a polygon a visible leaf the plane
+    crosses, with the leaf's values (``_octree_slice``)."""
+    from tack.dataset.algorithms import _octree_slice
+    from tack.dataset.algorithms.merge_points import merge_points as merged
+    from tack.dataset.algorithms.octrees import _names
+
+    if subdivision is not None or tolerance is not None or not exact or level is not None \
+            or level_field:
+        raise ValueError("an octree's slice takes the plane, its value, fields= and "
+                         "merge_points alone: its values are its leaves'")
+    origin = _length(octree, origin, "slice_plane's origin")
+    value = float(_length(octree, value, "slice_plane's distance"))
+    names = _names(octree, fields)
+    out = _octree_slice.octree_slice(octree, origin, normal, value, names)
+    return merged(out) if merge_points and out.num_points else out

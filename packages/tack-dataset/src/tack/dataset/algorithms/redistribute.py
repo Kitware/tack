@@ -447,7 +447,7 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     Returns
     -------
     PartitionedDataSet or AMRDataSet
-        A hierarchy for a hierarchy (see Notes), its ``cuts`` the regions. For
+        Either carries ``cuts``. A hierarchy for a hierarchy (see Notes). For
         pieces, one piece a region of this rank's, in ``data``'s world: an unstructured
         mesh of the cells whose boxes meet the region, ``DUPLICATECELL`` where
         the region does not hold the box's centre (``Cuts.region_of``), or their
@@ -582,7 +582,9 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     for k in mine:
         out.append(_assembled(received.get(int(k), {}), schema, dtype, origin, device,
                               data))
-    return PartitionedDataSet(out, world)
+    out = PartitionedDataSet(out, world)
+    out.cuts = cuts
+    return out
 
 
 def _schema(host):

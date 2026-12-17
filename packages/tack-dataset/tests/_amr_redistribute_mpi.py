@@ -82,6 +82,7 @@ def main():
     for _, box in out:
         assert centre_region(mesh_cuts, box) == world.rank
     moved = td.redistribute(share, out.cuts)
+    assert moved.cuts is out.cuts
     for piece in moved:
         assert piece.num_cells > 0
     if comm.rank == 0:

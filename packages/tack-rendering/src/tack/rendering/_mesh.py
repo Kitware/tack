@@ -12,8 +12,11 @@ through its views (higher orders). A sample no cell holds (outside the mesh, or 
 hole in it) shows nothing.
 
 Steps are the march's ``sample_distance`` of the local cell's size, its box's
-diagonal over the square root of 3; a sample no cell holds steps the smallest cell
-meeting its macrocell. Opacity is given per median cell.
+diagonal over the square root of 3. A sample no cell holds steps the smallest cell
+meeting its macrocell, doubling with each such sample in a row up to the median
+cell, so a ray crosses a hole (or the space between a curved boundary and the
+cells' boxes) in a few searches and comes back into the mesh within a step of
+where it starts again. Opacity is given per median cell.
 
 Empty space is skipped by macrocells, each holding the range of the cells whose boxes
 meet it, and finer by divided macrocells, where the cells are small enough: a divided
@@ -91,8 +94,8 @@ class MeshSampler:
 
     @tack.func
     def miss_size(self, p):
-        """The step at ``p`` where no cell holds it: the smallest cell meeting its
-        macrocell, at most the median one."""
+        """The smallest cell meeting ``p``'s macrocell, at most the median one: the
+        step at ``p`` where no cell holds it, before any doubling."""
         i = min(max(int(floor((p[0] - self.ox) * self.ix)), 0), self.gx - 1)
         j = min(max(int(floor((p[1] - self.oy) * self.iy)), 0), self.gy - 1)
         k = min(max(int(floor((p[2] - self.oz) * self.iz)), 0), self.gz - 1)
@@ -109,31 +112,36 @@ class MeshSampler:
         first, stop : int
             The macrocell's levels, which a mesh does not use.
         hint : int
-            The cell the ray's last sample was in, -1 for none.
+            The cell the ray's last sample was in; else, negative, one less than
+            minus the samples in a row no cell held (-1 for none).
 
         Returns
         -------
         value : float
             The field's value at ``p`` (0 where no cell holds it).
         size : float
-            The size of the cell holding ``p``, else the smallest meeting its
-            macrocell.
+            The size of the cell holding ``p``; else the smallest meeting its
+            macrocell, doubled for each sample before it in a row no cell held,
+            at most the median cell.
         valid : int
             1 where a cell holds ``p``.
         hint : int
-            The cell holding ``p``, else ``hint``.
+            The cell holding ``p``; else the count of misses, one more.
         """
         # In the mesh's precision: the march's points are f32.
         q = self.lo[0] - self.lo[0] + p
         none = self.search.ncells
         start = none
+        misses = 0
         if hint >= 0:
             start = hint
+        else:
+            misses = -1 - hint
         e, kind, pc, tet = self.search.find_from(q, start)
         value = 0.0
-        size = self.miss_size(p)
+        size = min(self.miss_size(p) * tack.f32(1 << min(misses, 30)), self.cell)
         valid = 0
-        out = hint
+        out = -2 - misses
         if e < none:
             value = tack.f32(self.scalar(self.field.value(self.search, e, kind, pc, tet)))
             size = self.size_of(e)

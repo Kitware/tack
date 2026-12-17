@@ -10,6 +10,8 @@ rank. ``test_communication.py`` runs them on simulated ranks (threads), and
 over MPI, host-staged and GPU-aware, so every transport answers alike.
 """
 
+import time
+
 import numpy as np
 
 import tack
@@ -231,6 +233,116 @@ def _check_sort_on_one_rank(results):
     assert keys == sorted(k for g in range(4) for k in _sort_input(g))
 
 
+def _partner_ring(world):
+    """Each block sends to the next and names the one before as its source:
+    exchange without a collective, and the same through arrivals."""
+    blocks = tc.Blocks(["cpu", "cpu"], world)
+    n = blocks.count
+    outgoing = {g: {(g + 1) % n: {"from": tack.array(np.array([g], np.int32))}}
+                for g in blocks.local}
+    sources = {g: [(g - 1) % n] for g in blocks.local}
+    incoming = blocks.exchange(outgoing, sources=sources)
+    exchanged = {g: {s: int(m["from"].numpy()[0]) for s, m in r.items()}
+                 for g, r in incoming.items()}
+    arrived = sorted((d, s, int(m["from"].numpy()[0]))
+                     for d, s, m in blocks.arrivals(outgoing, sources))
+    return exchanged, arrived
+
+
+def _check_partner_ring(results):
+    assert [r[0] for r in results] == [{0: {5: 5}, 1: {0: 0}}, {2: {1: 1}, 3: {2: 2}},
+                                       {4: {3: 3}, 5: {4: 4}}]
+    assert [r[1] for r in results] == [[(0, 5, 5), (1, 0, 0)], [(2, 1, 1), (3, 2, 2)],
+                                       [(4, 3, 3), (5, 4, 4)]]
+
+
+def _partner_kinds(world):
+    """Every kind of array and an empty message between partners; rank 1 receives
+    nothing and sends nothing."""
+    blocks = tc.Blocks(["cpu"], world)
+    g = blocks.local.start
+    outgoing = {0: {0: _kinds(0)}, 1: {}, 2: {0: _kinds(2), 2: {}}}[g]
+    sources = {0: {0: [0, 2]}, 1: {}, 2: {2: [2]}}[g]
+    incoming = blocks.exchange({g: outgoing}, sources=sources)
+    return {d: {s: {n: (str(a.dtype), a.shape, a.numpy().tolist()) for n, a in m.items()}
+                for s, m in r.items()} for d, r in incoming.items()}
+
+
+def _check_partner_kinds(results):
+    def kinds(g):
+        return {n: (str(a.dtype), a.shape, a.numpy().tolist()) for n, a in _kinds(g).items()}
+    assert results == [{0: {0: kinds(0), 2: kinds(2)}}, {1: {}}, {2: {2: {}}}]
+
+
+def _out_of_order(world):
+    """Rank 0 hears from ranks 1 and 2; rank 1 sends late, so rank 2's comes first."""
+    blocks = tc.Blocks(["cpu"], world)
+    g = blocks.local.start
+    if g == 1:
+        time.sleep(0.3)
+    message = {"x": tack.array(np.full(1000, g, np.float32))}
+    outgoing = {g: {0: message}}
+    sources = {0: [0, 1, 2]} if g == 0 else {}
+    order = [s for _, s, _ in blocks.arrivals(outgoing, sources)]
+    # The next exchange meets nothing left from this one.
+    after = blocks.exchange({g: {(g + 1) % 3: {"g": tack.array(np.array([g]))}}},
+                            sources={g: [(g - 1) % 3]})
+    return order, int(after[g][(g - 1) % 3]["g"].numpy()[0])
+
+
+def _check_out_of_order(results):
+    assert results[0][0] == [0, 2, 1]
+    assert results[1][0] == results[2][0] == []
+    assert [r[1] for r in results] == [2, 0, 1]
+
+
+def _closed_early(world):
+    """Rank 0 stops taking arrivals after the first; the rest still arrive and leave
+    nothing for the next exchange."""
+    blocks = tc.Blocks(["cpu"], world)
+    g = blocks.local.start
+    outgoing = {g: {0: {"x": tack.array(np.full(100, g, np.int32))}}}
+    taken = []
+    for _, s, _ in blocks.arrivals(outgoing, {0: [0, 1, 2]} if g == 0 else {}):
+        taken.append(s)
+        break
+    after = blocks.exchange({g: {(g + 1) % 3: {"g": tack.array(np.array([10 + g]))}}},
+                            sources={g: [(g - 1) % 3]})
+    return len(taken), int(after[g][(g - 1) % 3]["g"].numpy()[0])
+
+
+def _check_closed_early(results):
+    assert results[0][0] == 1
+    assert [r[1] for r in results] == [12, 10, 11]
+
+
+def _flags(world):
+    """A flag rank 0 raises while it waits for slow ranks, which hear it and stop;
+    then one never raised; then an exchange, untouched by either."""
+    blocks = tc.Blocks(["cpu"], world)
+    g = blocks.local.start
+    flag = blocks.flag()
+    if g == 0:
+        blocks.until_all(flag.raise_)
+    else:
+        deadline = time.monotonic() + 30
+        while not flag.raised() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        blocks.until_all()
+    first = flag.close()
+    quiet = blocks.flag()
+    heard = quiet.raised()
+    blocks.until_all()
+    second = quiet.close()
+    after = blocks.exchange({g: {(g + 1) % 3: {"g": tack.array(np.array([g]))}}})
+    return first, heard, second, int(after[g][(g - 1) % 3]["g"].numpy()[0])
+
+
+def _check_flags(results):
+    assert results == [(True, False, False, 2), (True, False, False, 0),
+                                       (True, False, False, 1)]
+
+
 CASES = {
     "contiguous ids": (3, _contiguous_ids, _check_contiguous_ids),
     "a rank with no blocks": (2, _no_blocks, _check_no_blocks),
@@ -243,4 +355,9 @@ CASES = {
     "a sort": (2, _sort, _check_sort),
     "a sort of blocks all on one rank": (3, _sort_on_one_rank, _check_sort_on_one_rank),
     "routing": (3, _routed, _check_routed),
+    "exchange between partners in a ring": (3, _partner_ring, _check_partner_ring),
+    "every kind of array between partners": (3, _partner_kinds, _check_partner_kinds),
+    "arrivals out of order": (3, _out_of_order, _check_out_of_order),
+    "arrivals closed early": (3, _closed_early, _check_closed_early),
+    "flags and until_all": (3, _flags, _check_flags),
 }

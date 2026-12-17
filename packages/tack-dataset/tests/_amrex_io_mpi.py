@@ -54,6 +54,13 @@ else:
         local = [level for level, _ in out.dataset]
         assert sorted(lv for rank in comm.allgather(local) for lv in rank) == [0, 1]
 
+# Read into the cuts a read by space carries: the same boxes on every rank (#707).
+space = read_plotfile(path, "density", world=world)
+again = read_plotfile(path, "density", world=world, partition=space.cuts)
+assert space.cuts is not None and again.cuts is space.cuts
+assert ([(level, tuple(box.topology.offset)) for level, box in again]
+        == [(level, tuple(box.topology.offset)) for level, box in space])
+
 if comm.rank == 0:
     p = path / "Level_1" / "Cell_D_00000"
     p.write_bytes(p.read_bytes()[:-1])

@@ -10,6 +10,9 @@
   of every rank's cell centres, the same tree on every rank (`Cuts`, with
   `region_of`, and `clipping_planes`, a region's faces between regions, for a
   mapper to draw duplicated geometry within its region). Unstructured shaped cells
-  of straight geometry (solids, surfaces, lines) and structured grids (as
-  hexahedra), with point and cell fields; polyhedra, curved cells and fields of a
-  higher order are not carried yet.
+  (solids, surfaces, lines) and structured grids (as hexahedra), with point and
+  cell fields; a curved geometry and fields of higher orders (`H1`, `L2` of one
+  order) travel cell by cell with their nodes and are numbered again by each
+  region, a curved cell sent to every region the box of its nodes reaches,
+  widened for its bulge. Polyhedra, `L2` fields whose order varies by cell, and a
+  split of curved cells are not carried yet.

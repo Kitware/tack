@@ -38,8 +38,30 @@ def main():
         split_alone = td.redistribute(alone, cuts_alone, boundary="split", fields=["f"])
         want = [case._measure(p) for p in split_alone]
         assert all(abs(a - b) <= 1e-6 for a, b in zip(measures, want)), (measures, want)
-        print(f"ok: 6 interleaved pieces on {comm.size} ranks, duplicated and split",
-              flush=True)
+
+    # Curved cells and fields of higher orders: each rank checks its region's values
+    # against the fields at its own nodes, and the regions' volumes add up.
+    import numpy as np
+    from test_ghost_cells_high_order import _cubic, _pieces, _whole
+
+    import tack
+
+    bent = list(_pieces("hexahedra"))
+    share = [p for k, p in enumerate(bent) if k % comm.size == comm.rank]
+    region = next(iter(td.redistribute(td.PartitionedDataSet(share, tc.World(comm)),
+                                       fields=["h", "w"])))
+    for name in ("h", "w"):
+        field = region.fields[name]
+        expected = td.interpolate(region, _cubic, field.space, dtype=tack.f64)
+        assert np.array_equal(field.values.numpy(), expected.values.numpy()), name
+    own = (region.ghosts.cells.numpy() & 1) == 0
+    volumes = comm.gather(case._measure(td.extract_cells(region, np.flatnonzero(own)))
+                          if own.any() else 0.0, root=0)
+    if comm.rank == 0:
+        whole = case._measure(_whole("hexahedra"))
+        assert abs(sum(volumes) - whole) <= 1e-12 * whole, (sum(volumes), whole)
+        print(f"ok: 6 interleaved pieces on {comm.size} ranks, duplicated and split; "
+              f"curved cells of higher orders", flush=True)
 
 
 if __name__ == "__main__":

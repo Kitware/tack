@@ -40,10 +40,14 @@ from tack import communication as tc
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.partitioned import PartitionedDataSet, common_origin
-from tack.dataset.spaces import H1, Constant, Values
+from tack.dataset.spaces import H1, L2, Constant
 from tack.dataset.topology import StructuredTopology, UnstructuredTopology
 
 __all__ = ["Cuts", "kd_cuts", "redistribute"]
+
+#: How far past the box of a curved cell's nodes its box is taken to reach, of the
+#: box's extent on each side: a quadratic between its nodes bulges past them.
+_BULGE = 0.25
 
 #: Each rank's centres a split samples, at most.
 SAMPLE = 4096
@@ -138,16 +142,16 @@ class Cuts(NamedTuple):
         return planes
 
 
-def _field_kind(field):
-    """``"points"`` or ``"cells"`` for a field ``redistribute`` carries, else None."""
-    space = field.space
-    if isinstance(space, H1) and space.order == 1:
-        return "points"
-    if isinstance(space, Constant):
-        return "cells"
-    if isinstance(space, Values) and getattr(space, "on", None) in ("points", "cells"):
-        return space.on
-    return None
+def _kind(field):
+    """How a field travels (``_cell_nodes.field_kind``): ``"points"``, ``"cells"``,
+    ``"nodes"`` (``H1`` above order 1) or ``"blocks"`` (``L2``); ``None`` for one
+    ``redistribute`` does not carry (an ``L2`` field whose order varies by cell)."""
+    from tack.dataset.algorithms._cell_nodes import field_kind
+
+    kind = field_kind(field)
+    if kind == "blocks" and field.space.varies:
+        return None
+    return kind
 
 
 def _carried(piece, fields):
@@ -156,12 +160,12 @@ def _carried(piece, fields):
         for name in fields:
             if name not in piece.fields:
                 raise KeyError(f"redistribute: the pieces have no field {name!r}")
-            if _field_kind(piece.fields[name]) is None:
+            if _kind(piece.fields[name]) is None:
                 raise NotImplementedError(
-                    f"redistribute carries point and cell fields of order 1, not "
-                    f"{name!r} (#700)")
+                    f"redistribute does not carry {name!r}: an L2 field whose order "
+                    f"varies by cell, or a field of another space (#700)")
         return list(fields)
-    return [name for name in piece.fields if _field_kind(piece.fields[name]) is not None]
+    return [name for name in piece.fields if _kind(piece.fields[name]) is not None]
 
 
 class _Host(NamedTuple):
@@ -171,10 +175,14 @@ class _Host(NamedTuple):
     offsets: np.ndarray
     connectivity: np.ndarray
     points: np.ndarray
-    fields: dict          # name -> (kind, values, dtype, unit)
+    fields: dict          # name -> (kind, host values, unit): an H1 field's at the
+    #                       points, an L2 field's None
     marks: np.ndarray
     lo: np.ndarray        # each cell's box
     hi: np.ndarray
+    own: np.ndarray       # each cell's id in ``piece``
+    piece: object         # for its fields' and its geometry's nodes, cell by cell
+    curved: bool          # whether its geometry is above order 1
 
 
 def _host(piece, names, origin):
@@ -187,9 +195,10 @@ def _host(piece, names, origin):
     topology = piece.topology
     geometry = piece.geometry
     if (not isinstance(topology, UnstructuredTopology) or topology.has_polyhedra
-            or not isinstance(geometry.space, H1) or geometry.space.order != 1):
-        raise NotImplementedError("redistribute takes shaped cells of straight geometry, "
+            or not isinstance(geometry.space, H1)):
+        raise NotImplementedError("redistribute takes shaped cells of an H1 geometry, "
                                   "and structured grids (#700)")
+    curved = geometry.space.order > 1
     types = arrays.materialize(topology.types).numpy().astype(np.uint8)
     offsets = arrays.materialize(topology.offsets).numpy().astype(np.int64)
     connectivity = arrays.materialize(topology.connectivity).numpy().astype(np.int64)
@@ -198,8 +207,14 @@ def _host(piece, names, origin):
     fields = {}
     for name in names:
         field = piece.fields[name]
-        values = arrays.materialize(field.values).numpy()
-        fields[name] = (_field_kind(field), values, field.unit)
+        kind = _kind(field)
+        values = None
+        if kind != "blocks":
+            values = arrays.materialize(field.values).numpy()
+            if kind == "nodes":
+                # The points' values come first among an H1 field's.
+                values = values[:piece.num_points]
+        fields[name] = (kind, values, field.unit)
     marks = np.zeros(piece.num_cells, np.uint8)
     if piece.ghosts is not None and piece.ghosts.cells is not None:
         marks = piece.ghosts.cells.numpy().astype(np.uint8)
@@ -207,22 +222,46 @@ def _host(piece, names, origin):
     counts = np.diff(offsets)
     if piece.num_cells and (counts == 0).any():
         raise ValueError("redistribute: a cell without points has no box")
-    if piece.num_cells:
+    if piece.num_cells and curved:
+        lo, hi = _curved_boxes(piece, origin)
+    elif piece.num_cells:
         at = points[connectivity]
         starts = offsets[:-1]
         lo = np.minimum.reduceat(at, starts, axis=0)
         hi = np.maximum.reduceat(at, starts, axis=0)
     else:
         lo = hi = np.zeros((0, 3))
+    keep = np.arange(piece.num_cells)
     if not own.all():
         keep = np.flatnonzero(own)
         types, offsets, connectivity, used, cells = _subset(types, offsets, connectivity,
                                                             keep)
         points = points[used]
-        fields = {name: (kind, values[used] if kind == "points" else values[keep], unit)
+        fields = {name: (kind, None if values is None else
+                         values[used] if kind in ("points", "nodes") else values[keep], unit)
                   for name, (kind, values, unit) in fields.items()}
         marks, lo, hi = marks[keep], lo[keep], hi[keep]
-    return _Host(types, offsets, connectivity, points, fields, marks, lo, hi)
+    return _Host(types, offsets, connectivity, points, fields, marks, lo, hi, keep, piece,
+                 curved)
+
+
+def _curved_boxes(piece, origin):
+    """Each curved cell's box: its geometry's nodes', widened by ``_BULGE`` of it."""
+    from tack.dataset.algorithms._cell_nodes import _ramp, value_places
+
+    geometry = piece.geometry
+    values = arrays.materialize(geometry.values)
+    sizes, starts, places = value_places(geometry.space, values)
+    nodes = values.numpy().astype(np.float64).reshape(-1, 3) \
+        + (np.asarray(piece.origin, np.float64) - origin)
+    # Cell c's node n at places[starts[c] + n]; a node the space does not keep (an
+    # order-2 pyramid's face centre) is at its size, and its neighbours bound it.
+    at = nodes[np.minimum(places[np.repeat(starts, sizes) + _ramp(sizes)], len(nodes) - 1)]
+    first = np.concatenate(([0], np.cumsum(sizes)[:-1])).astype(np.int64)
+    lo = np.minimum.reduceat(at, first, axis=0)
+    hi = np.maximum.reduceat(at, first, axis=0)
+    pad = _BULGE * (hi - lo)
+    return lo - pad, hi + pad
 
 
 def _subset(types, offsets, connectivity, cells):
@@ -365,15 +404,18 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     ----------
     data : PartitionedDataSet
         The pieces, in one process or over MPI ranks (collective): unstructured
-        shaped cells of straight geometry (solids, surfaces, lines), or
-        structured grids (listed as hexahedra).
+        shaped cells (solids, surfaces, lines) of an ``H1`` geometry of any order,
+        or structured grids (listed as hexahedra).
     cuts : Cuts, optional
         The regions (``kd_cuts``'s, by default ``kd_cuts(data)``): region ``k``
         is the ``k``-th of the result's pieces, over every rank, the regions
         shared out to the ranks in order as evenly as they go.
     fields : sequence of str, optional
-        The point and cell fields to carry (fields of order 1, or values on
-        points or cells); every such field by default.
+        The fields to carry: point and cell fields, ``H1`` fields of any order and
+        ``L2`` fields of one order; every such field by default. A field above
+        order 1, and a curved geometry, travel cell by cell with their nodes and
+        are numbered again by each region (``_cell_nodes``, as ``ghost_cells``
+        and ``merge_pieces`` move them).
     boundary : {"duplicate", "split"}, optional
         What a cell that crosses a cut becomes: copied whole into every region
         it meets, ``DUPLICATECELL`` where the region does not hold its box's
@@ -395,19 +437,23 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     ValueError
         If there are fewer regions than ranks, or ``boundary`` is neither.
     NotImplementedError
-        For polyhedra, curved geometry, cells that are not solids, or fields of
-        a higher order (#700).
+        For polyhedra, an ``L2`` field whose order varies by cell, or a split of
+        a curved geometry or of fields above order 1 (#700).
     KeyError
         If a field asked for is not on the pieces.
 
     Notes
     -----
     ``DUPLICATECELL`` cells of the input (a ghost layer) are left behind: each
-    cell is sent by the piece that owns it. With ``"duplicate"`` nothing is
+    cell is sent by the piece that owns it. A curved cell counts by the box of its
+    geometry's nodes, widened by a quarter of it on each side for its bulge.
+    With ``"duplicate"`` nothing is
     split at the cuts and a region's cells reach past its box by up to a cell;
     with ``"split"``, a cell lying in a cut plane (a face of a surface) is in
     both regions it bounds.
     """
+    from tack.dataset.algorithms._cell_nodes import add_nodes
+
     if boundary not in ("duplicate", "split"):
         raise ValueError(f"redistribute's boundary is 'duplicate' or 'split', not "
                          f"{boundary!r}")
@@ -427,11 +473,16 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
     pieces = [piece for piece in data if piece.num_cells]
     names = _carried(pieces[0], fields) if pieces else (list(fields) if fields else [])
     hosts = [_host(piece, names, origin) for piece in pieces]
-    # Every rank's fields, kinds, types and units, for regions that receive nothing.
-    schema = {name: (kind, values.dtype.str, values.shape[1:], unit)
-              for name, (kind, values, unit) in (hosts[0].fields.items() if hosts else ())}
+    if boundary == "split" and any(h.curved or any(kind in ("nodes", "blocks")
+                                                   for kind, _, _ in h.fields.values())
+                                   for h in hosts):
+        raise NotImplementedError("redistribute's split takes a straight geometry and "
+                                  "fields of order 1 (#700)")
+    # Every rank's fields (kinds, types, units, spaces) and geometry's space, for
+    # regions that receive nothing and for the spaces of higher orders.
+    schema = _schema(hosts[0]) if hosts else None
     schemas = blocks.all_gather(dict.fromkeys(blocks.local, schema)) if len(mine) else []
-    schema = next((s for s in schemas if s), schema)
+    schema = next((s for s in schemas if s is not None), schema)
     boxes = np.array([[r[0], r[2], r[4], r[1], r[3], r[5]] for r in cuts.regions])
     span = float(np.max(boxes[:, 3:] - boxes[:, :3])) if len(boxes) else 1.0
     reach = _REACH * span
@@ -451,8 +502,10 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
                     host.types, host.offsets, host.connectivity, meets)
                 points = host.points[used]
                 marks = host.marks[cells].copy()
-                values = {name: (kind, values[used] if kind == "points" else values[cells])
-                          for name, (kind, values, _) in host.fields.items()}
+                values = {name: (kind, values[used] if kind in ("points", "nodes")
+                                 else values[cells])
+                          for name, (kind, values, _) in host.fields.items()
+                          if kind != "blocks"}
                 if boundary == "split":
                     clipped = _clipped(types, offsets, connectivity, points, marks, values,
                                        [(o - origin, n) for o, n in cuts.clipping_planes(k)],
@@ -472,6 +525,17 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
                 message[prefix + "marks"] = tack.array(marks, tack.u8)
                 for name, (kind, chosen) in values.items():
                     message[prefix + "f:" + name] = _sent(chosen)
+                # Higher orders, cell by cell: each cell's nodes in its order.
+                original = host.own[cells]
+                nodal = [(name, host.piece.fields[name]) for name, (kind, _, _)
+                         in host.fields.items() if kind in ("nodes", "blocks")]
+                if host.curved:
+                    nodal.append(("\0geometry", host.piece.geometry))
+                for name, field in nodal:
+                    sent = {}
+                    add_nodes(sent, name, field, original, device)
+                    message[prefix + "n:" + name] = sent[f"\0nodes {name}"]
+                    message[prefix + "s:" + name] = sent[f"\0sizes {name}"]
     if hosts and not len(mine):
         raise ValueError("redistribute: a rank with cells has no region to send from")
     received = blocks.exchange(outgoing) if len(mine) else {}
@@ -480,6 +544,25 @@ def redistribute(data, cuts=None, fields=None, boundary="duplicate"):
         out.append(_assembled(received.get(int(k), {}), schema, dtype, origin, device,
                               data))
     return PartitionedDataSet(out, world)
+
+
+def _schema(host):
+    """What every region needs to know of the fields and the geometry: ``{"fields":
+    {name: (kind, element type, unit, space)}, "geometry": space or None}``, a space
+    ``_cell_nodes.space_spec``'s parameters (``None`` at order 1)."""
+    from tack.dataset.algorithms._cell_nodes import space_spec
+
+    def no_arrays(values):
+        raise NotImplementedError("an L2 field whose order varies by cell (#700)")
+
+    piece = host.piece
+    fields = {}
+    for name, (kind, _, unit) in host.fields.items():
+        field = piece.fields[name]
+        spec = space_spec(field.space, no_arrays) if kind in ("nodes", "blocks") else None
+        fields[name] = (kind, arrays.element_type(field.values), unit, spec)
+    geometry = space_spec(piece.geometry.space, None) if host.curved else None
+    return {"fields": fields, "geometry": geometry}
 
 
 #: The name a cell's marks travel under through ``clip``, which keeps no ghost marks.
@@ -541,31 +624,42 @@ def _element(dtype):
 
 
 def _assembled(messages, schema, dtype, origin, device, data):
-    """One region's mesh from what it received, pieces end to end in order of source."""
+    """One region's mesh from what it received, pieces end to end in order of source:
+    its corners as points, then a curved geometry's and the higher-order fields'
+    nodes placed through the region's own spaces (``_cell_nodes.nodes_placed``)."""
+    from tack.dataset.algorithms._cell_nodes import nodes_placed
+
+    schema = schema or {"fields": {}, "geometry": None}
+    fields = schema["fields"]
     parts = {}
     for source in sorted(messages):
         for key, array in messages[source].items():
-            # "rank.piece.name": a field's name, after "f:", may hold dots itself.
+            # "rank.piece.name": a field's name, after "f:" or "n:", may hold dots.
             rank, piece, name = key.split(".", 2)
-            parts.setdefault((source, int(rank), int(piece)), {})[name] = array.numpy()
+            parts.setdefault((source, int(rank), int(piece)), {})[name] = array
     types, offsets, connectivity, points, marks = [], [np.zeros(1, np.int64)], [], [], []
-    values = {name: [] for name in schema}
+    values = {name: [] for name, (kind, *_) in fields.items() if kind != "blocks"}
+    nodal = []          # each part's nodes and sizes, and where its cells start
     base = 0
     entries = 0
+    cells = 0
     for key in sorted(parts):
         part = parts[key]
-        types.append(part["types"])
-        offsets.append(part["offsets"][1:] + entries)
-        entries += int(part["offsets"][-1])
-        connectivity.append(part["connectivity"] + base)
-        points.append(part["points"].reshape(-1, 3))
-        marks.append(part["marks"])
-        for name in schema:
-            values[name].append(part["f:" + name])
+        part_offsets = part["offsets"].numpy()
+        types.append(part["types"].numpy())
+        offsets.append(part_offsets[1:] + entries)
+        entries += int(part_offsets[-1])
+        connectivity.append(part["connectivity"].numpy() + base)
+        points.append(part["points"].numpy().reshape(-1, 3))
+        marks.append(part["marks"].numpy())
+        for name in values:
+            values[name].append(part["f:" + name].numpy())
+        count = len(part_offsets) - 1
+        nodal.append((part, cells, count))
         base += len(points[-1])
+        cells += count
     offsets = np.concatenate(offsets).astype(np.int64)
     with device:
-        n = len(offsets) - 1
         cat = (lambda xs, empty: np.concatenate(xs) if xs else empty)
         topology = UnstructuredTopology(
             tack.array(cat(types, np.zeros(0, np.uint8)), tack.u8),
@@ -578,12 +672,37 @@ def _assembled(messages, schema, dtype, origin, device, data):
                       ghosts=Ghosts(cells=tack.array(cell_marks, tack.u8),
                                     points=tack.zeros((base,), tack.u8)),
                       origin=tuple(float(v) for v in origin), unit=_unit(data))
-        for name, (kind, typestr, shape, unit) in schema.items():
-            empty = np.zeros((0, *shape), np.dtype(typestr))
-            joined = cat(values[name], empty)
-            space = H1(out, 1) if kind == "points" else Constant(out)
-            out.fields[name] = Field(space, _sent(joined), unit)
-    assert n == out.num_cells
+
+        def nodes(name):
+            return [{"cell_at": tack.array(np.arange(start, start + count, dtype=np.int64),
+                                           tack.i64),
+                     f"\0nodes {name}": part["n:" + name],
+                     f"\0sizes {name}": part["s:" + name]}
+                    for part, start, count in nodal if count]
+
+        if schema["geometry"] is not None:
+            space = H1(out, **schema["geometry"])
+            corners = out.geometry.values
+            out.geometry = Field(space, nodes_placed(space, corners, nodes("\0geometry"),
+                                                     "\0geometry", corners))
+        for name, (kind, element, unit, spec) in fields.items():
+            if kind == "blocks":
+                made = L2(out, **spec)
+                like = next((part["n:" + name] for part, _, count in nodal if count),
+                            tack.zeros((0,), element))
+                out.fields[name] = Field(made, nodes_placed(made, like, nodes(name), name),
+                                         unit)
+                continue
+            joined = _sent(np.concatenate(values[name])) if values[name] else \
+                tack.zeros((0,), element)
+            if kind == "nodes":
+                made = H1(out, **spec)
+                out.fields[name] = Field(made, nodes_placed(made, joined, nodes(name), name,
+                                                            joined), unit)
+            else:
+                space = H1(out, 1) if kind == "points" else Constant(out)
+                out.fields[name] = Field(space, joined, unit)
+    assert cells == out.num_cells
     return out
 
 

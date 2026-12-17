@@ -162,13 +162,47 @@ def test_clipping_planes_bound_a_region_where_it_meets_another():
             assert np.dot(centre - origin, normal) > 0
 
 
+@pytest.mark.parametrize("cells", ["hexahedra", "tetrahedra"])
+def test_curved_cells_and_higher_orders_come_with_their_nodes(cells, f64_backend):
+    """A geometry bent at order 2, a cubic in H1 of order 3 and in L2 of order 3: each
+    region's own cells keep them, every value the field's at the region mesh's own
+    nodes, and the regions' curved volumes add up to the whole's. A curved cell goes
+    to every region the box of its nodes reaches, widened for its bulge."""
+    from test_ghost_cells_high_order import _cubic, _pieces, _whole
+
+    pieces = _pieces(cells)
+    cuts = td.kd_cuts(pieces, parts=3)
+    out = td.redistribute(pieces, cuts, fields=["h", "w"])
+    total = 0.0
+    for piece, before in zip(out, [pieces[0]] * len(out)):
+        assert repr(piece.geometry.space) == repr(before.geometry.space)
+        for name in ("h", "w"):
+            field = piece.fields[name]
+            assert type(field.space) is type(before.fields[name].space)
+            assert field.space.order == before.fields[name].space.order
+            expected = td.interpolate(piece, _cubic, field.space, dtype=tack.f64)
+            np.testing.assert_array_equal(field.values.numpy(), expected.values.numpy(),
+                                          err_msg=name)
+        own = (piece.ghosts.cells.numpy() & int(Ghosts.DUPLICATECELL)) == 0
+        total += _measure(td.extract_cells(piece, np.flatnonzero(own)))
+    assert total == pytest.approx(_measure(_whole(cells)), rel=1e-12)
+
+
 def test_what_redistribute_refuses():
-    """Polyhedra, and a field of another space, are not carried yet."""
+    """Polyhedra, an L2 field whose order varies by cell, and a split of a curved
+    geometry are not carried yet."""
     polyhedra = td.PartitionedDataSet([td.as_polyhedra(_mesh(4))])
     with pytest.raises(NotImplementedError, match="#700"):
         td.redistribute(polyhedra, td.Cuts([], [(0, 1, 0, 1, 0, 1)]))
     with pytest.raises(KeyError):
         td.redistribute(td.PartitionedDataSet([_mesh(4)]), fields=["missing"])
+    from test_ghost_cells_high_order import _pieces as _bent_pieces
+
+    bent = _bent_pieces("hexahedra")
+    with pytest.raises(NotImplementedError, match="order varies"):
+        td.redistribute(bent, fields=["p"])
+    with pytest.raises(NotImplementedError, match="split"):
+        td.redistribute(bent, fields=["h"], boundary="split")
     with pytest.raises(ValueError, match="boundary"):
         td.redistribute(td.PartitionedDataSet([_mesh(4)]), boundary="clip")
 

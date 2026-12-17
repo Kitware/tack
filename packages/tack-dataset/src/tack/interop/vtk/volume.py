@@ -78,8 +78,14 @@ class TackVolumeMapper(VTKPythonWebGPUVolumeMapperBase):
     -----
     The renderer is made when the input, its modification time, the field or
     the reconstruction changes, and kept between frames. The table's range is
-    the color function's. In one process: an octree or hierarchy over MPI ranks
-    renders through ``tack.rendering``'s renderers directly, every rank together.
+    the color function's.
+
+    Over MPI ranks (an input whose Tack data's ``world`` has more than one), rank 0
+    has the window: its frames are rendered by every rank's part together through
+    ``tack.rendering.Frames`` (plan D12's frame protocol), and composited there.
+    The other ranks give the mapper their parts and call ``serve()``, which renders
+    the frames rank 0 asks for until rank 0 calls ``stop()``. Each part needs its
+    ghost ring, as for the renderers.
     """
 
     def __init__(self, field=None, reconstruction="corners", sample_distance=0.5,
@@ -90,6 +96,9 @@ class TackVolumeMapper(VTKPythonWebGPUVolumeMapperBase):
         self.sample_distance = float(sample_distance)
         self.macrocells = int(macrocells)
         self._made = (None, None)
+        self._frames = None
+        self._seen = None
+        self._generation = 0
         #: The last picture's parts in ms, from the Tack renderer.
         self.timings = {}
 
@@ -142,8 +151,6 @@ class TackVolumeMapper(VTKPythonWebGPUVolumeMapperBase):
 
     def _renderer(self, data):
         """The Tack renderer of ``data``, made once for its data and modification time."""
-        import tack.rendering as tr
-        from tack.interop.vtk import vtk_to_dataset
 
         kind = _data_type(data)
         if kind is None:
@@ -155,14 +162,53 @@ class TackVolumeMapper(VTKPythonWebGPUVolumeMapperBase):
                id(data.dataset), field, self.reconstruction, self.macrocells)
         if self._made[0] == key:
             return self._made[1]
-        native = data.dataset if hasattr(data, "dataset") else vtk_to_dataset(data)
-        if kind == "octree":
-            made = tr.OctreeRenderer(native, field, self.reconstruction, self.macrocells)
-        else:
-            made = tr.AMRRenderer(native, field, self.macrocells)
-        self.SetBounds(*made.bounds)
+        made = self._made_for(data, field, self.reconstruction, self.macrocells)
         self._made = (key, made)
         return made
+
+    def _made_for(self, data, field, reconstruction, macrocells):
+        """A Tack renderer of ``data`` (collective over ranks)."""
+        import tack.rendering as tr
+        from tack.interop.vtk import vtk_to_dataset
+
+        native = data.dataset if hasattr(data, "dataset") else vtk_to_dataset(data)
+        if _data_type(data) == "octree":
+            made = tr.OctreeRenderer(native, field, reconstruction, macrocells)
+        else:
+            made = tr.AMRRenderer(native, field, macrocells)
+        self.SetBounds(*made.bounds)
+        return made
+
+    @staticmethod
+    def _world_of(data):
+        native = getattr(data, "dataset", None)
+        return None if native is None else native.world
+
+    def _frames_for(self, world):
+        """The frame protocol over ``world``, its renderers made from this rank's input."""
+        import tack.rendering as tr
+
+        if self._frames is None or self._frames.world is not world:
+            def make(token):
+                field, reconstruction, macrocells, _ = token
+                return self._made_for(self._input(), field, reconstruction, macrocells)
+
+            self._frames = tr.Frames(world, make)
+        return self._frames
+
+    def serve(self):
+        """On every rank but 0: renders the frames rank 0's window asks for, this
+        rank's part of the data, until rank 0 calls ``stop()``."""
+        world = self._world_of(self._input())
+        if world is None or world.size == 1:
+            return
+        self._frames_for(world).serve()
+
+    def stop(self):
+        """On rank 0, over ranks: ends the other ranks' ``serve()``."""
+        world = self._world_of(self._input())
+        if world is not None and world.size > 1 and world.rank == 0:
+            self._frames_for(world).stop()
 
     # -- the picture -----------------------------------------------------------------
 
@@ -171,6 +217,10 @@ class TackVolumeMapper(VTKPythonWebGPUVolumeMapperBase):
 
         data = self._input()
         if data is None:
+            return
+        world = self._world_of(data)
+        if world is not None and world.size > 1:
+            self._render_over_ranks(renderer, volume, data, world)
             return
         made = self._renderer(data)
         prop = volume.GetProperty()
@@ -197,3 +247,38 @@ class TackVolumeMapper(VTKPythonWebGPUVolumeMapperBase):
             return
         rgba = np.ascontiguousarray(picture[::-1], np.float32).reshape(-1, 4)
         self.SetImage(numpy_to_vtk(rgba, deep=True), w, h)
+
+    def _render_over_ranks(self, renderer, volume, data, world):
+        """Rank 0's frame, rendered by every rank's part (``tack.rendering.Frames``)."""
+        import tack.rendering as tr
+
+        if _data_type(data) is None:
+            raise TypeError("TackVolumeMapper draws a vtkTackOctreeGrid or vtkTackAMRDataSet "
+                            f"over ranks, not a {data.GetClassName()}")
+        field = self._field_of(data)
+        seen = (id(data), data.GetMTime(), id(data.dataset))
+        if seen != self._seen:
+            self._generation += 1
+            self._seen = seen
+        token = (field, self.reconstruction, self.macrocells, self._generation)
+        prop = volume.GetProperty()
+        color, opacity = prop.GetRGBTransferFunction(0), prop.GetScalarOpacity(0)
+        lo, hi = color.GetRange()
+        table = tr.vtk_table(color, opacity, lo, hi)
+        if not hi > lo:
+            lo = hi = None                              # the renderer's range
+        w, h = self.GetDepthSize()
+        depth = None
+        if w > 0 and h > 0:
+            depth = np.asarray(self.GetDepth()).reshape(h, w)[::-1]
+        else:
+            w, h = renderer.GetSize()
+        frames = self._frames_for(world)
+        picture = frames.render(tr.vtk_view(renderer.GetActiveCamera(), w / h), (w, h), table,
+                                lo, hi, depth, token=token,
+                                world_unit_distance=prop.GetScalarOpacityUnitDistance(),
+                                sample_distance=self.sample_distance)
+        self.timings = dict(frames.renderer.timings)
+        if picture is not None:
+            rgba = np.ascontiguousarray(picture[::-1], np.float32).reshape(-1, 4)
+            self.SetImage(numpy_to_vtk(rgba, deep=True), w, h)

@@ -28,6 +28,7 @@ from test_octree_volume import (
     octree,
 )
 
+import tack
 import tack.dataset as td
 import tack.rendering as tr
 from tack.dataset.ghosts import Ghosts
@@ -298,3 +299,42 @@ def test_octree_rendering_across_mpi_ranks(mpiexec):
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
         assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr
+
+
+def test_frames_rank_0_asks_for_are_rendered_by_every_rank():
+    """The frame protocol: rank 0 asks for frames (two views, then another field),
+    the others serve until it stops; rank 0's pictures are what the ranks render
+    together, and the renderer is made again when the token changes."""
+    whole = octree()
+    whole.fields["g"] = tack.array((1.0 - whole.fields["f"].numpy()).astype(np.float32))
+    table = _ramp_table()
+    views = [VIEW, tr.perspective((2.4, 0.6, 1.9), (0.5, 0.5, 0.5), (0, 1, 0), 35, 4 / 3,
+                                  0.2, 10.0)]
+
+    def body(part):
+        def make(field):
+            return tr.OctreeRenderer(part, field)
+
+        frames = tr.Frames(part.world, make)
+        if part.world.rank != 0:
+            frames.serve()
+            return None
+        pictures = [frames.render(view, SIZE, table, 0.0, 1.0, token="f") for view in views]
+        first = frames.renderer
+        pictures.append(frames.render(VIEW, SIZE, table, 0.0, 1.0, token="g"))
+        remade = frames.renderer is not first
+        frames.stop()
+        return pictures, remade
+
+    def direct(part):
+        out = []
+        for field, view in (("f", views[0]), ("f", views[1]), ("g", VIEW)):
+            out.append(tr.OctreeRenderer(part, field).render(view, SIZE, table, 0.0, 1.0))
+        return out
+
+    pictures, remade = _over_ranks(whole, "along the curve", body)[0]
+    expected = _over_ranks(whole, "along the curve", direct)[0]
+    assert remade
+    for got, want in zip(pictures, expected):
+        assert want[..., 3].max() > 0.05
+        np.testing.assert_array_equal(got, want)

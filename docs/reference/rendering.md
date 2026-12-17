@@ -20,6 +20,7 @@ any GPU backend, whichever holds the data.
 | Render an octree over MPI ranks | each rank's part grown by `td.ghost_cells`, then `tr.OctreeRenderer(part, "density")` and `render(...)` on every rank | The picture on rank 0, `None` on the others |
 | Make an octree's corner values once | `tr.corner_values(octree, "density", "pressure")` | Per field 8 values a node, to pass as `corners=` |
 | Draw a volume in a VTK scene (WebGPU) | `TackVolumeMapper(field="density")` from `tack.interop.vtk.volume`, its input a `vtkTackOctreeGrid`, `vtkHyperTreeGrid`, `vtkTackAMRDataSet` or `vtkOverlappingAMR` | A `vtkVolume` VTK draws with its geometry, Tack marching the rays |
+| Render over ranks for rank 0's window | `frames = tr.Frames(world, make)`: `frames.render(...)` on rank 0, `frames.serve()` on the others, `frames.stop()` to end | The picture on rank 0, each frame rendered by every rank |
 | Render your own field | `tr.VolumeRenderer(sampler, bounds, cell, grid, lows, highs)` | A renderer of any device class with `sample(p, first, stop)` |
 
 **AMR hierarchies.** Every active cell (one no finer box covers) is a tent
@@ -88,8 +89,17 @@ over the frame. The volume property's color and scalar opacity functions are the
 transfer function (over the color function's range), and its scalar opacity unit
 distance, in world units, the opacity's unit. The renderer, with its corner values,
 is kept between frames until the input, its modification time, the field or the
-reconstruction changes. It works in one process; over ranks, use the renderers
-directly.
+reconstruction changes.
+
+**Frames for rank 0's window.** A renderer over ranks renders when every rank calls
+`render` together. When only rank 0 has the window, camera and transfer function,
+`tr.Frames(world, make)` carries each frame there: rank 0's `render` sends the view,
+size, table, range, depth and options to every rank, the others `serve()` (render
+each frame they are sent) until rank 0 calls `stop()`, and rank 0 gets the
+composited picture. A frame's `token` names what it is rendered with; when it
+changes, every rank makes its renderer again (`make(token)`, together). The VTK
+mapper works this way over ranks: rank 0 draws it in its window, and the other
+ranks give their mappers their parts and call `mapper.serve()`.
 
 **Empty space.** The march leaves what the transfer function cannot show in
 blocks: by macrocells (at most `macrocells` along the longest axis), each
@@ -102,6 +112,7 @@ reach by cells `1 << divide` to a side.
       members:
         - AMRRenderer
         - VolumeRenderer
+        - Frames
         - OctreeRenderer
         - OctreeTents
         - corner_values

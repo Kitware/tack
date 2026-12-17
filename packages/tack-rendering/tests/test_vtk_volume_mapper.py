@@ -197,3 +197,14 @@ def test_what_the_mapper_refuses():
     mapper.SetInputDataObject(vtkImageData(dimensions=(2, 2, 2)))
     with pytest.raises(TypeError, match="vtkTackOctreeGrid"):
         mapper._renderer(mapper._input())
+
+
+def test_the_mapper_over_mpi_ranks(mpiexec):
+    """Rank 0's window, every rank's part: the frame protocol through the mapper
+    draws what the mapper draws of the whole in one process."""
+    import os
+
+    script = os.path.join(os.path.dirname(__file__), "_vtk_mapper_mpi.py")
+    for ranks in (2, 3):
+        run = mpiexec(ranks, script)
+        assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr

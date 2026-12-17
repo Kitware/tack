@@ -7,3 +7,7 @@
   part grown by its ghost ring): regions joined across the seams and numbered
   as one process numbers them; points sent to the rank whose leaf holds them,
   the nodes several ranks' leaves fill made whole.
+- `tack.rendering.Frames`, the frame protocol for rendering over MPI ranks when
+  only rank 0 shows the picture: rank 0 asks for frames, the other ranks serve
+  them. `TackVolumeMapper` draws a volume over ranks through it: rank 0 in its
+  window, the others `serve()`.

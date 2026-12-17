@@ -32,6 +32,7 @@ VTK.
 """
 
 from tack.rendering._amr import CodedTents, Tents, amr_tents
+from tack.rendering._frames import Frames
 from tack.rendering._march import macro_words, march, sub_away, visible
 from tack.rendering._octree import OctreeRenderer, OctreeTents, corner_values
 from tack.rendering._renderer import (
@@ -46,6 +47,7 @@ from tack.rendering._renderer import (
 __all__ = [
     "AMRRenderer",
     "CodedTents",
+    "Frames",
     "OctreeRenderer",
     "OctreeTents",
     "Tents",

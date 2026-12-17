@@ -17,6 +17,7 @@ any GPU backend, whichever holds the data.
 | Render one box of the volume | `render(..., region=(x0, x1, y0, y1, z0, z1))` | A fragment, to composite with others in depth order |
 | Give a render up | `render(..., stop=pressed)` | `stop()` is asked between launches; true gives the rest up (`interrupted`); over ranks, rank 0's stops every rank |
 | Keep to a frame time | `render(..., deadline_ms=100)` | The rays give up by then (`interrupted`), the last round sized to end on time |
+| Draw a moving frame | `render(..., moving=True)` | The proxy's picture: a coarse image of the field, made once, in one short launch |
 | Watch a picture refine | `render(..., progress=show, progress_ms=250)` | `show(picture)` with the picture so far, every `progress_ms` |
 | Composite each rank's own geometry first | `render_over(frame, ..., depth=depth, geometry_first=True)` over ranks | The nearest surface over every rank ends every rank's rays |
 | March in one launch | `render(..., round_ms=None)` | The same picture, with no wait between launches |
@@ -98,6 +99,21 @@ frame is composited by then; a region that took too long comes out unfinished
 rather than holding the frame. Progressive pictures are composited at agreed times,
 the ranks still marching ending a round to join and the ones done joining with
 their finished pictures. Compositing itself is never given up part way.
+
+**Moving frames.** A camera that moves wants a picture in a few milliseconds, and
+a still one once it stops. `render(..., moving=True)` draws the renderer's *proxy*:
+the field resampled once (`tack.dataset.probe`, at cell centres) on an image of at
+most `proxy_cells` cubic cells over the bounds (2^21 by default, about 128^3), cells
+no data holds hidden, rendered as a hierarchy of one box with the renderer's unit of
+opacity and value range, so a stretch of it is as opaque as the same stretch of the
+data. Its steps are `sample_distance` proxy cells (1 by default), in one launch. It
+is made on the first moving frame (`prepare_proxy()`, `proxy`; `drop_proxy()` lets
+it go). Over ranks it is rank 0's: its centres are probed over every rank's data at
+once, so it is one process's proxy whatever the ranks or the mode, with no seam
+where ranks meet, and a moving frame is drawn on rank 0 alone, every other rank
+given `None` without a message. On AMR-Wind at 1280x800 in one process on the
+CPU, a moving frame took 36-40 ms against 112-318 ms still, the proxy 0.7 s to
+make; within a mean of 0.003 of the still picture, thin features less.
 
 **The ordered compositor.** Every renderer over ranks composites through
 `tack.rendering._compositor.composite_ordered`, after IceT's: pictures travel

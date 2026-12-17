@@ -1079,7 +1079,7 @@ def test_ranks_composite_to_one_processs_picture(mpiexec, backend):
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script, backend)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 30, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 31, run.stdout + run.stderr
 
 
 def test_kd_regions_cut_the_domain_by_weight():

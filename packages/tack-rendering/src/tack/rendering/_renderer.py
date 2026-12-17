@@ -42,6 +42,8 @@ _FIRST_BUDGET = 8
 ROUND_MS = 50.0
 #: How often, in milliseconds, ``render`` calls ``progress`` by default.
 PROGRESS_MS = 250.0
+#: The most cells a proxy for moving frames holds by default (about 128 cubed).
+PROXY_CELLS = 2 ** 21
 
 __all__ = ["AMRRenderer", "VolumeRenderer", "blend", "perspective", "vtk_table", "vtk_view"]
 
@@ -482,10 +484,10 @@ class VolumeRenderer:
         skips = (sum(self.grid["dims"]) + 3) * (2 + 3 * across)
         return samples + 2 * skips
 
-    def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
+    def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=None,
                unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None,
                budget=None, round_ms=ROUND_MS, stop=None, deadline_ms=None, progress=None,
-               progress_ms=PROGRESS_MS):
+               progress_ms=PROGRESS_MS, moving=False):
         """Renders the volume seen through a view.
 
         Parameters
@@ -505,7 +507,8 @@ class VolumeRenderer:
             The frame's ``(h, w)`` depth buffer, row 0 at the top, 0 at the near
             plane; each ray ends at the surface drawn there.
         sample_distance : float, optional
-            Step length in local cells (default 0.5).
+            Step length in local cells (default 0.5); in a moving frame, in the
+            proxy's cells (default 1.0).
         unit_distance : float, optional
             Number of finest cells the table's opacity is per (default 1.0).
         min_step : float, optional
@@ -546,6 +549,12 @@ class VolumeRenderer:
             calls it. Each costs a read of the picture (and a composite).
         progress_ms : float, optional
             How often ``progress`` is called (default 250).
+        moving : bool, optional
+            A moving frame: the picture of the renderer's proxy, a coarse image of
+            the field made on first use (``proxy``), in one short launch, for a
+            camera that is moving (default false). ``region``, ``jitter``,
+            ``divide``, ``budget``, ``round_ms``, ``stop``, ``deadline_ms`` and
+            ``progress`` do not apply.
 
         Returns
         -------
@@ -576,6 +585,11 @@ class VolumeRenderer:
         wait and a compaction of the rays still going each round (about 1 ms
         on Metal).
         """
+        if moving:
+            return self._moving(view, size, table, lo, hi, depth,
+                                1.0 if sample_distance is None else sample_distance,
+                                unit_distance, min_step)
+        sample_distance = 0.5 if sample_distance is None else sample_distance
         w, h = (int(v) for v in size)
         started = time.perf_counter()
         march_args = (view, size, table, lo, hi, depth, sample_distance, unit_distance,
@@ -599,6 +613,126 @@ class VolumeRenderer:
             return picture
         return self._render_over_ranks(march_args, stop, started, deadline_ms, progress,
                                        progress_ms)
+
+    #: The most cells a proxy holds (``prepare_proxy``), by default.
+    proxy_cells = PROXY_CELLS
+
+    def _proxy_source(self):
+        """The data and field a proxy resamples (``probe``), ``(data, field)``: each
+        renderer's own."""
+        raise NotImplementedError(f"{type(self).__name__} has no proxy for moving frames")
+
+    def prepare_proxy(self):
+        """Makes the proxy for moving frames, if it is not made: the field resampled
+        once (``probe``) on an image of at most ``proxy_cells`` cubic cells over the
+        renderer's bounds, cells no data holds hidden, rendered as a hierarchy of one
+        box with this renderer's unit of opacity and value range.
+
+        Returns
+        -------
+        AMRRenderer
+            The proxy's renderer, also ``proxy``.
+        """
+        if getattr(self, "_proxy", None) is None:
+            self._proxy = self._made_proxy()
+        return self._proxy or None
+
+    @property
+    def proxy(self):
+        """The renderer of the proxy for moving frames (``prepare_proxy``), made on
+        first use; over ranks, rank 0's (``None`` on the others)."""
+        return self.prepare_proxy()
+
+    def drop_proxy(self):
+        """Lets the proxy go; the next moving frame makes it again."""
+        self._proxy = None
+
+    def _proxy_lattice(self):
+        """The proxy's cells: ``(dims, origin, side)``, at most ``proxy_cells`` cubic
+        cells of side ``side`` over the renderer's bounds from ``origin``; over ranks,
+        over every rank's (collective)."""
+        lo = np.asarray(self.bounds[0::2], np.float64)
+        hi = np.asarray(self.bounds[1::2], np.float64)
+        if self._over_ranks_path():
+            empty = getattr(self, "_empty", False) or not (hi > lo).all()
+            every = [b for b in self.world._allgather(None if empty else (lo, hi))
+                     if b is not None]
+            lo = np.min([b[0] for b in every], axis=0)
+            hi = np.max([b[1] for b in every], axis=0)
+        span = np.maximum(hi - lo, 1e-30)
+        side = float(np.cbrt(np.prod(span) / int(self.proxy_cells)))
+        dims = np.maximum(np.ceil(span / side - 1e-9).astype(np.int64), 1)
+        while int(np.prod(dims)) > int(self.proxy_cells):
+            side *= 1.01
+            dims = np.maximum(np.ceil(span / side - 1e-9).astype(np.int64), 1)
+        return tuple(int(d) for d in dims), lo, side
+
+    def _made_proxy(self):
+        """The proxy (``prepare_proxy``)."""
+        from tack.dataset import (
+            AMRDataSet,
+            Constant,
+            DataSet,
+            Field,
+            StructuredTopology,
+            probe,
+            uniform_grid,
+        )
+        from tack.dataset.ghosts import Ghosts
+
+        data, field = self._proxy_source()
+        dims, origin, side = self._proxy_lattice()
+        # Over ranks the proxy is rank 0's, its centres probed over every rank's data
+        # at once (collective): one process's proxy, bit for bit, and no seam where
+        # ranks meet. The other ranks ask for nothing.
+        root = not self._over_ranks_path() or self.world.rank == 0
+        if root:
+            axes = [origin[a] + (np.arange(dims[a]) + 0.5) * side for a in range(3)]
+            z, y, x = np.meshgrid(axes[2], axes[1], axes[0], indexing="ij")
+            centres = np.stack([x.reshape(-1), y.reshape(-1), z.reshape(-1)], axis=1)
+        else:
+            centres = np.zeros((0, 3))
+        probed = probe(data, centres, fields=[field])
+        if not root:
+            return False
+        values = probed.fields[field].values.numpy()
+        if values.ndim > 1:
+            values = np.linalg.norm(values, axis=-1)
+        valid = probed.fields["valid"].values.numpy().reshape(-1) != 0
+        values = np.where(valid, values, 0.0).astype(np.float32)
+        with self.device:
+            points = tuple(d + 1 for d in dims)
+            grid = uniform_grid(points, origin=tuple(origin), spacing=(side,) * 3)
+            box = DataSet(StructuredTopology(points), grid.geometry.values)
+            box.fields["proxy"] = Field(Constant(box), tack.array(values))
+            if not valid.all():
+                hidden = np.where(valid, 0, int(Ghosts.HIDDENCELL)).astype(np.uint8)
+                box.ghosts = Ghosts(cells=tack.array(hidden, tack.u8),
+                                    points=tack.zeros((box.num_points,), tack.u8))
+            proxy = AMRRenderer(AMRDataSet([[box]]), "proxy")
+        # A stretch of the proxy is as opaque as the same stretch of the data, and the
+        # table maps the same values.
+        proxy.cell = self.cell
+        proxy.range = self.range
+        return proxy
+
+    def _moving(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
+                min_step):
+        """A moving frame: the proxy's picture, in one launch; over ranks rank 0's
+        alone, the others given ``None`` without a message (once the proxy is made,
+        which is collective)."""
+        proxy = self.prepare_proxy()
+        if proxy is None:
+            self.interrupted = False
+            return None
+        lo = self.range[0] if lo is None else lo
+        hi = self.range[1] if hi is None else hi
+        picture = proxy.render(view, size, table, lo, hi, depth,
+                               sample_distance=sample_distance, unit_distance=unit_distance,
+                               min_step=min_step, round_ms=None)
+        self.timings = dict(proxy.timings, moving=True)
+        self.truncated, self.interrupted = proxy.truncated, False
+        return picture
 
     def _render_over_ranks(self, march_args, stop, started, deadline_ms, progress,
                            progress_ms):
@@ -789,6 +923,9 @@ class VolumeRenderer:
             raise ValueError("geometry_first composites the ranks' geometry; this is one "
                              "process")
         _frame_shape("the frame", frame, size, 4)
+        if options.pop("moving", False):
+            return blend(frame, self.render(view, size, table, lo, hi, depth, moving=True,
+                                            **options))
         out = self._march(view, size, table, lo, hi, depth,
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
                           options.pop("min_step", 0.0), options.pop("jitter", 0.0),
@@ -927,6 +1064,7 @@ class AMRRenderer(VolumeRenderer):
         if mode not in ("redistribute", "fragments"):
             raise ValueError(f"mode is 'redistribute' or 'fragments', not {mode!r}")
         self.world = amr.world
+        self._source = (amr, field)
         #: How the ranks' pictures composite (``"redistribute"``, ``"fragments"``).
         self.mode = mode
         if amr.world.size > 1:
@@ -1041,6 +1179,10 @@ class AMRRenderer(VolumeRenderer):
             weights = visible_weights(amr, field, table, self.range[0] if lo is None else lo,
                                       self.range[1] if hi is None else hi)
         self._over_ranks(amr, field, macrocells, bits, None, weights=weights)
+
+    def _proxy_source(self):
+        # The hierarchy as given, over ranks too.
+        return self._source
 
     def _fragments_over_ranks(self, amr, field, macrocells, bits):
         """This rank's own boxes where they are, with the ring their tents read, and

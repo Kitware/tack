@@ -308,6 +308,26 @@ def check_fragments(world):
               f"{len(shown)} progressive pictures", flush=True)
 
 
+def check_moving(world):
+    """Moving frames (#711): the proxy is rank 0's, made from every rank's boxes by one
+    probe, so its picture is one process's bit for bit in either mode; the other ranks
+    get ``None``."""
+    alone = tr.AMRRenderer(hierarchy(tc.World(), case._blobs), "f") if world.rank == 0 else None
+    eye, up = VIEWS[0]
+    view = tr.perspective(eye, (0.5, 0.5, 0.5), up, 40, 4 / 3, 0.05, 10.0)
+    args = (view, case.SIZE, case._ramp_table(), 0.0, 1.0)
+    want = alone.render(*args, unit_distance=4.0, moving=True) if world.rank == 0 else None
+    for mode in ("redistribute", "fragments"):
+        ranks = tr.AMRRenderer(hierarchy(world, case._blobs), "f", mode=mode)
+        got = ranks.render(*args, unit_distance=4.0, moving=True)
+        if world.rank == 0:
+            np.testing.assert_array_equal(got, want)
+        else:
+            assert got is None and ranks.proxy is None
+    if world.rank == 0:
+        print(f"ok: moving frames, {world.size} ranks, both modes", flush=True)
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
@@ -317,6 +337,7 @@ def main():
     check_geometry_first(world)
     check_cuts(world)
     check_fragments(world)
+    check_moving(world)
     if world.size == 2:
         check_refined_halo(world)
     for name, field, table in (("blobs", case._blobs, case._ramp_table()),

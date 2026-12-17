@@ -533,6 +533,8 @@ class MeshRenderer(VolumeRenderer):
 
         if mode not in ("redistribute", "fragments"):
             raise ValueError(f"mode is 'redistribute' or 'fragments', not {mode!r}")
+        #: The data and field as given: what a proxy resamples (``_proxy_source``).
+        self._source = (data, field)
         #: How the pieces over ranks are composited (``"redistribute"``, ``"fragments"``).
         self.mode = mode
         #: Pieces rendered each over its region (``_by_regions``), or None.
@@ -708,6 +710,10 @@ class MeshRenderer(VolumeRenderer):
         # A ray in a plane between regions belongs to the upper one.
         self._open_upper = sum(1 << a for a in range(3) if region[2 * a + 1] < domain_hi[a])
         self.pieces = "over ranks"
+
+    def _proxy_source(self):
+        # The mesh or its pieces as given, not a redistributed region.
+        return self._source
 
     def _every_ranks(self, blocks, local):
         """Every rank's unit of opacity (the median of the cells every rank owns),

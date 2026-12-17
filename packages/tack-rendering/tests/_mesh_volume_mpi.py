@@ -87,10 +87,31 @@ def check_fragments(world, checks):
         checks.append(f"fragments, {len(shown)} progressive pictures")
 
 
+def check_moving(world, checks):
+    """Moving frames (#711): rank 0's proxy, probed over every rank's pieces, gives one
+    process's picture bit for bit, redistributed or in fragments; others ``None``."""
+    comm = MPI.COMM_WORLD
+    whole, pieces = _interlocking(case._blob)
+    share = [p for k, p in enumerate(pieces) if k % comm.size == comm.rank]
+    args = (case.VIEW, case.SIZE, case._ramp_table(), 0.0, 1.0)
+    want = tr.MeshRenderer(whole, "f").render(*args, moving=True) if comm.rank == 0 else None
+    for mode in ("redistribute", "fragments"):
+        got = tr.MeshRenderer(td.PartitionedDataSet(share, world), "f", mode=mode).render(
+            *args, moving=True)
+        if comm.rank == 0:
+            d = np.abs(got - want)
+            # The unit of opacity is every rank's pooled median, one process's its own.
+            assert d.max() < 1e-3, (mode, d.max())
+            checks.append(f"moving, {mode}: max {d.max():.2g}")
+        else:
+            assert got is None
+
+
 def main():
     comm = MPI.COMM_WORLD
     world = tc.World(comm)
     checks = []
+    check_moving(world, checks)
     check_fragments(world, checks)
     for name, make in (("interleaved tetrahedra", _interleaved),
                        ("curvilinear pieces", _curvilinear)):

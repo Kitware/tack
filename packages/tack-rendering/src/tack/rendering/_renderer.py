@@ -191,6 +191,16 @@ def _blend(volume, frame, out):
             out[4 * k + c] = tack.u8(min(max(x, 0.0), 1.0) * 255.0 + 0.5)
 
 
+@tack.kernel
+def _sampled_at(sampler, points, stop, values, valid):
+    # The sampler at each point (the march's coordinates), every level that can reach
+    # it, from no hint: what a ray's sample there would read.
+    for n in range(points.shape[0]):
+        value, size, data, hint = sampler.sample(points[n], 0, stop, -1)
+        values[n] = value
+        valid[n] = data
+
+
 class VolumeRenderer:
     """Holds a volume as the march draws it: a sampler and its macrocells.
 
@@ -667,6 +677,70 @@ class VolumeRenderer:
             dims = np.maximum(np.ceil(span / side - 1e-9).astype(np.int64), 1)
         return tuple(int(d) for d in dims), lo, side
 
+    def _sampled(self, centres):
+        """The field at ``centres`` (world, ``(n, 3)``) as the march samples it, by the
+        renderer's own sampler (tents, corners, a mesh's basis; a vector's magnitude):
+        ``(values, valid)``."""
+        n = len(centres)
+        if not n:
+            return np.zeros(0, np.float32), np.zeros(0, bool)
+        with self.device:
+            points = tack.array((centres - np.asarray(self.sample_origin)).astype(np.float32),
+                                tack.vec3(tack.f32))
+            out = tack.empty((n,), tack.f32)
+            ok = tack.empty((n,), tack.i32)
+            _sampled_at(self._marched, points, int(getattr(self._marched, "nlevels", 1)), out,
+                        ok)
+            return out.numpy(), ok.numpy() != 0
+
+    def _proxy_values(self, centres, root):
+        """The proxy's values and which hold data, on the root (``None`` elsewhere):
+        sampled by the renderer's own sampler, so the proxy reconstructs the field as a
+        still frame does; over ranks, each rank samples the centres in its own part
+        (its region, or around its own data) and the root takes the first rank's valid
+        value of each. A renderer with no sampler of its own (pieces by regions) is
+        probed instead (``_proxy_source``)."""
+        if getattr(self, "_marched", None) is None and not getattr(self, "_empty", False):
+            from tack.dataset import probe
+
+            data, field = self._proxy_source()
+            probed = probe(data, centres if root else np.zeros((0, 3)), fields=[field])
+            if not root:
+                return None
+            values = probed.fields[field].values.numpy()
+            if values.ndim > 1:
+                values = np.linalg.norm(values, axis=-1)
+            return values, probed.fields["valid"].values.numpy().reshape(-1) != 0
+        if not self._over_ranks_path():
+            return self._sampled(centres)
+        from tack import communication as tc
+
+        blocks = tc.Blocks([self.device], self.world)
+        me = blocks.local.start
+        lo = np.asarray(self.bounds[0::2], np.float64)
+        hi = np.asarray(self.bounds[1::2], np.float64)
+        message = {}
+        if not getattr(self, "_empty", False):
+            near = np.flatnonzero(np.all((centres >= lo) & (centres <= hi), axis=1))
+            values, valid = self._sampled(centres[near])
+            with self.device:
+                message = {"at": tack.array(near[valid].astype(np.int64), tack.i64),
+                           "values": tack.array(values[valid].astype(np.float32))}
+        received = blocks.exchange({me: {0: message}})[me]
+        if me != 0:
+            return None
+        values = np.zeros(len(centres), np.float32)
+        valid = np.zeros(len(centres), bool)
+        for source in sorted(received):
+            got = received[source]
+            if not got:
+                continue
+            at, held = got["at"].numpy(), got["values"].numpy()
+            fresh = ~valid[at]
+            values[at[fresh]] = held[fresh]
+            valid[at[fresh]] = True
+        return values, valid
+
     def _made_proxy(self):
         """The proxy (``prepare_proxy``)."""
         from tack.dataset import (
@@ -675,30 +749,21 @@ class VolumeRenderer:
             DataSet,
             Field,
             StructuredTopology,
-            probe,
             uniform_grid,
         )
         from tack.dataset.ghosts import Ghosts
 
-        data, field = self._proxy_source()
         dims, origin, side = self._proxy_lattice()
-        # Over ranks the proxy is rank 0's, its centres probed over every rank's data
-        # at once (collective): one process's proxy, bit for bit, and no seam where
-        # ranks meet. The other ranks ask for nothing.
+        # Over ranks the proxy is rank 0's, made from every rank's data at once
+        # (collective): one process's proxy, and no seam where ranks meet.
         root = not self._over_ranks_path() or self.world.rank == 0
-        if root:
-            axes = [origin[a] + (np.arange(dims[a]) + 0.5) * side for a in range(3)]
-            z, y, x = np.meshgrid(axes[2], axes[1], axes[0], indexing="ij")
-            centres = np.stack([x.reshape(-1), y.reshape(-1), z.reshape(-1)], axis=1)
-        else:
-            centres = np.zeros((0, 3))
-        probed = probe(data, centres, fields=[field])
+        axes = [origin[a] + (np.arange(dims[a]) + 0.5) * side for a in range(3)]
+        z, y, x = np.meshgrid(axes[2], axes[1], axes[0], indexing="ij")
+        centres = np.stack([x.reshape(-1), y.reshape(-1), z.reshape(-1)], axis=1)
+        found = self._proxy_values(centres, root)
         if not root:
             return False
-        values = probed.fields[field].values.numpy()
-        if values.ndim > 1:
-            values = np.linalg.norm(values, axis=-1)
-        valid = probed.fields["valid"].values.numpy().reshape(-1) != 0
+        values, valid = found
         values = np.where(valid, values, 0.0).astype(np.float32)
         with self.device:
             points = tuple(d + 1 for d in dims)

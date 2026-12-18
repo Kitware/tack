@@ -7,6 +7,7 @@ temporal tracer that does not stop part way, and VTK's abort flag in Tack's VTK
 algorithms."""
 
 import os
+import sys
 import threading
 
 import numpy as np
@@ -78,6 +79,12 @@ def test_streamlines_stop_between_launches(launches):
 
 
 @pytest.mark.quick
+def test_stop_before_single_cpu_launch():
+    with stop_when(lambda: True), pytest.raises(Stopped):
+        td.advect(helix(), "v", SEEDS, 0.02, 200)
+
+
+@pytest.mark.quick
 def test_advect_stops_between_launches(launches):
     grid = helix()
     ask = Countdown(2)
@@ -100,10 +107,10 @@ def test_a_function_that_never_says_stop_changes_nothing(launches):
 @pytest.mark.quick
 def test_streamlines_over_pieces_stop_between_rounds():
     pieces = td.split(helix(), (2, 2, 2), ghost_layers=1)
-    ask = Countdown(1)
+    ask = Countdown(0)
     with stop_when(ask), pytest.raises(Stopped):
         td.streamlines(pieces, "v", SEEDS, 0.02, 200)
-    assert ask.asked == 2  # the first round, then the second's question
+    assert ask.asked == 1  # stopped at the first round
     assert len(td.streamlines(pieces, "v", SEEDS, 0.02, 200)) == 8
 
 
@@ -142,7 +149,9 @@ def test_stop_when_is_per_thread_and_nests():
         thread = threading.Thread(target=lambda: seen.append(stopping()))
         thread.start()
         thread.join()
-    assert not stopping() and seen == [False]
+    # Python 3.14 can copy the parent context into newly started threads.
+    inherits = bool(getattr(sys.flags, "thread_inherit_context", False))
+    assert not stopping() and seen == [inherits]
 
 
 def test_mpi_ranks_stop_together(mpiexec):
@@ -251,3 +260,28 @@ def test_a_tack_algorithm_stops_between_pieces():
         shrink.execute(pieces)
     assert ask.asked == 2  # the first piece computed, then stopped before the second
     assert len(shrink.execute(pieces)) == 2
+
+
+@pytest.mark.quick
+def test_distributed_piece_computation_defers_local_stop_checks():
+    pytest.importorskip("vtkmodules.vtkCommonDataModel")
+    from vtkmodules.vtkCommonDataModel import vtkMultiBlockDataSet
+
+    from tack.interop.vtk import algorithms as ta
+    from tack.interop.vtk import dataset_to_vtk
+
+    class CheckInside(ta.TackAlgorithm):
+        def compute(self, data):
+            check_stop()
+            return data
+
+    pieces = td.PartitionedDataSet([helix()])
+    pieces.world.size = 2
+    tree = vtkMultiBlockDataSet()
+    tree.SetBlock(0, dataset_to_vtk(pieces[0]))
+    algorithm = CheckInside(world=pieces.world)
+    with stop_when(lambda: True):
+        assert algorithm.execute(pieces)[0] is pieces[0]
+        assert algorithm(tree).GetBlock(0).GetNumberOfPoints() == pieces[0].num_points
+        assert algorithm.error is None
+        assert stopping()

@@ -401,16 +401,16 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     # Over ranks a rank stops only with the others (stop_when): the rounds decide
     # together, and a piece's launches do not look alone.
     alone = blocks.world.size == 1
+
+    def round_status():
+        return stopping(), any(len(pending[g]) for g in blocks.local)
+
     for _ in range(int(steps) + 2):
-        # Particles in flight, and whether any rank's caller wants to stop, in one
-        # collective: every rank stops together. The caller is asked once a round.
-        stop = int(stopping())
-        flight, stops = blocks.all_reduce(
-            {g: np.array([len(pending[g]), stop if g == blocks.local.start else 0])
-             for g in blocks.local})
-        if stops:
+        # Propagate callback failures before acting on a stop or on exhausted work.
+        stops, in_flight = zip(*agree(blocks.world, round_status))
+        if any(stops):
             raise Stopped("stopped by its caller")
-        if not flight:
+        if not any(in_flight):
             break
         arrived, outside, extended = _route(blocks, pieces, locators, boxes, pending,
                                             None if route is None else route.holds)

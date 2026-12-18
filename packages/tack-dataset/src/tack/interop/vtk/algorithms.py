@@ -1144,6 +1144,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         the same tree, each unit in it (a partitioned dataset, or a block that is one
         dataset) replaced by the filter's result for it, the blocks' names and a
         collection's data assembly kept."""
+        from tack.dataset._stop import _unchecked
+
         if isinstance(node, vtkPartitionedDataSetCollection):
             out = vtkPartitionedDataSetCollection()
             count = node.GetNumberOfPartitionedDataSets()
@@ -1168,7 +1170,10 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             elif isinstance(child, vtkMultiPieceDataSet):
                 out.SetBlock(i, _as_multipiece(self._unit_of(child)))
             else:
-                out.SetBlock(i, self._unit(child))
+                # A plain leaf can be absent on another rank. A local stop
+                # here would skip later partitioned leaves and their collectives.
+                with _unchecked(self._run_world.size > 1 and child.IsA("vtkDataSet")):
+                    out.SetBlock(i, self._unit(child))
         _block_names(node, out, count)
         return out
 
@@ -1210,6 +1215,7 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             The result, of the input's form.
         """
         from tack.dataset import PartitionedDataSet, check_stop
+        from tack.dataset._stop import _unchecked
 
         if isinstance(data, PartitionedDataSet):
             # Between pieces, a stop (VTK's abort) is looked at in one process only:
@@ -1217,10 +1223,10 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             # leave the others waiting.
             alone = data.world.size == 1
             results = []
-            for piece in data:
-                if alone:
+            with _unchecked(not alone):
+                for piece in data:
                     check_stop()
-                results.append(self.compute(piece))
+                    results.append(self.compute(piece))
             return PartitionedDataSet(results, world=data.world)
         return self.compute(data)
 

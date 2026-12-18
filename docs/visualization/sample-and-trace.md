@@ -412,9 +412,9 @@ assert paths is None
 `should_stop` is called on the algorithm's thread, so it must be quick:
 reading a flag another thread sets, as here. The setting is per thread, so
 run the algorithm on a worker thread and set the flag from the interface's.
-One launch is never interrupted, and on the CPU a dataset in one piece is
-traced in one launch, so there a stop takes effect only between rounds over
-pieces; on a GPU a run is launches of a fraction of a second each. Over MPI
+A stop already requested takes effect before the first advection launch.
+One launch runs to completion. On the CPU a dataset in one piece is traced
+in one launch. Longer GPU traces are split into launches. Over MPI
 ranks the decision is collective: if any rank's `should_stop` says stop,
 every rank raises `Stopped` at the same round, so none is left waiting for
 another. Tack's VTK algorithms stop this way when VTK's abort flag is set

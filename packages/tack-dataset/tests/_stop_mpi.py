@@ -16,6 +16,7 @@ import pytest
 import test_stop as case
 from mpi4py import MPI
 
+import tack.dataset as td
 from tack import communication as tc
 
 
@@ -29,6 +30,14 @@ def main():
         # Every rank says stop at its second question: the second round's, every
         # rank's, not a launch's on a rank with particles.
         every = comm.gather(case.stop_on_ranks(world, set(range(comm.size))), root=0)
+    def fail_on_last_rank():
+        if world.rank == world.size - 1:
+            raise ValueError("stop callback failed")
+        return True  # the error must reach even a rank that requested a stop
+
+    data = td.PartitionedDataSet([case.helix()], world)
+    with td.stop_when(fail_on_last_rank), pytest.raises(ValueError, match="stop callback failed"):
+        td.advect(data, "v", case.SEEDS, 0.02, 2)
     if comm.rank == 0:
         for seen in (alone, every):
             for rank, (raised, _, kept) in enumerate(seen):

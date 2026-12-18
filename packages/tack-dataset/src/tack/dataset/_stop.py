@@ -15,8 +15,8 @@ interrupted. Over pieces on several ranks the decision is collective (any rank
 stopping stops every rank), so no rank is left waiting in an exchange. Tack's VTK
 algorithms stop this way when VTK's abort flag is set (``CheckAbort()``).
 
-The setting is per thread (a context variable): a thread or task of its own sees
-none unless it sets one.
+The setting belongs to the current Python context. A new asyncio task inherits
+the context in which it was created.
 """
 
 import contextlib
@@ -53,8 +53,8 @@ def stop_when(should_stop):
 
     Notes
     -----
-    Blocks nest: the innermost applies. The setting is per thread (and per
-    ``asyncio`` task): a thread started within the block does not see it.
+    Blocks nest: the innermost applies. A fresh context starts with no
+    callback. A copied context initially shares the current callback.
 
     Examples
     --------

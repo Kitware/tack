@@ -667,7 +667,6 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
     count = tack.empty((1,), tack.i32)
     budget, first = min(_FIRST_STEPS, steps), 1
     while True:
-        check_stop()  # between launches: a caller may stop a long run (stop_when)
         start = time.perf_counter()
         _advect(mesh, velocity, step_size, steps, *args, budget, first, moved, hints, *adaptive)
         count.fill(0)
@@ -675,6 +674,7 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
         left = int(count[0])
         if left == 0:
             return
+        check_stop()
         if left <= tail:
             _finish_on_cpu(mesh, velocity, step_size, steps, args, adaptive, moved, hints,
                            _moving(taken, status, steps), 0)
@@ -855,6 +855,7 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
     (step, travelled))``."""
     tol, low, high = check_arguments(steps, integrator, step_size, tolerance, min_step,
                                      max_step, max_length, terminal_speed, unit)
+    check_stop()  # before building the locator and allocating the trace buffers
     if mesh is None:
         velocity, positions = check_piece(data, field)
     else:

@@ -1319,7 +1319,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     polyhedral : str, optional
         ``None`` (default) reads polyhedra and polygons beside the shapes in
         one ``UnstructuredTopology``; ``"all"`` reads a grid of polyhedra as a
-        ``PolyhedralTopology``, every cell a polyhedron of its faces, and a
+        ``PolyhedralTopology``, every cell a polyhedron of its faces (read as
+        the default does, then ``tack.dataset.as_polyhedra``), and a
         grid of polygons as a ``PolygonalTopology``, its triangles and quads
         polygons too; ``"split"`` (deprecated since 0.8, removed in 0.9) gives
         a ``PartitionedDataSet``: its shaped cells one piece, its polyhedra
@@ -2141,7 +2142,25 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
 
             return _lagrange.to_dataset(grid, present, dtype or tack.f64, id_dtype, shift,
                                         _units_label, float_fields)
-    if isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present:
+    whole = isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present
+    if whole:
+        from tack.dataset.shapes import _BY_ID
+
+        shaped = not (present - set(_BY_ID) - {42})
+    if whole and shaped:
+        # Read as VTK holds the cells, the shapes beside the polyhedra, then every
+        # cell a polyhedron (as_polyhedra): the shapes' faces from their tables, on
+        # the device, and only the polyhedra's matched by point set, where matching
+        # every face on the host was most of the time (#312).
+        from tack.dataset.algorithms.as_polyhedra import as_polyhedra
+
+        data = _vtk_to_dataset(grid, **{**options, "polyhedral": None}, placement=placement,
+                               _device=device, world=world, _stage=_stage)
+        return as_polyhedra(data)
+    if whole:
+        # A cell Tack has no shape for (VTK's pentagonal and hexagonal prisms): every
+        # cell's faces from VTK's face tables, matched by point set on the host, as
+        # before #312.
         topology = _polyhedral_topology(grid, orient=orient, id_dtype=id_dtype)
         geometry, geometry_dtype = _points_geometry(grid, shift, dtype, False)
     elif isinstance(grid, vtkUnstructuredGrid):

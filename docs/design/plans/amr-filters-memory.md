@@ -25,7 +25,7 @@ The causes are the octree audit's (#716, D5):
 - i64 where i32 holds the count;
 - caches left on the hierarchy.
 
-This plan holds the filters over a hierarchy to five rules (D1), then fixes them
+This plan holds the filters over a hierarchy to six rules (D1), then fixes them
 filter by filter, largest first (D2 to D11).
 
 ## What was measured
@@ -125,7 +125,7 @@ frame in `tack.dataset`):
 
 ## Decisions
 
-### D1. Five rules for filters over a hierarchy
+### D1. Six rules for filters over a hierarchy
 
 Every filter that takes an `AMRDataSet` follows these rules, the octree plan's D5
 with one more for the hierarchy's layout. They are the rules every filter holds to,
@@ -149,6 +149,14 @@ in the companion plan for images, curvilinear grids and meshes
      table) is kept, since advection, streamlines and probing are run again on the
      same data (berk, 2026-12-17). It must be sized by the hierarchy and counted by
      `tack.memory_info`, and one call must free it.
+
+6. **Batched where the working memory would be large, whole where it fits.** A
+   filter whose intermediates are per cell or point, and whose output is much
+   smaller, works through the hierarchy in batches of boxes when the whole would not
+   fit, sized by the companion plan's helper (its D10: whole when it fits the budget
+   or the device's free memory, batches in order otherwise, the same output bit for
+   bit). A hierarchy is in batches already, so a batch is a group of boxes. Reading
+   in place (rule 2) comes first: batching only bounds a cost that should not exist.
 
 *Recommended.* Each step's pull request reruns `studies/amr_memory` on AMR-Wind for
 the filters it touches and reports their peaks against this plan's table.
@@ -183,8 +191,8 @@ cells the cut crosses or keeps, and copies the carried fields for every point.
 *Recommended:*
 - the structured clip (`structured-clip.md`) reads each box's cells by their
   (i, j, k) through the box set's views, as the contour does;
-- the output is counted in batches before its connectivity is made, as the cut
-  filters' D3 does for meshes;
+- the output is counted in batches of boxes before its connectivity is made, as the
+  cut filters' D3 does for meshes, with the batches sized by rule 6's helper;
 - the carried fields go through the kept-point map (the cut filters' D2).
 
 Expected: isovolume of the sphere near its 47 MB output; the half-domain clip near
@@ -201,7 +209,8 @@ halo (420 MB), and makes its dual-cell arrays for every cell (526 MB).
   in arrays of its own, read beside them;
 - the contoured field's halo is fetched first; carried fields' halos only for the
   halo cells next to dual cells the surface crosses;
-- the dual cells the value crosses are counted first and sized by.
+- the dual cells the value crosses are counted first and sized by;
+- on a hierarchy too large for that, the boxes go in batches (rule 6).
 
 Expected: the halo of one field and the crossed cells, a few hundred MB at most.
 
@@ -301,6 +310,8 @@ rest stand.
   reordered (D7's sums).
 - **Peaks:** each step reports `studies/amr_memory` on AMR-Wind for the filters it
   touches: peak, output and what is left on the hierarchy, against this plan's table.
+- **Batches:** a batched filter gives the same output, bit for bit, under a small
+  budget (`tack.set_memory_budget`) as without one, and stays under it.
 - **GPUs:** the steps that change kernels run on CUDA, HIP, Level Zero and Metal, as
   usual.
 

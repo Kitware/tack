@@ -33,7 +33,7 @@ def _edge_relations(cells, sides, pairs, relations, marks, hidden):
     # or refined cell joins nothing: such a cell is its own region, as it is.
     for c in cells:
         for k in range(cells.num_faces(c)):
-            if cells.face_side(c, k) == 1 and not (hidden == 1 and (
+            if cells.face_slot(c, k) == 1 and not (hidden == 1 and (
                     (tack.i32(marks[cells.entity_id(c)]) & 40) != 0
                     or (tack.i32(marks[sides[cells.face_id(c, k)][0]]) & 40) != 0)):
                 f = cells.face_id(c, k)

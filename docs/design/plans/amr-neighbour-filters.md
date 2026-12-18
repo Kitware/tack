@@ -112,9 +112,30 @@ y, then z, x fastest), the boxes' end to end; a face that two sibling boxes shar
 in both, each box's own, as AMReX keeps fluxes per box.**
 
 - **Face geometry by index:** centers, areas and normals from the box's spacing, no
-  derived face table (a face table of 183M cells would be about 550M faces).
+  derived face table (AMR-Wind's 183M cells have 570M faces).
 - **Shared faces:** the two copies hold the same flux when each box computes it with
   its neighbour's values in a ghost layer, as `upwind_flux` will (D6).
+
+**As built (step 3).** `BoxSetTopology.faces()` numbers each box's faces this way
+(`_box_faces.py`). A cell's faces come from its index (a mixin of the box set's
+cell views), and `face_geometry` and `face_centers` of a box set are implicit
+arrays, so a face stores nothing. Every normal is along +x, +y or +z, which makes a
+face's side 0 the cell below it, even on a box's lower boundary, where the box has
+no such cell. `perot` of a box set takes each axis's mean of a cell's two faces,
+which is Perot's sum on a cuboid. On AMR-Wind (183M cells, 570M faces), on an RTX
+4060 Ti, `net_flux`, `divergence` and `perot` take 15, 23 and 19 ms.
+
+The tables every mesh's faces have are implicit arrays too, computed from a face's
+number: `rows` (its points, going round outward from its side 0), `kinds` (all
+quads, or edges in 2D), `sides` (`[cell0, local0, cell1, local1]`), `groups()`
+(one group, whose view is the derived faces') and `boundary()`. So the filters
+written for any mesh's faces run on a box set's: `jump`, `traces`, `upwind_flux`,
+a kernel over `"faces"` or a set of them, and `extract_surface(faces=...)`. A
+boundary face's one cell is their side 0, as on any mesh, so on a box's lower
+boundary, where that cell is above the face, these tables' side differs from the
+normal's (`face_side` 1, `face_slot` 0), and the face's row goes round outward from
+the cell. Only the per-(cell, local face) tables (`side_face`, `side_slot`,
+`side_orientation`, `group_starts`) do not exist: the cell views compute them.
 
 ### D6. Fluxes across box faces
 
@@ -140,6 +161,28 @@ coarse-fine boundary.
 **Recommendation: `perot` (a cell vector from its faces' normal components) of a
 coarse cell takes the fine faces' area-weighted mean normal component over each
 coarse face shared with the finer level, as D7 sums fluxes.**
+
+**As built (step 4).** `upwind_flux`, `net_flux`, `divergence` and `perot` take the
+hierarchy itself (`algorithms/_amr_fluxes.py`):
+
+- **D6:** `upwind_flux(amr, name, velocity)` reads each face's two cells in the box
+  set grown by one ghost layer, so the two copies of a face siblings share agree. A
+  face on the domain's boundary, beyond which the box is not grown, takes its one
+  cell's value.
+- **D7 and D8:** `reflux=True` is the default. A coarse face with a visible cell on
+  one side and a refined cell on the other takes the sum (`net_flux`, `divergence`)
+  or the mean (`perot`) of the fine faces over it, found through the box table.
+- **What the reflux requires:** properly nested levels, as AMReX makes them, and
+  fine boxes on their coarse cells' lattice. Both are checked once a hierarchy and
+  refused otherwise, naming `reflux=False`. A hierarchy with ghost layers is
+  refused too: its box set's faces are numbered over the grown boxes.
+- **Over MPI ranks:** the reflux is not built yet, since a coarse face's fine faces
+  may be another rank's (a hierarchy of one level has none to reflux).
+  `upwind_flux` works over ranks.
+
+On AMR-Wind (183M cells, 570M faces), on an RTX 4060 Ti, a constant field's upwind
+fluxes give zero divergence in every visible cell. The reflux costs 84 ms,
+`divergence` 165 ms, and `upwind_flux` 1.1-1.4 s, most of it making the grown box set.
 
 ## Not in this plan
 
@@ -169,5 +212,5 @@ Each step a pull request:
 1. **`connected_components` of a hierarchy on one rank** (D1 to D3). Done.
 2. **Over MPI ranks** (D4). Done.
 3. **The box set's faces and `net_flux`, `divergence`, `perot`** (D5, D8) without
-   the reflux, checked against box by box.
-4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7).
+   the reflux, checked against box by box. Done.
+4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7). Done, on one rank.

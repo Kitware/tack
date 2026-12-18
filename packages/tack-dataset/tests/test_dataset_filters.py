@@ -323,12 +323,51 @@ def test_contours_that_miss_and_bad_fields(backend):
         assert surface.num_cells == 0 and surface.num_points == 0
     with pytest.raises(TypeError, match="scalar field"):
         td.contour(data, data.geometry, 0.5)
-    data.fields["id"] = td.Field(td.H1(data), tack.arange(data.num_points))
-    with pytest.raises(TypeError, match="floating-point"):
-        td.contour(data, "id", 1.0)
     with pytest.raises(TypeError, match="with a basis"):
         td.contour(data, td.Field(td.Values(data, "faces"),
                                   _scalars(np.zeros(data.topology.faces().num_faces))), 0.5)
+
+
+@pytest.mark.parametrize("form", ["explicit", "rectilinear", "polyhedra", "2d"])
+def test_contour_of_an_integer_field(backend, form):
+    # A mask (VTK's filters contour integer arrays; a solid body's mask at 0.5 is
+    # its surface) and integer labels contour as their values in the geometry's
+    # floating type: on the shape path, by flying edges, on polyhedra and into lines.
+    if form == "2d":
+        data = _with_radius(td.uniform_grid((9, 8), origin=(-1, -1, 0),
+                                            spacing=(0.25, 0.25, 1.0)))
+    else:
+        data = _with_radius(_grid(6, "explicit" if form == "polyhedra" else form))
+        if form == "polyhedra":
+            data = td.as_polyhedra(data)
+    r = data.fields["r"].values.numpy()
+    for name, values, dtype, level in (("mask", r < 0.7, tack.u8, 0.5),
+                                       ("id", np.arange(data.num_points), tack.i32, 40.5)):
+        data.fields[name] = td.Field(td.H1(data), _scalars(values, dtype))
+        data.fields[name + "_f"] = td.Field(td.H1(data), _scalars(values))
+        surface = td.contour(data, name, level)
+        expected = td.contour(data, name + "_f", level)
+        assert surface.num_cells == expected.num_cells > 0
+        np.testing.assert_array_equal(surface.positions(), expected.positions())
+        np.testing.assert_array_equal(alg.cell_geometry(surface).measure.values.numpy(),
+                                      alg.cell_geometry(expected).measure.values.numpy())
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+def test_integer_contour_carries_named_fields_past_hidden_cells(backend, by_name):
+    data = _with_radius(_grid(6, "explicit"))
+    r = data.fields["r"]
+    data.fields["mask"] = td.Field(r.space, _scalars(r.values.numpy() < 0.7, tack.u8))
+    # A user field can have the same name as visible()'s temporary argument.
+    name = "__tack_argument0__"
+    data.fields[name] = r
+    marks = np.zeros(data.num_cells, np.uint8)
+    marks[0] = td.Ghosts.HIDDENCELL
+    data.ghosts = td.Ghosts(cells=tack.array(marks))
+    surface = td.contour(data, "mask" if by_name else data.fields["mask"], 0.5, fields=[name, "r"])
+    assert surface.num_cells > 0
+    np.testing.assert_array_equal(surface.fields[name].values.numpy(),
+                                  surface.fields["r"].values.numpy())
 
 
 def _levels_data(form):

@@ -44,12 +44,14 @@ __all__ = ["FILTERS", "BoxSetTopology", "box_set"]
 #: hierarchy-aware ones, its own way; each on the list with a test that it gives what
 #: it gives box by box (D5). Any other filter refuses a hierarchy by name.
 FILTERS = ("advect", "average_down", "cell_centers", "cell_geometry", "cell_quality",
-           "clip", "connected_components", "contour", "cross", "dot", "entropy", "extract_cells",
-           "extract_geometry", "extract_points", "extract_surface", "finite_differences",
-           "flow_quantities", "ghost_cells", "gradients", "implicit_values", "integrate",
-           "isovolume", "log_values", "magnitude", "mask", "mask_points",
-           "point_elevation", "probe", "project", "slice", "slice_plane", "statistics",
-           "streamlines", "subdivide", "tetrahedralize", "threshold", "update_ghosts",
+           "clip", "connected_components", "contour", "cross", "divergence", "dot",
+           "entropy", "extract_cells", "extract_geometry", "extract_points",
+           "extract_surface", "face_centers", "face_geometry", "finite_differences",
+           "flow_quantities", "ghost_cells", "gradients", "implicit_values",
+           "integrate", "isovolume", "log_values", "magnitude", "mask", "mask_points",
+           "net_flux", "perot", "point_elevation", "probe", "project", "slice",
+           "slice_plane", "statistics", "streamlines", "subdivide", "tetrahedralize",
+           "threshold", "update_ghosts", "upwind_flux",
            "values_at_centers", "voxelize")
 
 
@@ -504,6 +506,23 @@ class BoxSetTopology(_Topology):
     def groups(self):
         return self._groups
 
+    def faces(self):
+        """Gives its faces, numbered by index: each box's own (``_box_faces``).
+
+        Returns
+        -------
+        BoxSetFaces
+            The faces' count, each box's first face, and the tables of any mesh's
+            faces (``rows``, ``kinds``, ``sides``, ``groups()``, ``boundary()``),
+            implicit arrays computed from a face's number; a cell's faces come from
+            its index, and their normals, areas and centres from its box's image.
+        """
+        if self._faces is None:
+            from tack.dataset._box_faces import BoxSetFaces
+
+            self._faces = BoxSetFaces(self)
+        return self._faces
+
 
 def _image_rows(boxes, dimension):
     """Each box's image ``(origin, spacing, point dims)`` and cells, or ``None`` where
@@ -621,6 +640,9 @@ def _parts(amr, level=None):
         # get_box_ijk takes indices in this layout. A DataSet can pair the same
         # point array with another topology of equal size and different boxes.
         positions._box_cells = topology.box_cells
+        # Axis-normal fluxes and cuboid Perot averages assume positive live spacings.
+        if np.all(rows[:, 3:3 + amr.dimension] > 0):
+            positions._positive_spacing = arrays._revision(positions.spacing)
     kept[level] = (topology, positions, frame, dtype, device, schema)
     return kept[level]
 

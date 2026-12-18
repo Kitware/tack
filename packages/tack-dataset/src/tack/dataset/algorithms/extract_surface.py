@@ -70,7 +70,7 @@ def _open_side(cells, c, k, sides, marks, rows, kinds):
     or is -- and is not degenerate (``_is_degenerate``)."""
     f = cells.face_id(c, k)
     s = sides[f]
-    other = s[2] if cells.face_side(c, k) == 0 else s[0]
+    other = s[2] if cells.face_slot(c, k) == 0 else s[0]
     return (other < 0 or (tack.i32(marks[other]) & 40) != 0) and _is_degenerate(kinds, rows, f) == 0
 
 

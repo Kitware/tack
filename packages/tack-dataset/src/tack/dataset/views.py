@@ -314,6 +314,10 @@ class _PolyhedralCells(_CellsById):
         return self.cell_faces[self.cell_offsets[self.cell(c)] + k]
 
     @tack.func
+    def face_slot(self, c, f):
+        return self.face_side(c, f)
+
+    @tack.func
     def face_side(self, c, k):
         """0 if the cell's facet ``k`` points out of it (its side 0), 1 if into it."""
         return tack.i32(self.cell_face_sides[self.cell_offsets[self.cell(c)] + k])
@@ -1502,6 +1506,11 @@ class _FaceIncidence:
     @tack.func
     def face_id(self, c, f):
         return self.side_face[self.face_start + self.index(c) * self.NUM_FACES + f]
+
+    @tack.func
+    def face_slot(self, c, f):
+        """The cell's slot in the face's row of incident cells."""
+        return self.face_side(c, f)
 
     @tack.func
     def face_side(self, c, f):

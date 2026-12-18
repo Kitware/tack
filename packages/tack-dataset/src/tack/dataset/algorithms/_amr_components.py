@@ -56,17 +56,19 @@ class _Cells:
     """This rank's cells of a hierarchy, the box set's numbering (each of its boxes'
     cells end to end, in the boxes' global order), for finding a cell's neighbours:
     the box ``table`` (every rank's boxes), this rank's boxes' first cells
-    (``cell_start``, their count after the last) and global ids (``box_ids``), each
-    global box's first cell here (``first_cell``, -1 for another rank's box) and each
-    level's cell size on the finest lattice (``scale``, three a level)."""
+    (``cell_start``, their count after the last) and global ids (``box_ids``, at
+    least one entry: a rank without boxes passes one it never reads), how many boxes
+    it has (``boxes``), each global box's first cell here (``first_cell``, -1 for
+    another rank's box) and each level's cell size on the finest lattice (``scale``,
+    three a level)."""
 
-    def __init__(self, table, cell_start, box_ids, first_cell, scale, d):
+    def __init__(self, table, cell_start, box_ids, boxes, first_cell, scale, d):
         self.table = table
         self.cell_start = cell_start
         self.box_ids = box_ids
         self.first_cell = first_cell
         self.scale = scale
-        self.boxes = box_ids.shape[0]
+        self.boxes = int(boxes)
         self.d = int(d)
 
     @tack.func
@@ -402,12 +404,12 @@ def hierarchy_regions(amr, data, min_size=None, within=None):
         table = box_table(amr, device)
         starts = topology.cell_start.numpy().astype(np.int64)
         cell_start = tack.array(np.concatenate([starts[:len(box_ids)], [ncells]]), tack.i64)
-        cells = _Cells(table, cell_start, tack.array(np.maximum(box_ids, 0) if len(box_ids)
-                                                     else np.zeros(1, np.int64), tack.i64),
+        cells = _Cells(table, cell_start,
+                       tack.array(box_ids if len(box_ids) else np.zeros(1, np.int64), tack.i64),
+                       len(box_ids),
                        tack.array(first_cell if len(first_cell) else np.zeros(1, np.int64),
                                   tack.i64),
                        tack.array(scale.reshape(-1), tack.i64), d)
-        cells.boxes = len(box_ids)
         marks = data.ghosts.cells
         if within is None:
             masked, values, lower, upper = 0, tack.zeros((1,), tack.f32), 0.0, 0.0

@@ -511,6 +511,23 @@ _BOUNDS_THREADS = 1 << 16
 _BOUNDS_BLOCKS = 256
 
 
+def _array_bounds(lo, hi):
+    """Reduce nonempty arrays of vector bounds on their device."""
+    n = lo.shape[0]
+    if lo.device.type == "cpu":
+        count = -(-n // min(n, _BOUNDS_BLOCKS))
+        k, first, step = -(-n // count), count, 1
+    else:
+        k = min(n, _BOUNDS_THREADS)
+        first, step, count = 1, k, -(-n // k)
+    lows = tack.empty((k,), lo.dtype)
+    highs = tack.empty((k,), lo.dtype)
+    _bounds(lo, hi, first, step, count, lows, highs)
+    low = lows.numpy().min(axis=0).astype(float)
+    high = highs.numpy().max(axis=0).astype(float)
+    return low, high
+
+
 # ── The two-level grid the search from the points reads ─────────────
 #
 # Viskores' CellLocatorTwoLevel (Kalojanov, Billeter and Slusallek, "Two-Level
@@ -802,17 +819,7 @@ class CellLocator:
             # On the device: reading the boxes back to take their bounds there
             # was 1.0 of the M6's 1.4 s build on an M1 Max's GPU (NumPy's
             # strided reductions, and the copy, over PCIe elsewhere).
-            if self.lo.device.type == "cpu":
-                count = -(-n // min(n, _BOUNDS_BLOCKS))
-                k, first, step = -(-n // count), count, 1
-            else:
-                k = min(n, _BOUNDS_THREADS)
-                first, step, count = 1, k, -(-n // k)
-            lows = tack.empty((k,), tack.vec(3, dtype))
-            highs = tack.empty((k,), tack.vec(3, dtype))
-            _bounds(self.lo, self.hi, first, step, count, lows, highs)
-            low = lows.numpy().min(axis=0).astype(float)
-            high = highs.numpy().max(axis=0).astype(float)
+            low, high = _array_bounds(self.lo, self.hi)
         else:
             low = high = np.zeros(3)
         #: The box of its cells' boxes, relative to the dataset's origin: what a

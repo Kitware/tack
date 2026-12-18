@@ -154,6 +154,10 @@ def available_devices():
 DEVICES = ("(input's)", *available_devices())
 
 
+# ServerManager saves enum values in state files. Keep them stable across machines.
+_DEVICE_IDS = {"(input's)": 0, "cpu": 1, "cuda": 2, "hip": 3, "metal": 4, "level_zero": 5}
+
+
 def _camel(name):
     return "".join(part[:1].upper() + part[1:] for part in name.split("_"))
 
@@ -208,7 +212,7 @@ def _parameters(wrapper):
 def _infer(wrapper, parameter, given):
     """``given`` (a ``Property``, or ``None`` for one to infer) completed from the
     parameter; ``None`` where it shows nothing."""
-    prop = given or Property()
+    prop = replace(given) if given is not None else Property()
     declared = inspect.getattr_static(wrapper, parameter)
     default = declared.default
     if not prop.choices and declared.choices:       # the parameter's own
@@ -356,8 +360,8 @@ def _property_xml(prop, index=None):
 
 
 def _device_xml():
-    entries = "".join(_element("Entry", {"text": name, "value": i})
-                      for i, name in enumerate(DEVICES))
+    entries = "".join(_element("Entry", {"text": name, "value": _DEVICE_IDS[name]})
+                      for name in DEVICES)
     return _element("IntVectorProperty", {
         "name": "Device", "command": "SetDeviceIndex", "number_of_elements": 1,
         "default_values": 0, "animateable": 0},
@@ -368,15 +372,19 @@ def _device_xml():
 
 def _set_device_index(self, index):
     index = int(index)
-    self.device = None if index == 0 else DEVICES[index]
+    for name, device_id in _DEVICE_IDS.items():
+        if device_id == index:
+            self.device = None if index == 0 else name
+            return
+    raise ValueError(f"Unknown Tack device ID {index}")
 
 
-def _none_for_no_field(cls):
+def _none_for_no_field(cls, optional_indices):
     """``cls``'s ``_input_array``, ``None`` where an optional field's menu says none."""
     def _input_array(self, index):
         value = super(cls, self)._input_array(index)
         name = value[0] if isinstance(value, tuple) else value
-        return None if name == NO_FIELD else value
+        return None if index in optional_indices and name == NO_FIELD else value
 
     return _input_array
 
@@ -486,20 +494,21 @@ def describe(wrapper, panel=None):
         given = panel.properties.get(parameter, _UNSET)
         if given is None or (given is _UNSET and parameter in AMR_ONLY):
             out[parameter] = Property(name=_camel(parameter), label=_words(parameter),
-                                      hidden=True)
+                                      hidden=True, default=inspect.getattr_static(wrapper, parameter).default)
             continue
         if isinstance(given, str):
             prop = _from_xml(given)
         else:
             try:
                 prop = _infer(wrapper, parameter,
-                              None if given is _UNSET else replace(given))
+                              None if given is _UNSET else given)
             except TypeError:     # a default no property is inferred from
                 prop = None
             if prop is None:
                 kind = _HIDDEN_KINDS.get(parameter, "any")
                 prop = Property(name=_camel(parameter), label=_words(parameter),
-                                kind=kind, advanced=kind != "fields")
+                                kind=kind, advanced=kind != "fields",
+                                default=inspect.getattr_static(wrapper, parameter).default)
                 if parameter == "fields":
                     prop.label = "Fields to copy"
                     prop.doc = ("The input's fields the output carries: a selection of "
@@ -534,6 +543,9 @@ def _from_xml(xml):
                     kind=kinds.get(root.tagName, "any"),
                     repeat=root.getAttribute("repeat_command") == "1",
                     domain=xml)
+    if prop.repeat:
+        convert = {"double": float, "int": int, "string": str}[prop.kind]
+        prop.default = tuple(convert(v) for v in root.getAttribute("default_values").split())
     docs = root.getElementsByTagName("Documentation")
     if docs:
         prop.doc = " ".join(n.data for n in docs[0].childNodes if n.nodeType == n.TEXT_NODE)
@@ -688,7 +700,8 @@ def proxy(name, wrapper, panel):
             "SourceProxy", {"name": name, "class": f"{MODULE}.{name}", "label": label,
                             "si_class": "vtkSIPythonSourceProxy"}, body)))
     cls = type(name, (*panel.mixins, wrapper), namespace)
-    if any(prop.optional for prop in fields):
-        cls._input_array = _none_for_no_field(cls)
+    optional_indices = {i for i, prop in enumerate(fields) if prop.optional}
+    if optional_indices:
+        cls._input_array = _none_for_no_field(cls, optional_indices)
     cls._pvsm_proxy_xml = xml
     return cls

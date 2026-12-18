@@ -220,11 +220,17 @@ def test_runs_at_paraviews_defaults(name):
 
 
 @quick
-def test_a_device_named_on_the_panel_is_the_filters_device():
+def test_a_device_named_on_the_panel_is_the_filters_device(monkeypatch):
     algorithm = pv.TackShrink()
     assert algorithm.device is None
-    algorithm.SetDeviceIndex(_generate.DEVICES.index("cpu"))
-    assert algorithm.device == "cpu"
+    # Saved device IDs must work on servers with different sets of backends.
+    for backends in (("cpu", "metal"), ("cpu", "cuda", "hip", "metal")):
+        monkeypatch.setattr(_generate, "DEVICES", ("(input's)", *backends))
+        entries = parseString(_generate._device_xml()).getElementsByTagName("Entry")
+        menu = {e.getAttribute("text"): int(e.getAttribute("value")) for e in entries}
+        assert menu["metal"] == 4
+        algorithm.SetDeviceIndex(menu["metal"])
+        assert algorithm.device == "metal"
     algorithm.SetDeviceIndex(0)
     assert algorithm.device is None
 
@@ -372,6 +378,10 @@ def test_paraviews_box_and_cylinder_as_tacks():
 def test_an_optional_field_left_at_none_is_none():
     cloud = _points(_wavelet())
     algorithm = _as_paraview(pv.TackGlyphs, cloud)
+    # Only an optional slot interprets the menu's "None" entry.
+    algorithm.SetInputArrayToProcess(0, 0, 0, 0, "None")
+    assert algorithm._input_array(0) == ("None", "points")
+    algorithm.SetInputArrayToProcess(0, 0, 0, 0, "v")
     unscaled = _run(_with_input(ta.Glyphs(vectors="v"), cloud))
     assert _run(algorithm).GetNumberOfPoints() == unscaled.GetNumberOfPoints()
     np.testing.assert_allclose(_run(algorithm).GetBounds(), unscaled.GetBounds())
@@ -485,6 +495,10 @@ def test_describe_gives_the_panel_without_paraview():
     assert [name for _, name in sliced["function"].proxies] == [
         "Plane", "Box", "Sphere", "Cylinder"]
     assert sliced["value"].repeat and sliced["value"].range == ("bounds", "magnitude")
+    assert sliced["value"].default == (0.0,)
+    assert pv.describe(ta.Contour)["value"].default == ()
+    assert sliced["fields"].default is None
+    assert sliced["subdivision"].default == ta.Slice.subdivision.default
     assert sliced["fields"].kind == "fields" and not sliced["fields"].advanced
     assert sliced["subdivision"].kind == "int" and sliced["subdivision"].advanced
     # From td.slice's docstring, its Parameters section.

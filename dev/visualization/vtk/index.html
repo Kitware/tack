@@ -7379,8 +7379,13 @@ between them:</p>
 <span class="n">skin</span><span class="o">.</span><span class="n">upper</span> <span class="o">=</span> <span class="mf">250.0</span>                     <span class="c1"># marks the algorithm modified</span>
 <span class="k">assert</span> <span class="p">(</span><span class="n">source</span> <span class="o">&gt;&gt;</span> <span class="n">skin</span><span class="p">)()</span><span class="o">.</span><span class="n">number_of_cells</span> <span class="o">!=</span> <span class="n">boundary</span><span class="o">.</span><span class="n">number_of_cells</span>
 </code></pre></div>
-<p><code>compute</code> runs once per piece of a partitioned input. An algorithm whose
-answer needs every piece overrides <code>execute(data)</code> instead. <code>OUTPUT</code> names
+<p><code>compute</code> runs once per piece of a partitioned input. If a subclass declares
+<code>FIELDS = ("velocity", "density")</code>, its <code>compute(data)</code> can call
+<code>self.input_field(data, "density")</code> to get the density field on that piece.
+The parameter takes precedence over a named VTK input array at index 1.
+Omitting the parameter name selects the first entry in <code>FIELDS</code>. An unset
+parameter with no VTK selection returns <code>None</code>.</p>
+<p>An algorithm whose answer needs every piece overrides <code>execute(data)</code> instead. <code>OUTPUT</code> names
 the output's VTK type for a dataset input: <code>"vtkUnstructuredGrid"</code> by
 default, <code>"vtkPolyData"</code> for a filter of points, lines and surfaces (its cells
 become the polydata's vertices, lines and polygons), or <code>None</code> for the input's own

@@ -6427,6 +6427,27 @@ coarse-fine boundary.</p>
 <p><strong>Recommendation: <code>perot</code> (a cell vector from its faces' normal components) of a
 coarse cell takes the fine faces' area-weighted mean normal component over each
 coarse face shared with the finer level, as D7 sums fluxes.</strong></p>
+<p><strong>As built (step 4).</strong> <code>upwind_flux</code>, <code>net_flux</code>, <code>divergence</code> and <code>perot</code> take the
+hierarchy itself (<code>algorithms/_amr_fluxes.py</code>):</p>
+<ul>
+<li><strong>D6:</strong> <code>upwind_flux(amr, name, velocity)</code> reads each face's two cells in the box
+  set grown by one ghost layer, so the two copies of a face siblings share agree. A
+  face on the domain's boundary, beyond which the box is not grown, takes its one
+  cell's value.</li>
+<li><strong>D7 and D8:</strong> <code>reflux=True</code> is the default. A coarse face with a visible cell on
+  one side and a refined cell on the other takes the sum (<code>net_flux</code>, <code>divergence</code>)
+  or the mean (<code>perot</code>) of the fine faces over it, found through the box table.</li>
+<li><strong>What the reflux requires:</strong> properly nested levels, as AMReX makes them, and
+  fine boxes on their coarse cells' lattice. Both are checked once a hierarchy and
+  refused otherwise, naming <code>reflux=False</code>. A hierarchy with ghost layers is
+  refused too: its box set's faces are numbered over the grown boxes.</li>
+<li><strong>Over MPI ranks:</strong> the reflux is not built yet, since a coarse face's fine faces
+  may be another rank's (a hierarchy of one level has none to reflux).
+  <code>upwind_flux</code> works over ranks.</li>
+</ul>
+<p>On AMR-Wind (183M cells, 570M faces), on an RTX 4060 Ti, a constant field's upwind
+fluxes give zero divergence in every visible cell. The reflux costs 84 ms,
+<code>divergence</code> 165 ms, and <code>upwind_flux</code> 1.1-1.4 s, most of it making the grown box set.</p>
 <h2 id="not-in-this-plan">Not in this plan<a class="headerlink" href="#not-in-this-plan" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Faces of a box set for other face filters (<code>face_centers</code>, <code>face_geometry</code>,
@@ -6455,7 +6476,7 @@ coarse face shared with the finer level, as D7 sums fluxes.</strong></p>
 <li><strong>Over MPI ranks</strong> (D4). Done.</li>
 <li><strong>The box set's faces and <code>net_flux</code>, <code>divergence</code>, <code>perot</code></strong> (D5, D8) without
    the reflux, checked against box by box. Done.</li>
-<li><strong><code>upwind_flux</code> across box faces</strong> (D6) and <strong>the reflux</strong> (D7).</li>
+<li><strong><code>upwind_flux</code> across box faces</strong> (D6) and <strong>the reflux</strong> (D7). Done, on one rank.</li>
 </ol>
 
 

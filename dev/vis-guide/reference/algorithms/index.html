@@ -21147,11 +21147,11 @@ normal along the line out of side 0 and the "area" 1.</p>
                 <code>data</code>
             </td>
             <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The dataset.</p>
+                <p>The dataset; of an <code>AMRDataSet</code>, its box set (<code>amr.box_set()</code>).</p>
               </div>
             </td>
             <td>
@@ -21227,7 +21227,9 @@ computed from each box's spacing when read, so nothing a face is stored.</p>
 <span class="normal">114</span>
 <span class="normal">115</span>
 <span class="normal">116</span>
-<span class="normal">117</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">117</span>
+<span class="normal">118</span>
+<span class="normal">119</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">face_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes each face&#39;s normal and area.</span>
 
@@ -21239,8 +21241,8 @@ computed from each box's spacing when read, so nothing a face is stored.</p>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    data : DataSet</span>
-<span class="sd">        The dataset.</span>
+<span class="sd">    data : DataSet or AMRDataSet</span>
+<span class="sd">        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -21257,7 +21259,9 @@ computed from each box's spacing when read, so nothing a face is stored.</p>
 <span class="sd">    computed from each box&#39;s spacing when read, so nothing a face is stored.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._common</span><span class="w"> </span><span class="kn">import</span> <span class="n">mesh_kept</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">over_box_set</span>
 
+    <span class="n">data</span> <span class="o">=</span> <span class="n">over_box_set</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="p">[])</span>
     <span class="k">return</span> <span class="n">mesh_kept</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;face_geometry&quot;</span><span class="p">,</span> <span class="k">lambda</span><span class="p">:</span> <span class="n">_face_geometry_of</span><span class="p">(</span><span class="n">data</span><span class="p">))</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -21654,11 +21658,11 @@ midpoint, and a polyline's end its point.</p>
                 <code>data</code>
             </td>
             <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The dataset.</p>
+                <p>The dataset; of an <code>AMRDataSet</code>, its box set (<code>amr.box_set()</code>).</p>
               </div>
             </td>
             <td>
@@ -21732,7 +21736,9 @@ from each box's origin and spacing when read.</p>
 <span class="normal">68</span>
 <span class="normal">69</span>
 <span class="normal">70</span>
-<span class="normal">71</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">71</span>
+<span class="normal">72</span>
+<span class="normal">73</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">face_centers</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes each face&#39;s area centroid.</span>
 
@@ -21742,8 +21748,8 @@ from each box's origin and spacing when read.</p>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    data : DataSet</span>
-<span class="sd">        The dataset.</span>
+<span class="sd">    data : DataSet or AMRDataSet</span>
+<span class="sd">        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -21757,7 +21763,9 @@ from each box's origin and spacing when read.</p>
 <span class="sd">    from each box&#39;s origin and spacing when read.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">_box_faces</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">over_box_set</span>
 
+    <span class="n">data</span> <span class="o">=</span> <span class="n">over_box_set</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="p">[])</span>
     <span class="k">if</span> <span class="n">_box_faces</span><span class="o">.</span><span class="n">image_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
         <span class="c1"># Each box&#39;s faces by index, computed from its image when read.</span>
         <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;faces&quot;</span><span class="p">),</span> <span class="n">_box_faces</span><span class="o">.</span><span class="n">face_centers</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">data</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
@@ -27801,11 +27809,14 @@ goes. <code>divergence</code> of the result is each cell's net outflow.</p>
                 <code>data</code>
             </td>
             <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The dataset.</p>
+                <p>The dataset. Of an <code>AMRDataSet</code>, the fluxes are on its box set's
+faces (<code>amr.box_set()</code>), each face's two cells read in the box set
+grown by one ghost layer, a sibling's value or the coarser level's
+cell's, so the two copies of a face two sibling boxes share agree.</p>
               </div>
             </td>
             <td>
@@ -27821,7 +27832,8 @@ goes. <code>divergence</code> of the result is each cell's net outflow.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The field carried, or its key.</p>
+                <p>The field carried, or its key; of an <code>AMRDataSet</code>, the name of a cell
+field of its boxes.</p>
               </div>
             </td>
             <td>
@@ -27871,52 +27883,90 @@ goes. <code>divergence</code> of the result is each cell's net outflow.</p>
     </table>
 
 
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Of an <code>AMRDataSet</code>, if <code>field</code> is not the name of a field on its
+boxes' cells.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/upwind_flux.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">55</span>
-<span class="normal">56</span>
-<span class="normal">57</span>
-<span class="normal">58</span>
-<span class="normal">59</span>
-<span class="normal">60</span>
-<span class="normal">61</span>
-<span class="normal">62</span>
-<span class="normal">63</span>
-<span class="normal">64</span>
-<span class="normal">65</span>
-<span class="normal">66</span>
-<span class="normal">67</span>
-<span class="normal">68</span>
-<span class="normal">69</span>
-<span class="normal">70</span>
-<span class="normal">71</span>
-<span class="normal">72</span>
-<span class="normal">73</span>
-<span class="normal">74</span>
-<span class="normal">75</span>
-<span class="normal">76</span>
-<span class="normal">77</span>
-<span class="normal">78</span>
-<span class="normal">79</span>
-<span class="normal">80</span>
-<span class="normal">81</span>
-<span class="normal">82</span>
-<span class="normal">83</span>
-<span class="normal">84</span>
-<span class="normal">85</span>
-<span class="normal">86</span>
-<span class="normal">87</span>
-<span class="normal">88</span>
-<span class="normal">89</span>
-<span class="normal">90</span>
-<span class="normal">91</span>
-<span class="normal">92</span>
-<span class="normal">93</span>
-<span class="normal">94</span>
-<span class="normal">95</span>
-<span class="normal">96</span>
-<span class="normal">97</span>
-<span class="normal">98</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 55</span>
+<span class="normal"> 56</span>
+<span class="normal"> 57</span>
+<span class="normal"> 58</span>
+<span class="normal"> 59</span>
+<span class="normal"> 60</span>
+<span class="normal"> 61</span>
+<span class="normal"> 62</span>
+<span class="normal"> 63</span>
+<span class="normal"> 64</span>
+<span class="normal"> 65</span>
+<span class="normal"> 66</span>
+<span class="normal"> 67</span>
+<span class="normal"> 68</span>
+<span class="normal"> 69</span>
+<span class="normal"> 70</span>
+<span class="normal"> 71</span>
+<span class="normal"> 72</span>
+<span class="normal"> 73</span>
+<span class="normal"> 74</span>
+<span class="normal"> 75</span>
+<span class="normal"> 76</span>
+<span class="normal"> 77</span>
+<span class="normal"> 78</span>
+<span class="normal"> 79</span>
+<span class="normal"> 80</span>
+<span class="normal"> 81</span>
+<span class="normal"> 82</span>
+<span class="normal"> 83</span>
+<span class="normal"> 84</span>
+<span class="normal"> 85</span>
+<span class="normal"> 86</span>
+<span class="normal"> 87</span>
+<span class="normal"> 88</span>
+<span class="normal"> 89</span>
+<span class="normal"> 90</span>
+<span class="normal"> 91</span>
+<span class="normal"> 92</span>
+<span class="normal"> 93</span>
+<span class="normal"> 94</span>
+<span class="normal"> 95</span>
+<span class="normal"> 96</span>
+<span class="normal"> 97</span>
+<span class="normal"> 98</span>
+<span class="normal"> 99</span>
+<span class="normal">100</span>
+<span class="normal">101</span>
+<span class="normal">102</span>
+<span class="normal">103</span>
+<span class="normal">104</span>
+<span class="normal">105</span>
+<span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">upwind_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">velocity</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes the flux of a field a constant velocity carries through each face.</span>
 
@@ -27927,10 +27977,14 @@ goes. <code>divergence</code> of the result is each cell's net outflow.</p>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    data : DataSet</span>
-<span class="sd">        The dataset.</span>
+<span class="sd">    data : DataSet or AMRDataSet</span>
+<span class="sd">        The dataset. Of an ``AMRDataSet``, the fluxes are on its box set&#39;s</span>
+<span class="sd">        faces (``amr.box_set()``), each face&#39;s two cells read in the box set</span>
+<span class="sd">        grown by one ghost layer, a sibling&#39;s value or the coarser level&#39;s</span>
+<span class="sd">        cell&#39;s, so the two copies of a face two sibling boxes share agree.</span>
 <span class="sd">    field : Field or str or tuple</span>
-<span class="sd">        The field carried, or its key.</span>
+<span class="sd">        The field carried, or its key; of an ``AMRDataSet``, the name of a cell</span>
+<span class="sd">        field of its boxes.</span>
 <span class="sd">    velocity : sequence of float or quantity</span>
 <span class="sd">        The constant velocity, three numbers (with a unit, or unknown).</span>
 
@@ -27938,7 +27992,17 @@ goes. <code>divergence</code> of the result is each cell's net outflow.</p>
 <span class="sd">    -------</span>
 <span class="sd">    Field</span>
 <span class="sd">        The fluxes out of each face&#39;s side 0, a field on faces.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        Of an ``AMRDataSet``, if ``field`` is not the name of a field on its</span>
+<span class="sd">        boxes&#39; cells.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_hierarchy_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">velocity</span><span class="p">)</span>
     <span class="n">field</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span>
     <span class="n">normals</span><span class="p">,</span> <span class="n">areas</span> <span class="o">=</span> <span class="n">face_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
     <span class="n">out</span> <span class="o">=</span> <span class="n">_like</span><span class="p">(</span><span class="n">field</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">faces</span><span class="p">()</span><span class="o">.</span><span class="n">num_faces</span><span class="p">)</span>
@@ -27974,7 +28038,7 @@ goes. <code>divergence</code> of the result is each cell's net outflow.</p>
 
 
 <a href="#tack.dataset.algorithms.net_flux.net_flux" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </code></pre></div>
 
     <div class="doc doc-contents first">
@@ -27989,9 +28053,12 @@ vectors sum to zero on a closed cell.</p>
 <p>Of an AMR hierarchy's box set (<code>amr.box_set()</code>), the faces are each
 box's own, numbered by index (each box's x faces, then y, then z, x
 fastest; a face two sibling boxes share is in both), every normal along
-+x, +y or +z, so a face's side 0 is the cell below it. A coarse cell
-beside a finer level sums its own faces' values: the fine faces' fluxes
-are not added up over it (no reflux).</p>
++x, +y or +z, so a face's side 0 is the cell below it. Of the hierarchy
+itself, a coarse face against the next level takes the sum of the fine
+faces over it (<code>reflux</code>), so a coarse cell beside a finer level sums
+what crosses into the fine cells. Of its box set given as a dataset, the
+faces are taken as they are: such a cell sums its own faces' values (no
+reflux).</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -28010,11 +28077,11 @@ are not added up over it (no reflux).</p>
                 <code>data</code>
             </td>
             <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The dataset.</p>
+                <p>The dataset; of an <code>AMRDataSet</code>, its box set (<code>amr.box_set()</code>).</p>
               </div>
             </td>
             <td>
@@ -28032,11 +28099,30 @@ are not added up over it (no reflux).</p>
               <div class="doc-md-description">
                 <p>Values on faces measured out of side 0
 (<code>Values(data, "faces", oriented=True)</code>, or plain face values taken
-so), or its key.</p>
+so), or its key; of an <code>AMRDataSet</code>, a field on its box set's faces.</p>
               </div>
             </td>
             <td>
                 <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>reflux</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Of an <code>AMRDataSet</code>: whether a coarse face against the next level takes
+the sum of the fine faces' values over it (AMReX's reflux), so what leaves
+the fine region enters the coarse cell. True by default; False gives each
+box's own faces, as box by box.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
             </td>
           </tr>
       </tbody>
@@ -28086,13 +28172,345 @@ the mesh's, which have no faces.</p>
               </div>
             </td>
           </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>reflux</code> is given for a dataset that is not an <code>AMRDataSet</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the reflux is asked of a hierarchy of more than one level that is over
+MPI ranks, has ghost layers (<code>ghost_cells</code>), has fine boxes off their
+coarse cells' lattice, or whose levels are not properly nested (a level's
+boxes a cell inside the next coarser level's, as AMReX makes them).</p>
+              </div>
+            </td>
+          </tr>
       </tbody>
     </table>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/net_flux.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">28</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 53</span>
+<span class="normal"> 54</span>
+<span class="normal"> 55</span>
+<span class="normal"> 56</span>
+<span class="normal"> 57</span>
+<span class="normal"> 58</span>
+<span class="normal"> 59</span>
+<span class="normal"> 60</span>
+<span class="normal"> 61</span>
+<span class="normal"> 62</span>
+<span class="normal"> 63</span>
+<span class="normal"> 64</span>
+<span class="normal"> 65</span>
+<span class="normal"> 66</span>
+<span class="normal"> 67</span>
+<span class="normal"> 68</span>
+<span class="normal"> 69</span>
+<span class="normal"> 70</span>
+<span class="normal"> 71</span>
+<span class="normal"> 72</span>
+<span class="normal"> 73</span>
+<span class="normal"> 74</span>
+<span class="normal"> 75</span>
+<span class="normal"> 76</span>
+<span class="normal"> 77</span>
+<span class="normal"> 78</span>
+<span class="normal"> 79</span>
+<span class="normal"> 80</span>
+<span class="normal"> 81</span>
+<span class="normal"> 82</span>
+<span class="normal"> 83</span>
+<span class="normal"> 84</span>
+<span class="normal"> 85</span>
+<span class="normal"> 86</span>
+<span class="normal"> 87</span>
+<span class="normal"> 88</span>
+<span class="normal"> 89</span>
+<span class="normal"> 90</span>
+<span class="normal"> 91</span>
+<span class="normal"> 92</span>
+<span class="normal"> 93</span>
+<span class="normal"> 94</span>
+<span class="normal"> 95</span>
+<span class="normal"> 96</span>
+<span class="normal"> 97</span>
+<span class="normal"> 98</span>
+<span class="normal"> 99</span>
+<span class="normal">100</span>
+<span class="normal">101</span>
+<span class="normal">102</span>
+<span class="normal">103</span>
+<span class="normal">104</span>
+<span class="normal">105</span>
+<span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span>
+<span class="normal">113</span>
+<span class="normal">114</span>
+<span class="normal">115</span>
+<span class="normal">116</span>
+<span class="normal">117</span>
+<span class="normal">118</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Sums each cell&#39;s outward flux over its faces.</span>
+
+<span class="sd">    A face&#39;s value counts plus for its side-0 cell and minus for its side-1</span>
+<span class="sd">    cell. Given each face&#39;s integrated flux (``upwind_flux``, or a normal</span>
+<span class="sd">    component times the area), it is the net outflow of each cell, ``V``</span>
+<span class="sd">    times the divergence; ``divergence`` divides by the cells&#39; measure.</span>
+<span class="sd">    Nothing is weighted: the values are summed as they are, so face area</span>
+<span class="sd">    vectors sum to zero on a closed cell.</span>
+
+<span class="sd">    Of an AMR hierarchy&#39;s box set (``amr.box_set()``), the faces are each</span>
+<span class="sd">    box&#39;s own, numbered by index (each box&#39;s x faces, then y, then z, x</span>
+<span class="sd">    fastest; a face two sibling boxes share is in both), every normal along</span>
+<span class="sd">    +x, +y or +z, so a face&#39;s side 0 is the cell below it. Of the hierarchy</span>
+<span class="sd">    itself, a coarse face against the next level takes the sum of the fine</span>
+<span class="sd">    faces over it (``reflux``), so a coarse cell beside a finer level sums</span>
+<span class="sd">    what crosses into the fine cells. Of its box set given as a dataset, the</span>
+<span class="sd">    faces are taken as they are: such a cell sums its own faces&#39; values (no</span>
+<span class="sd">    reflux).</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    data : DataSet or AMRDataSet</span>
+<span class="sd">        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).</span>
+<span class="sd">    flux : Field or str or tuple</span>
+<span class="sd">        Values on faces measured out of side 0</span>
+<span class="sd">        (``Values(data, &quot;faces&quot;, oriented=True)``, or plain face values taken</span>
+<span class="sd">        so), or its key; of an ``AMRDataSet``, a field on its box set&#39;s faces.</span>
+<span class="sd">    reflux : bool, optional</span>
+<span class="sd">        Of an ``AMRDataSet``: whether a coarse face against the next level takes</span>
+<span class="sd">        the sum of the fine faces&#39; values over it (AMReX&#39;s reflux), so what leaves</span>
+<span class="sd">        the fine region enters the coarse cell. True by default; False gives each</span>
+<span class="sd">        box&#39;s own faces, as box by box.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    Field</span>
+<span class="sd">        The sums, a field on cells; zero on cells of a lower dimension than</span>
+<span class="sd">        the mesh&#39;s, which have no faces.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If ``flux`` is not a field on faces.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``reflux`` is given for a dataset that is not an ``AMRDataSet``.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If the reflux is asked of a hierarchy of more than one level that is over</span>
+<span class="sd">        MPI ranks, has ghost layers (``ghost_cells``), has fine boxes off their</span>
+<span class="sd">        coarse cells&#39; lattice, or whose levels are not properly nested (a level&#39;s</span>
+<span class="sd">        boxes a cell inside the next coarser level&#39;s, as AMReX makes them).</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="n">data</span><span class="p">,</span> <span class="n">flux</span> <span class="o">=</span> <span class="n">_hierarchy_faces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="p">,</span> <span class="n">mean</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">_on_faces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;net_flux sums a field on faces&quot;</span><span class="p">)</span>
+    <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">faces</span><span class="p">()</span>                          <span class="c1"># the incidence the cell views need</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">_like</span><span class="p">(</span><span class="n">flux</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">)</span>
+    <span class="n">out</span><span class="o">.</span><span class="n">fill</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="c1"># Cells of a lower dimension (a surface&#39;s triangles among tetrahedra) have</span>
+    <span class="c1"># no faces of the mesh&#39;s, so no flux: zero. Nor has a mesh of vertices any.</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">materialize</span><span class="p">(</span><span class="n">flux</span><span class="o">.</span><span class="n">values</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">launch_groups</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="p">[]):</span>
+        <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">count</span> <span class="ow">and</span> <span class="n">group</span><span class="o">.</span><span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span> <span class="o">==</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">_outward_sums</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">domain_view</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">incidence</span><span class="o">=</span><span class="s2">&quot;faces&quot;</span><span class="p">),</span> <span class="n">values</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;cells&quot;</span><span class="p">),</span> <span class="n">out</span><span class="p">,</span> <span class="n">flux</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="tack.dataset.algorithms.divergence.divergence" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">divergence</span>
+
+
+<a href="#tack.dataset.algorithms.divergence.divergence" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">divergence</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</code></pre></div>
+
+    <div class="doc doc-contents first">
+
+        <p>Computes each cell's finite-volume divergence of a flux through its faces.</p>
+<p>It is <code>net_flux</code> over the cell's measure (<code>cell_geometry</code>), so for a
+linear field it is the field's divergence. <code>flow_quantities</code> gives the
+finite-element divergence instead, the trace of a field's gradient.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>data</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The dataset; of an <code>AMRDataSet</code>, its box set (<code>amr.box_set()</code>).</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>flux</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.Field (tack.dataset.dataset.Field)" href="../data-model/#tack.dataset.Field">Field</a> or <span title="str">str</span> or <span title="tuple">tuple</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The integrated flux through each face out of its side 0 (<code>upwind_flux</code>,
+or a normal component times the area), a field on faces or its key; of
+an <code>AMRDataSet</code>, a field on its box set's faces.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>reflux</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Of an <code>AMRDataSet</code>: whether a coarse face against the next level takes
+the sum of the fine faces' values over it (AMReX's reflux), so what leaves
+the fine region enters the coarse cell. True by default; False gives each
+box's own faces, as box by box.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.Field (tack.dataset.dataset.Field)" href="../data-model/#tack.dataset.Field">Field</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The divergence, a field on cells.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>flux</code> is not a field on faces.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>reflux</code> is given for a dataset that is not an <code>AMRDataSet</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the reflux is asked of a hierarchy of more than one level that is over
+MPI ranks, has ghost layers (<code>ghost_cells</code>), has fine boxes off their
+coarse cells' lattice, or whose levels are not properly nested (a level's
+boxes a cell inside the next coarser level's, as AMReX makes them).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<details class="note" open>
+  <summary>Notes</summary>
+  <p>A cell of no measure gives no finite value, as <code>perot</code> and
+<code>gradients</code> give.</p>
+<p>Of an AMR hierarchy, each box's faces are its own, as <code>net_flux</code> says,
+and a coarse cell beside a finer level takes the fine faces' fluxes where
+they cover its faces (the reflux, <code>reflux</code>). Of its box set given as a
+dataset, such a cell takes its own faces' fluxes (no reflux).</p>
+</details>
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/divergence.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">24</span>
+<span class="normal">25</span>
+<span class="normal">26</span>
+<span class="normal">27</span>
+<span class="normal">28</span>
 <span class="normal">29</span>
 <span class="normal">30</span>
 <span class="normal">31</span>
@@ -28142,201 +28560,13 @@ the mesh's, which have no faces.</p>
 <span class="normal">75</span>
 <span class="normal">76</span>
 <span class="normal">77</span>
-<span class="normal">78</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Sums each cell&#39;s outward flux over its faces.</span>
-
-<span class="sd">    A face&#39;s value counts plus for its side-0 cell and minus for its side-1</span>
-<span class="sd">    cell. Given each face&#39;s integrated flux (``upwind_flux``, or a normal</span>
-<span class="sd">    component times the area), it is the net outflow of each cell, ``V``</span>
-<span class="sd">    times the divergence; ``divergence`` divides by the cells&#39; measure.</span>
-<span class="sd">    Nothing is weighted: the values are summed as they are, so face area</span>
-<span class="sd">    vectors sum to zero on a closed cell.</span>
-
-<span class="sd">    Of an AMR hierarchy&#39;s box set (``amr.box_set()``), the faces are each</span>
-<span class="sd">    box&#39;s own, numbered by index (each box&#39;s x faces, then y, then z, x</span>
-<span class="sd">    fastest; a face two sibling boxes share is in both), every normal along</span>
-<span class="sd">    +x, +y or +z, so a face&#39;s side 0 is the cell below it. A coarse cell</span>
-<span class="sd">    beside a finer level sums its own faces&#39; values: the fine faces&#39; fluxes</span>
-<span class="sd">    are not added up over it (no reflux).</span>
-
-<span class="sd">    Parameters</span>
-<span class="sd">    ----------</span>
-<span class="sd">    data : DataSet</span>
-<span class="sd">        The dataset.</span>
-<span class="sd">    flux : Field or str or tuple</span>
-<span class="sd">        Values on faces measured out of side 0</span>
-<span class="sd">        (``Values(data, &quot;faces&quot;, oriented=True)``, or plain face values taken</span>
-<span class="sd">        so), or its key.</span>
-
-<span class="sd">    Returns</span>
-<span class="sd">    -------</span>
-<span class="sd">    Field</span>
-<span class="sd">        The sums, a field on cells; zero on cells of a lower dimension than</span>
-<span class="sd">        the mesh&#39;s, which have no faces.</span>
-
-<span class="sd">    Raises</span>
-<span class="sd">    ------</span>
-<span class="sd">    TypeError</span>
-<span class="sd">        If ``flux`` is not a field on faces.</span>
-<span class="sd">    &quot;&quot;&quot;</span>
-    <span class="n">flux</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">_on_faces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;net_flux sums a field on faces&quot;</span><span class="p">)</span>
-    <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">faces</span><span class="p">()</span>                          <span class="c1"># the incidence the cell views need</span>
-    <span class="n">out</span> <span class="o">=</span> <span class="n">_like</span><span class="p">(</span><span class="n">flux</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">)</span>
-    <span class="n">out</span><span class="o">.</span><span class="n">fill</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-    <span class="c1"># Cells of a lower dimension (a surface&#39;s triangles among tetrahedra) have</span>
-    <span class="c1"># no faces of the mesh&#39;s, so no flux: zero. Nor has a mesh of vertices any.</span>
-    <span class="n">values</span> <span class="o">=</span> <span class="n">materialize</span><span class="p">(</span><span class="n">flux</span><span class="o">.</span><span class="n">values</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">launch_groups</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="p">[]):</span>
-        <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">count</span> <span class="ow">and</span> <span class="n">group</span><span class="o">.</span><span class="n">shape</span><span class="o">.</span><span class="n">DIMENSION</span> <span class="o">==</span> <span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">dimension</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">_outward_sums</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">domain_view</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">incidence</span><span class="o">=</span><span class="s2">&quot;faces&quot;</span><span class="p">),</span> <span class="n">values</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;cells&quot;</span><span class="p">),</span> <span class="n">out</span><span class="p">,</span> <span class="n">flux</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
-</code></pre></div></td></tr></table></div>
-            </details>
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-function">
-
-
-<h3 id="tack.dataset.algorithms.divergence.divergence" class="doc doc-heading">
-            <span class="doc doc-object-name doc-function-name">divergence</span>
-
-
-<a href="#tack.dataset.algorithms.divergence.divergence" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">divergence</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
-</code></pre></div>
-
-    <div class="doc doc-contents first">
-
-        <p>Computes each cell's finite-volume divergence of a flux through its faces.</p>
-<p>It is <code>net_flux</code> over the cell's measure (<code>cell_geometry</code>), so for a
-linear field it is the field's divergence. <code>flow_quantities</code> gives the
-finite-element divergence instead, the trace of a field's gradient.</p>
-
-
-<p><span class="doc-section-title">Parameters:</span></p>
-    <table>
-      <thead>
-        <tr>
-          <th>Name</th>
-          <th>Type</th>
-          <th>Description</th>
-          <th>Default</th>
-        </tr>
-      </thead>
-      <tbody>
-          <tr class="doc-section-item">
-            <td>
-                <code>data</code>
-            </td>
-            <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>The dataset.</p>
-              </div>
-            </td>
-            <td>
-                <em>required</em>
-            </td>
-          </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>flux</code>
-            </td>
-            <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.Field (tack.dataset.dataset.Field)" href="../data-model/#tack.dataset.Field">Field</a> or <span title="str">str</span> or <span title="tuple">tuple</span></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>The integrated flux through each face out of its side 0 (<code>upwind_flux</code>,
-or a normal component times the area), a field on faces or its key.</p>
-              </div>
-            </td>
-            <td>
-                <em>required</em>
-            </td>
-          </tr>
-      </tbody>
-    </table>
-
-
-    <p><span class="doc-section-title">Returns:</span></p>
-    <table>
-      <thead>
-        <tr>
-          <th>Type</th>
-          <th>Description</th>
-        </tr>
-      </thead>
-      <tbody>
-          <tr class="doc-section-item">
-            <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.Field (tack.dataset.dataset.Field)" href="../data-model/#tack.dataset.Field">Field</a></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>The divergence, a field on cells.</p>
-              </div>
-            </td>
-          </tr>
-      </tbody>
-    </table>
-
-
-<details class="note" open>
-  <summary>Notes</summary>
-  <p>A cell of no measure gives no finite value, as <code>perot</code> and
-<code>gradients</code> give.</p>
-<p>Of an AMR hierarchy's box set, each box's faces are its own, as
-<code>net_flux</code> says, and a coarse cell beside a finer level takes its own
-faces' fluxes (no reflux).</p>
-</details>
-
-            <details class="mkdocstrings-source">
-              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/divergence.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">24</span>
-<span class="normal">25</span>
-<span class="normal">26</span>
-<span class="normal">27</span>
-<span class="normal">28</span>
-<span class="normal">29</span>
-<span class="normal">30</span>
-<span class="normal">31</span>
-<span class="normal">32</span>
-<span class="normal">33</span>
-<span class="normal">34</span>
-<span class="normal">35</span>
-<span class="normal">36</span>
-<span class="normal">37</span>
-<span class="normal">38</span>
-<span class="normal">39</span>
-<span class="normal">40</span>
-<span class="normal">41</span>
-<span class="normal">42</span>
-<span class="normal">43</span>
-<span class="normal">44</span>
-<span class="normal">45</span>
-<span class="normal">46</span>
-<span class="normal">47</span>
-<span class="normal">48</span>
-<span class="normal">49</span>
-<span class="normal">50</span>
-<span class="normal">51</span>
-<span class="normal">52</span>
-<span class="normal">53</span>
-<span class="normal">54</span>
-<span class="normal">55</span>
-<span class="normal">56</span>
-<span class="normal">57</span>
-<span class="normal">58</span>
-<span class="normal">59</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">divergence</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
+<span class="normal">78</span>
+<span class="normal">79</span>
+<span class="normal">80</span>
+<span class="normal">81</span>
+<span class="normal">82</span>
+<span class="normal">83</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">divergence</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes each cell&#39;s finite-volume divergence of a flux through its faces.</span>
 
 <span class="sd">    It is ``net_flux`` over the cell&#39;s measure (``cell_geometry``), so for a</span>
@@ -28345,27 +28575,51 @@ faces' fluxes (no reflux).</p>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    data : DataSet</span>
-<span class="sd">        The dataset.</span>
+<span class="sd">    data : DataSet or AMRDataSet</span>
+<span class="sd">        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).</span>
 <span class="sd">    flux : Field or str or tuple</span>
 <span class="sd">        The integrated flux through each face out of its side 0 (``upwind_flux``,</span>
-<span class="sd">        or a normal component times the area), a field on faces or its key.</span>
+<span class="sd">        or a normal component times the area), a field on faces or its key; of</span>
+<span class="sd">        an ``AMRDataSet``, a field on its box set&#39;s faces.</span>
+<span class="sd">    reflux : bool, optional</span>
+<span class="sd">        Of an ``AMRDataSet``: whether a coarse face against the next level takes</span>
+<span class="sd">        the sum of the fine faces&#39; values over it (AMReX&#39;s reflux), so what leaves</span>
+<span class="sd">        the fine region enters the coarse cell. True by default; False gives each</span>
+<span class="sd">        box&#39;s own faces, as box by box.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    Field</span>
 <span class="sd">        The divergence, a field on cells.</span>
 
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If ``flux`` is not a field on faces.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``reflux`` is given for a dataset that is not an ``AMRDataSet``.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If the reflux is asked of a hierarchy of more than one level that is over</span>
+<span class="sd">        MPI ranks, has ghost layers (``ghost_cells``), has fine boxes off their</span>
+<span class="sd">        coarse cells&#39; lattice, or whose levels are not properly nested (a level&#39;s</span>
+<span class="sd">        boxes a cell inside the next coarser level&#39;s, as AMReX makes them).</span>
+
 <span class="sd">    Notes</span>
 <span class="sd">    -----</span>
 <span class="sd">    A cell of no measure gives no finite value, as ``perot`` and</span>
 <span class="sd">    ``gradients`` give.</span>
 
-<span class="sd">    Of an AMR hierarchy&#39;s box set, each box&#39;s faces are its own, as</span>
-<span class="sd">    ``net_flux`` says, and a coarse cell beside a finer level takes its own</span>
-<span class="sd">    faces&#39; fluxes (no reflux).</span>
+<span class="sd">    Of an AMR hierarchy, each box&#39;s faces are its own, as ``net_flux`` says,</span>
+<span class="sd">    and a coarse cell beside a finer level takes the fine faces&#39; fluxes where</span>
+<span class="sd">    they cover its faces (the reflux, ``reflux``). Of its box set given as a</span>
+<span class="sd">    dataset, such a cell takes its own faces&#39; fluxes (no reflux).</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="n">net</span> <span class="o">=</span> <span class="n">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.box_set</span><span class="w"> </span><span class="kn">import</span> <span class="n">box_set</span>
+
+    <span class="n">net</span> <span class="o">=</span> <span class="n">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="n">data</span> <span class="o">=</span> <span class="n">box_set</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="p">[],</span> <span class="n">_collective</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">measure</span> <span class="o">=</span> <span class="n">cell_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">.</span><span class="n">measure</span>
     <span class="n">out</span> <span class="o">=</span> <span class="n">_like</span><span class="p">(</span><span class="n">net</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">:</span>
@@ -28385,7 +28639,7 @@ faces' fluxes (no reflux).</p>
 
 
 <a href="#tack.dataset.algorithms.perot.perot" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">perot</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">perot</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </code></pre></div>
 
     <div class="doc doc-contents first">
@@ -28396,9 +28650,11 @@ ICON) need to show their face-normal velocity at cells. Face centers,
 areas and cell centroids and volumes are this module's, so a uniform
 field's normal components give it back exactly on cells with planar
 faces. It is first order, as Perot's method is.</p>
-<p>Of an AMR hierarchy's box set, each box's faces are its own, as
-<code>net_flux</code> says, and a coarse cell beside a finer level reconstructs
-from its own faces.</p>
+<p>Of an AMR hierarchy, each box's faces are its own, as <code>net_flux</code> says,
+and a coarse cell beside a finer level reconstructs from the mean of the
+fine faces' components where they cover its faces (the reflux,
+<code>reflux</code>). Of its box set given as a dataset, such a cell reconstructs
+from its own faces (no reflux).</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -28417,11 +28673,11 @@ from its own faces.</p>
                 <code>data</code>
             </td>
             <td>
-                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a></code>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.DataSet (tack.dataset.dataset.DataSet)" href="../data-model/#tack.dataset.DataSet">DataSet</a> or <a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="../data-model/#tack.dataset.AMRDataSet">AMRDataSet</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The dataset.</p>
+                <p>The dataset; of an <code>AMRDataSet</code>, its box set (<code>amr.box_set()</code>).</p>
               </div>
             </td>
             <td>
@@ -28438,11 +28694,31 @@ from its own faces.</p>
             <td>
               <div class="doc-md-description">
                 <p>A scalar field on faces, the component along each face's normal out
-of its side 0, or its key; the side each cell is on gives the sign.</p>
+of its side 0, or its key; the side each cell is on gives the sign. Of
+an <code>AMRDataSet</code>, a field on its box set's faces.</p>
               </div>
             </td>
             <td>
                 <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>reflux</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Of an <code>AMRDataSet</code>: whether a coarse face against the next level takes
+the mean of the fine faces' components over it (their area-weighted
+mean), as the reflux sums fluxes. True by default; False gives each
+box's own faces, as box by box.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
             </td>
           </tr>
       </tbody>
@@ -28489,6 +28765,29 @@ lower dimension than the mesh's (no faces of it).</p>
             <td>
               <div class="doc-md-description">
                 <p>If <code>flux</code> is not a field on faces.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>reflux</code> is given for a dataset that is not an <code>AMRDataSet</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="NotImplementedError">NotImplementedError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the reflux is asked of a hierarchy of more than one level that is over
+MPI ranks, has ghost layers (<code>ghost_cells</code>), has fine boxes off their
+coarse cells' lattice, or whose levels are not properly nested (a level's
+boxes a cell inside the next coarser level's, as AMReX makes them).</p>
               </div>
             </td>
           </tr>
@@ -28554,8 +28853,25 @@ lower dimension than the mesh's (no faces of it).</p>
 <span class="normal"> 99</span>
 <span class="normal">100</span>
 <span class="normal">101</span>
-<span class="normal">102</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">perot</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
+<span class="normal">102</span>
+<span class="normal">103</span>
+<span class="normal">104</span>
+<span class="normal">105</span>
+<span class="normal">106</span>
+<span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
+<span class="normal">112</span>
+<span class="normal">113</span>
+<span class="normal">114</span>
+<span class="normal">115</span>
+<span class="normal">116</span>
+<span class="normal">117</span>
+<span class="normal">118</span>
+<span class="normal">119</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">perot</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Reconstructs a vector per cell from each face&#39;s normal component (Perot&#39;s method).</span>
 
 <span class="sd">    It is ``u_c = (1/V) sum_f A_f u_f (r_f - r_c)``, as C-grid models (MPAS,</span>
@@ -28564,17 +28880,25 @@ lower dimension than the mesh's (no faces of it).</p>
 <span class="sd">    field&#39;s normal components give it back exactly on cells with planar</span>
 <span class="sd">    faces. It is first order, as Perot&#39;s method is.</span>
 
-<span class="sd">    Of an AMR hierarchy&#39;s box set, each box&#39;s faces are its own, as</span>
-<span class="sd">    ``net_flux`` says, and a coarse cell beside a finer level reconstructs</span>
-<span class="sd">    from its own faces.</span>
+<span class="sd">    Of an AMR hierarchy, each box&#39;s faces are its own, as ``net_flux`` says,</span>
+<span class="sd">    and a coarse cell beside a finer level reconstructs from the mean of the</span>
+<span class="sd">    fine faces&#39; components where they cover its faces (the reflux,</span>
+<span class="sd">    ``reflux``). Of its box set given as a dataset, such a cell reconstructs</span>
+<span class="sd">    from its own faces (no reflux).</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    data : DataSet</span>
-<span class="sd">        The dataset.</span>
+<span class="sd">    data : DataSet or AMRDataSet</span>
+<span class="sd">        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).</span>
 <span class="sd">    flux : Field or str or tuple</span>
 <span class="sd">        A scalar field on faces, the component along each face&#39;s normal out</span>
-<span class="sd">        of its side 0, or its key; the side each cell is on gives the sign.</span>
+<span class="sd">        of its side 0, or its key; the side each cell is on gives the sign. Of</span>
+<span class="sd">        an ``AMRDataSet``, a field on its box set&#39;s faces.</span>
+<span class="sd">    reflux : bool, optional</span>
+<span class="sd">        Of an ``AMRDataSet``: whether a coarse face against the next level takes</span>
+<span class="sd">        the mean of the fine faces&#39; components over it (their area-weighted</span>
+<span class="sd">        mean), as the reflux sums fluxes. True by default; False gives each</span>
+<span class="sd">        box&#39;s own faces, as box by box.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -28586,8 +28910,17 @@ lower dimension than the mesh's (no faces of it).</p>
 <span class="sd">    ------</span>
 <span class="sd">    TypeError</span>
 <span class="sd">        If ``flux`` is not a field on faces.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``reflux`` is given for a dataset that is not an ``AMRDataSet``.</span>
+<span class="sd">    NotImplementedError</span>
+<span class="sd">        If the reflux is asked of a hierarchy of more than one level that is over</span>
+<span class="sd">        MPI ranks, has ghost layers (``ghost_cells``), has fine boxes off their</span>
+<span class="sd">        coarse cells&#39; lattice, or whose levels are not properly nested (a level&#39;s</span>
+<span class="sd">        boxes a cell inside the next coarser level&#39;s, as AMReX makes them).</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="n">flux</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.net_flux</span><span class="w"> </span><span class="kn">import</span> <span class="n">_hierarchy_faces</span>
+
+    <span class="n">data</span><span class="p">,</span> <span class="n">flux</span> <span class="o">=</span> <span class="n">_hierarchy_faces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">reflux</span><span class="p">,</span> <span class="n">mean</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">_on_faces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;perot reconstructs from a field on faces&quot;</span><span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">_box_faces</span>
@@ -40109,65 +40442,7 @@ refinement ratio gives a coarse cell too many fine cells.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/amr_ghosts.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1656</span>
-<span class="normal">1657</span>
-<span class="normal">1658</span>
-<span class="normal">1659</span>
-<span class="normal">1660</span>
-<span class="normal">1661</span>
-<span class="normal">1662</span>
-<span class="normal">1663</span>
-<span class="normal">1664</span>
-<span class="normal">1665</span>
-<span class="normal">1666</span>
-<span class="normal">1667</span>
-<span class="normal">1668</span>
-<span class="normal">1669</span>
-<span class="normal">1670</span>
-<span class="normal">1671</span>
-<span class="normal">1672</span>
-<span class="normal">1673</span>
-<span class="normal">1674</span>
-<span class="normal">1675</span>
-<span class="normal">1676</span>
-<span class="normal">1677</span>
-<span class="normal">1678</span>
-<span class="normal">1679</span>
-<span class="normal">1680</span>
-<span class="normal">1681</span>
-<span class="normal">1682</span>
-<span class="normal">1683</span>
-<span class="normal">1684</span>
-<span class="normal">1685</span>
-<span class="normal">1686</span>
-<span class="normal">1687</span>
-<span class="normal">1688</span>
-<span class="normal">1689</span>
-<span class="normal">1690</span>
-<span class="normal">1691</span>
-<span class="normal">1692</span>
-<span class="normal">1693</span>
-<span class="normal">1694</span>
-<span class="normal">1695</span>
-<span class="normal">1696</span>
-<span class="normal">1697</span>
-<span class="normal">1698</span>
-<span class="normal">1699</span>
-<span class="normal">1700</span>
-<span class="normal">1701</span>
-<span class="normal">1702</span>
-<span class="normal">1703</span>
-<span class="normal">1704</span>
-<span class="normal">1705</span>
-<span class="normal">1706</span>
-<span class="normal">1707</span>
-<span class="normal">1708</span>
-<span class="normal">1709</span>
-<span class="normal">1710</span>
-<span class="normal">1711</span>
-<span class="normal">1712</span>
-<span class="normal">1713</span>
-<span class="normal">1714</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1714</span>
 <span class="normal">1715</span>
 <span class="normal">1716</span>
 <span class="normal">1717</span>
@@ -40217,7 +40492,65 @@ refinement ratio gives a coarse cell too many fine cells.</p>
 <span class="normal">1761</span>
 <span class="normal">1762</span>
 <span class="normal">1763</span>
-<span class="normal">1764</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">average_down</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
+<span class="normal">1764</span>
+<span class="normal">1765</span>
+<span class="normal">1766</span>
+<span class="normal">1767</span>
+<span class="normal">1768</span>
+<span class="normal">1769</span>
+<span class="normal">1770</span>
+<span class="normal">1771</span>
+<span class="normal">1772</span>
+<span class="normal">1773</span>
+<span class="normal">1774</span>
+<span class="normal">1775</span>
+<span class="normal">1776</span>
+<span class="normal">1777</span>
+<span class="normal">1778</span>
+<span class="normal">1779</span>
+<span class="normal">1780</span>
+<span class="normal">1781</span>
+<span class="normal">1782</span>
+<span class="normal">1783</span>
+<span class="normal">1784</span>
+<span class="normal">1785</span>
+<span class="normal">1786</span>
+<span class="normal">1787</span>
+<span class="normal">1788</span>
+<span class="normal">1789</span>
+<span class="normal">1790</span>
+<span class="normal">1791</span>
+<span class="normal">1792</span>
+<span class="normal">1793</span>
+<span class="normal">1794</span>
+<span class="normal">1795</span>
+<span class="normal">1796</span>
+<span class="normal">1797</span>
+<span class="normal">1798</span>
+<span class="normal">1799</span>
+<span class="normal">1800</span>
+<span class="normal">1801</span>
+<span class="normal">1802</span>
+<span class="normal">1803</span>
+<span class="normal">1804</span>
+<span class="normal">1805</span>
+<span class="normal">1806</span>
+<span class="normal">1807</span>
+<span class="normal">1808</span>
+<span class="normal">1809</span>
+<span class="normal">1810</span>
+<span class="normal">1811</span>
+<span class="normal">1812</span>
+<span class="normal">1813</span>
+<span class="normal">1814</span>
+<span class="normal">1815</span>
+<span class="normal">1816</span>
+<span class="normal">1817</span>
+<span class="normal">1818</span>
+<span class="normal">1819</span>
+<span class="normal">1820</span>
+<span class="normal">1821</span>
+<span class="normal">1822</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">average_down</span><span class="p">(</span><span class="n">amr</span><span class="p">,</span> <span class="n">field</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Puts the finer levels&#39; data into the coarse cells and points they cover.</span>
 
 <span class="sd">    It works in place, as AMReX&#39;s ``average_down``.</span>

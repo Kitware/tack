@@ -41,7 +41,7 @@ def _edge_geometry(cells, normals, areas):
             n += (cells.side_position(c, k, 0) - origin).cross(cells.side_position(c, k, 1)
                                                                 - origin)
         for k in range(cells.num_faces(c)):
-            if cells.face_side(c, k) == 0:
+            if cells.face_slot(c, k) == 0:
                 d = cells.side_position(c, k, 1) - cells.side_position(c, k, 0)
                 out = d.cross(n)
                 length = out.norm()
@@ -123,7 +123,7 @@ def _face_geometry_of(data):
     from tack.dataset import _box_faces
     from tack.dataset.box_set import BoxSetTopology
 
-    if isinstance(data.topology, BoxSetTopology):
+    if _box_faces.image_geometry(data):
         # Each box's faces by index, computed from its image when read.
         normals, areas = _box_faces.face_geometry(data)
         area = units.derived((data.unit, data.topology.dimension - 1))
@@ -143,6 +143,11 @@ def _face_geometry_of(data):
                 kernel(data.domain_view("cells", group, incidence="faces"), normals, areas)
     else:
         for_each(_face_geometry, data, "faces", normals, areas)
+    if isinstance(data.topology, BoxSetTopology):
+        # Rows on a lower boundary wind outward; box fluxes use the opposite normal.
+        from tack.dataset.carry import _negate_turned
+
+        _negate_turned(normals, faces.lower_boundary_flags())
     # A face of a k-dimensional mesh measures k - 1 dimensions; a polyline end's
     # "area" is 1.
     area = units.derived((data.unit, data.topology.dimension - 1))

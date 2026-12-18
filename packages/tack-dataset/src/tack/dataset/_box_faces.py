@@ -83,6 +83,9 @@ class BoxSetFaces:
             self.sides = _FaceSides(index, topology.cell_start, self.num_faces, idt)
             #: Each face's shape id: every one a quad (an edge in 2D).
             self.kinds = ConstantArray(int(self._shape.ID), self.num_faces, tack.i32)
+        from tack.dataset.topology import _sealed
+
+        _sealed((self.face_start, self._cells, self._first, self.kinds))
         self._shift = shift
         self._groups = None
         #: The cell views' incidence mixin.
@@ -166,10 +169,25 @@ class BoxSetFaces:
                                 self.dimension, out)
         return out if starts[-1] else out[:0]
 
+    def lower_boundary_flags(self):
+        """One where the outward row is reversed relative to the indexed flux normal."""
+        out = tack.empty((self.num_faces,), tack.i32, device=self.face_start.device)
+        if self.num_faces:
+            _lower_boundaries(self.rows.at, out)
+        return out
+
     def locator(self, positions):
         """``_FaceLocator`` of these faces over the box set's ``positions``."""
         return _FaceLocator(self.face_start, self._cells, self._first, self._shift,
                             positions.origin, positions.spacing, self.dimension)
+
+
+@tack.kernel
+def _lower_boundaries(index, flags):
+    for f in range(flags.shape[0]):
+        b, axis, i, j, k = index.where(f)
+        along = i if axis == 0 else (j if axis == 1 else k)
+        flags[f] = 1 if along == 0 else 0
 
 
 @tack.kernel
@@ -249,6 +267,10 @@ class _HexahedronFaces:
         return 0 if f % 2 == 1 or at == 0 else 1
 
     @tack.func
+    def face_orientation(self, c, f):
+        return self.face_slot(c, f)
+
+    @tack.func
     def face_position(self, c, f, k):
         """Where point ``k`` of the cell's local face ``f`` is in the face's row: the
         same walk from side 0, the other way round from the same point from side 1."""
@@ -303,6 +325,11 @@ class _QuadFaces:
         """The cell's side in the faces' tables, as ``_HexahedronFaces.face_slot``."""
         at = c[1] % self.cy if f == 0 else c[0]
         return 0 if f == 1 or f == 2 or at == 0 else 1
+
+    @tack.func
+    def face_orientation(self, c, f):
+        # On the reverse walk the first corner is row 1 and the parity is odd.
+        return 3 * self.face_slot(c, f)
 
     @tack.func
     def face_position(self, c, f, k):
@@ -565,6 +592,17 @@ class _FaceCenters(_Implicit):
     @tack.func
     def get(self, f):
         return self.at.center(f)
+
+
+def image_geometry(data):
+    """Whether the positions describe the images used to number this box set."""
+    from tack.arrays import _revision
+    from tack.dataset.box_set import BoxSetTopology, _BoxSetPoints
+
+    positions = data.geometry.values
+    return (isinstance(data.topology, BoxSetTopology) and isinstance(positions, _BoxSetPoints)
+            and getattr(positions, "_box_cells", None) is data.topology.box_cells
+            and getattr(positions, "_positive_spacing", None) == _revision(positions.spacing))
 
 
 def _locator(data):

@@ -96,14 +96,14 @@ def perot(data, flux, reflux=None):
     data, flux = _hierarchy_faces(data, flux, reflux, mean=True)
     if not _on_faces(data, flux):
         raise TypeError("perot reconstructs from a field on faces")
-    from tack.dataset.box_set import BoxSetTopology
+    from tack.dataset import _box_faces
 
-    if isinstance(data.topology, BoxSetTopology):
+    if _box_faces.image_geometry(data):
         out = _vectors(data.num_cells, data.dtype)
         for group in data.launch_groups("cells", []):
             if group.count:
                 _box_perot(data.domain_view("cells", group, incidence="faces"),
-                           materialize(flux.values), out)
+                           flux.values, out)
         return Field(Values(data, "cells"), out, flux.unit)
     _, areas = face_geometry(data)
     centers = face_centers(data)

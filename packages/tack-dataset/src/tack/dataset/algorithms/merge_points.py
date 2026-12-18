@@ -94,11 +94,68 @@ def _candidates(face_offsets, face_points, side_counts, flags):
         flags[f] = 1 if one_sided and n >= 3 else 0
 
 
+@tack.func
+def _least(face_offsets, face_points, f):
+    # A face's smallest point: every copy of the face has it.
+    least = face_points[face_offsets[f]]
+    for i in range(face_offsets[f] + 1, face_offsets[f + 1]):
+        least = min(least, face_points[i])
+    return least
+
+
+@tack.kernel
+def _mark_least(face_offsets, face_points, flags, marks):
+    # Each candidate's smallest point marked.
+    for f in range(flags.shape[0]):
+        if flags[f] == 1:
+            marks[_least(face_offsets, face_points, f)] = tack.u8(1)
+
+
+@tack.kernel
+def _occupied(face_offsets, face_points, side_counts, marks, flags):
+    # 2 where a face with a cell on each side (three or more different points) has a
+    # candidate's smallest point: a candidate on its points would put a third cell
+    # on it, which it is matched with to be caught.
+    for f in range(flags.shape[0]):
+        if flags[f] == 0 and side_counts[2 * f] + side_counts[2 * f + 1] == 2:
+            first = face_offsets[f]
+            n = 0
+            for i in range(first, face_offsets[f + 1]):
+                new = 1
+                for j in range(first, i):
+                    if face_points[j] == face_points[i]:
+                        new = 0
+                n += new
+            if n >= 3 and marks[_least(face_offsets, face_points, f)] == 1:
+                flags[f] = 2
+
+
+@tack.kernel
+def _taken(flags, take):
+    for f in range(flags.shape[0]):
+        take[f] = 1 if flags[f] > 0 else 0
+
+
 @tack.kernel
 def _compact(flags, slots, out):
     for i in range(flags.shape[0]):
-        if flags[i] == 1:
+        if flags[i] > 0:
             out[slots[i]] = i
+
+
+@tack.kernel
+def _group_sizes(ring_face, sizes):
+    for i in range(ring_face.shape[0]):
+        tack.atomic_add(sizes, ring_face[i], 1)
+
+
+@tack.kernel
+def _third_cells(faces, flags, ring_face, sizes, total):
+    # A face that already has a cell on each side, matched with any other face:
+    # more than two cells meet at it.
+    for i in range(faces.shape[0]):
+        if flags[faces[i]] == 2 and sizes[ring_face[i]] > 1:
+            tack.atomic_add(total, 0, 1)
 
 
 @tack.kernel
@@ -180,7 +237,9 @@ def _merged_polyhedra(topology, new_id, count):
     stays as it is, as an unstructured cell's merged corners do.
 
     Only faces one cell holds are matched: a face with a cell on each side can
-    become one with no other (it would have three cells). That leaves a mesh's
+    become one with no other (it would have three cells). Such a face is matched as
+    well where a candidate could be a copy of it (it holds a candidate's smallest
+    point), and one matched with any other is refused: a third cell. That leaves a mesh's
     boundary and the pieces' faces between them, and every face of a topology
     that stored each cell's faces apart (whose copies of one face, on the same
     points, may have no merged point at all). All by kernels on the topology's
@@ -198,9 +257,16 @@ def _merged_polyhedra(topology, new_id, count):
         side_counts, _ = _side_counts(topology)
         flags = tack.empty((nf,), idt)
         _candidates(face_offsets, renumbered, side_counts, flags)
-        del side_counts
+        # A face with a cell on each side is matched too where a candidate could be a
+        # copy of it (the candidate's smallest point is its): a third cell there is
+        # an error, which matching candidates alone would leave unseen.
+        marks = tack.zeros((max(count, 1),), tack.u8)
+        _mark_least(face_offsets, renumbered, flags, marks)
+        _occupied(face_offsets, renumbered, side_counts, marks, flags)
+        del side_counts, marks
         slots = tack.empty((nf,), idt)
-        matched = int(exclusive_scan(flags, slots, nf))
+        _taken(flags, slots)
+        matched = int(exclusive_scan(slots, slots, nf))
         if matched:
             faces = tack.empty((matched,), idt)
             _compact(flags, slots, faces)
@@ -218,6 +284,16 @@ def _merged_polyhedra(topology, new_id, count):
             else:
                 out_offsets, _, ring_face, ring_side, same_way = _match_rings_on(
                     tack.get_default_device(), ring_offsets, ring_points)
+            groups = max(arrays.size_of(out_offsets) - 1, 1)
+            members = tack.zeros((groups,), tack.i32)
+            _group_sizes(ring_face, members)
+            third = tack.zeros((1,), tack.i32)
+            _third_cells(faces, flags, ring_face, members, third)
+            third = int(third[0])
+            if third:
+                raise ValueError(f"{third} merged faces have more than one cell on a side: "
+                                 "more than two cells meet at them")
+            del members
             if same_way:
                 raise ValueError(f"{same_way} faces become one with another that runs the "
                                  "same way: both their cells hold the merged face on the "

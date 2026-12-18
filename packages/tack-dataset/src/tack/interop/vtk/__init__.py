@@ -1977,7 +1977,12 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
 
             return _lagrange.to_dataset(grid, present, dtype or tack.f64, id_dtype, shift,
                                         _units_label, float_fields)
-    if isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present:
+    whole = isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present
+    if whole:
+        from tack.dataset.shapes import _BY_ID
+
+        shaped = not (present - set(_BY_ID) - {42})
+    if whole and shaped:
         # Read as VTK holds the cells, the shapes beside the polyhedra, then every
         # cell a polyhedron (as_polyhedra): the shapes' faces from their tables, on
         # the device, and only the polyhedra's matched by point set, where matching
@@ -1987,7 +1992,13 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
         data = _vtk_to_dataset(grid, **{**options, "polyhedral": None}, placement=placement,
                                _device=device, world=world, _stage=_stage)
         return as_polyhedra(data)
-    if isinstance(grid, vtkUnstructuredGrid):
+    if whole:
+        # A cell Tack has no shape for (VTK's pentagonal and hexagonal prisms): every
+        # cell's faces from VTK's face tables, matched by point set on the host, as
+        # before #312.
+        topology = _polyhedral_topology(grid, orient=orient, id_dtype=id_dtype)
+        geometry, geometry_dtype = _points_geometry(grid, shift, dtype, False)
+    elif isinstance(grid, vtkUnstructuredGrid):
         cells = grid.cells
         offsets, connectivity = (_device_ids(a, device) if share else None
                                  for a in (cells.offsets_array, cells.connectivity_array))

@@ -5,6 +5,7 @@
 title, and every example marked ``<!-- tack-check: name -->`` runs, on the CPU, as
 ``docs/examples/validate.py`` runs the docs' examples."""
 
+import os
 import re
 import subprocess
 import sys
@@ -34,6 +35,7 @@ def test_an_example_runs(topic, name, code, tmp_path):
         pytest.importorskip("vtkmodules.vtkCommonDataModel")
     script = tmp_path / f"{topic}-{name}.py"
     script.write_text(code, encoding="utf-8")
-    done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True,
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(Path(p).resolve()) for p in sys.path)}
+    done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, capture_output=True,
                           text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-3000:]

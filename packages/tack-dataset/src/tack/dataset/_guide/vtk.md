@@ -98,7 +98,7 @@ from vtkmodules.vtkImagingCore import vtkRTAnalyticSource
 
 import tack
 import tack.dataset as td
-from tack.arrays import dtype_of, size_of
+from tack.arrays import size_of
 from tack.interop.vtk.algorithms import Parameter, TackAlgorithm
 
 tack.set_default_device("cpu")
@@ -125,8 +125,9 @@ class Normalize(TackAlgorithm):
         return self.scaled(data, f, td.statistics(data, f))
 
     def scaled(self, data, f, s):
-        values = tack.empty((size_of(f.values),), dtype_of(f.values), device=data.device)
-        rescale(f.values, s.min, 1.0 / (s.max - s.min), values)
+        values = tack.empty((size_of(f.values),), tack.f32, device=data.device)
+        scale = 1.0 / (s.max - s.min) if s.max > s.min else 0.0
+        rescale(f.values, s.min, scale, values)
         out = copy.copy(data)          # never change data or data.fields
         out.fields = {**data.fields, self.name: td.Field(f.space, values)}
         return out
@@ -184,7 +185,13 @@ class NormalizeOverPieces(Normalize):
     def execute(self, data):                       # a DataSet or a PartitionedDataSet
         if not isinstance(data, td.PartitionedDataSet):
             return self.compute(data)
-        s = td.statistics(data, self.field)        # over every piece and MPI rank
+        select = self.input_field
+
+        class SelectedField:
+            def on(self, piece):
+                return select(piece)
+
+        s = td.statistics(data, SelectedField())   # resolve the VTK selection on each piece
         return td.PartitionedDataSet([self.scaled(p, self.input_field(p), s) for p in data],
                                      world=data.world)
 ```

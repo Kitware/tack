@@ -41,10 +41,9 @@ Tack ships as three packages that share the `tack` namespace.
 | | Readers of AMReX plotfiles and openPMD series | `tack.io.amrex`, `tack.io.openpmd` |
 | `tack-rendering` | Volume rendering by a Tack kernel | `tack.rendering` |
 
-`import tack` is enough to reach all of them but the readers, which you
-import (`import tack.io.amrex`). A submodule loads the first time you use it,
-so `tack.algorithms.argsort` works without a separate import.
-`from tack.algorithms import argsort` works too.
+Top-level modules load on first use, so `tack.algorithms.argsort` works after
+`import tack`. Import individual adapters and readers explicitly, for example
+`import tack.interop.vtk` or `import tack.io.amrex`.
 
 Code has two sides. *Host code* is ordinary Python: it makes arrays, calls
 kernels and library functions, and reads results. *Device code* is the body

@@ -2935,13 +2935,30 @@ def _device_vtk_array(values, n_components=None, name=None):
     """A VTK array over ``values``' device memory (``_stored_on_device``): the VTK
     array ``values`` was shared from where there is one (of that name, if one is
     asked), else ``array_to_vtk`` -- of a copy, if ``values`` is read-only, which
-    a VTK array cannot be."""
+    a VTK array cannot be. A topology's own ids, read-only because they were handed
+    over to it (a filter's output's), are shared as before: VTK reads a mesh's ids
+    and never writes them, and a copy would cost the mesh's ids on the device (#323).
+    An owner's read-only view (``Array.read_only``) is still copied."""
+    from tack import arrays as tack_arrays
+    from tack.lang.array import HANDED_OVER_REMEDY
+
     source = getattr(values, "_vtk_source", None)
     if source is not None and (name is None or source.GetName() == name):
         return source
     if not values._writable:
-        values = values.copy()
+        handed = (getattr(values, "_why_read_only", None) == HANDED_OVER_REMEDY
+                  and not tack_arrays._root(values).sealed)
+        values = _for_vtk(values) if handed else values.copy()
     return array_to_vtk(values, n_components=n_components, name=name)
+
+
+def _for_vtk(values):
+    """``values``' memory as an array that exports it writable, for VTK alone."""
+    out = object.__new__(type(values))
+    out.__dict__.update((k, v) for k, v in vars(values).items()
+                        if k not in ("_sig", "_on_arrays", "_why_read_only"))
+    out._writable = True
+    return out
 
 
 def _set_values(attributes, name, values):

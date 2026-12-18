@@ -304,7 +304,7 @@ class Set:
     @property
     def _device(self):
         """Its topology's device, which its ids are on."""
-        return same_device("Set", (self.__dict__.get("topology"), self.__dict__.get("ids")))
+        return same_device("Set", (self.__dict__.get("topology"), self.__dict__.get("_ids")))
 
     @property
     def device(self):

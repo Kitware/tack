@@ -32,6 +32,7 @@ import numpy as np
 
 import tack
 from tack import arrays
+from tack._deprecation import _outside_tack
 from tack.algorithms.scan import exclusive_scan
 from tack.algorithms.sort import argsort
 from tack.arrays import Cast, ConstantArray, CountingArray, _Implicit, _metadata, size_of
@@ -575,7 +576,7 @@ class _Topology:
                 f"converted ({', '.join(sorted({str(a.dtype) for a in copied}))} to "
                 f"{self.id_dtype}): it keeps copies, and writes to the arrays they view "
                 f"will not reach it; give ids of {self.id_dtype}, or id_dtype= theirs",
-                RuntimeWarning, stacklevel=3)
+                RuntimeWarning, stacklevel=_outside_tack())
         arrays._hand_over(handed, _HANDED_OVER)
         arrays._seal(stored, keep=handed)
         self._watch()

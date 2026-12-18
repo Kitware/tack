@@ -496,3 +496,55 @@ def test_a_polygonal_topologys_converted_arrays_are_sealed():
                                  num_points=4)
     assert loops.loop_points._buffer.sealed and loops.loop_offsets._buffer.sealed
     assert not loops._watched
+
+
+def test_an_expression_field_outlives_a_rebuild(backend):
+    """An expression field's space is on the cells: it outlives a rebuild, its
+    compiled expression kept, and reads the new cells."""
+    fx = pytest.importorskip("tack.expr")
+
+    def made(topology):
+        data = td.DataSet(topology, POINTS)
+        data.fields["u"] = td.Field(td.H1(topology), tack.array(np.arange(5, dtype=np.float32)))
+        data.fields["e"] = fx.field("u * 2", data)
+        return data
+
+    connectivity = tack.array(FIRST)
+    data = made(_tets(connectivity.read_only()))
+    td.integrate(data, ["e"])
+    tack.copyto(connectivity, SECOND)
+    got = td.integrate(data, ["e"]).values["e"]
+    want = td.integrate(made(_tets(SECOND.copy())), ["e"]).values["e"]
+    np.testing.assert_allclose(got, want, rtol=1e-5)
+    td.probe(data, POINTS[:1], fields=["e"])
+
+
+def test_the_conversion_warning_names_the_callers_line(backend):
+    """The warning points at the line that made the topology, past Tack's own
+    frames (its device decorator among them)."""
+    connectivity = tack.array(FIRST.astype(np.int32))
+    offsets = tack.array(np.array([0, 4, 8], np.int64))
+    with pytest.warns(RuntimeWarning, match="will not reach it") as caught:
+        td.UnstructuredTopology(np.full(2, TETRA, np.uint8), offsets,
+                                connectivity.read_only(), num_points=5)
+    assert caught[0].filename == __file__
+
+
+def test_a_topologys_own_ids_are_shared_with_vtk_an_owners_view_is_not():
+    """``dataset_to_vtk(copy=False)``'s device export: a filter's output's ids, handed
+    over to its topology, are shared with VTK as before the hand-over; an owner's
+    read-only view is copied, its memory the owner's to protect."""
+    pytest.importorskip("vtkmodules.util.dlpack_support")    # VTK master's
+    from tack.interop.vtk import _device_vtk_array
+
+    connectivity = td.tetrahedralize(td.uniform_grid((3, 3, 3))).topology.connectivity
+    assert not connectivity._writable                        # handed over
+    exported = np.asarray(_device_vtk_array(connectivity))
+    first = int(connectivity.numpy()[0])
+    exported[0] = first + 1                                  # through VTK's array
+    assert int(connectivity.numpy()[0]) == first + 1         # the same memory
+
+    owned = tack.array(np.arange(8, dtype=np.int64))
+    copied = np.asarray(_device_vtk_array(owned.read_only()))
+    copied[0] = 99
+    assert int(owned.numpy()[0]) == 0

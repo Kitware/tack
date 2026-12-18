@@ -118,15 +118,19 @@ class Space:
     #: Its topology's ``_structure`` when it was made.
     _structure = 0
 
+    #: What a space makes from its topology's structure and keeps: its layout
+    #: (`_offsets`, `_size`), its tables by group (`_tables`, `_node_tables`,
+    #: `_dof_table`) and ``interpolate``'s writers (`_writers`).
+    _DERIVED = ("_offsets", "_size", "_tables", "_node_tables", "_dof_table", "_writers")
+
     def _forget(self):
-        """Let go of all it made from its topology (its layout, addressing, tables),
-        keeping what it is: its topology and parameters. For a space that does not
-        follow the derived structure and so outlives a rebuild (`_Topology._rebuild`):
-        what it made may still name the old groups."""
-        keep = {"topology", "_structure", "params", *self.params}
-        for name in tuple(self.__dict__):
-            if name not in keep:
-                self.__dict__.pop(name, None)
+        """Let go of what it made from its topology's structure (`_DERIVED`), keeping
+        everything else it holds (an expression field's compiled mixin, a subclass's
+        own state). For a space that does not follow the derived structure and so
+        outlives a rebuild (`_Topology._rebuild`): what it made may still name the
+        old groups."""
+        for name in self._DERIVED:
+            self.__dict__.pop(name, None)
 
     def _current(self):
         """Itself, if its topology's structure is the one it was laid out by: refused

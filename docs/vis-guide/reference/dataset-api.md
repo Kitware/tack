@@ -213,8 +213,9 @@ the remedy, rather than leaving its faces stale. A solver that writes its
 mesh in place between steps gives the topology a read-only view and keeps
 the writable original. The topology notices the writes: it derives its
 structure again when next asked, and a space laid out by the old structure
-(`H1` above order 1, `L2`, `HDiv`, `HCurl`, values on faces or edges) is
-refused until made again; spaces on points and cells go on.
+(`H1` above order 1, `L2` above order 0, `HDiv`, `HCurl`, values on faces or
+edges), or a set of faces or edges, is refused until made again; spaces and
+sets on points and cells go on.
 
 ```python
 import numpy as np

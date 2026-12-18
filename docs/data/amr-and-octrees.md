@@ -364,8 +364,10 @@ Given the hierarchy itself, they work across boxes and levels:
   coarse face against a finer level with the fine faces over it: their sum, so what
   leaves the fine region enters the coarse cell, or for `perot` their mean.
   `reflux=False` gives each box's own faces.
-- **Requirements.** The reflux needs properly nested levels, as AMReX makes them, on
-  one MPI rank.
+- **Requirements.** The reflux needs properly nested levels, as AMReX makes them,
+  fine boxes on their coarse cells' lattice (each coarse face whole fine faces), no
+  ghost layers (the hierarchy `ghost_cells` was given, not its result), and one MPI
+  rank. A hierarchy of one level has nothing to reflux, over ranks too.
 
 ```python
 flux = td.upwind_flux(amr, "temperature", (8.0, 2.0, 0.5))

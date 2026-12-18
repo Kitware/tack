@@ -19,11 +19,12 @@ from tack.arrays import materialize
 pytestmark = pytest.mark.quick
 
 
-def _nested(case, ranks=1, rank=0, world=None):
+def _nested(case, ranks=1, rank=0, world=None, levels=None):
     """Properly nested hierarchies, fine boxes on their coarse cells' lattice, each a
     coarse cell inside the next coarser level's boxes, across their siblings' seams;
     a random cell field ``u``. Over ``ranks``, rank ``rank`` holds every ``ranks``-th
-    box of each level (``world`` its world); one process, the boxes in that order."""
+    box of each level (``world`` its world); one process, the boxes in that order.
+    ``levels``: the first so many levels alone."""
     if case == "2d":
         spec = [[((0, 0), (4, 6)), ((4, 0), (4, 6))],
                 [((2, 2), (6, 6)), ((8, 2), (4, 6))]]
@@ -38,12 +39,21 @@ def _nested(case, ranks=1, rank=0, world=None):
         spec = [[((0, 0, 0), (6, 6, 6))],
                 [((4, 4, 4), (8, 8, 8)), ((12, 4, 4), (8, 8, 8))]]
         spacing, ratios = [1.0, 0.25], [4]
+    elif case == "boundary":
+        # Fine boxes on the domain's boundary, at x = 0, y = 0 and z = 0 and 8, and
+        # at x = 8 and y = 4: there a coarse face of a refined cell is the domain's
+        # boundary, not a coarse-fine face.
+        spec = [[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4))],
+                [((0, 0, 0), (6, 4, 8)), ((12, 2, 0), (4, 6, 8))]]
+        spacing, ratios = [1.0, 0.5], [2]
     else:                                               # three levels, ratio 2
         # The third root box is far from the finer levels: the reflux skips it.
         spec = [[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4)), ((8, 0, 0), (4, 4, 4))],
                 [((2, 2, 2), (4, 4, 4)), ((6, 2, 2), (6, 4, 4))],
                 [((6, 6, 6), (8, 4, 4))]]
         spacing, ratios = [1.0, 0.5, 0.25], [2, 2]
+    if levels is not None:
+        spec, ratios = spec[:levels], ratios[:levels - 1]
     rng = np.random.default_rng(len(case))
     levels = []
     for level, h in zip(spec, spacing):
@@ -60,7 +70,7 @@ def _nested(case, ranks=1, rank=0, world=None):
     return amr_of(order, ratios)
 
 
-CASES = ["three levels", "seam", "ratio 4", "2d"]
+CASES = ["three levels", "seam", "ratio 4", "2d", "boundary"]
 
 
 def _faces(amr):
@@ -130,8 +140,13 @@ def test_the_reflux_conserves_what_crosses_levels(case):
     flux = _flux(amr)
     data = amr.box_set(fields=[])
     centers, axis, _ = _faces(amr)
+    box = np.searchsorted(data.topology.faces().face_start.numpy(), np.arange(len(axis)),
+                          side="right") - 1
+    level = np.asarray(data.topology.box_levels)[box]
     values = flux.values.numpy()
-    # The boundary's outflow: each face on the domain's boundary of a visible cell.
+    # The boundary's outflow: each face on the domain's boundary whose own cell, of
+    # its level inside the domain, is visible. (A refined coarse cell's face there is
+    # not a fine cell's, though one is beside it.)
     lo, hi = np.zeros(3), np.zeros(3)
     d = amr.dimension
     bounds = np.array([[b.geometry.values._origin[a] for _, b in amr] for a in range(3)])
@@ -145,9 +160,11 @@ def test_the_reflux_conserves_what_crosses_levels(case):
     visible = _visible(amr)
     boundary = 0.0
     for f in np.flatnonzero(on_low | on_high):
-        inward = cell_centers - centers[f]
-        near = np.all(np.abs(inward) <= halves + 1e-9, axis=1) & visible
-        if near.any():
+        h = np.zeros(3)
+        h[axis[f]] = halves[lv == level[f]][0][axis[f]]
+        inside = centers[f] + (h if on_low[f] else -h)
+        own = (lv == level[f]) & np.all(np.abs(cell_centers - inside) < halves + 1e-9, axis=1)
+        if (own & visible).any():
             boundary += values[f] if on_high[f] else -values[f]
     ours = td.net_flux(amr, flux).values.numpy()[visible].sum()
     theirs = td.net_flux(amr, flux, reflux=False).values.numpy()[visible].sum()
@@ -298,6 +315,12 @@ def test_refusals():
     with pytest.raises(NotImplementedError, match="properly nested"):
         td.net_flux(loose, _flux(loose))
     td.net_flux(loose, _flux(loose), reflux=False)
+    # Ghost layers: the grown box set's faces are not the box table's boxes'.
+    grown = td.ghost_cells(_nested("seam"), 1)
+    for algorithm in (td.net_flux, td.divergence, td.perot):
+        with pytest.raises(NotImplementedError, match="without ghost layers"):
+            algorithm(grown, _flux(grown))
+    td.net_flux(grown, _flux(grown), reflux=False)
 
 
 def test_unaligned_fine_boxes_are_refused():
@@ -326,7 +349,8 @@ def test_on_every_device(backend):
 def upwind_across(world):
     """Each case's upwind fluxes over this rank's boxes, ``{(case, level, k): faces}``,
     ``k`` the box's place among its level's boxes in the ranks' order; and whether the
-    reflux was refused."""
+    reflux was refused. A hierarchy of one level has nothing to reflux: over ranks
+    too, ``net_flux``, ``divergence`` and ``perot`` take it as it is."""
     out = {}
     for case in CASES:
         amr = _nested(case, world.size, world.rank, world)
@@ -339,6 +363,10 @@ def upwind_across(world):
             out[(case, level, first[level] + seen[level])] = \
                 flux[starts[b]:starts[b + 1]].tolist()
             seen[level] += 1
+    one = _nested("seam", world.size, world.rank, world, levels=1)
+    flux = td.upwind_flux(one, "u", (1, 0, 0))
+    for algorithm in (td.net_flux, td.divergence, td.perot):
+        algorithm(one, flux)
     try:
         amr = _nested("three levels", world.size, world.rank, world)
         td.net_flux(amr, td.upwind_flux(amr, "u", (1, 0, 0)))
@@ -379,10 +407,16 @@ def test_upwind_across_one_rank_is_the_whole():
     assert out == upwind_whole(1) and not refused
 
 
-def test_a_face_between_hidden_cells_carries_nothing():
-    """With cells hidden, a face can have no visible cell on either side: its upwind
-    flux is 0, read from no cell. In debug mode a read of ``values[-1]`` there was an
-    out-of-bounds read (Jeff Lee's review of #676)."""
+def _hidden_at(points):
+    """Whether each point is hidden: by its position alone, so every box holding a
+    point marks it alike."""
+    i, j = np.round(points[:, 0] * 4).astype(np.int64), np.round(points[:, 1] * 4).astype(np.int64)
+    return (7 * i + 3 * j) % 5 == 0
+
+
+def _hidden_hierarchy():
+    """``_nested("2d")``'s boxes with about a third of their cells hidden at random, and
+    their points hidden by position (``_hidden_at``)."""
     rng = np.random.default_rng(3)
     spec = [[((0, 0), (4, 6)), ((4, 0), (4, 6))], [((2, 2), (6, 6)), ((8, 2), (4, 6))]]
     levels = []
@@ -393,10 +427,19 @@ def test_a_face_between_hidden_cells_carries_nothing():
             box.fields["u"] = td.Field(td.Constant(box), tack.array(
                 rng.random(box.num_cells).astype(np.float32)))
             hidden = (rng.random(box.num_cells) < 0.3).astype(np.uint8) * td.Ghosts.HIDDENCELL
-            box.ghosts = td.Ghosts(cells=tack.array(hidden.astype(np.uint8), tack.u8))
+            points = _hidden_at(box.positions()).astype(np.uint8) * td.Ghosts.HIDDENPOINT
+            box.ghosts = td.Ghosts(cells=tack.array(hidden.astype(np.uint8), tack.u8),
+                                   points=tack.array(points.astype(np.uint8), tack.u8))
             boxes.append(box)
         levels.append(boxes)
-    amr = amr_of(levels, [2])
+    return amr_of(levels, [2])
+
+
+def test_a_face_between_hidden_cells_carries_nothing():
+    """With cells hidden, a face can have no visible cell on either side: its upwind
+    flux is 0, read from no cell. In debug mode a read of ``values[-1]`` there was an
+    out-of-bounds read (Jeff Lee's review of #676)."""
+    amr = _hidden_hierarchy()
     was = tack.runtime.dispatch.debug_enabled()
     tack.set_debug(True)
     try:
@@ -404,3 +447,131 @@ def test_a_face_between_hidden_cells_carries_nothing():
     finally:
         tack.set_debug(was)
     assert np.isfinite(out).all()
+
+
+def test_upwind_skips_hidden_cells_across_box_faces():
+    """A hidden cell carries nothing, its box's or a sibling's or the coarser level's
+    read through the ghost layer: the face takes its other cell, and 0 if both are
+    hidden. So the two copies of a face siblings share agree. A ghost copied from a
+    sibling's hidden cell was not marked hidden, and its box read its value."""
+    amr = _hidden_hierarchy()
+    v = np.array([0.7, -1.3, 0.0])
+    out = td.upwind_flux(amr, "u", v).values.numpy()
+    centers, axis, areas = _faces(amr)
+    data = amr.box_set(fields=[])
+    box = np.searchsorted(data.topology.faces().face_start.numpy(), np.arange(len(axis)),
+                          side="right") - 1
+    level = np.asarray(data.topology.box_levels)[box]
+    lv, _, halves = _cells(amr)
+    hidden = (data.ghosts.cells.numpy() & td.Ghosts.HIDDENCELL) != 0
+    values = np.concatenate([b.fields["u"].values.numpy() for _, b in amr])
+
+    def value(point, L):
+        # The cell holding ``point``: of level L, else the finest coarser one's; None
+        # where it is hidden or there is none.
+        for at in range(L, -1, -1):
+            c = _cell_at(amr, point, at)
+            if c >= 0:
+                return None if hidden[c] else values[c]
+        return None
+
+    expected = np.zeros(len(axis))
+    neither = np.zeros(len(axis), bool)
+    for f in range(len(axis)):
+        a, L = axis[f], level[f]
+        h = np.zeros(3)
+        h[a] = halves[lv == L][0][a]
+        below, above = value(centers[f] - h, L), value(centers[f] + h, L)
+        neither[f] = below is None and above is None
+        u = below if (v[a] >= 0 and below is not None) or above is None else above
+        expected[f] = 0.0 if u is None else v[a] * areas[f] * u
+    np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-6)
+    copies = {}
+    for f in range(len(axis)):
+        copies.setdefault((level[f], axis[f], *np.round(centers[f], 6)), []).append(f)
+    shared = [fs for fs in copies.values() if len(fs) > 1]
+    assert shared and all(np.all(out[fs] == out[fs[0]]) for fs in shared)
+    assert any(neither[fs[0]] for fs in shared)          # 0 on both copies
+
+
+def test_a_ghost_of_a_hidden_source_is_hidden():
+    """``ghost_cells``: a ghost cell copied from a hidden cell (a sibling's, or the
+    coarser level's) is hidden, as is a ghost point copied from a hidden point or
+    interpolated from one (a corner of the coarse cell holding it, of nonzero
+    weight); every other entry keeps its own mark."""
+    amr = _hidden_hierarchy()
+    hidden = np.concatenate([(b.ghosts.cells.numpy() & td.Ghosts.HIDDENCELL) != 0
+                             for _, b in amr])
+    lv, _, _ = _cells(amr)
+    spacing = [1.0, 0.5]
+
+    def held(level, p, closed):
+        # Whether a box of ``level`` holds point ``p`` (on its closed bounds).
+        for at, b in amr:
+            if at == level:
+                lo = np.asarray(b.geometry.values._origin)[:2]
+                hi = lo + spacing[level] * (np.asarray(b.topology.point_dims[:2]) - 1)
+                inside = (lo - 1e-9 <= p[:2]) & (p[:2] <= hi + 1e-9) if closed else \
+                    (lo < p[:2]) & (p[:2] < hi)
+                if inside.all():
+                    return True
+        return False
+
+    grown = td.ghost_cells(amr, 1)
+    some = {"cells": 0, "points": 0}
+    for level, b in grown:
+        marks = b.ghosts.cells.numpy()
+        for c, p in zip(marks, td.cell_centers(b).values.numpy().reshape(-1, 3)):
+            source = -1
+            for at in range(level, -1, -1):
+                source = _cell_at(amr, p, at)
+                if source >= 0:
+                    break
+            expected = source < 0 or bool(hidden[source])
+            assert bool(c & td.Ghosts.HIDDENCELL) == expected, (level, p)
+            some["cells"] += expected and bool(c & td.Ghosts.DUPLICATECELL)
+        marks = b.ghosts.points.numpy()
+        for m, p in zip(marks, b.positions()):
+            if held(level, p, True):
+                expected = bool(_hidden_at(p[None])[0])
+            elif level and held(level - 1, p, True):
+                h = spacing[level - 1]
+                lattice = [np.unique([np.floor(x / h), np.ceil(x / h)]) * h for x in p[:2]]
+                corners = np.array([(x, y, 0.0) for x in lattice[0] for y in lattice[1]])
+                expected = bool(_hidden_at(corners).any())
+            else:
+                expected = True
+            assert bool(m & td.Ghosts.HIDDENPOINT) == expected, (level, p)
+            some["points"] += expected and bool(m & td.Ghosts.DUPLICATEPOINT)
+    assert some["cells"] and some["points"]
+
+
+@pytest.mark.parametrize("kind", ["i32", "vec3"])
+def test_integer_and_vector_fields_are_carried_as_by_a_box(kind):
+    """A one-box hierarchy's upwind fluxes are its box's, face for face: the velocity
+    stays floating whatever the field's type, an integer field's fluxes truncated as
+    they are stored, a vector field's a vector a face. (The velocity was cast to the
+    field's type: (0.7, -1.3, 0.4) to (0, -1, 0); a vector type raised.)"""
+    box = image((0, 0, 0), (3, 3, 3), 1.0)
+    rng = np.random.default_rng(5)
+    if kind == "i32":
+        values = tack.array(rng.integers(1, 9, box.num_cells).astype(np.int32))
+    else:
+        values = tack.array(rng.random((box.num_cells, 3)).astype(np.float32), tack.vec3())
+    box.fields["u"] = td.Field(td.Constant(box), values)
+    amr = amr_of([[box]])
+    v = (0.7, -1.3, 0.4)
+    ours = td.upwind_flux(amr, "u", v).values.numpy()
+    theirs = td.upwind_flux(box, "u", v).values.numpy()
+    assert ours.dtype == theirs.dtype and ours.shape == theirs.shape
+    # The box's faces by centre and axis; its normals point either way.
+    centers, axis, _ = _faces(amr)
+    normals = materialize(td.face_geometry(box)[0].values).numpy().reshape(-1, 3)
+    at_box = materialize(td.face_centers(box).values).numpy().reshape(-1, 3)
+    box_axis = np.argmax(np.abs(normals), axis=1)
+    sign = normals[np.arange(len(normals)), box_axis]
+    index = {(a, *np.round(c, 6)): i for i, (a, c) in enumerate(zip(box_axis, at_box))}
+    order = np.array([index[(a, *np.round(c, 6))] for a, c in zip(axis, centers)])
+    expected = theirs[order] * (sign[order] if kind == "i32" else sign[order][:, None])
+    np.testing.assert_allclose(ours, expected, rtol=1e-6, atol=0)
+    assert np.abs(ours).sum() > 0

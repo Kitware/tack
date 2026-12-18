@@ -53,9 +53,11 @@ def perot(data, flux, reflux=None):
     field's normal components give it back exactly on cells with planar
     faces. It is first order, as Perot's method is.
 
-    Of an AMR hierarchy's box set, each box's faces are its own, as
-    ``net_flux`` says, and a coarse cell beside a finer level reconstructs
-    from its own faces.
+    Of an AMR hierarchy, each box's faces are its own, as ``net_flux`` says,
+    and a coarse cell beside a finer level reconstructs from the mean of the
+    fine faces' components where they cover its faces (the reflux,
+    ``reflux``). Of its box set given as a dataset, such a cell reconstructs
+    from its own faces (no reflux).
 
     Parameters
     ----------
@@ -84,8 +86,10 @@ def perot(data, flux, reflux=None):
     ValueError
         If ``reflux`` is given for a dataset that is not an ``AMRDataSet``.
     NotImplementedError
-        If the reflux is asked of a hierarchy over MPI ranks, or of one whose fine
-        boxes are not on their coarse cells' lattice.
+        If the reflux is asked of a hierarchy of more than one level that is over
+        MPI ranks, has ghost layers (``ghost_cells``), has fine boxes off their
+        coarse cells' lattice, or whose levels are not properly nested (a level's
+        boxes a cell inside the next coarser level's, as AMReX makes them).
     """
     from tack.dataset.algorithms.net_flux import _hierarchy_faces
 

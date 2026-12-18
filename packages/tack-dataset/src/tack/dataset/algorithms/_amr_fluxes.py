@@ -21,7 +21,9 @@
   makes them (a level's boxes a cell inside the next coarser level's), so the fine
   faces are the finest there; and the fine boxes on the coarse cells' lattice.
 
-One rank: a fine face may be another rank's (the reflux over ranks is refused)."""
+One rank, and boxes without ghost layers: a fine face may be another rank's, and a grown
+box's faces are not numbered as the box table's boxes are (both refused); a hierarchy
+of one level has nothing to reflux."""
 
 import numpy as np
 
@@ -90,15 +92,17 @@ def _grown_cell(grown_lo, grown_cells, grown_start, b, q0, q1, q2, d):
 
 @tack.kernel
 def _upwind(cells, lo, spacing, grown_lo, grown_cells, grown_start, marks, values,
-            velocity, d, out):
+            vx, vy, vz, d, out):
     # Each face: (v . n) * area * u, u the cell's the flow leaves, the one below the
     # face for a flow along +axis, else the one above; a face with one cell takes it.
+    # The velocity is floating, as the dataset's upwind_flux takes it, whatever the
+    # field's type.
     for c in cells:
         for a in range(d):
             for up in range(2):
                 if _handles(cells, c, a, up):
                     f, b, q0, q1, q2 = _face_of(cells, c, a, up, lo)
-                    vn = velocity[a]
+                    vn = vx if a == 0 else (vy if a == 1 else vz)
                     below = _grown_cell(grown_lo, grown_cells, grown_start, b,
                                         q0 - (1 if a == 0 else 0), q1 - (1 if a == 1 else 0),
                                         q2 - (1 if a == 2 else 0), d)
@@ -110,11 +114,10 @@ def _upwind(cells, lo, spacing, grown_lo, grown_cells, grown_start, marks, value
                     cell = below
                     if (vn < 0.0 and above >= 0) or below < 0:
                         cell = above
-                    # Both cells hidden: nothing flows through the face.
-                    flux = 0.0 * vn
                     if cell >= 0:
-                        flux = vn * _area(spacing, b, a, d) * values[cell]
-                    out[f] = flux
+                        out[f] = vn * _area(spacing, b, a, d) * values[cell]
+                    else:
+                        out[f] = 0.0 * vn       # both cells hidden: nothing flows
 
 
 @tack.func
@@ -280,6 +283,13 @@ def refluxed(amr, data, flux, mean):
     from tack.dataset._box_table import box_table
     from tack.dataset.carry import _like
 
+    if amr.num_levels < 2:
+        return flux                                 # no coarse face against a finer level
+    if amr.layers:
+        # Its faces are numbered over the grown boxes, the box table's over the boxes.
+        raise NotImplementedError(
+            "the reflux takes a hierarchy without ghost layers: reflux the hierarchy "
+            "ghost_cells was given, or pass reflux=False")
     if amr.world.size > 1:
         raise NotImplementedError("the reflux of a hierarchy over MPI ranks is not built: "
                                   "a coarse face's fine faces may be another rank's; "
@@ -349,11 +359,9 @@ def hierarchy_upwind(amr, data, name, velocity):
         grown_lo = tack.array(lo.reshape(-1), tack.i64)
         grown_cells = tack.array(cells.reshape(-1), tack.i64)
         grown_start = tack.array(starts, tack.i64)
-        speeds = tack.array(np.asarray(velocity, np.float64).astype(
-            values.dtype.numpy_dtype), values.dtype)
         for group in data.launch_groups("cells", []):
             if group.count:
                 _upwind(data.domain_view("cells", group, incidence="faces"), corners,
                         data.geometry.values.spacing, grown_lo, grown_cells, grown_start,
-                        grown.ghosts.cells, values, speeds, amr.dimension, out)
+                        grown.ghosts.cells, values, *velocity, amr.dimension, out)
     return out

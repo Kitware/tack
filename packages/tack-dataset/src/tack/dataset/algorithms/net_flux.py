@@ -64,9 +64,12 @@ def net_flux(data, flux, reflux=None):
     Of an AMR hierarchy's box set (``amr.box_set()``), the faces are each
     box's own, numbered by index (each box's x faces, then y, then z, x
     fastest; a face two sibling boxes share is in both), every normal along
-    +x, +y or +z, so a face's side 0 is the cell below it. A coarse cell
-    beside a finer level sums its own faces' values: the fine faces' fluxes
-    are not added up over it (no reflux).
+    +x, +y or +z, so a face's side 0 is the cell below it. Of the hierarchy
+    itself, a coarse face against the next level takes the sum of the fine
+    faces over it (``reflux``), so a coarse cell beside a finer level sums
+    what crosses into the fine cells. Of its box set given as a dataset, the
+    faces are taken as they are: such a cell sums its own faces' values (no
+    reflux).
 
     Parameters
     ----------
@@ -95,8 +98,10 @@ def net_flux(data, flux, reflux=None):
     ValueError
         If ``reflux`` is given for a dataset that is not an ``AMRDataSet``.
     NotImplementedError
-        If the reflux is asked of a hierarchy over MPI ranks, or of one whose fine
-        boxes are not on their coarse cells' lattice.
+        If the reflux is asked of a hierarchy of more than one level that is over
+        MPI ranks, has ghost layers (``ghost_cells``), has fine boxes off their
+        coarse cells' lattice, or whose levels are not properly nested (a level's
+        boxes a cell inside the next coarser level's, as AMReX makes them).
     """
     data, flux = _hierarchy_faces(data, flux, reflux, mean=False)
     if not _on_faces(data, flux):

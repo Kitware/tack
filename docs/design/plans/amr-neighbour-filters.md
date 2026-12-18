@@ -153,9 +153,11 @@ hierarchy itself (`algorithms/_amr_fluxes.py`):
   or the mean (`perot`) of the fine faces over it, found through the box table.
 - **What the reflux requires:** properly nested levels, as AMReX makes them, and
   fine boxes on their coarse cells' lattice. Both are checked once a hierarchy and
-  refused otherwise, naming `reflux=False`.
+  refused otherwise, naming `reflux=False`. A hierarchy with ghost layers is
+  refused too: its box set's faces are numbered over the grown boxes.
 - **Over MPI ranks:** the reflux is not built yet, since a coarse face's fine faces
-  may be another rank's. `upwind_flux` works over ranks.
+  may be another rank's (a hierarchy of one level has none to reflux).
+  `upwind_flux` works over ranks.
 
 On AMR-Wind (183M cells, 570M faces), on an RTX 4060 Ti, a constant field's upwind
 fluxes give zero divergence in every visible cell. The reflux costs 84 ms,

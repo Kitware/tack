@@ -6759,7 +6759,10 @@ it is in <code>data.fields</code>.</p>
 <p>Integer point fields are not interpolated: <code>contour</code>, <code>slice</code> and <code>clip</code>,
 which make new points, leave them behind, while <code>threshold</code> and the other
 filters that keep whole cells carry them. To keep labels through a cut, store
-them on the cells. <code>td.cell_ids(data)</code>, as above, records which input
+them on the cells. The field <code>contour</code> cuts may itself be an integer one, as
+VTK's contour filters take one: it is contoured as values of the geometry's
+floating type, so a mask of zeros and ones at 0.5 is the surface between them.
+<code>td.cell_ids(data)</code>, as above, records which input
 cell each output cell came from, since the output's own cells are numbered
 afresh. Cell sets come through filters the same way: an output cell is in a
 set when the cell it came from was, and the set refers to the output's own

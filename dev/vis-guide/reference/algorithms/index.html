@@ -10654,7 +10654,10 @@ boxes.</p>
               <div class="doc-md-description">
                 <p>A scalar field with a basis, or its key: <code>H1</code> of order 1 (point
 data), <code>H1</code> above order 1 on the shapes subdivision takes, or <code>L2</code>
-(DG, an order per cell too).</p>
+(DG, an order per cell too). An integer field (a mask, labels) is
+contoured as values of the geometry's floating type, as VTK's filters
+contour one: a mask of zeros and ones at 0.5 gives the surface between
+them.</p>
               </div>
             </td>
             <td>
@@ -10875,8 +10878,8 @@ close; or, of a hierarchy's cell field, <code>level</code>, <code>level_field</c
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If the field is not a scalar floating field with a basis on the
-cells, a polyhedral topology's field is not point data, or an
+                <p>If the field is not a scalar field (floating-point or integer) with a
+basis on the cells, a polyhedral topology's field is not point data, or an
 <code>AMRDataSet</code>'s field is not given by name.</p>
               </div>
             </td>
@@ -10923,20 +10926,7 @@ cells make, a crossing on a rank boundary on both ranks' surfaces.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/contour.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">493</span>
-<span class="normal">494</span>
-<span class="normal">495</span>
-<span class="normal">496</span>
-<span class="normal">497</span>
-<span class="normal">498</span>
-<span class="normal">499</span>
-<span class="normal">500</span>
-<span class="normal">501</span>
-<span class="normal">502</span>
-<span class="normal">503</span>
-<span class="normal">504</span>
-<span class="normal">505</span>
-<span class="normal">506</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">506</span>
 <span class="normal">507</span>
 <span class="normal">508</span>
 <span class="normal">509</span>
@@ -11156,7 +11146,25 @@ cells make, a crossing on a rank boundary on both ranks' surfaces.</p>
 <span class="normal">723</span>
 <span class="normal">724</span>
 <span class="normal">725</span>
-<span class="normal">726</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">726</span>
+<span class="normal">727</span>
+<span class="normal">728</span>
+<span class="normal">729</span>
+<span class="normal">730</span>
+<span class="normal">731</span>
+<span class="normal">732</span>
+<span class="normal">733</span>
+<span class="normal">734</span>
+<span class="normal">735</span>
+<span class="normal">736</span>
+<span class="normal">737</span>
+<span class="normal">738</span>
+<span class="normal">739</span>
+<span class="normal">740</span>
+<span class="normal">741</span>
+<span class="normal">742</span>
+<span class="normal">743</span>
+<span class="normal">744</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">contour</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">dimension</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
             <span class="n">subdivision</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">tolerance</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">exact</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes where a field crosses a value: surfaces, lines or vertices.</span>
@@ -11221,7 +11229,10 @@ cells make, a crossing on a rank boundary on both ranks' surfaces.</p>
 <span class="sd">    field : Field or str or tuple</span>
 <span class="sd">        A scalar field with a basis, or its key: ``H1`` of order 1 (point</span>
 <span class="sd">        data), ``H1`` above order 1 on the shapes subdivision takes, or ``L2``</span>
-<span class="sd">        (DG, an order per cell too).</span>
+<span class="sd">        (DG, an order per cell too). An integer field (a mask, labels) is</span>
+<span class="sd">        contoured as values of the geometry&#39;s floating type, as VTK&#39;s filters</span>
+<span class="sd">        contour one: a mask of zeros and ones at 0.5 gives the surface between</span>
+<span class="sd">        them.</span>
 <span class="sd">    value : float or sequence of float</span>
 <span class="sd">        The value, or values: the surfaces of every value, in one dataset</span>
 <span class="sd">        made in one pass over the cells, with each output cell&#39;s value in a</span>
@@ -11269,8 +11280,8 @@ cells make, a crossing on a rank boundary on both ranks' surfaces.</p>
 <span class="sd">        close; or, of a hierarchy&#39;s cell field, ``level``, ``level_field``,</span>
 <span class="sd">        ``subdivision`` or ``tolerance`` is given.</span>
 <span class="sd">    TypeError</span>
-<span class="sd">        If the field is not a scalar floating field with a basis on the</span>
-<span class="sd">        cells, a polyhedral topology&#39;s field is not point data, or an</span>
+<span class="sd">        If the field is not a scalar field (floating-point or integer) with a</span>
+<span class="sd">        basis on the cells, a polyhedral topology&#39;s field is not point data, or an</span>
 <span class="sd">        ``AMRDataSet``&#39;s field is not given by name.</span>
 <span class="sd">    NotImplementedError</span>
 <span class="sd">        If an ``H1`` field above order 1 is on cells subdivision does not</span>
@@ -11331,15 +11342,17 @@ cells make, a crossing on a rank boundary on both ranks' surfaces.</p>
         <span class="k">return</span> <span class="n">by_groups</span><span class="p">(</span><span class="n">contour</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">merge_points</span><span class="o">=</span><span class="n">merge_points</span><span class="p">,</span>
                          <span class="n">fields</span><span class="o">=</span><span class="n">fields</span><span class="p">,</span> <span class="n">dimension</span><span class="o">=</span><span class="n">dimension</span><span class="p">,</span> <span class="n">exact</span><span class="o">=</span><span class="n">exact</span><span class="p">,</span>
                          <span class="n">stack</span><span class="o">=</span><span class="n">needed</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">fields</span><span class="p">),</span> <span class="n">copied</span><span class="o">=</span><span class="p">(</span><span class="n">field</span><span class="p">,))</span>
-    <span class="n">value</span> <span class="o">=</span> <span class="n">_in_unit_of</span><span class="p">(</span><span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">),</span> <span class="n">value</span><span class="p">,</span> <span class="s2">&quot;contour&#39;s value&quot;</span><span class="p">)</span>
+    <span class="n">selected</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span>
+    <span class="n">value</span> <span class="o">=</span> <span class="n">_in_unit_of</span><span class="p">(</span><span class="n">selected</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="s2">&quot;contour&#39;s value&quot;</span><span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.ghosts</span><span class="w"> </span><span class="kn">import</span> <span class="n">visible</span>
 
     <span class="c1"># Flying edges leaves hidden and refined cells out in place; elsewhere the</span>
     <span class="c1"># rest are extracted, a structured grid&#39;s into unstructured cells.</span>
-    <span class="n">flying</span> <span class="o">=</span> <span class="n">_by_flying_edges</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">merge_points</span><span class="p">,</span> <span class="n">dimension</span><span class="p">,</span> <span class="n">subdivision</span><span class="p">,</span> <span class="n">tolerance</span><span class="p">)</span>
+    <span class="n">flying</span> <span class="o">=</span> <span class="n">_by_flying_edges</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">selected</span><span class="p">,</span> <span class="n">merge_points</span><span class="p">,</span> <span class="n">dimension</span><span class="p">,</span> <span class="n">subdivision</span><span class="p">,</span> <span class="n">tolerance</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">flying</span><span class="p">:</span>
-        <span class="n">data</span><span class="p">,</span> <span class="n">field</span> <span class="o">=</span> <span class="n">visible</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span>
-    <span class="n">field</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span>
+        <span class="n">data</span><span class="p">,</span> <span class="n">kept</span> <span class="o">=</span> <span class="n">visible</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">field</span> <span class="k">if</span> <span class="n">is_field_key</span><span class="p">(</span><span class="n">field</span><span class="p">)</span> <span class="k">else</span> <span class="n">selected</span><span class="p">)</span>
+        <span class="n">selected</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">kept</span><span class="p">)</span>
+    <span class="n">field</span> <span class="o">=</span> <span class="n">_floating</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">selected</span><span class="p">)</span>
     <span class="n">space</span> <span class="o">=</span> <span class="n">field</span><span class="o">.</span><span class="n">space</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms.subdivide</span><span class="w"> </span><span class="kn">import</span> <span class="n">subdivided_contour</span><span class="p">,</span> <span class="n">subdivides</span>
 
@@ -36757,15 +36770,7 @@ to rounding.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/halo_catalog.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">276</span>
-<span class="normal">277</span>
-<span class="normal">278</span>
-<span class="normal">279</span>
-<span class="normal">280</span>
-<span class="normal">281</span>
-<span class="normal">282</span>
-<span class="normal">283</span>
-<span class="normal">284</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">284</span>
 <span class="normal">285</span>
 <span class="normal">286</span>
 <span class="normal">287</span>
@@ -36919,7 +36924,15 @@ to rounding.</p>
 <span class="normal">435</span>
 <span class="normal">436</span>
 <span class="normal">437</span>
-<span class="normal">438</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">438</span>
+<span class="normal">439</span>
+<span class="normal">440</span>
+<span class="normal">441</span>
+<span class="normal">442</span>
+<span class="normal">443</span>
+<span class="normal">444</span>
+<span class="normal">445</span>
+<span class="normal">446</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">halo_catalog</span><span class="p">(</span><span class="n">particles</span><span class="p">,</span> <span class="n">region</span><span class="o">=</span><span class="s2">&quot;point_region&quot;</span><span class="p">,</span> <span class="n">mass</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">velocity</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">center</span><span class="o">=</span><span class="s2">&quot;mbp&quot;</span><span class="p">,</span>
                  <span class="n">softening</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">G</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">periodic</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Catalogues the halos of labelled particles, one point per halo.</span>

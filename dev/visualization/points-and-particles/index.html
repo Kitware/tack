@@ -6587,8 +6587,13 @@ points and numbers the rest again. <code>halo_catalog</code> then summarizes eac
 </code></pre></div>
 <p><code>periodic</code> is a box: its side, its three sides, or its two corners. Distances
 are then to a point's nearest image, so a halo across a face of the box is
-one halo. <code>PointLocator</code>, <code>outliers</code>, <code>point_normals</code>, <code>connected_components</code>
-and the SPH algorithms take <code>periodic</code> too.</p>
+one halo. <code>None</code> for a side (or for both of an axis's corners) leaves that
+axis open: <code>periodic=(None, None, span)</code> wraps z alone, as a flow periodic in
+its span needs. A box more than eight times the points' extent along an axis
+is refused, since its bins would hold every point in a few and the points
+never meet across its faces there: leave that axis open instead.
+<code>PointLocator</code>, <code>outliers</code>, <code>point_normals</code>, <code>connected_components</code> and the
+SPH algorithms take <code>periodic</code> too.</p>
 <p>The catalogue is a point cloud with one point per halo, at its most bound
 particle, or at its centre of mass with <code>center="com"</code>. Its fields are:</p>
 <table>

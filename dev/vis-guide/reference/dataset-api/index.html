@@ -7641,8 +7641,12 @@ given one.</p>
 <p><code>PointLocator(..., periodic=box)</code> takes a periodic box in world coordinates (a
 side, the box from zero; three sides; or <code>(lower, upper)</code> corners), as a
 cosmology simulation's: the bins tile the box exactly, points outside it wrap
-in, and every distance is to a point's nearest image. A search radius must stay
-under half the box (<code>check_radius</code>). The point filters below take <code>periodic=</code>
+in, and every distance is to a point's nearest image. <code>None</code> for a side, or for
+both of an axis's corners, leaves that axis open (<code>(None, None, span)</code> wraps z
+alone), binned over the points as without a box; a periodic side more than
+eight times the points' extent along it is refused, naming the axis to leave
+open. A search radius must stay under half the smallest periodic side
+(<code>check_radius</code>). The point filters below take <code>periodic=</code>
 and pass it on; without one, nothing changes (it is compiled out).</p>
 <h3 id="point-cloud-filters">Point cloud filters<a class="headerlink" href="#point-cloud-filters" title="Permanent link">&para;</a></h3>
 <table>

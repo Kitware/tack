@@ -447,3 +447,50 @@ def test_face_ids_of_a_large_box_are_counted_in_i64():
     out = tack.zeros((2,), tack.i64)
     first_faces(Big(tack.array(np.array([0, 3 * (n + 1) * n * n], np.int64))), out)
     np.testing.assert_array_equal(out.numpy(), [(n + 1) * n * n, 2 * (n + 1) * n * n])
+
+
+def test_face_offsets_are_sealed():
+    faces = hierarchy(d=3).box_set().topology.faces()
+    with pytest.raises(RuntimeError, match="sealed"):
+        faces.face_start.fill(0)
+
+
+def test_box_faces_as_polyhedra_preserve_flux_orientation():
+    data = hierarchy(d=3).box_set()
+    flux = td.upwind_flux(data, "c", (1., 2., -3.))
+    data.fields["flux"] = flux
+    poly = td.as_polyhedra(data, fields=["flux"])
+    np.testing.assert_array_equal(poly.topology.faces().sides.numpy(),
+                                  materialize(data.topology.faces().sides).numpy())
+    np.testing.assert_allclose(td.net_flux(poly, "flux").values.numpy(),
+                               td.net_flux(data, "flux").values.numpy(), atol=1e-5)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_reconstruction_on_rotated_box_geometry(d):
+    data = hierarchy(d=d).box_set()
+    points = materialize(data.geometry.values).numpy().reshape(-1, 3)
+    rotated = td.DataSet(data.topology, points[:, [1, 2, 0]])
+    centers, normals, areas = _faces(rotated)
+    orig_centers, orig_normals, orig_areas = _faces(data)
+    np.testing.assert_allclose(centers, orig_centers[:, [1, 2, 0]], atol=1e-5)
+    np.testing.assert_allclose(normals, orig_normals[:, [1, 2, 0]], atol=1e-5)
+    np.testing.assert_allclose(areas, orig_areas, atol=1e-5)
+    velocity = np.array([1., 0., 2.])
+    flux = td.Field(td.Values(rotated, "faces"), tack.array((normals @ velocity).astype(np.float32)))
+    got = td.perot(rotated, flux).values.numpy().reshape(-1, 3)
+    np.testing.assert_allclose(got, np.broadcast_to(velocity, got.shape), atol=1e-5)
+
+
+def test_reflected_box_faces_have_positive_area():
+    box = td.uniform_grid((3, 4, 5), spacing=(-2., 3., 4.))
+    data = td.AMRDataSet([[box]], []).box_set()
+    _, _, areas = _faces(data)
+    np.testing.assert_array_equal(np.unique(areas), [6., 8., 12.])
+
+
+def test_perot_reads_implicit_flux():
+    data = hierarchy(d=3).box_set()
+    space = td.Values(data, "faces")
+    flux = td.Field(space, tack.arrays.ConstantArray(2.0, space.size))
+    np.testing.assert_array_equal(td.perot(data, flux).values.numpy(), 2.)

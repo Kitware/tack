@@ -17,19 +17,6 @@ __all__ = ['traces']
 def _traces(cells, u, out):
     for c in cells:
         for f in range(cells.NUM_FACES):
-            first = (cells.face_id(c, f) * 2 + cells.face_side(c, f)) * 4
-            for k in range(cells.face_num_points(f)):
-                pc = cells.parametric_point(cells.face_corner(f, k))
-                out[first + cells.face_position(c, f, k)] = u.value(c, pc)
-
-
-@tack.kernel
-def _box_traces(cells, u, out):
-    # A box set's cells (_box_faces), as _traces, each writing the side the faces'
-    # tables give it (face_slot): on a box's lower boundary the cell is the face's
-    # only one, its side 0, though the face's normal (+axis) points into it.
-    for c in cells:
-        for f in range(cells.NUM_FACES):
             first = (cells.face_id(c, f) * 2 + cells.face_slot(c, f)) * 4
             for k in range(cells.face_num_points(f)):
                 pc = cells.parametric_point(cells.face_corner(f, k))
@@ -77,7 +64,7 @@ def traces(data, field):
             _polyhedral_traces(group.view(), arrays.materialize(field.values),
                                1 if on_points else 0, out)
         elif boxes or group.root in starts:
-            (_box_traces if boxes else _traces)(
+            _traces(
                 data.domain_view("cells", group, incidence="faces"), field.view(group), out)
     return Field(out_space, out, field.unit)
 

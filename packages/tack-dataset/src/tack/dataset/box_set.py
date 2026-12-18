@@ -638,6 +638,9 @@ def _parts(amr, level=None):
         # get_box_ijk takes indices in this layout. A DataSet can pair the same
         # point array with another topology of equal size and different boxes.
         positions._box_cells = topology.box_cells
+        # Axis-normal fluxes and cuboid Perot averages assume positive live spacings.
+        if np.all(rows[:, 3:3 + amr.dimension] > 0):
+            positions._positive_spacing = arrays._revision(positions.spacing)
     kept[level] = (topology, positions, frame, dtype, device, schema)
     return kept[level]
 

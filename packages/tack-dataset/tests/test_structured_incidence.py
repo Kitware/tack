@@ -349,6 +349,9 @@ _KEPT_ELSEWHERE = {"extract_surface", "face_geometry", "integrate"}
 
 @pytest.mark.parametrize("name", FILTERS)
 def test_nothing_is_left_on_the_grid(name):
+    # Once on another grid first: debug mode's per-thread bounds arrays are made on
+    # first use and kept, and would count here.
+    FILTERS[name](_with_fields(_image((24, 20, 18))))
     data = _with_fields(_image((24, 20, 18)))
     gc.collect()
     before = tack.memory_info().live

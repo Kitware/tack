@@ -7,4 +7,7 @@
   `net_flux`, `divergence` and `perot` of a field on the faces give each box's
   answer over every box at once. AMR-Wind's 183M cells have 570M faces; on an RTX
   4060 Ti `divergence` takes 23 ms. A coarse cell beside a finer level uses its own
-  faces (the reflux is step 4).
+  faces (the reflux is step 4). The faces' `rows`, `kinds`, `sides`, `groups()` and
+  `boundary()` are computed from a face's number too, so `jump`, `traces`,
+  `upwind_flux`, kernels over faces and `extract_surface(faces=...)` take a box set,
+  as they did before its faces were numbered by index.

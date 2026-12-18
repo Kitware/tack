@@ -355,6 +355,10 @@ is derived: `face_geometry` and `face_centers` give implicit arrays computed fro
 each box's image, and `net_flux`, `divergence` and `perot` of a field on the faces
 (`td.Values(data, "faces")`) give each box's answer. A coarse cell beside a finer
 level uses its own faces; the fine faces' fluxes are not yet summed over it.
+The faces' points, sides and shapes are computed from a face's number too, so the
+filters written for any mesh's faces (`jump`, `upwind_flux`, a kernel over
+`"faces"`, `extract_surface(faces=...)`) take a box set; a boundary face's one cell
+is its side 0, as on any mesh, even on a box's lower boundary.
 AMR-Wind's 183M cells have 570M faces; `divergence` of a flux on them takes 23 ms
 on an RTX 4060 Ti.
 

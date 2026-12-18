@@ -295,16 +295,16 @@ Where each step batches:
 
 | Step | Batched over | What a batch bounds |
 |---|---|---|
-| D6, kept cells | ranges of cells | the flags and scans, now sized by every cell |
 | D9, `subdivide`, `tetrahedralize` | ranges of cells | the families and maps written for every cell |
 | D3, a mesh's faces and edges | ranges of a face's or edge's smallest point | the keys and their sort (both cells of a face see the same key, so a face is matched within one batch) |
 | D7, the locator's build | ranges of cells | the bins' counting and sort |
 | The AMR plan's clip, isovolume, contour | groups of boxes | the per-cell working arrays (a hierarchy is already in batches) |
 
-Not batched: D2 and D5, which remove their intermediates instead, and D4 and D8,
-which store nothing per cell once done.
+Not batched: D2 and D5, which remove their intermediates instead, D4 and D8,
+which store nothing per cell once done, and D6, whose cells are counted by chunks of
+256 and leave a byte a cell and a point (#730): nothing per cell is left to batch.
 
-The helper comes with the first step that needs it, D6, and is held to its tests: a
+The helper comes with the first step that needs it, and is held to its tests: a
 filter run with a small budget gives the same output, bit for bit, as without one,
 and its peak stays under the budget.
 
@@ -327,10 +327,10 @@ and its peak stays under the budget.
 ## Order
 
 1. D2, a structured grid's topology computed: the largest and the simplest.
-2. D6, kept cells, shared with the AMR plan, with D10's batch helper.
+2. D6, kept cells, shared with the AMR plan.
 3. D4, a mixed mesh's cells in place: almost every filter on a mesh.
 4. D5, point gradients.
-5. D3, a mesh's derived topology.
+5. D3, a mesh's derived topology, with D10's batch helper if its keys still need it.
 6. D7, the locator.
 7. D8, derived geometry.
 8. D9.

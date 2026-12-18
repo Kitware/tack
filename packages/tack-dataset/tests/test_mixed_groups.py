@@ -11,6 +11,8 @@ plain and debug mode; and a topology keeps only the ids, which one call drops.
 The groups' tests are in the quick tier; the filters', which compile every filter's
 kernels twice (plain and debug), are not."""
 
+import gc
+
 import numpy as np
 import pytest
 
@@ -363,8 +365,14 @@ def test_filters_over_runs_of_a_type_compute_as_from_gathered_rows(name):
 
 @pytest.mark.quick
 def test_only_the_ids_are_kept_and_one_call_drops_them():
+    # Once on another mesh first: debug mode's per-thread bounds arrays are made on
+    # first use and kept, and an earlier test's garbage must not be freed mid-count.
+    warm = _shapes(dims=(9, 8, 7))
+    td.contour(warm, "s", 0.5)
+    del warm
     data = _shapes(dims=(9, 8, 7))
     topology = data.topology
+    gc.collect()
     tack.sync()
     before = tack.memory_info().live
     tack.reset_peak_memory()

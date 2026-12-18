@@ -270,6 +270,7 @@ nav:
           - Clip and isovolume of structured grids by their edges: design/plans/structured-clip.md
           - AMR filters that need neighbours: design/plans/amr-neighbour-filters.md
           - Device memory: design/plans/device-memory.md
+          - Prepared launches: design/plans/prepared-launches.md
           - Finite-difference data: design/plans/finite-difference-data.md
           - Public quadrature: design/plans/public-quadrature.md
           - VTK wrappers of one's own filters: design/plans/vtk-wrappers-of-ones-own.md

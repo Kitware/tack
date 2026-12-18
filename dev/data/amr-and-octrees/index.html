@@ -6730,6 +6730,20 @@ what it gives box by box:</p>
 <li><code>mask</code> and <code>mask_points</code> take every n-th cell or point of the box set, its
     boxes' end to end (of each rank's set, over MPI), not every n-th of each box.</li>
 </ul>
+<p><strong>Faces.</strong> A box set's faces are each box's own, numbered by index: each box's
+x faces, then its y faces, then its z faces, x fastest, the boxes end to end. A
+face two sibling boxes share is in both, as AMReX keeps fluxes per box. Every
+normal is along +x, +y or +z, so a face's side 0 is the cell below it. Nothing
+is derived: <code>face_geometry</code> and <code>face_centers</code> give implicit arrays computed from
+each box's image, and <code>net_flux</code>, <code>divergence</code> and <code>perot</code> of a field on the faces
+(<code>td.Values(data, "faces")</code>) give each box's answer. A coarse cell beside a finer
+level uses its own faces; the fine faces' fluxes are not yet summed over it.
+The faces' points, sides and shapes are computed from a face's number too, so the
+filters written for any mesh's faces (<code>jump</code>, <code>upwind_flux</code>, a kernel over
+<code>"faces"</code>, <code>extract_surface(faces=...)</code>) take a box set; a boundary face's one cell
+is its side 0, as on any mesh, even on a box's lower boundary.
+AMR-Wind's 183M cells have 570M faces; <code>divergence</code> of a flux on them takes 23 ms
+on an RTX 4060 Ti.</p>
 <p><code>statistics</code>, <code>entropy</code>, <code>probe</code>, <code>voxelize</code>, <code>streamlines</code>, <code>advect</code>,
 <code>ghost_cells</code>, <code>update_ghosts</code> and <code>average_down</code> their own way. Any other
 filter refuses a hierarchy, by its name: run it on <code>amr.box_set()</code>, on each box

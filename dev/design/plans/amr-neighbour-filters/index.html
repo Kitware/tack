@@ -6386,10 +6386,29 @@ y, then z, x fastest), the boxes' end to end; a face that two sibling boxes shar
 in both, each box's own, as AMReX keeps fluxes per box.</strong></p>
 <ul>
 <li><strong>Face geometry by index:</strong> centers, areas and normals from the box's spacing, no
-  derived face table (a face table of 183M cells would be about 550M faces).</li>
+  derived face table (AMR-Wind's 183M cells have 570M faces).</li>
 <li><strong>Shared faces:</strong> the two copies hold the same flux when each box computes it with
   its neighbour's values in a ghost layer, as <code>upwind_flux</code> will (D6).</li>
 </ul>
+<p><strong>As built (step 3).</strong> <code>BoxSetTopology.faces()</code> numbers each box's faces this way
+(<code>_box_faces.py</code>). A cell's faces come from its index (a mixin of the box set's
+cell views), and <code>face_geometry</code> and <code>face_centers</code> of a box set are implicit
+arrays, so a face stores nothing. Every normal is along +x, +y or +z, which makes a
+face's side 0 the cell below it, even on a box's lower boundary, where the box has
+no such cell. <code>perot</code> of a box set takes each axis's mean of a cell's two faces,
+which is Perot's sum on a cuboid. On AMR-Wind (183M cells, 570M faces), on an RTX
+4060 Ti, <code>net_flux</code>, <code>divergence</code> and <code>perot</code> take 15, 23 and 19 ms.</p>
+<p>The tables every mesh's faces have are implicit arrays too, computed from a face's
+number: <code>rows</code> (its points, going round outward from its side 0), <code>kinds</code> (all
+quads, or edges in 2D), <code>sides</code> (<code>[cell0, local0, cell1, local1]</code>), <code>groups()</code>
+(one group, whose view is the derived faces') and <code>boundary()</code>. So the filters
+written for any mesh's faces run on a box set's: <code>jump</code>, <code>traces</code>, <code>upwind_flux</code>,
+a kernel over <code>"faces"</code> or a set of them, and <code>extract_surface(faces=...)</code>. A
+boundary face's one cell is their side 0, as on any mesh, so on a box's lower
+boundary, where that cell is above the face, these tables' side differs from the
+normal's (<code>face_side</code> 1, <code>face_slot</code> 0), and the face's row goes round outward from
+the cell. Only the per-(cell, local face) tables (<code>side_face</code>, <code>side_slot</code>,
+<code>side_orientation</code>, <code>group_starts</code>) do not exist: the cell views compute them.</p>
 <h3 id="d6-fluxes-across-box-faces">D6. Fluxes across box faces<a class="headerlink" href="#d6-fluxes-across-box-faces" title="Permanent link">&para;</a></h3>
 <p><strong>Recommendation: <code>upwind_flux</code> over the box set grown by one ghost layer, so a face
 on a box's boundary reads its other side's value from the sibling, or the coarser
@@ -6435,7 +6454,7 @@ coarse face shared with the finer level, as D7 sums fluxes.</strong></p>
 <li><strong><code>connected_components</code> of a hierarchy on one rank</strong> (D1 to D3). Done.</li>
 <li><strong>Over MPI ranks</strong> (D4). Done.</li>
 <li><strong>The box set's faces and <code>net_flux</code>, <code>divergence</code>, <code>perot</code></strong> (D5, D8) without
-   the reflux, checked against box by box.</li>
+   the reflux, checked against box by box. Done.</li>
 <li><strong><code>upwind_flux</code> across box faces</strong> (D6) and <strong>the reflux</strong> (D7).</li>
 </ol>
 

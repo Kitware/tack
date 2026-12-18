@@ -18610,8 +18610,7 @@ one, since their shared face would have them on one side.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/as_polyhedra.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 87</span>
-<span class="normal"> 88</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 88</span>
 <span class="normal"> 89</span>
 <span class="normal"> 90</span>
 <span class="normal"> 91</span>
@@ -18709,7 +18708,14 @@ one, since their shared face would have them on one side.</p>
 <span class="normal">183</span>
 <span class="normal">184</span>
 <span class="normal">185</span>
-<span class="normal">186</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span>
+<span class="normal">189</span>
+<span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span>
+<span class="normal">193</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">as_polyhedra</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Gives a shape-based dataset as a polyhedral one, every cell a polyhedron.</span>
 
@@ -18807,7 +18813,13 @@ one, since their shared face would have them on one side.</p>
     <span class="c1"># The same points, cells and faces (in the shape path&#39;s numbering), so the</span>
     <span class="c1"># sets still apply; edges too, both paths numbering them by (low, high)</span>
     <span class="c1"># point ids.</span>
-    <span class="k">return</span> <span class="n">carry</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">points</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span> <span class="n">cells</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span> <span class="n">faces</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span> <span class="n">edges</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span>
+    <span class="n">face_map</span> <span class="o">=</span> <span class="n">Same</span><span class="p">()</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">BoxSetFaces</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="nb">getattr</span><span class="p">(</span><span class="n">field</span><span class="o">.</span><span class="n">space</span><span class="p">,</span> <span class="s2">&quot;oriented&quot;</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span> <span class="ow">and</span> <span class="n">field</span><span class="o">.</span><span class="n">space</span><span class="o">.</span><span class="n">on</span> <span class="o">==</span> <span class="s2">&quot;faces&quot;</span>
+            <span class="k">for</span> <span class="n">field</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">fields</span><span class="o">.</span><span class="n">values</span><span class="p">()):</span>
+        <span class="c1"># Lower boundary rows wind outward; oriented input fields use +axis.</span>
+        <span class="n">face_map</span> <span class="o">=</span> <span class="n">Take</span><span class="p">(</span><span class="n">tack</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">nf</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">idt</span><span class="p">),</span> <span class="n">faces</span><span class="o">.</span><span class="n">lower_boundary_flags</span><span class="p">())</span>
+    <span class="k">return</span> <span class="n">carry</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">points</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span> <span class="n">cells</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span> <span class="n">faces</span><span class="o">=</span><span class="n">face_map</span><span class="p">,</span> <span class="n">edges</span><span class="o">=</span><span class="n">Same</span><span class="p">(),</span>
                  <span class="n">fields</span><span class="o">=</span><span class="n">fields</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -21177,6 +21189,9 @@ normal along the line out of side 0 and the "area" 1.</p>
   <summary>Notes</summary>
   <p>The fields are kept with the mesh (<code>mesh_kept</code>): computed once a mesh,
 and again when its geometry changes.</p>
+<p>Of an AMR hierarchy's box set the faces are each box's own, numbered by
+index (<code>net_flux</code> says how), the normal +x, +y or +z: implicit arrays
+computed from each box's spacing when read, so nothing a face is stored.</p>
 </details>
 
             <details class="mkdocstrings-source">
@@ -21208,7 +21223,11 @@ and again when its geometry changes.</p>
 <span class="normal">110</span>
 <span class="normal">111</span>
 <span class="normal">112</span>
-<span class="normal">113</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">113</span>
+<span class="normal">114</span>
+<span class="normal">115</span>
+<span class="normal">116</span>
+<span class="normal">117</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">face_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes each face&#39;s normal and area.</span>
 
@@ -21232,6 +21251,10 @@ and again when its geometry changes.</p>
 <span class="sd">    -----</span>
 <span class="sd">    The fields are kept with the mesh (``mesh_kept``): computed once a mesh,</span>
 <span class="sd">    and again when its geometry changes.</span>
+
+<span class="sd">    Of an AMR hierarchy&#39;s box set the faces are each box&#39;s own, numbered by</span>
+<span class="sd">    index (``net_flux`` says how), the normal +x, +y or +z: implicit arrays</span>
+<span class="sd">    computed from each box&#39;s spacing when read, so nothing a face is stored.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.algorithms._common</span><span class="w"> </span><span class="kn">import</span> <span class="n">mesh_kept</span>
 
@@ -21669,6 +21692,13 @@ midpoint, and a polyline's end its point.</p>
     </table>
 
 
+<details class="note" open>
+  <summary>Notes</summary>
+  <p>Of an AMR hierarchy's box set the faces are each box's own, numbered by
+index (<code>net_flux</code> says how), and the centres an implicit array computed
+from each box's origin and spacing when read.</p>
+</details>
+
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/face_centers.py</code></summary>
               <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">40</span>
@@ -21691,7 +21721,18 @@ midpoint, and a polyline's end its point.</p>
 <span class="normal">57</span>
 <span class="normal">58</span>
 <span class="normal">59</span>
-<span class="normal">60</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">60</span>
+<span class="normal">61</span>
+<span class="normal">62</span>
+<span class="normal">63</span>
+<span class="normal">64</span>
+<span class="normal">65</span>
+<span class="normal">66</span>
+<span class="normal">67</span>
+<span class="normal">68</span>
+<span class="normal">69</span>
+<span class="normal">70</span>
+<span class="normal">71</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">face_centers</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes each face&#39;s area centroid.</span>
 
@@ -21708,7 +21749,18 @@ midpoint, and a polyline's end its point.</p>
 <span class="sd">    -------</span>
 <span class="sd">    Field</span>
 <span class="sd">        The centroids, a field on faces, in the spatial unit.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    Of an AMR hierarchy&#39;s box set the faces are each box&#39;s own, numbered by</span>
+<span class="sd">    index (``net_flux`` says how), and the centres an implicit array computed</span>
+<span class="sd">    from each box&#39;s origin and spacing when read.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">_box_faces</span>
+
+    <span class="k">if</span> <span class="n">_box_faces</span><span class="o">.</span><span class="n">image_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
+        <span class="c1"># Each box&#39;s faces by index, computed from its image when read.</span>
+        <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;faces&quot;</span><span class="p">),</span> <span class="n">_box_faces</span><span class="o">.</span><span class="n">face_centers</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">data</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
     <span class="n">out</span> <span class="o">=</span> <span class="n">_vectors</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="o">.</span><span class="n">faces</span><span class="p">()</span><span class="o">.</span><span class="n">num_faces</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
     <span class="n">for_each</span><span class="p">(</span><span class="n">_face_centers</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="s2">&quot;faces&quot;</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;faces&quot;</span><span class="p">),</span> <span class="n">out</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
@@ -27934,6 +27986,12 @@ component times the area), it is the net outflow of each cell, <code>V</code>
 times the divergence; <code>divergence</code> divides by the cells' measure.
 Nothing is weighted: the values are summed as they are, so face area
 vectors sum to zero on a closed cell.</p>
+<p>Of an AMR hierarchy's box set (<code>amr.box_set()</code>), the faces are each
+box's own, numbered by index (each box's x faces, then y, then z, x
+fastest; a face two sibling boxes share is in both), every normal along
++x, +y or +z, so a face's side 0 is the cell below it. A coarse cell
+beside a finer level sums its own faces' values: the fine faces' fluxes
+are not added up over it (no reflux).</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -28077,7 +28135,14 @@ the mesh's, which have no faces.</p>
 <span class="normal">68</span>
 <span class="normal">69</span>
 <span class="normal">70</span>
-<span class="normal">71</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">71</span>
+<span class="normal">72</span>
+<span class="normal">73</span>
+<span class="normal">74</span>
+<span class="normal">75</span>
+<span class="normal">76</span>
+<span class="normal">77</span>
+<span class="normal">78</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Sums each cell&#39;s outward flux over its faces.</span>
 
@@ -28087,6 +28152,13 @@ the mesh's, which have no faces.</p>
 <span class="sd">    times the divergence; ``divergence`` divides by the cells&#39; measure.</span>
 <span class="sd">    Nothing is weighted: the values are summed as they are, so face area</span>
 <span class="sd">    vectors sum to zero on a closed cell.</span>
+
+<span class="sd">    Of an AMR hierarchy&#39;s box set (``amr.box_set()``), the faces are each</span>
+<span class="sd">    box&#39;s own, numbered by index (each box&#39;s x faces, then y, then z, x</span>
+<span class="sd">    fastest; a face two sibling boxes share is in both), every normal along</span>
+<span class="sd">    +x, +y or +z, so a face&#39;s side 0 is the cell below it. A coarse cell</span>
+<span class="sd">    beside a finer level sums its own faces&#39; values: the fine faces&#39; fluxes</span>
+<span class="sd">    are not added up over it (no reflux).</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -28221,6 +28293,9 @@ or a normal component times the area), a field on faces or its key.</p>
   <summary>Notes</summary>
   <p>A cell of no measure gives no finite value, as <code>perot</code> and
 <code>gradients</code> give.</p>
+<p>Of an AMR hierarchy's box set, each box's faces are its own, as
+<code>net_flux</code> says, and a coarse cell beside a finer level takes its own
+faces' fluxes (no reflux).</p>
 </details>
 
             <details class="mkdocstrings-source">
@@ -28256,7 +28331,11 @@ or a normal component times the area), a field on faces or its key.</p>
 <span class="normal">52</span>
 <span class="normal">53</span>
 <span class="normal">54</span>
-<span class="normal">55</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">55</span>
+<span class="normal">56</span>
+<span class="normal">57</span>
+<span class="normal">58</span>
+<span class="normal">59</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">divergence</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Computes each cell&#39;s finite-volume divergence of a flux through its faces.</span>
 
@@ -28281,6 +28360,10 @@ or a normal component times the area), a field on faces or its key.</p>
 <span class="sd">    -----</span>
 <span class="sd">    A cell of no measure gives no finite value, as ``perot`` and</span>
 <span class="sd">    ``gradients`` give.</span>
+
+<span class="sd">    Of an AMR hierarchy&#39;s box set, each box&#39;s faces are its own, as</span>
+<span class="sd">    ``net_flux`` says, and a coarse cell beside a finer level takes its own</span>
+<span class="sd">    faces&#39; fluxes (no reflux).</span>
 <span class="sd">    &quot;&quot;&quot;</span>
     <span class="n">net</span> <span class="o">=</span> <span class="n">net_flux</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
     <span class="n">measure</span> <span class="o">=</span> <span class="n">cell_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">.</span><span class="n">measure</span>
@@ -28313,6 +28396,9 @@ ICON) need to show their face-normal velocity at cells. Face centers,
 areas and cell centroids and volumes are this module's, so a uniform
 field's normal components give it back exactly on cells with planar
 faces. It is first order, as Perot's method is.</p>
+<p>Of an AMR hierarchy's box set, each box's faces are its own, as
+<code>net_flux</code> says, and a coarse cell beside a finer level reconstructs
+from its own faces.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -28412,50 +28498,63 @@ lower dimension than the mesh's (no faces of it).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/perot.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">33</span>
-<span class="normal">34</span>
-<span class="normal">35</span>
-<span class="normal">36</span>
-<span class="normal">37</span>
-<span class="normal">38</span>
-<span class="normal">39</span>
-<span class="normal">40</span>
-<span class="normal">41</span>
-<span class="normal">42</span>
-<span class="normal">43</span>
-<span class="normal">44</span>
-<span class="normal">45</span>
-<span class="normal">46</span>
-<span class="normal">47</span>
-<span class="normal">48</span>
-<span class="normal">49</span>
-<span class="normal">50</span>
-<span class="normal">51</span>
-<span class="normal">52</span>
-<span class="normal">53</span>
-<span class="normal">54</span>
-<span class="normal">55</span>
-<span class="normal">56</span>
-<span class="normal">57</span>
-<span class="normal">58</span>
-<span class="normal">59</span>
-<span class="normal">60</span>
-<span class="normal">61</span>
-<span class="normal">62</span>
-<span class="normal">63</span>
-<span class="normal">64</span>
-<span class="normal">65</span>
-<span class="normal">66</span>
-<span class="normal">67</span>
-<span class="normal">68</span>
-<span class="normal">69</span>
-<span class="normal">70</span>
-<span class="normal">71</span>
-<span class="normal">72</span>
-<span class="normal">73</span>
-<span class="normal">74</span>
-<span class="normal">75</span>
-<span class="normal">76</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 46</span>
+<span class="normal"> 47</span>
+<span class="normal"> 48</span>
+<span class="normal"> 49</span>
+<span class="normal"> 50</span>
+<span class="normal"> 51</span>
+<span class="normal"> 52</span>
+<span class="normal"> 53</span>
+<span class="normal"> 54</span>
+<span class="normal"> 55</span>
+<span class="normal"> 56</span>
+<span class="normal"> 57</span>
+<span class="normal"> 58</span>
+<span class="normal"> 59</span>
+<span class="normal"> 60</span>
+<span class="normal"> 61</span>
+<span class="normal"> 62</span>
+<span class="normal"> 63</span>
+<span class="normal"> 64</span>
+<span class="normal"> 65</span>
+<span class="normal"> 66</span>
+<span class="normal"> 67</span>
+<span class="normal"> 68</span>
+<span class="normal"> 69</span>
+<span class="normal"> 70</span>
+<span class="normal"> 71</span>
+<span class="normal"> 72</span>
+<span class="normal"> 73</span>
+<span class="normal"> 74</span>
+<span class="normal"> 75</span>
+<span class="normal"> 76</span>
+<span class="normal"> 77</span>
+<span class="normal"> 78</span>
+<span class="normal"> 79</span>
+<span class="normal"> 80</span>
+<span class="normal"> 81</span>
+<span class="normal"> 82</span>
+<span class="normal"> 83</span>
+<span class="normal"> 84</span>
+<span class="normal"> 85</span>
+<span class="normal"> 86</span>
+<span class="normal"> 87</span>
+<span class="normal"> 88</span>
+<span class="normal"> 89</span>
+<span class="normal"> 90</span>
+<span class="normal"> 91</span>
+<span class="normal"> 92</span>
+<span class="normal"> 93</span>
+<span class="normal"> 94</span>
+<span class="normal"> 95</span>
+<span class="normal"> 96</span>
+<span class="normal"> 97</span>
+<span class="normal"> 98</span>
+<span class="normal"> 99</span>
+<span class="normal">100</span>
+<span class="normal">101</span>
+<span class="normal">102</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">perot</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Reconstructs a vector per cell from each face&#39;s normal component (Perot&#39;s method).</span>
 
@@ -28464,6 +28563,10 @@ lower dimension than the mesh's (no faces of it).</p>
 <span class="sd">    areas and cell centroids and volumes are this module&#39;s, so a uniform</span>
 <span class="sd">    field&#39;s normal components give it back exactly on cells with planar</span>
 <span class="sd">    faces. It is first order, as Perot&#39;s method is.</span>
+
+<span class="sd">    Of an AMR hierarchy&#39;s box set, each box&#39;s faces are its own, as</span>
+<span class="sd">    ``net_flux`` says, and a coarse cell beside a finer level reconstructs</span>
+<span class="sd">    from its own faces.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -28487,6 +28590,15 @@ lower dimension than the mesh's (no faces of it).</p>
     <span class="n">flux</span> <span class="o">=</span> <span class="n">_field</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">_on_faces</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">flux</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;perot reconstructs from a field on faces&quot;</span><span class="p">)</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">_box_faces</span>
+
+    <span class="k">if</span> <span class="n">_box_faces</span><span class="o">.</span><span class="n">image_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
+        <span class="n">out</span> <span class="o">=</span> <span class="n">_vectors</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">launch_groups</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="p">[]):</span>
+            <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">count</span><span class="p">:</span>
+                <span class="n">_box_perot</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">domain_view</span><span class="p">(</span><span class="s2">&quot;cells&quot;</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">incidence</span><span class="o">=</span><span class="s2">&quot;faces&quot;</span><span class="p">),</span>
+                           <span class="n">flux</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">Field</span><span class="p">(</span><span class="n">Values</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="s2">&quot;cells&quot;</span><span class="p">),</span> <span class="n">out</span><span class="p">,</span> <span class="n">flux</span><span class="o">.</span><span class="n">unit</span><span class="p">)</span>
     <span class="n">_</span><span class="p">,</span> <span class="n">areas</span> <span class="o">=</span> <span class="n">face_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
     <span class="n">centers</span> <span class="o">=</span> <span class="n">face_centers</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
     <span class="n">volumes</span><span class="p">,</span> <span class="n">centroids</span> <span class="o">=</span> <span class="n">cell_geometry</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>

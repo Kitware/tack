@@ -354,6 +354,10 @@ normal is along +x, +y or +z, so a face's side 0 is the cell below it. Nothing
 is derived: `face_geometry` and `face_centers` give implicit arrays computed from
 each box's image, and `net_flux`, `divergence` and `perot` of a field on the faces
 (`td.Values(data, "faces")`) give each box's answer.
+The faces' points, sides and shapes are computed from a face's number too, so the
+filters written for any mesh's faces (`jump`, `upwind_flux`, a kernel over
+`"faces"`, `extract_surface(faces=...)`) take a box set; a boundary face's one cell
+is its side 0, as on any mesh, even on a box's lower boundary.
 
 Given the hierarchy itself, they work across boxes and levels:
 

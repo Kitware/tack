@@ -23,6 +23,19 @@ def _traces(cells, u, out):
                 out[first + cells.face_position(c, f, k)] = u.value(c, pc)
 
 
+@tack.kernel
+def _box_traces(cells, u, out):
+    # A box set's cells (_box_faces), as _traces, each writing the side the faces'
+    # tables give it (face_slot): on a box's lower boundary the cell is the face's
+    # only one, its side 0, though the face's normal (+axis) points into it.
+    for c in cells:
+        for f in range(cells.NUM_FACES):
+            first = (cells.face_id(c, f) * 2 + cells.face_slot(c, f)) * 4
+            for k in range(cells.face_num_points(f)):
+                pc = cells.parametric_point(cells.face_corner(f, k))
+                out[first + cells.face_position(c, f, k)] = u.value(c, pc)
+
+
 @on_inputs_device
 def traces(data, field):
     """``field`` -- any field with a basis on the cells: ``H1``, ``L2`` (an order per
@@ -49,7 +62,11 @@ def traces(data, field):
            if width else tack.empty((out_space.size,), arrays.dtype_of(field.values)))
     if out_space.size:
         out.fill(0)
-    starts = topology.faces().group_starts
+    from tack.dataset._box_faces import BoxSetFaces
+
+    # A box set's faces are numbered by index (_box_faces): every cell group has them.
+    boxes = isinstance(topology.faces(), BoxSetFaces)
+    starts = {} if boxes else topology.faces().group_starts
     for group in data.launch_groups("cells", [field]):
         if not group.count:
             continue
@@ -59,9 +76,9 @@ def traces(data, field):
             on_points = space.on == "points"
             _polyhedral_traces(group.view(), arrays.materialize(field.values),
                                1 if on_points else 0, out)
-        elif group.root in starts:
-            _traces(data.domain_view("cells", group, incidence="faces"), field.view(group),
-                    out)
+        elif boxes or group.root in starts:
+            (_box_traces if boxes else _traces)(
+                data.domain_view("cells", group, incidence="faces"), field.view(group), out)
     return Field(out_space, out, field.unit)
 
 

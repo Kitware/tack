@@ -1457,7 +1457,7 @@ class DataSet:
             from tack.dataset._box_faces import BoxSetFaces
 
             if faces is not None and isinstance(faces, BoxSetFaces):
-                # A box set's faces, numbered by index: no derived tables.
+                # A box set's faces, numbered by index: a cell's from its index.
                 mixins.extend((faces.incidence_mixin, views._FaceWalk))
                 attributes.update(face_start=faces.face_start)
             elif faces is not None and group.root in getattr(faces, "group_starts", {}):

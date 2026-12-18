@@ -503,8 +503,10 @@ class BoxSetTopology(_Topology):
         Returns
         -------
         BoxSetFaces
-            The faces' count and each box's first face; a cell's faces come from its
-            index, and their normals, areas and centres from its box's image.
+            The faces' count, each box's first face, and the tables of any mesh's
+            faces (``rows``, ``kinds``, ``sides``, ``groups()``, ``boundary()``),
+            implicit arrays computed from a face's number; a cell's faces come from
+            its index, and their normals, areas and centres from its box's image.
         """
         if self._faces is None:
             from tack.dataset._box_faces import BoxSetFaces

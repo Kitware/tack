@@ -14,7 +14,8 @@ per attribute and cell type, its function space, basis, order and DOF sharing
   cells', which are Tack's).
 - The shape attribute (geometry) must be ``HGRAD`` and shared. Its order-1
   complete basis (``C1``) is the points themselves, copied; a higher order is
-  resampled onto ``H1(order=p, basis="equispaced")``.
+  resampled onto ``H1(order=p, basis="equispaced")``, but VTK's enriched ``F``
+  bases are refused: Tack has none, and resampling would lose their bubbles.
 - ``constant`` attributes are ``Constant`` fields.
 - ``HGRAD`` ``C1``: shared on the shape's points, an ``H1`` field of the group's
   values; per cell, an ``L2`` field of its corner values, copied.
@@ -110,37 +111,10 @@ def _to_vtk_parameters(shape, points):
 
 def _lattice(shape, order):
     """Tack's equispaced nodes of ``shape`` at ``order``, in node order, as its
-    parametric points; at order 1 its corners, in corner order (the order of an
-    order-1 field's values)."""
+    parametric points (``bases.l2_nodes``); at order 1 its corners, in corner order."""
     from tack.dataset import bases
 
-    if shape is shapes.Pyramid and order >= 2:
-        # Order 2 is VTK's 18-node pyramid, from 3 the pyramid's lattice, in collapsed
-        # coordinates (shapes.Pyramid.quadratic_node, bases.pyramid_nodes).
-        if order == 2:
-            return _pyramid_order2_nodes()
-        return np.asarray(bases.pyramid_nodes(order)[1])
-    lattice = np.asarray(bases.lattice_ijk(shape, order), np.float64) / order
-    if order == 1:
-        kind, entity, _, _, _ = bases.dof_tables(shape, 1)
-        corner_node = np.empty(shape.NUM_POINTS, np.int64)
-        corner_node[entity[kind == bases.CORNER]] = np.flatnonzero(kind == bases.CORNER)
-        return lattice[corner_node]
-    return lattice
-
-
-def _pyramid_order2_nodes():
-    """Tack's order-2 pyramid nodes in collapsed coordinates (``Pyramid.quadratic_node``):
-    each the mean of the corners ``_TACK_PYRAMID`` names, the apex at ``(0, 0, 1)``, an
-    apex edge's middle at its base corner's ``(r, s)``."""
-    corners = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], np.float64)
-    out = []
-    for by in _TACK_PYRAMID:
-        base = [corners[j] for j in by if j < 4]
-        height = sum(1 for j in by if j == 4) / len(by)
-        r, s = (np.mean(base, axis=0)[:2] if base else (0.0, 0.0))
-        out.append((r, s, height))
-    return np.array(out, np.float64)
+    return bases.l2_nodes(shape, order)
 
 
 def evaluate(grid, attribute, cell_type, cells, parameters):
@@ -306,6 +280,19 @@ def _corners(grid, cell_type, shape_info):
     return shape_info.connectivity[:, :SHAPES[cell_type].NUM_POINTS]
 
 
+def _refuse_shape_basis(cell_type, basis, order):
+    """Refuses a ``cell_type`` shape in ``basis`` of ``order`` that Tack would read with
+    a loss: VTK's enriched ``F`` bases, and pyramids curved otherwise than ``C2``."""
+    if basis == "F":
+        raise NotImplementedError(
+            f"a cell grid's shape in VTK's F{order} basis on {cell_type}: Tack has no F "
+            "basis, and its complete space would lose the basis' bubbles")
+    if order > 1 and SHAPES[cell_type] is shapes.Pyramid and (basis, order) != ("C", 2):
+        raise NotImplementedError(
+            f"a curved pyramid ({basis}{order}): Tack's curved pyramids are VTK's C2 "
+            "(18 nodes)")
+
+
 def to_dataset(grid, dtype=tack.f32, id_dtype=None, shift=(0.0, 0.0, 0.0)):
     """A ``vtkCellGrid`` as a ``DataSet`` (see the module's docstring)."""
     from tack.dataset import H1, L2, Constant, DataSet, Field, UnstructuredTopology, ids
@@ -329,10 +316,7 @@ def to_dataset(grid, dtype=tack.f32, id_dtype=None, shift=(0.0, 0.0, 0.0)):
             raise NotImplementedError(
                 f"a cell grid's shape is an HGRAD attribute with shared values, not "
                 f"{info.space or 'none'} {'shared' if info.sharing else 'per cell'} on {t}")
-        if info.order > 1 and SHAPES[t] is shapes.Pyramid and (info.basis, info.order) != ("C", 2):
-            raise NotImplementedError(
-                f"a curved pyramid ({info.basis}{info.order}): Tack's curved pyramids are "
-                "VTK's C2 (18 nodes)")
+        _refuse_shape_basis(t, info.basis, info.order)
         if info.connectivity is None:
             raise NotImplementedError(f"a cell grid's shape on {t} without a connectivity")
     if len({infos[t].values_name for t in cell_types}) > 1:

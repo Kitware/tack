@@ -571,7 +571,7 @@ def periodic_box(periodic):
 def cached_point_locator(data, periodic=None):
     """The point locator ``data``'s topology keeps (one, at the default bins), made
     now if it has none or the one it has does not serve ``data`` in that box."""
-    topology = data.topology
+    topology = data.topology._current()
     locator = topology._point_locator
     if locator is None or not locator.serves(data, periodic):
         locator = PointLocator(data, periodic=periodic)

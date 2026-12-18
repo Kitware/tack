@@ -136,9 +136,8 @@ For 0.9 or later:
 
 - **More higher-order pyramids:** order 2 is VTK's 18-node pyramid (cell
   grids' `C2`) and from order 3 Bergot's space (cell grids' `G`). Curved
-  pyramids above order 2, and VTK's quadratic (13 nodes), triquadratic (19),
-  Lagrange and Bezier pyramids and cell grids' `pyramid19` remain. Their bases
-  are rational, so they come with:
+  pyramids above order 2, and VTK's Lagrange and Bezier pyramids remain. Their
+  bases are rational, so they come with:
 - **Rational Bezier cells:** VTK's Bezier cells with weights other than 1.
 - **`H(curl)` and `H(div)`** on every shape but the pyramid: `HCurl` and
   `HDiv` exist on hexahedra, voxels and tetrahedra (above order 1 on
@@ -148,7 +147,9 @@ For 0.9 or later:
   - the Gauss-point bases on triangles, tetrahedra and wedges (now resampled
     into equispaced ones);
   - serendipity per cell (`L2`);
-  - the enriched `F2` cells (15-node tetrahedron, 21-node wedge);
+  - the enriched `F2` cells (15-node tetrahedron, 21-node wedge, 19-node
+    pyramid, which holds VTK's quadratic and triquadratic pyramids): the
+    complete order 2 and bubbles, refused when read;
   - modal bases;
   - an order per axis, as VTK's quadratic-linear cells have (now embedded in
     the full order).

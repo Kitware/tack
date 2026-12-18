@@ -197,6 +197,55 @@ checks every topology's ids when it is made -- before a polygonal or
 polyline topology derives anything from them -- along with every kernel's
 array accesses.
 
+### Structure is read-only once built
+
+What a topology derives -- faces, edges, point links, cell groups, cell
+points, a space's tables -- and what its constructor converts (ids given on
+the host or in another type) is **sealed**: no array over that memory
+writes, from the host or in a kernel, and a copy (`a.copy()`) does. A
+topology's attributes (`connectivity`, `num_points`, `point_dims`, ...)
+cannot be reassigned.
+
+The arrays a caller gives a topology are kept as given, without a copy, and
+**handed over**: the objects become read-only to whoever holds them, so
+writing `connectivity` after building a topology from it is refused, with
+the remedy, rather than leaving its faces stale. A solver that writes its
+mesh in place between steps gives the topology a read-only view and keeps
+the writable original. The topology notices the writes: it derives its
+structure again when next asked, and a space laid out by the old structure
+(`H1` above order 1, `L2` above order 0, `HDiv`, `HCurl`, values on faces or
+edges), or a set of faces or edges, is refused until made again; spaces and
+sets on points and cells go on.
+
+```python
+import numpy as np
+
+import tack
+import tack.dataset as td
+
+tack.set_default_device("cpu")
+connectivity = tack.array(np.array([0, 1, 2, 3, 1, 2, 3, 4], np.int32))
+topology = td.UnstructuredTopology(np.full(2, 10, np.uint8), np.array([0, 4, 8]),
+                                   connectivity.read_only(), num_points=8)
+assert topology.faces().num_faces == 7          # sharing the face (1, 2, 3)
+tack.copyto(connectivity, np.array([0, 1, 2, 3, 4, 5, 6, 7], np.int32))
+assert topology.faces().num_faces == 8          # apart, after the solver's write
+```
+
+Arrays over the same memory made before the topology (a `reshape` kept from
+earlier) are not handed over and still write; the topology notices those
+writes too. Writes made outside Tack (through memory shared by DLPack) are
+not seen until reported: `a.modified()`, on the array or any view of it.
+
+Values (positions, field values, a set's ids) stay writable, and what is
+derived from them follows their writes: a cell locator serves only the
+positions it was made from, a set's flags and the cells' subgroups by it
+follow its ids, written or reassigned. A locator's cell neighbours depend on
+the cells alone, so the topology keeps them, and a locator made again for
+moved points finds them made. A field over a read-only view keeps a script
+from writing a simulation's values; `update_ghosts` refuses it, its ghosts
+being the simulation's own exchange's to refresh.
+
 ## Spaces
 
 | Space | Values | Interpolated | Topologies |

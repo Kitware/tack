@@ -6510,7 +6510,9 @@ Each rank passes its own boxes of each level and the
 <a href="../../reference/glossary/">world</a>:
 <code>td.AMRDataSet(levels, ratios, world=tc.World(comm))</code>. The hierarchy gathers
 every rank's boxes when it is made. Its marks, ghost cells, <code>average_down</code>,
-probes and reductions then work across the ranks. An octree's ranks each hold
+probes, reductions and <code>connected_components</code> then work across the ranks; a
+region that spans ranks gets one number, as one process numbers the same boxes
+in the same order. An octree's ranks each hold
 whole trees. Its reductions combine every rank's leaves, and a probe sends
 each point to the rank whose trees hold it.
 <a href="../over-pieces/">Filters over pieces</a> covers worlds and MPI.</p>

@@ -16660,6 +16660,7 @@ cells use have no arrow, nor have those cells.</p>
     <span class="n">periodic</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">locator</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">feature_angle</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">within</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
 
@@ -16681,6 +16682,22 @@ numbering, for pieces carrying the whole's ids -- else of their lowest
 (piece, cell). With <code>radius</code>, the pieces are point clouds: each labels
 itself with copies of the other pieces' points within <code>radius</code>
 (<code>ghost_points</code>), and a copy joins its region to its owner's.</p>
+<p>Of an <code>AMRDataSet</code>, two visible cells are connected where they touch, at
+a face, an edge or a corner, within a level or between levels, whatever
+the refinement ratio (a fine cell against a coarse face need share no
+point with it at a ratio of 4), found by index through the hierarchy's
+box table; refined and hidden cells are in no region. The result is the
+hierarchy's box set (<code>amr.box_set()</code>), each box's cells and points end
+to end, regions numbered in order of their lowest cell in the
+hierarchy's order (levels in order, each level's boxes, each box's cells
+x fastest), and <code>with_field</code> puts <code>region</code> back on the boxes.
+<code>min_size</code> counts a region's finest-level cells there: a cell of a
+coarser level counts as the finest cells it covers, so a region's size is
+its volume whatever levels it lies on. <code>within</code> labels only the cells
+a cell field puts in a range, so a threshold's regions come from one call.
+Over MPI ranks every rank labels its own boxes, the regions that meet
+across ranks are joined, and the numbers are the same as one process
+gives the same boxes in the same order.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -16740,7 +16757,8 @@ length, friends-of-friends halo finding (yt's FoF).</p>
               <div class="doc-md-description">
                 <p>The fewest points a region's cells may use: smaller regions get -1,
 the rest numbered again in the same order. Over pieces, each point
-counts once, where it is owned.</p>
+counts once, where it is owned. Of an <code>AMRDataSet</code>, the fewest
+finest-level cells a region may cover.</p>
               </div>
             </td>
             <td>
@@ -16799,6 +16817,24 @@ edge they share, and only where their normals are less than
                   <code>None</code>
             </td>
           </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>within</code>
+            </td>
+            <td>
+                  <code><span title="tuple">tuple</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Of an <code>AMRDataSet</code>: <code>(name, lower, upper)</code>, a cell field and a
+closed range; only the cells whose value lies in it are labelled, the
+rest are in no region, as a <code>threshold</code> of it would leave them.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
       </tbody>
     </table>
 
@@ -16819,7 +16855,8 @@ edge they share, and only where their normals are less than
             <td>
               <div class="doc-md-description">
                 <p><code>data</code> with <code>region</code> on its cells and <code>point_region</code> on its
-points, the regions numbered from 0 in order of their lowest cell id.</p>
+points, the regions numbered from 0 in order of their lowest cell id;
+of an <code>AMRDataSet</code>, its box set with them.</p>
               </div>
             </td>
           </tr>
@@ -16996,9 +17033,40 @@ dropped takes its lowest kept cell's.</p>
 <span class="normal">467</span>
 <span class="normal">468</span>
 <span class="normal">469</span>
-<span class="normal">470</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">470</span>
+<span class="normal">471</span>
+<span class="normal">472</span>
+<span class="normal">473</span>
+<span class="normal">474</span>
+<span class="normal">475</span>
+<span class="normal">476</span>
+<span class="normal">477</span>
+<span class="normal">478</span>
+<span class="normal">479</span>
+<span class="normal">480</span>
+<span class="normal">481</span>
+<span class="normal">482</span>
+<span class="normal">483</span>
+<span class="normal">484</span>
+<span class="normal">485</span>
+<span class="normal">486</span>
+<span class="normal">487</span>
+<span class="normal">488</span>
+<span class="normal">489</span>
+<span class="normal">490</span>
+<span class="normal">491</span>
+<span class="normal">492</span>
+<span class="normal">493</span>
+<span class="normal">494</span>
+<span class="normal">495</span>
+<span class="normal">496</span>
+<span class="normal">497</span>
+<span class="normal">498</span>
+<span class="normal">499</span>
+<span class="normal">500</span>
+<span class="normal">501</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">connected_components</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_size</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">periodic</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">locator</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-                         <span class="n">feature_angle</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+                         <span class="n">feature_angle</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">within</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Labels the regions of cells connected through shared points.</span>
 
 <span class="sd">    It is VTK&#39;s vtkConnectivityFilter (``RegionId``, all regions) and</span>
@@ -17018,6 +17086,23 @@ dropped takes its lowest kept cell's.</p>
 <span class="sd">    itself with copies of the other pieces&#39; points within ``radius``</span>
 <span class="sd">    (``ghost_points``), and a copy joins its region to its owner&#39;s.</span>
 
+<span class="sd">    Of an ``AMRDataSet``, two visible cells are connected where they touch, at</span>
+<span class="sd">    a face, an edge or a corner, within a level or between levels, whatever</span>
+<span class="sd">    the refinement ratio (a fine cell against a coarse face need share no</span>
+<span class="sd">    point with it at a ratio of 4), found by index through the hierarchy&#39;s</span>
+<span class="sd">    box table; refined and hidden cells are in no region. The result is the</span>
+<span class="sd">    hierarchy&#39;s box set (``amr.box_set()``), each box&#39;s cells and points end</span>
+<span class="sd">    to end, regions numbered in order of their lowest cell in the</span>
+<span class="sd">    hierarchy&#39;s order (levels in order, each level&#39;s boxes, each box&#39;s cells</span>
+<span class="sd">    x fastest), and ``with_field`` puts ``region`` back on the boxes.</span>
+<span class="sd">    ``min_size`` counts a region&#39;s finest-level cells there: a cell of a</span>
+<span class="sd">    coarser level counts as the finest cells it covers, so a region&#39;s size is</span>
+<span class="sd">    its volume whatever levels it lies on. ``within`` labels only the cells</span>
+<span class="sd">    a cell field puts in a range, so a threshold&#39;s regions come from one call.</span>
+<span class="sd">    Over MPI ranks every rank labels its own boxes, the regions that meet</span>
+<span class="sd">    across ranks are joined, and the numbers are the same as one process</span>
+<span class="sd">    gives the same boxes in the same order.</span>
+
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    data : DataSet or PartitionedDataSet</span>
@@ -17030,7 +17115,8 @@ dropped takes its lowest kept cell's.</p>
 <span class="sd">    min_size : int, optional</span>
 <span class="sd">        The fewest points a region&#39;s cells may use: smaller regions get -1,</span>
 <span class="sd">        the rest numbered again in the same order. Over pieces, each point</span>
-<span class="sd">        counts once, where it is owned.</span>
+<span class="sd">        counts once, where it is owned. Of an ``AMRDataSet``, the fewest</span>
+<span class="sd">        finest-level cells a region may cover.</span>
 <span class="sd">    periodic : box, optional</span>
 <span class="sd">        A box, as ``PointLocator`` takes it, across whose faces points join,</span>
 <span class="sd">        as a cosmology box needs; with ``radius``.</span>
@@ -17041,12 +17127,17 @@ dropped takes its lowest kept cell's.</p>
 <span class="sd">        &quot;split face&quot; split a model&#39;s faces. Two cells join only through an</span>
 <span class="sd">        edge they share, and only where their normals are less than</span>
 <span class="sd">        ``feature_angle`` apart.</span>
+<span class="sd">    within : tuple, optional</span>
+<span class="sd">        Of an ``AMRDataSet``: ``(name, lower, upper)``, a cell field and a</span>
+<span class="sd">        closed range; only the cells whose value lies in it are labelled, the</span>
+<span class="sd">        rest are in no region, as a ``threshold`` of it would leave them.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    DataSet or PartitionedDataSet</span>
 <span class="sd">        ``data`` with ``region`` on its cells and ``point_region`` on its</span>
-<span class="sd">        points, the regions numbered from 0 in order of their lowest cell id.</span>
+<span class="sd">        points, the regions numbered from 0 in order of their lowest cell id;</span>
+<span class="sd">        of an ``AMRDataSet``, its box set with them.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
@@ -17075,6 +17166,14 @@ dropped takes its lowest kept cell's.</p>
 <span class="sd">    20, 20, 15, 15, 12 and 12 points); a point whose lowest cell&#39;s region is</span>
 <span class="sd">    dropped takes its lowest kept cell&#39;s.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">tack.dataset.amr</span><span class="w"> </span><span class="kn">import</span> <span class="n">AMRDataSet</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">AMRDataSet</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_components_hierarchy</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">min_size</span><span class="p">,</span> <span class="n">periodic</span><span class="p">,</span> <span class="n">locator</span><span class="p">,</span>
+                                     <span class="n">feature_angle</span><span class="p">,</span> <span class="n">within</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">within</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;within is for an AMRDataSet: of a dataset, a threshold of the &quot;</span>
+                         <span class="s2">&quot;field first gives the cells in range&quot;</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">feature_angle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="mf">0.0</span> <span class="o">&lt;=</span> <span class="n">feature_angle</span> <span class="o">&lt;=</span> <span class="mf">180.0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;the feature angle is in degrees, 0 to 180, not &quot;</span>

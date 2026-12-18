@@ -6372,6 +6372,14 @@ pairs that meet across its boxes' faces with other ranks' boxes, and the region
 graph, small, is joined on every rank.</strong> The links come from the same halo the
 faces' reads use (a cell layer of the siblings and the coarser boxes against this
 rank's).</p>
+<p><strong>As built (step 2).</strong> The pairs come from the hierarchy's box table, not a halo:
+every rank holds the table of every rank's boxes, so a cell on a box's surface finds
+its neighbour's box, and that box's rank, as it finds its own. Each rank sends each
+cell of another rank's box that one of its regions touches, and that rank answers
+with its own region there. Contacts are made unique on the device by one 64-bit key
+before they leave. On AMR-Wind's vortex cores (183M cells, 7,631 regions) the regions
+are those of one process at 1, 2 and 4 ranks; the exchange and the join cost a rank
+0.1 s on an RTX 4060 Ti and 0.6 s on the CPU.</p>
 <h3 id="d5-the-box-sets-faces">D5. The box set's faces<a class="headerlink" href="#d5-the-box-sets-faces" title="Permanent link">&para;</a></h3>
 <p><strong>Recommendation: each box's own faces, numbered by index (each box's x faces, then
 y, then z, x fastest), the boxes' end to end; a face that two sibling boxes share is
@@ -6424,8 +6432,8 @@ coarse face shared with the finer level, as D7 sums fluxes.</strong></p>
 <h2 id="order">Order<a class="headerlink" href="#order" title="Permanent link">&para;</a></h2>
 <p>Each step a pull request:</p>
 <ol>
-<li><strong><code>connected_components</code> of a hierarchy on one rank</strong> (D1 to D3).</li>
-<li><strong>Over MPI ranks</strong> (D4).</li>
+<li><strong><code>connected_components</code> of a hierarchy on one rank</strong> (D1 to D3). Done.</li>
+<li><strong>Over MPI ranks</strong> (D4). Done.</li>
 <li><strong>The box set's faces and <code>net_flux</code>, <code>divergence</code>, <code>perot</code></strong> (D5, D8) without
    the reflux, checked against box by box.</li>
 <li><strong><code>upwind_flux</code> across box faces</strong> (D6) and <strong>the reflux</strong> (D7).</li>

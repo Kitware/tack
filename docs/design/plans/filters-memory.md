@@ -28,7 +28,8 @@ The causes:
   cell, as on a hierarchy (#718).
 
 This plan holds every filter to D1 and fixes the shared paths, largest first (D2 to
-D9).
+D9). Where a filter's working memory is per cell and its output small, it works in
+batches sized by the memory there is, and whole when it fits (D10).
 
 ## What was measured
 
@@ -160,6 +161,13 @@ refers here.
      (berk, 2026-12-17). It must be sized by the mesh and counted by
      `tack.memory_info`, and one call must free it.
 
+6. **Batched where the working memory would be large, whole where it fits.** A
+   filter whose intermediates are per input cell, point or corner, and whose output is
+   much smaller, works through the input in batches when the whole would not fit
+   (D10). Its peak is then its output plus one batch, whatever the input's size.
+   Where an intermediate can be avoided altogether (computed from indices, D2; summed
+   in place, D5), that comes first: batching only bounds a cost that should not exist.
+
 *Recommended.* Each step's pull request reruns `studies/filter_memory` (and
 `studies/amr_memory` where a hierarchy's path is touched) for the filters it touches,
 and reports their peaks and what they leave against this plan's tables.
@@ -264,6 +272,42 @@ their families and maps for every cell before writing.
 *Recommended:* count in batches (the cut filters' D3) once the steps above are done.
 `statistics`' three copies of the field (D1, rule 3) go with it.
 
+### D10. Batches sized by the memory there is (a shared helper)
+
+Rule 6 needs one answer to "how many cells at once?", not one per filter.
+
+*Recommended:* a helper in `tack.dataset` that plans a filter's batches from the
+work's size and the bytes it needs per entity:
+- **Whole when it fits.** A filter runs in one pass when its intermediates fit the
+  memory there is: `tack.set_memory_budget`'s budget if one is set, else the device's
+  free memory (`tack.memory_info().device_free`), less a margin. The usual case pays
+  nothing: one batch, the same launches as today.
+- **Batches when it does not,** each as large as fits and at least a size that keeps a
+  GPU busy (millions of cells; measured per backend), processed in order. Results are
+  then the same, bit for bit, as one pass: batches are ranges of the input, and the
+  output is appended in their order.
+- **Count, then write.** A batched filter counts each batch's output, sizes the output
+  once, and writes each batch at its offset.
+- **Spilling (#387) is complementary:** it moves arrays out once the device is full;
+  batching keeps a filter from filling it.
+
+Where each step batches:
+
+| Step | Batched over | What a batch bounds |
+|---|---|---|
+| D6, kept cells | ranges of cells | the flags and scans, now sized by every cell |
+| D9, `subdivide`, `tetrahedralize` | ranges of cells | the families and maps written for every cell |
+| D3, a mesh's faces and edges | ranges of a face's or edge's smallest point | the keys and their sort (both cells of a face see the same key, so a face is matched within one batch) |
+| D7, the locator's build | ranges of cells | the bins' counting and sort |
+| The AMR plan's clip, isovolume, contour | groups of boxes | the per-cell working arrays (a hierarchy is already in batches) |
+
+Not batched: D2 and D5, which remove their intermediates instead, and D4 and D8,
+which store nothing per cell once done.
+
+The helper comes with the first step that needs it, D6, and is held to its tests: a
+filter run with a small budget gives the same output, bit for bit, as without one,
+and its peak stays under the budget.
+
 ## Not in this plan
 
 - **The ghost marks:** a byte a cell and a point (#715, closed).
@@ -276,12 +320,14 @@ their families and maps for every cell before writing.
   arithmetic is unchanged, and within the tests' tolerances where sums are reordered
   (D5, D8).
 - **Peaks:** each step reports `studies/filter_memory` for the filters it touches.
+- **Batches:** a batched filter gives the same output, bit for bit, under a small
+  budget (`tack.set_memory_budget`) as without one, and stays under it.
 - **GPUs:** steps that change kernels run on CUDA, HIP, Level Zero and Metal.
 
 ## Order
 
 1. D2, a structured grid's topology computed: the largest and the simplest.
-2. D6, kept cells, shared with the AMR plan.
+2. D6, kept cells, shared with the AMR plan, with D10's batch helper.
 3. D4, a mixed mesh's cells in place: almost every filter on a mesh.
 4. D5, point gradients.
 5. D3, a mesh's derived topology.

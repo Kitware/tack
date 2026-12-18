@@ -140,7 +140,7 @@ times slower.
 
 #### D3. Positions and topology on demand, never cached
 
-Nothing derived from the tree is kept on the octree:
+Nothing derived from the tree is kept on the octree (search structures aside, D5):
 
 - **Children** are the formula above.
 - **Parents** are the reverse: the `k`-th refined node of the level above, found by
@@ -164,8 +164,9 @@ filter on the same octree, and the largest part of today's memory.
 
 - From `(tree, level, key)`, as today's constructor takes them: one radix sort by
   level, tree and key, packed in one 64-bit key, on the device. The study's host
-  `lexsort` took 50 s on Deep Water Impact; Tack's radix sort on the device is to
-  be measured at that size.
+  `lexsort` took 50 s on Deep Water Impact. Tack's `sort_by_key` of 93.6M random
+  `i64` keys with `i32` values takes 0.74 s warm on CUDA and 0.69 s on the CPU (a
+  DGX Spark, main at 44297de1; Jeff Lee's measurement on #716).
 - From VTK's `vtkHyperTreeGrid`: its trees are breadth-first descriptors, so each
   tree's bits are already in level order and only interleave across trees.
 - From a reader that writes level order: as is.
@@ -184,9 +185,14 @@ Every filter on the octree follows four rules:
   for example, for 11.2M refined nodes instead of 93.6M. A leaf's range is its value.
 - **The field's type, not a wider one.** Ranges of an `f32` field are `f32`; node
   numbers are `i32` (D2).
-- **Nothing is cached on the octree.** Positions travel with a descent (each node
-  of a frontier carries its place to its children), so they exist only for the
-  nodes a filter keeps.
+- **Nothing is cached on the octree but search structures.** Positions travel with
+  a descent (each node of a frontier carries its place to its children), so they
+  exist only for the nodes a filter keeps. The exception is the one #719's D1 makes
+  for hierarchies: a search structure that probes, streamlines or advection use
+  again on the same data may be kept, sized by the octree, counted by
+  `tack.memory_info`, and freed by one call. The compact layout finds a point by its
+  walk from the root and needs none for that; what remains are the structures over
+  ranks (each rank's boxes for `Routing`), sized by trees, not nodes.
 
 Today's contour (#688) is why. On Deep Water Impact (the CPU), one `td.contour`
 makes 1.6M to 2.2M triangles, 30 to 40 MB, and allocates at its peak:

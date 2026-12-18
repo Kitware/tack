@@ -275,6 +275,11 @@ each will do is `docs/design/plans/field-quantities.md`.
 
 ::: tack.interop.vtk.algorithms
 
+::: tack.interop.paraview
+    options: {members: false}
+
+::: tack.interop.paraview.describe
+
 ::: tack.interop.mfem
 
 ::: tack.interop.warp

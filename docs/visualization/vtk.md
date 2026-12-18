@@ -453,6 +453,19 @@ partitioned dataset and each block that is one dataset has a filter of its own,
 and the output is a tree of the same shape. See
 [Steps over time](over-time.md#in-a-vtk-pipeline).
 
+### Stop a running algorithm
+
+VTK's abort flag stops a Tack algorithm as it stops VTK's own: set it on the
+algorithm or upstream (`SetAbortExecute(1)`, or
+`SetAbortExecuteAndUpdateTime()` from another thread while the pipeline
+runs), and the algorithm's Tack filter stops at the next point it looks
+([Stop a long run](sample-and-trace.md#stop-a-long-run)): `advect` and
+`streamlines` between launches and rounds, and every algorithm between the
+pieces of a partitioned dataset in one process. A `stop_when` around the
+pipeline's update stops it too. A stop is not an error: VTK empties the
+output, marks it `ABORTED` and runs the algorithm again on the next update
+once the flag is cleared.
+
 ### Examples
 
 Programs in `packages/tack-dataset/examples/`, each a pipeline from a reader to a

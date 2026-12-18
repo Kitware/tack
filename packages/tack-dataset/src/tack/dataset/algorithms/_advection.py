@@ -20,6 +20,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.dataset import ids, units
+from tack.dataset._stop import check_stop
 from tack.dataset.algorithms._common import _field, _has_quantity, _length, _time_unit
 from tack.dataset.by_id import _as_vectors, cells_by_id, field_by_id, mesh_search
 from tack.dataset.dataset import Field
@@ -647,7 +648,8 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
     """Run ``_advect`` (``args``, its arguments from ``method`` to ``handoff``;
     ``adaptive``, from ``tol`` to ``beyond_length``) until no particle has steps left
     or is not stopped: on the CPU in one launch, else in launches of a bounded
-    number of steps."""
+    number of steps, looking before each whether the caller wants to stop
+    (``stop_when``)."""
     import time
 
     xs, taken, status = args[3], args[5], args[6]
@@ -665,6 +667,7 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
     count = tack.empty((1,), tack.i32)
     budget, first = min(_FIRST_STEPS, steps), 1
     while True:
+        check_stop()  # between launches: a caller may stop a long run (stop_when)
         start = time.perf_counter()
         _advect(mesh, velocity, step_size, steps, *args, budget, first, moved, hints, *adaptive)
         count.fill(0)

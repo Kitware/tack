@@ -371,6 +371,56 @@ assert np.array_equal(uniform.positions(), default.positions())
 assert np.array_equal(walking.positions(), default.positions())
 ```
 
+## Stop a long run
+
+An application that lets its user change a parameter while a trace runs,
+a web interface without an Apply button say, stops the run it no longer
+needs. `stop_when(should_stop)` says how to tell: within the block,
+`advect` and `streamlines` call `should_stop()` between their launches and
+between their rounds over pieces, and raise `Stopped` once it returns true.
+What they were making is dropped; their inputs are as they were, so the next
+call starts afresh.
+
+<!-- tack-check: stop-when -->
+```python
+import threading
+
+import numpy as np
+
+import tack
+import tack.dataset as td
+
+tack.set_default_device("cpu")
+
+data = td.uniform_grid((11, 11, 3), origin=(-1, -1, -0.1), spacing=(0.2, 0.2, 0.1))
+x = data.positions()
+rotation = np.stack([-x[:, 1], x[:, 0], np.zeros(len(x), np.float32)], axis=1)
+data.fields["velocity"] = td.Field(td.H1(data), tack.array(rotation, dtype=tack.vec3(tack.f32)))
+pieces = td.split(data, (2, 1, 1), ghost_layers=1)
+seeds = np.array([[0.5, 0, 0], [0, 0.75, 0]], np.float32)
+
+cancelled = threading.Event()
+cancelled.set()               # as the interface's thread does when the user changes a parameter
+try:
+    with td.stop_when(cancelled.is_set):
+        paths = td.streamlines(pieces, "velocity", seeds, 0.05, 100)
+except td.Stopped:
+    paths = None
+assert paths is None
+```
+
+`should_stop` is called on the algorithm's thread, so it must be quick:
+reading a flag another thread sets, as here. The setting is per thread, so
+run the algorithm on a worker thread and set the flag from the interface's.
+One launch is never interrupted, and on the CPU a dataset in one piece is
+traced in one launch, so there a stop takes effect only between rounds over
+pieces; on a GPU a run is launches of a fraction of a second each. Over MPI
+ranks the decision is collective: if any rank's `should_stop` says stop,
+every rank raises `Stopped` at the same round, so none is left waiting for
+another. Tack's VTK algorithms stop this way when VTK's abort flag is set
+([VTK](vtk.md#stop-a-running-algorithm)). A filter of your own looks with
+`check_stop()` between its launches.
+
 ## Details
 
 **`rk45` and divergent flow.** The adaptive integrator's step control makes

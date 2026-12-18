@@ -1047,11 +1047,26 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     def ProcessRequest(self, request, inInfo, outInfo):
         from vtkmodules.vtkCommonExecutionModel import vtkDemandDrivenPipeline
 
+        from tack.dataset._stop import Stopped, _should_stop, stop_when
+
         if not request.Has(vtkDemandDrivenPipeline.REQUEST_DATA()):
             return VTKPythonAlgorithmBase.ProcessRequest(self, request, inInfo, outInfo)
         self.error = None
+        outer = _should_stop.get()
+
+        def should_stop():
+            return bool(self.CheckAbort()) or (outer is not None and bool(outer()))
+
         try:
-            return VTKPythonAlgorithmBase.ProcessRequest(self, request, inInfo, outInfo)
+            # VTK's abort flag (SetAbortExecute, or one upstream), or a stop_when the
+            # caller runs the pipeline in, stops the Tack algorithm where it looks.
+            with stop_when(should_stop):
+                return VTKPythonAlgorithmBase.ProcessRequest(self, request, inInfo, outInfo)
+        except Stopped:
+            # The output is aborted, whoever decided (this flag, the caller, another
+            # rank): VTK empties it, marks it ABORTED and runs it again next time.
+            self.SetAbortOutput(True)
+            return 1
         except Exception as error:
             import traceback
 
@@ -1194,11 +1209,19 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         DataSet or PartitionedDataSet
             The result, of the input's form.
         """
-        from tack.dataset import PartitionedDataSet
+        from tack.dataset import PartitionedDataSet, check_stop
 
         if isinstance(data, PartitionedDataSet):
-            return PartitionedDataSet([self.compute(piece) for piece in data],
-                                      world=data.world)
+            # Between pieces, a stop (VTK's abort) is looked at in one process only:
+            # over ranks, what follows is collective, and a rank stopping alone would
+            # leave the others waiting.
+            alone = data.world.size == 1
+            results = []
+            for piece in data:
+                if alone:
+                    check_stop()
+                results.append(self.compute(piece))
+            return PartitionedDataSet(results, world=data.world)
         return self.compute(data)
 
     def compute(self, data):

@@ -164,3 +164,28 @@ def test_on_every_device(backend):
     grad = np.diag([1.0, 2.0, -0.5])
     div = td.divergence(data, _flux(data, lambda x: x @ grad.T)).values.numpy()
     np.testing.assert_allclose(div, 2.5, rtol=1e-4)
+
+
+def test_a_box_sets_boundary_is_each_boxs_outer_faces():
+    """``boundary_faces`` of a box set, numbered by index: within each box, the faces
+    on its extreme planes along their normals, as the derived faces made it (a box's
+    points are its own). The tables of a mesh's derived faces are absent, which
+    ``hasattr`` probes see as absent rather than as an error."""
+    data = hierarchy().box_set()
+    faces = data.topology.faces()
+    assert not hasattr(faces, "rows") and not hasattr(faces, "side_face")
+    ids = td.boundary_faces(data).ids.numpy()
+    centers, normals, _ = _faces(data)
+    axis = np.abs(normals).argmax(axis=1)
+    start = faces.face_start.numpy()
+    want = []
+    for b in range(len(start) - 1):
+        own = np.arange(start[b], start[b + 1])
+        c = centers[own]
+        lo, hi = c.min(axis=0), c.max(axis=0)
+        on = np.array([np.isclose(c[i, a], lo[a]) or np.isclose(c[i, a], hi[a])
+                       for i, a in enumerate(axis[own])])
+        want.extend(own[on].tolist())
+    np.testing.assert_array_equal(ids, np.array(want))
+    with pytest.raises(AttributeError, match="launch_groups"):
+        data.launch_groups("faces")

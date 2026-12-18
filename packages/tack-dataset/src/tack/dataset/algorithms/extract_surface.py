@@ -868,7 +868,7 @@ def _on_used_points(surface):
     """A 2D mesh passed through as it is if its cells use every point, else on the
     points they use (``_keep_cells``, which carries fields, marks and global
     ids). A structured grid uses them all."""
-    from tack.dataset.algorithms._extract import _keep_cells
+    from tack.dataset.algorithms._extract import _all_cells, _keep_cells
 
     t = surface.topology
     if isinstance(t, UnstructuredTopology):
@@ -882,9 +882,7 @@ def _on_used_points(surface):
         _mark_points(points, used)
     if int(used.sum()) == surface.num_points:
         return surface
-    keep = tack.empty((surface.num_cells,), tack.i32)
-    keep.fill(1)
-    return _keep_cells(surface, keep)
+    return _keep_cells(surface, _all_cells(surface))
 
 
 def _has_high_order(data, fields):

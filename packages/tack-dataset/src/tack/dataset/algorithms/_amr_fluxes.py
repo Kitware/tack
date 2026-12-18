@@ -110,7 +110,11 @@ def _upwind(cells, lo, spacing, grown_lo, grown_cells, grown_start, marks, value
                     cell = below
                     if (vn < 0.0 and above >= 0) or below < 0:
                         cell = above
-                    out[f] = vn * _area(spacing, b, a, d) * values[cell]
+                    # Both cells hidden: nothing flows through the face.
+                    flux = 0.0 * vn
+                    if cell >= 0:
+                        flux = vn * _area(spacing, b, a, d) * values[cell]
+                    out[f] = flux
 
 
 @tack.func

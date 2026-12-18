@@ -377,3 +377,30 @@ def test_upwind_across_one_rank_is_the_whole():
 
     out, refused = upwind_across(tc.World())
     assert out == upwind_whole(1) and not refused
+
+
+def test_a_face_between_hidden_cells_carries_nothing():
+    """With cells hidden, a face can have no visible cell on either side: its upwind
+    flux is 0, read from no cell. In debug mode a read of ``values[-1]`` there was an
+    out-of-bounds read (Jeff Lee's review of #676)."""
+    rng = np.random.default_rng(3)
+    spec = [[((0, 0), (4, 6)), ((4, 0), (4, 6))], [((2, 2), (6, 6)), ((8, 2), (4, 6))]]
+    levels = []
+    for level, h in zip(spec, (1.0, 0.5)):
+        boxes = []
+        for lo, cells in level:
+            box = image(lo, cells, h)
+            box.fields["u"] = td.Field(td.Constant(box), tack.array(
+                rng.random(box.num_cells).astype(np.float32)))
+            hidden = (rng.random(box.num_cells) < 0.3).astype(np.uint8) * td.Ghosts.HIDDENCELL
+            box.ghosts = td.Ghosts(cells=tack.array(hidden.astype(np.uint8), tack.u8))
+            boxes.append(box)
+        levels.append(boxes)
+    amr = amr_of(levels, [2])
+    was = tack.runtime.dispatch.debug_enabled()
+    tack.set_debug(True)
+    try:
+        out = td.upwind_flux(amr, "u", np.array([0.7, -1.3, 0.0])).values.numpy()
+    finally:
+        tack.set_debug(was)
+    assert np.isfinite(out).all()

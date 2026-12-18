@@ -51,6 +51,11 @@ from tack.runtime import memory_stats
 # used root has the smallest.
 _ticks = itertools.count(1)
 
+#: Advanced by every spill, which frees a pointer, and every ``share()``, after
+#: which a launch must complete: a prepared launch built at another value
+#: builds again (`GPUBackend.launch_prepared`).
+moves = 0
+
 #: ``TACK_SPILL=0`` turns spilling off on every device (accounting and the
 #: budget's report stay).
 _SPILL_OFF = os.environ.get("TACK_SPILL", "").strip().lower() in ("0", "false", "no", "off")
@@ -217,6 +222,7 @@ class Resident:
         """Hand this memory outside Tack: restored if spilled, and never spilled
         again, since the pointer leaves Tack."""
         root = getattr(self, "_root", self)
+        global moves
         owner = root._spiller
         if owner is not None:
             with owner._residency:
@@ -224,6 +230,7 @@ class Resident:
                     root._restore()
                 unregister(root)
                 root._host = None           # written outside Tack from now on
+        moves += 1
         return super().share()
 
     # ── Spilling and restoring (roots, under the owner's `_residency`) ──
@@ -239,9 +246,11 @@ class Resident:
             # Queued after the work before it, which may write it, and waited for.
             self._host = super().to_numpy().reshape(-1)
             self._host_version = self.version
+        global moves
         self._ptr = None
         self._spilled = True
         owner._spilled_now += 1
+        moves += 1
         self._free_memory(ptr)              # after the work queued so far
         memory_stats.spilled(self)
         return self._nbytes

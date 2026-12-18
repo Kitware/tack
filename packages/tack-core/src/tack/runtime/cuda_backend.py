@@ -1117,7 +1117,13 @@ class CompiledCUDAKernel:
 
     def __call__(self, kernel_args: list, loop_end: int, extents=(), limits=None,
                  stream=None):
-        """Queue the CUDA kernel on ``stream`` and return.
+        """Queue the CUDA kernel on ``stream`` and return."""
+        func, grid, block, arg_ptrs, _ = self.arguments(kernel_args, loop_end, extents, limits)
+        _check(driver.cuLaunchKernel(func, *grid, *block, 0, stream or 0, arg_ptrs, 0))
+
+    def arguments(self, kernel_args: list, loop_end: int, extents=(), limits=None):
+        """``(function, grid, block, parameters, values)`` for ``cuLaunchKernel``:
+        ``parameters`` points into ``values``, which must outlive it.
 
         A multi-dimensional loop (``extents``, slowest first) launches a grid
         of its shape, or a flat one with ``__flat__`` set when an extent is
@@ -1149,14 +1155,7 @@ class CompiledCUDAKernel:
         arg_ptrs = (ctypes.c_void_p * len(arg_values))()
         for i, val in enumerate(arg_values):
             arg_ptrs[i] = ctypes.addressof(val)
-
-        _check(driver.cuLaunchKernel(
-            self._func,
-            *grid,
-            *block,
-            0, stream or 0,
-            arg_ptrs, 0,
-        ))
+        return self._func, grid, block, arg_ptrs, arg_values
 
 
 class CUDABackend(GPUBackend):
@@ -1470,6 +1469,17 @@ class CUDABackend(GPUBackend):
 
     def _launch(self, compiled, kernel_args, loop_end, extents):
         compiled(kernel_args, loop_end, extents, self._launch_limits, self._stream)
+
+    def _launch_block(self, compiled, kernel_args, loop_end, extents):
+        if not isinstance(compiled, CompiledCUDAKernel):     # a stand-in's, in tests
+            return super()._launch_block(compiled, kernel_args, loop_end, extents)
+        func, grid, block, params, values = compiled.arguments(
+            kernel_args, loop_end, extents, self._launch_limits)
+        launch = driver.cuLaunchKernel
+
+        def queue(values=values):           # holds what ``params`` points to
+            _check(launch(func, *grid, *block, 0, self._stream or 0, params, 0))
+        return queue
 
     def _device_scope(self):
         return _in_context(self._token_or_none)

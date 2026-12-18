@@ -1200,6 +1200,13 @@ class CPUBackend(Backend):
         loop_end, extents = _get_launch(variant.ir, effective_args)
         self._dispatch(variant.payload, effective_args, loop_end, extents)
 
+    def prepare(self, kernel, args):
+        """Resolve ``kernel`` on ``args``, compiling it if new, so a prepared
+        launch refuses what a call would. A launch runs rather than queues
+        here, so a prepared launch's launches are calls (`PreparedLaunch`)."""
+        resolve_variant(self, kernel, args, {}, build=self._build_variant,
+                        specialize_disjoint=_SPECIALIZE_DISJOINT)
+
     _target = None
 
     def cache_target(self):

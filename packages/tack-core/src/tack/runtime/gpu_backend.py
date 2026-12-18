@@ -16,11 +16,13 @@ derive from it.
 
 import contextlib
 
+from tack.runtime import residency
 from tack.runtime.backend import Backend
 from tack.runtime.kernel_utils import (
     _get_launch,
     bind_textures,
     check_launch_size,
+    check_writable_arrays,
     resolve_variant,
 )
 
@@ -208,6 +210,111 @@ class GPUBackend(Backend):
                 else:
                     param._is_texture = False  # software fallback
 
+    # ── Prepared launches (`Kernel.prepare`) ────────────────────────────
+
+    def prepare(self, kernel, args):
+        """A launch of ``kernel`` on ``args``, resolved and built once.
+
+        It owns its scalar buffers and array table, so other launches of
+        the variant do not change them, and it holds its arguments."""
+        state = _Prepared()
+        state.kernel = kernel
+        state.variant = None
+        self.rebind_prepared(state, args)
+        return state
+
+    def rebind_prepared(self, state, args):
+        """Resolve ``args`` for ``state``'s kernel and build its launch: on
+        `prepare`, and when a prepared launch is given new scalars."""
+        from tack.lang.array import Texture3D
+        from tack.runtime.kernel_utils import _update_pack_arrays
+
+        with self._device_scope():
+            variant, effective_args = resolve_variant(
+                self, state.kernel, args, {},
+                build=self._build_variant,
+                store_texture_shapes=self._store_texture_shapes,
+            )
+            if any(isinstance(a, Texture3D) for a in effective_args):
+                raise TypeError("a launch with a texture binds the texture's snapshot when "
+                                "it is made, so it cannot be prepared; call the kernel")
+            _, pack_info, _, table = variant.payload
+            if variant is not state.variant:
+                state.variant = variant
+                state.packs = self._variant_scalar_buffers(pack_info, effective_args)
+                state.table = None if table is None else self._array_table(table[0])
+            elif state.packs is not None:
+                _update_pack_arrays(state.packs, pack_info, effective_args)
+            state.args = effective_args
+            loop_end, extents = _get_launch(variant.ir, effective_args)
+            state.empty = loop_end <= 0
+            if not state.empty:
+                check_launch_size(f"Kernel '{state.kernel.name}'", loop_end,
+                                  self._max_launch, self.label)
+            state.range = (loop_end, extents)
+            state.roots = ([_root(a._buffer) for a in effective_args if hasattr(a, "_buffer")]
+                           if residency.spills(self) else ())
+            self._locked(state, self._build_prepared)
+
+    def launch_prepared(self, state):
+        """Queue a prepared launch, built again first if a spill or a
+        ``share()`` happened since it was built (`residency.moves`)."""
+        if state.empty:
+            return
+        with self._device_scope():
+            self._locked(state, self._queue_prepared)
+        if state.must_complete:
+            self.synchronize()
+
+    def _locked(self, state, step):
+        """``step(state)`` under the residency lock, or `_launch_guard` on a
+        backend without one."""
+        lock = self._residency
+        if lock is None:
+            with self._launch_guard(state.variant):
+                step(state)
+            return
+        lock.acquire()
+        try:
+            step(state)
+        finally:
+            lock.release()
+
+    def _queue_prepared(self, state):
+        if state.moves != residency.moves:
+            self._build_prepared(state)
+        variant = state.variant
+        check_writable_arrays(variant.ir.name, variant.written_arrays, state.args)
+        if state.roots:
+            tick = next(residency._ticks)
+            for root in state.roots:
+                root._used = tick
+        state.block()
+
+    def _build_prepared(self, state):
+        """Build ``state``'s launch, under the lock: its arguments restored and
+        pinned if any is spilled, as a call's are."""
+        variant = state.variant
+        held = None
+        if self._residency is not None and self._spilled_now:
+            held = self._pin_arguments(variant, state.args, state.args)
+        try:
+            compiled, pack_info, _, _ = variant.payload
+            kernel_args = list(state.args)
+            if pack_info:
+                from tack.lang.ir_pack_scalars import split_args
+                kernel_args = list(split_args(state.args, pack_info)) + self._scalar_buffers(
+                    pack_info, state.packs, state.args)
+            state.must_complete = self._must_complete(kernel_args)
+            if state.table is not None:
+                kernel_args = self._tabled_args(state.table, kernel_args)
+            state.block = None if state.empty else self._launch_block(
+                compiled, kernel_args, *state.range)
+            state.moves = residency.moves
+        finally:
+            if held is not None:
+                held.__exit__(None, None, None)
+
     # ── Hooks ───────────────────────────────────────────────────────────
 
     def _compile_kernel(self, packed_ir):
@@ -217,6 +324,13 @@ class GPUBackend(Backend):
     def _launch(self, compiled, kernel_args, loop_end, extents):
         """Queue one launch of ``compiled`` over ``loop_end`` iterations."""
         raise NotImplementedError
+
+    def _launch_block(self, compiled, kernel_args, loop_end, extents):
+        """What a prepared launch queues: a callable of no arguments. By
+        default it calls `_launch`; a backend may build its driver's
+        arguments once instead (CUDA)."""
+        launch = self._launch
+        return lambda: launch(compiled, kernel_args, loop_end, extents)
 
     def _variant_scalar_buffers(self, pack_info, effective_args):
         """Device buffers for the packed scalars that the variant keeps and
@@ -284,3 +398,21 @@ GPUBackend._spilled_now = 0
 def _root(buffer):
     """The allocation a buffer views, or the buffer."""
     return getattr(buffer, "_root", buffer)
+
+
+class _Prepared:
+    """What a prepared launch keeps between launches (`GPUBackend.prepare`)."""
+
+    __slots__ = (
+        "args",
+        "block",
+        "empty",
+        "kernel",
+        "moves",
+        "must_complete",
+        "packs",
+        "range",
+        "roots",
+        "table",
+        "variant",
+    )

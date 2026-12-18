@@ -285,43 +285,95 @@ class Kernel:
             if self._result is None:
                 return None
             return self._run_result(backend, args, kwargs)
-        except TypeError as e:
+        except UnsupportedSyntaxError:
+            # Already names the kernel and the source position, and callers
+            # can catch it by type. It is a RuntimeError by inheritance, so
+            # without this it would be re-wrapped below as a backend failure.
+            raise
+        except (TypeError, RuntimeError) as e:
             # `from e`, not `from None`. Naming the kernel is worth doing, but
             # discarding the chain with it means a codegen failure reports
             # only "Kernel 'x' failed" with no way to see where it came from
             # short of editing this file. The chained traceback prints above
             # the clean message, so the readable summary is still last.
+            raise self._failure(backend, e) from e
+
+    def prepare(self, *args):
+        """Prepares a launch of the kernel on ``args``, to queue again cheaply.
+
+        It does once what a call does each time: resolves and compiles the
+        variant, writes the scalars and builds the driver's arguments.
+        Calling the result queues the kernel, and takes new values of
+        scalar arguments by name.
+
+        Parameters
+        ----------
+        *args : object
+            The arguments, as a call takes them.
+
+        Returns
+        -------
+        tack.runtime.prepared.PreparedLaunch
+            The launch.
+
+        Raises
+        ------
+        TypeError
+            If the kernel returns a value, if an argument is a texture, or
+            where a call with ``args`` would.
+        ValueError
+            Where a call with ``args`` would.
+        RuntimeError
+            If the kernel fails to compile.
+
+        Notes
+        -----
+        A different array is a different launch: prepare one for each set
+        of arrays (two for a pair of buffers swapped every step). On the
+        CPU, in debug mode and inside `tack.run_on`, calling the launch
+        calls the kernel. A spill (`tack.set_memory_budget`) makes a
+        prepared launch read its arrays' pointers again before it queues.
+        """
+        if self._result is not None:
+            raise TypeError(f"Kernel '{self.name}' returns a value, and only a kernel "
+                            f"that returns none can be prepared")
+        from tack.runtime.prepared import PreparedLaunch
+        return PreparedLaunch(self, args)
+
+    def _checked(self, backend, fn, *args):
+        """``fn(*args)``, its failures reported as a call's (`_failure`)."""
+        try:
+            return fn(*args)
+        except UnsupportedSyntaxError:
+            raise
+        except (TypeError, RuntimeError) as e:
+            raise self._failure(backend, e) from e
+
+    def _failure(self, backend, e):
+        """The error a call reports for ``e``, raised running it on ``backend``."""
+        if isinstance(e, TypeError):
             # Dispatch checks that already name the kernel (argument count,
             # backend dtypes, atomic targets) keep their message, rather
             # than reading "Kernel 'k': Kernel 'k' ...".
             message = str(e)
             if not message.startswith(f"Kernel '{self.name}'"):
                 message = f"Kernel '{self.name}': {message}"
-            raise TypeError(message) from e
-        except UnsupportedSyntaxError:
-            # Already names the kernel and the source position, and callers
-            # can catch it by type. It is a RuntimeError by inheritance, so
-            # without this it would be re-wrapped below as a backend failure.
-            raise
-        except RuntimeError as e:
-            msg = str(e)
-            # Shader compilation errors: show a concise message
-            if "compilation failed" in msg.lower():
-                # Extract just the error lines, not the full source dump
-                lines = msg.split("\n")
-                error_lines = [l for l in lines if "error:" in l.lower()]
-                if error_lines:
-                    brief = "\n".join(error_lines[:5])
-                    raise RuntimeError(
-                        f"Kernel '{self.name}' failed to compile on {type(backend).__name__}:\n"
-                        f"{brief}\n"
-                        f"(Set TACK_DUMP_MSL=1 to inspect generated source)"
-                    ) from e
-            # Verifier errors already name the kernel; say it once.
-            msg = msg.removeprefix(f"Kernel '{self.name}': ")
-            raise RuntimeError(
-                f"Kernel '{self.name}' failed on {type(backend).__name__}: {msg}"
-            ) from e
+            return TypeError(message)
+        msg = str(e)
+        # Shader compilation errors: show a concise message
+        if "compilation failed" in msg.lower():
+            # Extract just the error lines, not the full source dump
+            lines = msg.split("\n")
+            error_lines = [l for l in lines if "error:" in l.lower()]
+            if error_lines:
+                brief = "\n".join(error_lines[:5])
+                return RuntimeError(
+                    f"Kernel '{self.name}' failed to compile on {type(backend).__name__}:\n"
+                    f"{brief}\n"
+                    f"(Set TACK_DUMP_MSL=1 to inspect generated source)")
+        # Verifier errors already name the kernel; say it once.
+        msg = msg.removeprefix(f"Kernel '{self.name}': ")
+        return RuntimeError(f"Kernel '{self.name}' failed on {type(backend).__name__}: {msg}")
 
     def __repr__(self):
         return f"Kernel({self.name})"

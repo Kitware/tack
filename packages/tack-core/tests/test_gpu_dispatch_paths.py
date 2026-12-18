@@ -418,6 +418,26 @@ check("within the limit, no table",
       all(p._table_slot is None for p in b.compiled[0].ir.params)
       and len(b.compiled[0].launches[0][0]) == 3)
 
+# --- a prepared launch is built once and keeps its own scalar pack ----
+b = make_backend()
+x, out = array((48,)), array((48,))
+b.execute(elementwise, (x, out, 48), {})
+state = b.prepare(elementwise, (x, out, 48))
+check("preparing queues nothing", len(b.compiled[0].launches) == 1)
+b.launch_prepared(state)
+b.launch_prepared(state)
+launches = b.compiled[0].launches
+check("two prepared launches of one variant", len(b.compiled) == 1 and len(launches) == 3)
+check("over the prepared range", [l[1] for l in launches[1:]] == [48, 48])
+shared = b._cache[elementwise][next(iter(b._cache[elementwise]))].payload[2][0]
+own = launches[1][0][-1]
+check("its pack is its own", own is not shared and own.numpy().tolist() == [48])
+b.rebind_prepared(state, (x, out, 16))
+b.launch_prepared(state)
+check("a new scalar reaches the pack and the range",
+      launches[-1][1] == 16 and own.numpy().tolist() == [16]
+      and shared.numpy().tolist() == [48])
+
 print("OK")
 '''
 

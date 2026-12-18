@@ -277,6 +277,7 @@ nav:
           - Crack-free AMR isosurfaces: design/plans/amr-crack-free-isosurfaces.md
           - AMR box sets over per-box arrays: design/plans/box-set-tables.md
           - Octrees: design/plans/octrees.md
+          - Octrees in a compact layout: design/plans/octree-compact.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

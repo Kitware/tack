@@ -443,9 +443,10 @@ def test_pieces_moved_to_a_device_are_views_of_one_set(mixed):
     assert [p.device for p in moved] == [second] * len(pieces)
     stored = [topology.connectivity, joined.geometry.values, joined.fields["v"].values]
     if mixed:
-        # The set's rows and ids by shape, gathered once; the pieces' groups stretches.
+        # The set's cells read in place by shape, their ids listed once where they are
+        # not one run; the pieces' groups stretches of them.
         stored += [topology.types, topology.offsets]
-        stored += [a for g in topology.groups() for a in g.args[:2]]
+        stored += [g.args[1] for g in topology.groups() if type(g.args[1]) is tack.Array]
     else:
         assert isinstance(topology.types, ConstantArray)
     assert memory_stats.live(second) <= sum(a.nbytes for a in stored) + 4096   # small arrays

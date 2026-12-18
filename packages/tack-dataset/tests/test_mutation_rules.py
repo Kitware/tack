@@ -82,8 +82,9 @@ def test_derived_structure_is_sealed(backend):
     topology = _tets(tack.array(FIRST))
     faces = topology.faces()
     derived = [faces.rows, faces.sides, faces.boundary(), *topology.point_links(),
-               *topology.cell_points(), topology.edges().rows,
-               topology.groups()[0].args[1]]               # the group's cell ids
+               *topology.cell_points(), topology.edges().rows]
+    # Cells of one type: their ids are a CountingArray, stored nowhere.
+    assert isinstance(topology.groups()[0].args[1], tack.arrays.CountingArray)
     for array in derived:
         with pytest.raises((RuntimeError, ValueError), match="sealed"):
             _zero(array._scalar_view())

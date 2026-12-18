@@ -24,6 +24,7 @@ from tack.dataset import (
     spaces,
     units,
 )
+from tack.dataset._stop import Stopped, check_stop, stop_when, stopping
 from tack.dataset.algorithms import (
     CellGeometry,
     EdgeKind,
@@ -217,6 +218,7 @@ __all__ = [
     "Space",
     "Sphere",
     "Statistics",
+    "Stopped",
     "Streaklines",
     "StructuredTopology",
     "Take",
@@ -238,6 +240,7 @@ __all__ = [
     "cell_geometry",
     "cell_ids",
     "cell_quality",
+    "check_stop",
     "check_winding",
     "clip",
     "composite",
@@ -317,6 +320,8 @@ __all__ = [
     "spherical",
     "split",
     "statistics",
+    "stop_when",
+    "stopping",
     "streamlines",
     "subdivide",
     "surface_normals",

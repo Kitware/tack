@@ -366,3 +366,133 @@ def test_a_box_sets_dimensions_are_its_own_and_read_only(backend):
     with pytest.raises(ValueError, match="read-only"):
         topology.box_cells[0, 0] = 5
     assert topology.num_cells == 2 * 3 * 4 + 4 * 4 * 4
+
+
+def _geometry(topology):
+    return td.DataSet(topology, td.Field(td.H1(topology), tack.array(POINTS, tack.vec3(tack.f32))))
+
+
+def test_what_is_kept_with_the_mesh_follows_a_rebuild(backend):
+    """``cell_geometry`` and ``face_geometry`` are kept with the mesh: after a write
+    to the connectivity they are made again from the new cells, not handed back."""
+    connectivity = tack.array(FIRST)
+    data = _geometry(_tets(connectivity.read_only()))
+    cells, faces = td.cell_geometry(data), td.face_geometry(data)
+    tack.copyto(connectivity, SECOND)
+    again, faces_again = td.cell_geometry(data), td.face_geometry(data)
+    assert again is not cells and faces_again is not faces
+    want = td.cell_geometry(_geometry(_tets(SECOND.copy())))
+    np.testing.assert_allclose(again.centroid.values.numpy(), want.centroid.values.numpy())
+    np.testing.assert_allclose(again.measure.values.numpy(), want.measure.values.numpy())
+    faces_again.normal.space._current()                      # usable: not refused
+
+
+@tack.func
+def _ramp(x):
+    return x[0] + 10 * x[1] + 100 * x[2]
+
+
+def test_a_space_that_outlives_a_rebuild_forgets_what_it_made(backend):
+    """An order-1 ``H1`` space stays the topology's through a rebuild, but its
+    addressing by the old groups (``interpolate``'s writers) is made again."""
+    second = np.array([1, 2, 3, 4, 0, 1, 2, 3], np.int64)
+
+    def interpolated(topology, ids):
+        corners = POINTS[ids] + np.repeat([[0, 0, 0], [0.5, 0, 0]], 4, axis=0)
+        data = td.DataSet(topology, td.Field(td.L2(topology, 1),
+                                             tack.array(corners.astype(np.float32),
+                                                        tack.vec3(tack.f32))))
+        return td.interpolate(data, _ramp, td.H1(topology)).values.numpy()
+
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    held = td.H1(topology)
+    interpolated(topology, FIRST)
+    tack.copyto(connectivity, second)
+    np.testing.assert_allclose(interpolated(topology, second),
+                               interpolated(_tets(second.copy()), second))
+    assert td.H1(topology) is held
+
+
+def test_a_set_on_faces_is_refused_after_a_rebuild_one_on_cells_is_not(backend):
+    """A face set names faces by the ids the old structure gave them: refused once
+    the topology has derived its faces again, as a space on faces is; a cell set
+    goes on."""
+    from tack.dataset.sets import Set
+
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    boundary = Set._from_sorted_ids(topology, "faces", topology.faces().boundary())
+    cells = Set(topology, "cells", [1])
+    tack.copyto(connectivity, SECOND)
+    with pytest.raises(ValueError, match="make the set again"):
+        _ = boundary.ids
+    assert cells.ids.numpy().tolist() == [1]
+    again = Set._from_sorted_ids(topology, "faces", topology.faces().boundary())
+    assert len(again) == 6
+
+
+def test_a_read_only_view_that_is_converted_warns(backend):
+    """A read-only view says its owner keeps the array to write. Converted to the
+    topology's id type, it is a copy the writes never reach: said so."""
+    connectivity = tack.array(FIRST.astype(np.int32))
+    offsets = tack.array(np.array([0, 4, 8], np.int64))
+    with pytest.warns(RuntimeWarning, match="will not reach it"):
+        td.UnstructuredTopology(np.full(2, TETRA, np.uint8), offsets,
+                                connectivity.read_only(), num_points=5)
+
+
+def test_one_thread_rebuilds_while_others_read(backend):
+    """Threads finding a topology stale at once: one derives its structure again,
+    the others wait for it, and every thread reads the new structure."""
+    import sys
+    import threading
+
+    switch = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    errors = []
+    try:
+        for _ in range(40):
+            connectivity = tack.array(FIRST)
+            topology = _tets(connectivity.read_only())
+            topology.faces()
+            topology.point_links()
+            tack.copyto(connectivity, SECOND)
+            barrier = threading.Barrier(4)
+
+            def read(topology=topology, barrier=barrier):
+                barrier.wait()
+                try:
+                    topology.faces()
+                    topology.point_links()
+                except Exception as e:                       # collected, then asserted
+                    errors.append(repr(e))
+
+            threads = [threading.Thread(target=read) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert topology._structure == 1
+    finally:
+        sys.setswitchinterval(switch)
+    assert not errors, errors[:3]
+
+
+def test_one_value_a_cell_is_not_refused_after_a_rebuild(backend):
+    """``L2`` of order 0 lays a value a cell out by cell id alone: a write to the
+    connectivity leaves it as it was."""
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    field = td.Field(td.L2(topology, 0), tack.array(np.array([1.0, 2.0], np.float32)))
+    tack.copyto(connectivity, SECOND)
+    td.Field(field.space, field.values)                      # not refused
+
+
+def test_a_polygonal_topologys_converted_arrays_are_sealed():
+    """What a polygonal topology converts (NumPy loops) is its own: sealed, and
+    nothing of the caller's to watch, as for an unstructured one."""
+    loops = td.PolygonalTopology(np.array([0, 3, 6]), np.array([0, 1, 2, 1, 3, 2]),
+                                 num_points=4)
+    assert loops.loop_points._buffer.sealed and loops.loop_offsets._buffer.sealed
+    assert not loops._watched

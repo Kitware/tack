@@ -861,6 +861,7 @@ class PolygonalTopology(PolyhedralTopology):
         # Its facets' points are two per edge, and there are as many edges as loop points.
         idt = ids.choose(id_dtype, max(int(num_points), 4 * total + 2),
                          given=(loop_offsets, loop_points))
+        given = (loop_offsets, loop_points)             # the caller's, for _settle
         loop_offsets = _ids_of(loop_offsets, idt)
         loop_points = _ids_of(loop_points, idt)
         if _checks_ids():
@@ -877,7 +878,7 @@ class PolygonalTopology(PolyhedralTopology):
             raise ValueError("loop_offsets has one entry more than there are polygons")
         self._cell_points = None
         self._groups = None
-        self._settle((loop_offsets, loop_points))
+        self._settle(given)
 
     def _id_problems(self):
         return _csr_problems(self.loop_offsets, self.loop_points, self.num_points,

@@ -25,6 +25,8 @@ Every id a topology stores or derives has its ``id_dtype`` (``tack.dataset.ids``
 """
 
 import math
+import threading
+import warnings
 
 import numpy as np
 
@@ -56,7 +58,7 @@ from tack.dataset.views import (
     _StructuredQuads,
 )
 from tack.lang.array import HANDED_OVER_REMEDY as _HANDED_OVER
-from tack.lang.array import Array
+from tack.lang.array import READ_ONLY_VIEW_REMEDY, Array
 from tack.runtime.dispatch import as_device, backend_of, get_backend, on_inputs_device, same_device
 
 __all__ = ["Edges", "Faces", "StructuredTopology", "UnstructuredTopology"]
@@ -487,6 +489,11 @@ def lines_only(topology):
     return isinstance(topology, _Topology) and topology.dimension == 1
 
 
+#: Held while a topology derives its structure again (`_Topology._current`): rare,
+#: so one for every topology.
+_REBUILDING = threading.RLock()
+
+
 class _Topology:
     """What both kinds share: the derived faces and edges, made once and kept.
 
@@ -558,6 +565,17 @@ class _Topology:
         stored = [self.__dict__.get("_" + name) for name in self._STORED]
         kept = {id(arrays._root(a)) for a in arrays._stored(stored)}
         handed = [a for a in arrays._stored(given) if id(arrays._root(a)) in kept]
+        copied = [a for a in arrays._stored(given) if id(arrays._root(a)) not in kept
+                  and getattr(a, "_why_read_only", None) == READ_ONLY_VIEW_REMEDY]
+        if copied:
+            # A read-only view says its owner keeps the array to write: converted, the
+            # topology holds a copy, and the owner's writes would not reach it.
+            warnings.warn(
+                f"{len(copied)} read-only views given to {type(self).__name__} were "
+                f"converted ({', '.join(sorted({str(a.dtype) for a in copied}))} to "
+                f"{self.id_dtype}): it keeps copies, and writes to the arrays they view "
+                f"will not reach it; give ids of {self.id_dtype}, or id_dtype= theirs",
+                RuntimeWarning, stacklevel=3)
         arrays._hand_over(handed, _HANDED_OVER)
         arrays._seal(stored, keep=handed)
         self._watch()
@@ -574,6 +592,12 @@ class _Topology:
         implicit = tuple(v for v in given if isinstance(v, arrays._Implicit))
         self._implicit = (implicit, arrays._revision(implicit)) if implicit else ()
 
+    def _stale(self):
+        for root, version in self._watched:
+            if root.version != version:
+                return True
+        return bool(self._implicit) and arrays._revision(self._implicit[0]) != self._implicit[1]
+
     def _current(self):
         """Itself, its derived structure dropped if the arrays it was given have been
         written since it was derived: an owner writing a mesh in place between steps
@@ -583,12 +607,12 @@ class _Topology:
         spaces laid out by the old structure are refused (`Space._current`). Every
         entry point to derived structure calls it first: one check for the
         topology, not one per cache."""
-        for root, version in self._watched:
-            if root.version != version:
-                self._rebuild()
-                return self
-        if self._implicit and arrays._revision(self._implicit[0]) != self._implicit[1]:
-            self._rebuild()
+        if self._stale():
+            # One thread rebuilds; another finding it stale too waits, and finds it
+            # current. Writes concurrent with reads are the owner's to order.
+            with _REBUILDING:
+                if self._stale():
+                    self._rebuild()
         return self
 
     def _rebuild(self):
@@ -596,14 +620,21 @@ class _Topology:
             _refuse(f"{type(self).__name__} rebuilt", self._id_problems())
         own = self._own | {"_own", "_watched", "_implicit", "_structure"}
         spaces = self.__dict__.get("_spaces")
-        for name in [k for k in self.__dict__ if k not in own]:
-            del self.__dict__[name]
+        # The names first, at once: another thread may be adding a derived array.
+        for name in tuple(self.__dict__):
+            if name not in own:
+                self.__dict__.pop(name, None)
         if spaces:
             # Spaces on points and cells do not follow the derived structure: they
-            # stay the topology's, the same objects; the others are made again.
-            self._spaces = {key: ref for key, ref in spaces.items()
-                            if (space := ref()) is not None
-                            and not space._follows_structure}
+            # stay the topology's, the same objects, but what they made from it
+            # (addressing by its groups, tables) is let go; the others are made again.
+            kept = {}
+            for key, ref in spaces.items():
+                space = ref()
+                if space is not None and not space._follows_structure:
+                    space._forget()
+                    kept[key] = ref
+            self._spaces = kept
         # Current again before the hook runs, so that nothing it asks for (a space)
         # finds the topology stale and rebuilds it again.
         self._structure += 1

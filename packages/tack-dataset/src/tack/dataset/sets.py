@@ -121,6 +121,26 @@ class Set:
                 raise ValueError(f"{bad[0]} ids are outside the topology's {n} {on}")
         self._adopt(flags)
 
+    @property
+    def ids(self):
+        """Gives the ids, sorted: refused for faces and edges once the topology has
+        derived them again (an owner wrote the arrays it was given), since the ids
+        name the old ones, as a space on faces is refused."""
+        if self.on in ("faces", "edges"):
+            current = getattr(self.topology, "_current", None)
+            if current is not None and current()._structure != self._structure:
+                raise ValueError(
+                    f"this set names {self.on} by the ids the topology gave them before "
+                    "the arrays it was given were written, and the topology has derived "
+                    f"its {self.on} again: make the set again")
+        return self._ids
+
+    @ids.setter
+    def ids(self, ids):
+        current = getattr(self.topology, "_current", None)
+        self._structure = current()._structure if current is not None else 0
+        self._ids = ids
+
     @classmethod
     def _from_sorted_ids(cls, topology, on, ids):
         """A set of ids already sorted, unique and in range (as ``boundary()``

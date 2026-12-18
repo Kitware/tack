@@ -118,6 +118,16 @@ class Space:
     #: Its topology's ``_structure`` when it was made.
     _structure = 0
 
+    def _forget(self):
+        """Let go of all it made from its topology (its layout, addressing, tables),
+        keeping what it is: its topology and parameters. For a space that does not
+        follow the derived structure and so outlives a rebuild (`_Topology._rebuild`):
+        what it made may still name the old groups."""
+        keep = {"topology", "_structure", "params", *self.params}
+        for name in tuple(self.__dict__):
+            if name not in keep:
+                self.__dict__.pop(name, None)
+
     def _current(self):
         """Itself, if its topology's structure is the one it was laid out by: refused
         (``ValueError``) once the arrays the topology was given have been written and
@@ -1153,8 +1163,12 @@ class L2(Space):
     always blocks.
     """
 
-    #: Its cells' offsets follow the topology's (or its groups', for an order per cell).
-    _follows_structure = True
+    @property
+    def _follows_structure(self):
+        """Its cells' offsets follow the topology's (or its groups', for an order per
+        cell); one value a cell (order 0) is a ramp over the cells, which no write to
+        the connectivity moves."""
+        return self.varies or self.order != 0
 
     interpolated = True
     basis = None

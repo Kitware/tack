@@ -53,6 +53,17 @@ surface = td.contour(data, "temperature", 0.5)   # Tack reads the same memory
 assert np.allclose(surface.positions()[:, 0], 0.5)
 ```
 
+Tack counts its own writes, not the simulation's. What it derives from an
+array and keeps -- a topology's faces and edges from the simulation's
+connectivity, a cell locator from its positions -- is made again once the
+array has changed, so the simulation calls `modified()` on each array it
+wrote outside Tack, each step, as VTK's `Modified()`. Wrapping its arrays as
+read-only views (`td.Field(space, u.read_only())`, a topology given
+`connectivity.read_only()`) costs no copy and keeps a filter or a script from
+writing the simulation's memory by mistake, while the simulation goes on
+writing `u` itself; their ghosts are its own halo exchange's to refresh, and
+`update_ghosts` refuses them.
+
 On CUDA, Tack works in the same GPU context that PyTorch, CuPy and NVIDIA Warp
 use, so the libraries take turns on one device without switching. With Warp,
 Tack exchanges whole datasets with NVIDIA's warp-simdata, sharing most of their

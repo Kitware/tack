@@ -27,7 +27,7 @@ from tack.dataset.buckets import key_order, run_offsets
 from tack.dataset.carry import Interpolate, Pieces, _like, _point_values, carry
 from tack.dataset.dataset import Field
 from tack.dataset.spaces import H1, Values
-from tack.dataset.topology import UnstructuredTopology, uniform_cells
+from tack.dataset.topology import UnstructuredTopology, _sealed, uniform_cells
 from tack.runtime.dispatch import on_inputs_device
 
 __all__ = ['contour']
@@ -1550,8 +1550,8 @@ def _sides(data, groups):
     """``(side_start, side_id, side_points, count)``: each 2D cell's first entry in
     the per-(cell, side) arrays, each entry's side id, each side's (low, high)
     points, and the number of sides; the topology keeps them."""
-    if data.topology._sides is None:
-        data.topology._sides = _matched_sides(data, groups)
+    if data.topology._current()._sides is None:
+        data.topology._sides = _sealed(_matched_sides(data, groups))
     return data.topology._sides
 
 

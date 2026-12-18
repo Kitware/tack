@@ -20,7 +20,9 @@ Kept cells are counted first (``docs/design/plans/filters-memory.md``, D6):
 - **Points by a byte a point.** The points used are flagged as ``u8``, and their
   ids gathered by chunks the same way (``_flagged``). A kept point's new id is
   its place among them, searched within its chunk's stretch of at most
-  ``_CHUNK`` (``_rank``), so no new id is stored per point.
+  ``_CHUNK`` (``_rank``), so no new id is stored per point -- unless an array of
+  new ids is no larger than the output's ids and positions, when a lookup, ten
+  times quicker than a search, is taken.
 
 A polyhedral topology's faces, and a mixed one's, go the same way: flagged as
 bytes, counted and written by chunks, renumbered by ``_rank``."""
@@ -449,10 +451,25 @@ def _or_flags(extra, used):
 def _points_kept(data, used, keep_points, idt, *entries):
     """``(point ids, count)``: the points ``used`` flags (``u8``, one a point), and
     those ``keep_points`` flags, in order; every array of ``entries`` (point ids)
-    renumbered to them in place."""
+    renumbered to them in place: through a new id a point where that array is no
+    larger than the output's ids and positions (the entries, and the kept points
+    four times), else by
+    ``_rank``, which stores nothing a point."""
     if keep_points is not None and data.num_points:
         _or_flags(keep_points, used)
     point_ids, at, count = _flagged(used, data.num_points, idt)
+    length = sum(size_of(points) for points in entries)
+    if length and data.num_points <= length + 4 * count:
+        # A new id a point is no larger than the output's ids of points and their
+        # positions (its connectivity, the kept points' ids, three coordinates each):
+        # looked up, which is ten times quicker than searching (an image's
+        # threshold: 13 ms, not 110).
+        new_ids = tack.empty((data.num_points,), idt)
+        exclusive_scan(used, new_ids, data.num_points, total=False)
+        for points in entries:
+            if size_of(points):
+                _renumber(points, new_ids)
+        return point_ids, count
     for points in entries:
         if size_of(points):
             _renumber_kept(points, point_ids, at)

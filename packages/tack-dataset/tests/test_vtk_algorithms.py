@@ -542,13 +542,11 @@ class _Doubled(ta.TackAlgorithm):
     OUTPUT = None
     FIELDS = ("field",)
     field = ta.Parameter(None, "the field to double")
-    seen = None
 
     def compute(self, data):
         import copy
 
         f = self.input_field(data)
-        type(self).seen = f
         if f is None:
             return data
         doubled = tack.empty_like(f.values)
@@ -569,23 +567,22 @@ def test_a_filters_own_compute_reads_the_chosen_field():
     doubled = _Doubled()
     doubled.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, "p")
     out = doubled(grid)
-    assert isinstance(_Doubled.seen.space, td.H1)
     np.testing.assert_allclose(np.asarray(out.point_data["doubled"]),
                                2 * np.asarray(grid.point_data["p"]), rtol=1e-6)
     doubled.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, "p")
     out = doubled(grid)
-    assert isinstance(_Doubled.seen.space, td.Constant)
     np.testing.assert_allclose(np.asarray(out.cell_data["doubled"]), 2e6)
     # A parameter set wins over the input arrays.
     doubled.field = ("p", "points")
-    doubled(grid)
-    assert isinstance(_Doubled.seen.space, td.H1)
+    out = doubled(grid)
+    np.testing.assert_allclose(np.asarray(out.point_data["doubled"]),
+                               2 * np.asarray(grid.point_data["p"]), rtol=1e-6)
 
 
 def test_input_field_leaves_the_input_as_it_was_and_is_none_unchosen():
     doubled = _Doubled()
     out = doubled(_wavelet()())                  # nothing chosen: the input as it was
-    assert _Doubled.seen is None and "doubled" not in out.point_data.keys()
+    assert doubled.error is None and "doubled" not in out.point_data.keys()
     doubled.field = "RTData"
     source = _wavelet()                          # held: a port does not own its producer
     doubled.SetInputConnection(source.GetOutputPort())
@@ -601,6 +598,53 @@ def test_input_field_names_both_kinds_unless_told_which():
     doubled.SetInputDataObject(0, _two_of_one_name())
     doubled.Update()
     assert isinstance(doubled.error, KeyError) and "2 fields" in str(doubled.error)
+
+
+def test_input_field_resolves_each_selection_on_the_current_piece():
+    class TwoFields(_Doubled):
+        FIELDS = ("field", "other")
+        other = ta.Parameter(None, "the second field")
+
+    data = ta._as_dataset(_two_of_one_name())
+    alg = TwoFields()
+    alg.SetInputArrayToProcess(1, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, "p")
+    assert alg.input_field(data) is None
+    assert alg.input_field(data, "other") is data.fields["p", td.Constant]
+
+    class PointField:
+        def on(self, piece):
+            return piece.fields["p", td.H1]
+
+    alg.other = PointField()
+    assert alg.input_field(data, "other") is data.fields["p", td.H1]
+    alg.other = data.fields["p", td.Constant]
+    assert alg.input_field(data, "other") is alg.other
+    with pytest.raises(ValueError, match="another topology"):
+        alg.input_field(ta._as_dataset(_two_of_one_name()), "other")
+    alg.other = 17
+    with pytest.raises(TypeError, match="field argument"):
+        alg.input_field(data, "other")
+
+
+def test_input_field_uses_vtk_associations_for_cached_values():
+    data = ta._as_dataset(_two_of_one_name())
+    point = td.Field(td.Values(data, "points"), data.fields["p", td.H1].values)
+    cell = td.Field(td.Values(data, "cells"), data.fields["p", td.Constant].values)
+    data.fields["point_values"] = point
+    data.fields["cell_values"] = cell
+    alg = _Doubled()
+    for name, expected in (("p", data.fields["p", td.H1]), ("point_values", point),
+                           ("cell_values", cell)):
+        alg.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS_THEN_CELLS,
+                                   name)
+        assert alg.input_field(data) is expected
+    alg.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_NONE, "cell_values")
+    with pytest.raises(ValueError, match="point or cell"):
+        alg.input_field(data)
+    alg.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS,
+                               vtk.vtkDataSetAttributes.SCALARS)
+    with pytest.raises(ValueError, match="by name"):
+        alg.input_field(data)
 
 
 # ── VTK's implicit functions ────────────────────────────────────────

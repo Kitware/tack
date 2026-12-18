@@ -101,11 +101,15 @@ def _run(size, body):
     hub = _Hub(size)
     results, errors = [None] * size, []
     default = dispatch._current_backend
+    # A CUDA context is current only on the thread that made it: each rank's thread
+    # makes the device's current (a buffer's thread binding; nothing on the CPU).
+    probe = tack.empty((1,), tack.i32)
 
     def run(rank):
         try:
             dispatch._current_backend = default
-            results[rank] = body(_ThreadWorld(hub, rank))
+            with probe._buffer.thread_binding():
+                results[rank] = body(_ThreadWorld(hub, rank))
         except BaseException as error:
             errors.append(error)
             hub.barrier.abort()

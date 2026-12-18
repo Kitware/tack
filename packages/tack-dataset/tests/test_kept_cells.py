@@ -247,6 +247,7 @@ def test_a_small_selection_holds_about_its_output(run):
                "mask": lambda: td.mask(data, 200),
                "hidden": lambda: td.extract_cells(data, np.arange(0, 3000, 3))}
     filters[run]()                                     # compiled before it is measured
+    tack.sync()                 # Metal holds a launch's arrays until it completes
     live = tack.memory_info().live
     tack.reset_peak_memory()
     out = filters[run]()
@@ -257,4 +258,5 @@ def test_a_small_selection_holds_about_its_output(run):
     stored_flags = data.num_cells if run != "mask" else 0
     assert peak <= output + stored_flags + data.num_points + 64 * 1024, (peak, output)
     del out, t
+    tack.sync()
     assert tack.memory_info().live == live

@@ -3842,6 +3842,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#structure-is-read-only-once-built" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Structure is read-only once built
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6346,6 +6357,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#structure-is-read-only-once-built" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Structure is read-only once built
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6970,6 +6992,48 @@ make, or turn on debug mode (<code>tack.set_debug(True)</code>, <code>TACK_DEBUG
 checks every topology's ids when it is made -- before a polygonal or
 polyline topology derives anything from them -- along with every kernel's
 array accesses.</p>
+<h3 id="structure-is-read-only-once-built">Structure is read-only once built<a class="headerlink" href="#structure-is-read-only-once-built" title="Permanent link">&para;</a></h3>
+<p>What a topology derives -- faces, edges, point links, cell groups, cell
+points, a space's tables -- and what its constructor converts (ids given on
+the host or in another type) is <strong>sealed</strong>: no array over that memory
+writes, from the host or in a kernel, and a copy (<code>a.copy()</code>) does. A
+topology's attributes (<code>connectivity</code>, <code>num_points</code>, <code>point_dims</code>, ...)
+cannot be reassigned.</p>
+<p>The arrays a caller gives a topology are kept as given, without a copy, and
+<strong>handed over</strong>: the objects become read-only to whoever holds them, so
+writing <code>connectivity</code> after building a topology from it is refused, with
+the remedy, rather than leaving its faces stale. A solver that writes its
+mesh in place between steps gives the topology a read-only view and keeps
+the writable original. The topology notices the writes: it derives its
+structure again when next asked, and a space laid out by the old structure
+(<code>H1</code> above order 1, <code>L2</code> above order 0, <code>HDiv</code>, <code>HCurl</code>, values on faces or
+edges), or a set of faces or edges, is refused until made again; spaces and
+sets on points and cells go on.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+<span class="n">connectivity</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
+<span class="n">topology</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">UnstructuredTopology</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">uint8</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">8</span><span class="p">]),</span>
+                                   <span class="n">connectivity</span><span class="o">.</span><span class="n">read_only</span><span class="p">(),</span> <span class="n">num_points</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
+<span class="k">assert</span> <span class="n">topology</span><span class="o">.</span><span class="n">faces</span><span class="p">()</span><span class="o">.</span><span class="n">num_faces</span> <span class="o">==</span> <span class="mi">7</span>          <span class="c1"># sharing the face (1, 2, 3)</span>
+<span class="n">tack</span><span class="o">.</span><span class="n">copyto</span><span class="p">(</span><span class="n">connectivity</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">,</span> <span class="mi">7</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
+<span class="k">assert</span> <span class="n">topology</span><span class="o">.</span><span class="n">faces</span><span class="p">()</span><span class="o">.</span><span class="n">num_faces</span> <span class="o">==</span> <span class="mi">8</span>          <span class="c1"># apart, after the solver&#39;s write</span>
+</code></pre></div>
+<p>Arrays over the same memory made before the topology (a <code>reshape</code> kept from
+earlier) are not handed over and still write; the topology notices those
+writes too. Writes made outside Tack (through memory shared by DLPack) are
+not seen until reported: <code>a.modified()</code>, on the array or any view of it.</p>
+<p>Values (positions, field values, a set's ids) stay writable, and what is
+derived from them follows their writes: a cell locator serves only the
+positions it was made from, a set's flags and the cells' subgroups by it
+follow its ids, written or reassigned. A locator's cell neighbours depend on
+the cells alone, so the topology keeps them, and a locator made again for
+moved points finds them made. A field over a read-only view keeps a script
+from writing a simulation's values; <code>update_ghosts</code> refuses it, its ghosts
+being the simulation's own exchange's to refresh.</p>
 <h2 id="spaces">Spaces<a class="headerlink" href="#spaces" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

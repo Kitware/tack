@@ -7219,7 +7219,7 @@ The buffer belongs to the array's device (<code>a.device</code>; see
 <tr>
 <td><code>a.fill(value)</code></td>
 <td>Sets every element to a scalar, or, for a vector or matrix array, to one element's components</td>
-<td><code>RuntimeError</code> if read-only. <code>TypeError</code> for a sequence on a scalar array; <code>ValueError</code> for a sequence of the wrong element shape</td>
+<td><code>RuntimeError</code> if read-only or sealed (below). <code>TypeError</code> for a sequence on a scalar array; <code>ValueError</code> for a sequence of the wrong element shape</td>
 </tr>
 <tr>
 <td><code>a[i]</code>, <code>a[i, j]</code>, <code>a[()]</code></td>
@@ -7235,6 +7235,11 @@ The buffer belongs to the array's device (<code>a.device</code>; see
 <td><code>a.reshape(*shape)</code></td>
 <td>A metadata-only view that shares the buffer, the element type, the writability and any DLPack hold. Takes a tuple or separate integers; one extent may be <code>-1</code></td>
 <td><code>ValueError</code> if the element count differs or more than one extent is <code>-1</code></td>
+</tr>
+<tr>
+<td><code>a.read_only()</code></td>
+<td>A view of the same memory that cannot write it, from the host or in a kernel, and neither can any view made from it (a slice, <code>reshape</code>). No copy; <code>a</code> writes as before and the view sees its values, with the same revision. A structure-of-arrays array gives one of read-only components. <code>tack.dataset</code> topologies take one from a caller who keeps writing <code>a</code> in place (#323)</td>
+<td>—</td>
 </tr>
 <tr>
 <td><code>a.copy()</code> / <code>a.astype(dtype)</code></td>
@@ -7253,6 +7258,13 @@ The buffer belongs to the array's device (<code>a.device</code>; see
 </tr>
 </tbody>
 </table>
+<p><strong>Sealed storage.</strong> Storage <code>tack.dataset</code> builds as a dataset's structure (a
+topology's converted ids, the faces, edges and links derived from them, a
+space's tables) is <em>sealed</em> once built: every array over it, whenever made,
+refuses host writes (<code>RuntimeError</code>) and kernel stores (<code>ValueError</code>) with a
+message to copy it, and a DLPack 1.0 export is flagged read-only. A copy is
+writable. A seal is one-way. Writes Tack does not make, through memory it
+shares, are not refused (the mutation-rules plan, D1).</p>
 <p><strong>Current behavior:</strong> on Metal, CUDA, HIP and Level Zero a kernel call
 returns once the launch is queued, not once it has run. Host operations
 keep this invisible: <code>numpy</code>, <code>a[i]</code> and reductions wait for the

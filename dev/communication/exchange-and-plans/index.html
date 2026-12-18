@@ -6185,9 +6185,12 @@ arrived.</p>
 vector and matrix arrays (<code>tack.vec3</code>, <code>tack.mat(2, 3)</code>) and
 multidimensional arrays need no packing. Each received array is on the
 destination block's device. Where that device can already address the sent
-memory, the receiver gets the sent array itself. A sender must therefore not
-write to an array after sending it. Make a copy first if it must keep
-changing.</p>
+memory, the receiver gets an array over that memory, no copy. So a sent array
+is the receiver's: it becomes read-only to its sender, and a write to it is
+refused. A sender that sends from the same buffer every step, as a halo
+exchange does, passes <code>keep=True</code>: its arrays stay writable, and a receiver on
+its own rank gets a copy instead (across ranks a receiver has its own memory
+either way).</p>
 <p>A structure-of-arrays array (<code>tack.soa</code>) cannot be sent as one array. Send
 its components under names of their own.</p>
 <h2 id="find-neighbours-by-their-boxes">Find neighbours by their boxes<a class="headerlink" href="#find-neighbours-by-their-boxes" title="Permanent link">&para;</a></h2>

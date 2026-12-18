@@ -6276,8 +6276,9 @@ it there with <code>device=blocks.device(g)</code>, as the example does, or with
 process with blocks on two GPUs, a message from a block on <code>cuda:0</code> to a
 block on <code>cuda:1</code> arrives as a copy on <code>cuda:1</code>. Where the destination's
 device can already address the sender's memory, as two blocks on one CPU can,
-the receiver gets the sent array itself. So a sender must not write to an
-array after sending it.</p>
+the receiver gets an array over the sent memory, and the sent array becomes
+read-only to its sender; <code>exchange(..., keep=True)</code> keeps it writable and
+copies instead.</p>
 <p>One process can drive several GPUs this way:</p>
 <div class="highlight"><pre><span></span><code><span class="n">blocks</span> <span class="o">=</span> <span class="n">tc</span><span class="o">.</span><span class="n">Blocks</span><span class="p">([</span><span class="s2">&quot;cuda:0&quot;</span><span class="p">,</span> <span class="s2">&quot;cuda:1&quot;</span><span class="p">])</span>          <span class="c1"># two blocks, one per GPU</span>
 </code></pre></div>

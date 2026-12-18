@@ -6014,7 +6014,7 @@ this page explains how the implementation meets them and what that costs.</p>
 </tr>
 <tr>
 <td><code>_writable</code></td>
-<td>Whether the storage may be written: by <code>tack.copyto()</code> and <code>fill()</code> on the host, and by kernel stores and atomics</td>
+<td>Whether this array object may write the storage: by <code>tack.copyto()</code> and <code>fill()</code> on the host, and by kernel stores and atomics. It belongs to the one object (<code>a.read_only()</code> makes one that may not, over the same memory); <code>DeviceBuffer.sealed</code> is the storage's own</td>
 </tr>
 </tbody>
 </table>
@@ -6254,6 +6254,16 @@ and raises <code>ValueError</code> before the launch when one of them is bound t
 read-only array. The warm-path cost is about 0.15 µs. Generated code itself
 does not enforce read-only access; the dispatch check is complete because
 a store the analysis cannot trace makes every array count as written.</p>
+<p><code>_writable</code> is per object: another array over the same memory may write.
+<code>DeviceBuffer.sealed</code> is the storage's: set once (<code>tack.arrays._seal</code>) and
+never cleared, read by views from their root, it makes every array over the
+storage refuse writes, whenever it was made. <code>tack.dataset</code> seals the
+structure it builds (a topology's converted ids, its derived faces, edges,
+links and groups, a space's tables, an octree's tree) and hands a caller's
+arrays over instead (<code>tack.arrays._hand_over</code>: the objects given become
+read-only, with a message naming <code>read_only()</code>), so a seal never locks a
+caller out of its own memory. The same two checks read both, one attribute
+more per written array (the mutation-rules plan, #323).</p>
 <h3 id="memory-space-validation">Memory-space validation<a class="headerlink" href="#memory-space-validation" title="Permanent link">&para;</a></h3>
 <p>A pointer of the wrong kind — a host address handed to the CUDA backend —
 would make a kernel fault inside the driver. So <code>array_from_ptr()</code> asks the
@@ -6725,13 +6735,13 @@ with no aliasing promise.</p>
 </tr>
 <tr>
 <td>Read-only host writes</td>
-<td><code>copyto</code>/<code>fill</code> refused when <code>_writable</code> is false</td>
+<td><code>copyto</code>/<code>fill</code> refused when <code>_writable</code> is false or the storage is sealed</td>
 <td><code>Array._check_writable</code></td>
 <td><code>RuntimeError</code></td>
 </tr>
 <tr>
 <td>Read-only kernel writes</td>
-<td>A read-only array bound to a parameter the kernel may store to is refused, on every dispatch</td>
+<td>A read-only array, or one over sealed storage, bound to a parameter the kernel may store to is refused, on every dispatch</td>
 <td><code>check_writable_arrays</code></td>
 <td><code>ValueError</code></td>
 </tr>

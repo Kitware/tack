@@ -197,24 +197,29 @@ def _curved(dims):
     return out.reshape(-1, 3)
 
 
+def _real():
+    """f64 where the device has it (to compare in it), else f32 (Metal)."""
+    return tack.f64 if tack.get_default_device()._backend.supports_f64 else tack.f32
+
+
 def _image(dims):
     return td.uniform_grid(dims, spacing=(0.3, 0.25, 0.2), origin=(0.1, -0.2, 0.3),
-                           dtype=tack.f64)
+                           dtype=_real())
 
 
 def _curvilinear(dims):
     topology = StructuredTopology(dims)
     return td.DataSet(topology, td.Field(td.H1(topology),
-                                         tack.array(_curved(dims), tack.vec3(tack.f64))))
+                                         tack.array(_curved(dims), tack.vec3(_real()))))
 
 
 def _with_fields(data):
     rng = np.random.default_rng(len(data.topology.point_dims) * 100 + data.num_cells)
     x = data.geometry.values.numpy()
-    data.fields["s"] = td.Field(td.H1(data), tack.array(np.sin(3 * x[:, 0]) + x[:, 1] * x[:, 2]))
+    data.fields["s"] = td.Field(td.H1(data), tack.array(np.sin(3 * x[:, 0]) + x[:, 1] * x[:, 2], _real()))
     data.fields["v"] = td.Field(td.H1(data), tack.array(
-        np.stack([x[:, 1], -x[:, 0] + x[:, 2] ** 2, x[:, 0] * x[:, 1]], 1), tack.vec3(tack.f64)))
-    data.fields["c"] = td.Field(td.Constant(data), tack.array(rng.random(data.num_cells)))
+        np.stack([x[:, 1], -x[:, 0] + x[:, 2] ** 2, x[:, 0] * x[:, 1]], 1), tack.vec3(_real())))
+    data.fields["c"] = td.Field(td.Constant(data), tack.array(rng.random(data.num_cells), _real()))
     return data
 
 
@@ -302,7 +307,7 @@ def test_connected_components_are_the_unstructured_meshs(kind, dims, mode):
     mesh = td.DataSet(UnstructuredTopology(
         *uniform_cells({2: 3, 4: 9, 8: 12}[corners.shape[1]], data.num_cells, tack.i32),
         tack.array(corners.reshape(-1).astype(np.int32)), num_points=data.num_points),
-        tack.array(data.geometry.values.numpy(), tack.vec3(tack.f64)))
+        tack.array(data.geometry.values.numpy(), tack.vec3(_real())))
     a, b = td.connected_components(data), td.connected_components(mesh)
     for name in b.fields:
         _same(a.fields[name].values, b.fields[name].values, name)
@@ -357,6 +362,7 @@ def test_nothing_is_left_on_the_grid(name):
     before = tack.memory_info().live
     out = FILTERS[name](data)
     del out
+    tack.sync()             # Metal holds a launch's arrays until it completes
     gc.collect()
     # A grid's few tables (a cell's local faces' axes and corners) and nothing per
     # face, edge, cell or point: its faces alone were 1.4 MB here.

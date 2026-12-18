@@ -7,11 +7,19 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.arrays import _Implicit, _metadata, materialize, width_of
+from tack.arrays import materialize, width_of
 from tack.dataset import shapes, units
 from tack.dataset.algorithms._common import _field, _vectors, _with_basis
-from tack.dataset.algorithms._links import _average_links, _cell_values_at_corners
-from tack.dataset.carry import _take
+from tack.dataset.algorithms._links import (
+    _average_links,
+    _cell_values_at_corners,
+    _CellCorners,
+    _EntryOwners,
+    _handle,
+    chained,
+    corner_values,
+    group_corners,
+)
 from tack.dataset.dataset import Field, for_each
 from tack.dataset.spaces import H1, L2, Constant, Values
 from tack.dataset.topology import corner_layout, polyhedral_corners
@@ -881,50 +889,6 @@ def _vector_edge_corner(cells, u, c, j, flags):
     return g, _singular(how)
 
 
-class _GroupCorners:
-    """One shape group's corners, by their `corner_layout` entries from ``start``: the
-    cells' view, the field's view (and a 3-vector's components' views, ``u0`` to ``u2``),
-    and the cells' `_cell_flags`, read where ``CHECK`` (0 where no corner can be
-    flat or folded). A mode mixin gives ``corner(c, j, flags)``; a handle mixin
-    ``handle(n)``, the loop index of the group's cell ``n`` (its ``index``)."""
-
-    CHECK = 1
-    EDGES = 0
-
-    def __init__(self, cells, fields, flags, start, check, edges):
-        self.cells = cells
-        self.u = fields[0]
-        if len(fields) == 4:
-            self.u0, self.u1, self.u2 = fields[1:]
-        self.flags = flags
-        self.start = start
-        self.CHECK = check
-        self.EDGES = edges
-
-    @tack.func
-    def place(self, e):
-        i = tack.i64(e) - self.start
-        n = i // self.cells.NUM_POINTS
-        return self.handle(n), i - n * self.cells.NUM_POINTS
-
-    @tack.func
-    def flag(self, c):
-        f = 0
-        if self.CHECK == 1:
-            f = tack.i32(self.flags[self.cells.entity_id(c)])
-        return f
-
-    @tack.func
-    def flagged(self, e):
-        c, j = self.place(e)
-        return 1 if (self.flag(c) & (_TANGLED | _FLATS)) != 0 else 0
-
-    @tack.func
-    def settled(self, e):
-        c, j = self.place(e)
-        return self.corner(c, j, self.flag(c))
-
-
 class _ScalarCorners:
     @tack.func
     def corner(self, c, j, flags):
@@ -956,136 +920,6 @@ class _VectorCorners:
         elif how != _NONE:
             g0, g1, g2 = _green_gauss_rows(self.cells, self.u, c)
         return [g0[0], g0[1], g0[2], g1[0], g1[1], g1[2], g2[0], g2[1], g2[2]], _singular(how)
-
-
-class _ByIndex:
-    @tack.func
-    def handle(self, n):
-        return n
-
-
-class _ByIJ:
-    @tack.func
-    def handle(self, n):
-        cx = tack.i64(self.cells.cx)
-        return [n % cx, n // cx]
-
-
-class _ByIJK:
-    @tack.func
-    def handle(self, n):
-        cx = tack.i64(self.cells.cx)
-        cy = tack.i64(self.cells.cy)
-        r = n // cx
-        return [n - r * cx, r % cy, r // cy]
-
-
-_corner_classes = {}
-
-
-def _corners_class(mode, handle):
-    """The device class of a group's corners, made once a combination."""
-    key = (mode, handle)
-    if key not in _corner_classes:
-        name = mode.__name__.strip("_") + handle.__name__.strip("_")
-        _corner_classes[key] = tack.device_class(type(name, (mode, handle, _GroupCorners), {}))
-    return _corner_classes[key]
-
-
-@tack.device_class
-class _CellCorners:
-    """The corners of a mixed topology's polyhedra (or polygons), from ``start``: each
-    its cell's gradient, ``values`` by cell id; ``offsets`` the group's
-    `polyhedral_corners`, searched for an entry's cell."""
-
-    def __init__(self, cells, values, offsets, count, start):
-        self.cells = cells
-        self.values = values
-        self.offsets = offsets
-        self.count = count
-        self.start = start
-
-    @tack.func
-    def flagged(self, e):
-        return 0
-
-    @tack.func
-    def settled(self, e):
-        r = tack.i64(e) - self.start
-        lo = tack.i64(0)
-        hi = tack.i64(self.count)
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if self.offsets[mid] <= r:
-                lo = mid
-            else:
-                hi = mid
-        return self.values[self.cells.entity_id(lo)], 0
-
-
-@tack.device_class
-class _Either:
-    """Corners of several groups: entries before ``end`` are ``here``'s, the rest
-    ``rest``'s (another `_Either`, or the last group's)."""
-
-    def __init__(self, here, end, rest):
-        self.here = here
-        self.end = end
-        self.rest = rest
-
-    @tack.func
-    def flagged(self, e):
-        if e < self.end:
-            return self.here.flagged(e)
-        return self.rest.flagged(e)
-
-    @tack.func
-    def settled(self, e):
-        if e < self.end:
-            return self.here.settled(e)
-        return self.rest.settled(e)
-
-
-class _CornerValues(_Implicit):
-    """Every corner's gradient, by its `corner_layout` entry, computed when read: what
-    `_corner_gradients` stored, in the output's type (``cast``)."""
-
-    def __init__(self, corners, size, width, dtype, device):
-        self.corners = corners
-        self._found = device
-        _metadata(self, size, width, dtype)
-
-    @property
-    def _device(self):
-        return self._found
-
-    @tack.func
-    def get(self, e):
-        g, kind = self.corners.settled(e)
-        return self.cast(g)
-
-    @tack.func
-    def settled(self, e):
-        g, kind = self.corners.settled(e)
-        return self.cast(g), kind
-
-    @tack.func
-    def flagged(self, e):
-        return self.corners.flagged(e)
-
-
-@tack.device_class
-class _CornerValues32(_CornerValues):
-    @tack.func
-    def cast(self, g):
-        return tack.f32(g)
-
-
-@tack.device_class
-class _CornerValues64(_CornerValues):
-    @tack.func
-    def cast(self, g):
-        return tack.f64(g)
 
 
 @tack.func
@@ -1342,14 +1176,6 @@ def _zero_gradients(cells, out):
         out[cells.entity_id(c)] = [0.0, 0.0, 0.0]
 
 
-@tack.kernel
-def _entry_cells(offsets, cells):
-    # Which cell each of cell_points()' entries belongs to.
-    for c in range(offsets.shape[0] - 1):
-        for k in range(offsets[c], offsets[c + 1]):
-            cells[k] = c
-
-
 def _no_reference_gradients(field, view, values, dimension, out):
     """The gradients of the cells of ``view``, a group without a reference element:
     Green-Gauss over a 3D cell's fanned faces, a polygon's in its plane over its
@@ -1367,7 +1193,8 @@ def _no_reference_gradients(field, view, values, dimension, out):
 def _polyhedral_scalar_gradients(data, field, at):
     """A scalar field's gradient on a topology without reference elements: each
     cell's by `_no_reference_gradients`, and at the points the mean of the cells'
-    around each point."""
+    around each point, each read through its entry's cell (`_EntryOwners`), not
+    copied to the entries."""
     cells = _vectors(data.num_cells, data.dtype)
     values = materialize(field.values) if isinstance(field.space, H1) else None
     for group in data.launch_groups("cells", []):
@@ -1381,10 +1208,9 @@ def _polyhedral_scalar_gradients(data, field, at):
     point_offsets, point_ids = data.topology.cell_points()
     entries = point_ids.shape[0]
     if entries:
-        owners = tack.empty((entries,), data.id_dtype)
-        _entry_cells(point_offsets, owners)
         offsets, links = data.topology.point_links()
-        _average_links(offsets, links, _take(cells, owners), out)
+        owners = _EntryOwners(point_offsets, entries, data.id_dtype)
+        _average_links(offsets, links, arrays.Permutation(owners, cells), out)
     return out
 
 
@@ -1549,25 +1375,6 @@ def _at_points(data, corners, singular, size):
     return out
 
 
-def _handle(group):
-    """The mixin that gives a group's cell's loop index from its index in the group
-    (`_GroupCorners`), or None for a view without one: a subgroup's, whose cells
-    are some of its group's."""
-    from tack.dataset import views
-    from tack.dataset.box_set import _BoxSetHexahedra, _BoxSetQuads
-
-    kind = group.kind
-    if group.parent is not None or issubclass(kind, views._SelectedCells):
-        return None
-    if issubclass(kind, (views._StructuredHexahedra, _BoxSetHexahedra)):
-        return _ByIJK
-    if issubclass(kind, (views._StructuredQuads, _BoxSetQuads)):
-        return _ByIJ
-    if issubclass(kind, (views._Cells, views._StructuredLines)):
-        return _ByIndex
-    return None
-
-
 def _cell_gradients(data, field, values, width, group):
     """A group without a reference element's cells' gradients, by cell id: 3 values a
     cell, or 9 of a 3-vector field, a component at a time (``values`` the field's,
@@ -1635,13 +1442,9 @@ def _corner_means(data, field, values, size):
         if check:
             _cell_flags(view, _FlagWay(edges, int(size == 9 and edges)), flags)
             flagged = True
-        corners = _corners_class(mode, _handle(group))(view, fields, flags, start, check, edges)
+        corners = group_corners(mode, group, view, fields, flags, start, check, edges)
         parts.append((corners, start + group.count * group.shape.NUM_POINTS))
-    chain = parts[-1][0]
-    for part, end in reversed(parts[:-1]):
-        chain = _Either(part, end, chain)
-    wrapper = _CornerValues64 if data.dtype == tack.f64 else _CornerValues32
-    corners = wrapper(chain, total, size, data.dtype, data._device)
+    corners = corner_values(data, chained(parts), total, size, data.dtype)
     offsets, entries = data.topology.point_links()
     _mean_over_links(offsets, entries, corners, flagged, out)
     return out

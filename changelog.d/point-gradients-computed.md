@@ -10,3 +10,7 @@
   cells) 12.8 GB once its links were made, now 0.67 GB (#720). A first call
   compiles more than before (a mixed mesh's shapes into one kernel, 1-3 s on
   the CPU).
+- `project` onto the points and `surface_normals` no longer store a value a
+  cell corner (each cell's value, or its normal, at each of its corners) before
+  averaging them at the points: each is read where the point links read it,
+  with the same results, bit for bit (#720).

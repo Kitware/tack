@@ -8,11 +8,21 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.algorithms.scan import exclusive_scan
+from tack.arrays import _Implicit, _metadata
 from tack.dataset import shapes
 from tack.dataset.algorithms._common import _table, _vectors, mesh_kept
-from tack.dataset.algorithms._links import _average_links
+from tack.dataset.algorithms._links import (
+    _average_links,
+    _CellCorners,
+    _CellValueCorners,
+    _EntryCellsOf,
+    _EntryOwners,
+    chained,
+    corner_values,
+    group_corners,
+)
 from tack.dataset.algorithms._refine import _masks
-from tack.dataset.carry import Same, _take, carry
+from tack.dataset.carry import Same, carry
 from tack.dataset.dataset import Field
 from tack.dataset.spaces import Values
 from tack.dataset.topology import UnstructuredTopology, corner_layout, polyhedral_corners
@@ -161,42 +171,18 @@ def _polygon_normals(cells, out, areas, marks, hidden):
         areas[cells.entity_id(c)] = length
 
 
-@tack.kernel
-def _corner_normals(cells, normals, areas, weighted, start, out):
-    # Each corner's cell normal, times the cell's area with weighted.
-    for c in cells:
-        first = start + cells.index(c) * cells.NUM_POINTS
-        n = normals[cells.entity_id(c)]
-        if weighted == 1:
-            n = n * areas[cells.entity_id(c)]
-        for j in range(cells.NUM_POINTS):
-            out[first + j] = n
+@tack.device_class
+class _Weighted(_Implicit):
+    """Each cell's normal times its area, read in place."""
 
+    def __init__(self, normals, areas):
+        self.normals = normals
+        self.areas = areas
+        _metadata(self, arrays.size_of(normals), 3, arrays.dtype_of(normals))
 
-@tack.kernel
-def _loop_corner_normals(cells, normals, areas, weighted, start, corners, out):
-    # A polygon beside shapes: its normal at each of its points, in `corner_layout`'s
-    # order (`polyhedral_corners`' offsets).
-    for c in cells:
-        first = start + corners[cells.index(c)]
-        n = normals[cells.entity_id(c)]
-        if weighted == 1:
-            n = n * areas[cells.entity_id(c)]
-        for j in range(cells.num_points(c)):
-            out[first + j] = n
-
-
-@tack.kernel
-def _weighted(corners, owners, areas):
-    for k in range(corners.shape[0]):
-        corners[k] = corners[k] * areas[owners[k]]
-
-
-@tack.kernel
-def _entry_cells(offsets, owners):
-    for c in range(offsets.shape[0] - 1):
-        for k in range(offsets[c], offsets[c + 1]):
-            owners[k] = c
+    @tack.func
+    def get(self, c):
+        return self.normals[c] * self.areas[c]
 
 
 @tack.kernel
@@ -251,25 +237,6 @@ def _consistent(data):
     out = UnstructuredTopology(topology.types, topology.offsets, connectivity,
                                num_points=data.num_points, id_dtype=topology.id_dtype)
     return carry(data, out, points=Same(), cells=Same())
-
-
-@tack.kernel
-def _corner_cells(cells, start, out):
-    # Each corner entry's cell, in point_links' layout (by cell and corner).
-    for c in cells:
-        first = start + cells.index(c) * cells.NUM_POINTS
-        for j in range(cells.NUM_POINTS):
-            out[first + j] = cells.entity_id(c)
-
-
-@tack.kernel
-def _loop_corner_cells(cells, start, corners, out):
-    # A polygon beside shapes: its cell at each of its points, where
-    # _loop_corner_normals puts its normal.
-    for c in cells:
-        first = start + corners[cells.index(c)]
-        for j in range(cells.num_points(c)):
-            out[first + j] = cells.entity_id(c)
 
 
 @tack.kernel
@@ -392,40 +359,37 @@ def _normals(data, consistent, weights):
             _polygon_normals(view, cell_normals, areas, *_masks(data))
     points = tack.empty((data.num_points,), tack.vec(3, data.dtype))
     points.fill(0)
-    # Each cell's normal at each of its corners, as point_links lays them out
-    # (by cell and corner on shapes, by cell_points' entries elsewhere).
+    # Each cell's normal (times its area, weighted) at each of its corners, as
+    # point_links lays them out (by cell and corner on shapes, by cell_points'
+    # entries elsewhere), read through each entry's cell rather than stored.
     marks, hidden = _masks(data)
     entry_cells = None
+    weighted = _Weighted(cell_normals, areas) if weights == "area" else cell_normals
     if getattr(data.topology, "reference_cells", True) or data.topology.mixed:
         start_of, total = corner_layout(data.topology)
-        corners = _vectors(total, data.dtype)
-        if hidden:
-            entry_cells = tack.empty((total,), data.id_dtype)
+        parts = []
         for group in data.launch_groups("cells", []):
             if not group.count:
                 continue
+            start = start_of[group.root]
             if group.shape.REFERENCE:
-                _corner_normals(group.view(), cell_normals, areas, int(weights == "area"),
-                                start_of[group.root], corners)
-                if hidden:
-                    _corner_cells(group.view(), start_of[group.root], entry_cells)
+                parts.append((group_corners(_CellValueCorners, group, group.view(), (weighted,),
+                                            start=start),
+                              start + group.count * group.shape.NUM_POINTS))
             else:                                           # polygons beside shapes
-                loop_corners = polyhedral_corners(data.topology)[0]
-                _loop_corner_normals(group.view(), cell_normals, areas,
-                                     int(weights == "area"), start_of[group.root],
-                                     loop_corners, corners)
-                if hidden:
-                    _loop_corner_cells(group.view(), start_of[group.root], loop_corners,
-                                       entry_cells)
+                offsets, count = polyhedral_corners(data.topology)
+                parts.append((_CellCorners(group.view(), weighted, offsets, group.count, start),
+                              start + count))
+        if parts:
+            chain = chained(parts)
+            corners = corner_values(data, chain, total, 3, data.dtype)
+            if hidden:
+                entry_cells = _EntryCellsOf(chain, total, data.id_dtype, data._device)
     else:
         point_offsets, point_ids = data.topology.cell_points()
         total = point_ids.shape[0]
-        owners = tack.empty((total,), data.id_dtype)
-        if total:
-            _entry_cells(point_offsets, owners)
-        corners = _take(cell_normals, owners)
-        if weights == "area" and total:
-            _weighted(corners, owners, areas)
+        owners = _EntryOwners(point_offsets, total, data.id_dtype)
+        corners = arrays.Permutation(owners, weighted)
         entry_cells = owners if hidden else None
     if total:
         offsets, links = data.topology.point_links()

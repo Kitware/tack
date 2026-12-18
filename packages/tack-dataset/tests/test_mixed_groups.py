@@ -299,6 +299,16 @@ def _gathered(data):
     return out
 
 
+def _same(a, b):
+    """Bit for bit on the CPU. A GPU compiles the in-place read into another kernel,
+    and its compiler may contract a sum differently (Level Zero in debug mode did, by
+    an ulp), which the floating-point baseline permits: floats there within 2 ulp."""
+    if np.issubdtype(np.asarray(a).dtype, np.floating) and tack.get_default_device().type != "cpu":
+        np.testing.assert_array_max_ulp(a, b, maxulp=2)
+    else:
+        np.testing.assert_array_equal(a, b)
+
+
 def _arrays(result):
     """Every array of a filter's result, on the host, in a fixed order."""
     if isinstance(result, td.DataSet):
@@ -350,7 +360,7 @@ def test_filters_read_in_place_compute_as_from_gathered_rows(mode, name):
     theirs = _arrays(call(_gathered(data)))
     assert len(ours) == len(theirs)
     for a, b in zip(ours, theirs):
-        np.testing.assert_array_equal(a, b)
+        _same(a, b)
 
 
 @pytest.mark.parametrize("name", ["contour", "clip", "gradients_points", "cell_centers"])
@@ -358,7 +368,7 @@ def test_filters_over_runs_of_a_type_compute_as_from_gathered_rows(name):
     data = _in_runs(_shapes())
     call = _filters(data)[name]
     for a, b in zip(_arrays(call(data)), _arrays(call(_gathered(data))), strict=True):
-        np.testing.assert_array_equal(a, b)
+        _same(a, b)
 
 
 # ── What a topology keeps ────────────────────────────────────────────────────

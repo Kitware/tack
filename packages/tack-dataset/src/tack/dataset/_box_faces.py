@@ -26,6 +26,11 @@ from tack.arrays import _Implicit, _metadata
 __all__ = ["BoxSetFaces", "face_centers", "face_geometry"]
 
 
+class NoFaceTable(AttributeError, NotImplementedError):
+    """A table of a mesh's derived faces that a box set's faces, numbered by index,
+    do not have: an ``AttributeError`` too, so ``hasattr`` probes answer False."""
+
+
 class BoxSetFaces:
     """A box set's faces (the module's docstring): ``num_faces``, and each box's first
     face (``face_start``, the count after the last). The cells' face incidence is
@@ -62,14 +67,75 @@ class BoxSetFaces:
         # yet take a box set.
         if name.startswith("__"):
             raise AttributeError(name)
-        raise NotImplementedError(
+        raise NoFaceTable(
             f"a box set's faces are numbered by index, with no derived tables ({name!r}): "
-            "net_flux, divergence, perot, face_geometry and face_centers take them")
+            "boundary_faces, net_flux, divergence, perot, face_geometry and face_centers "
+            "take them; a kernel over them (launch_groups('faces')) does not yet")
+
+    def boundary(self):
+        """Gives the faces with one side in their box, sorted: each box's faces on its
+        lower and upper planes along each axis. A box's points are its own, so a face
+        two sibling boxes share is each one's boundary, as the box set's derived faces
+        made it before they were numbered by index.
+
+        Returns
+        -------
+        tack.Array
+            The face ids, ``i64``.
+        """
+        cells = self._cells.numpy().reshape(-1, 3)
+        cx, cy, cz = cells[:, 0], cells[:, 1], cells[:, 2]
+        if self.dimension == 3:
+            counts = 2 * (cy * cz + cx * cz + cx * cy)
+        else:
+            counts = 2 * (cy + cx)
+        starts = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+        with self.face_start.device:
+            out = tack.empty((max(int(starts[-1]), 1),), tack.i64)
+            if len(cells):
+                _box_boundaries(self._cells, self.face_start, tack.array(starts, tack.i64),
+                                self.dimension, out)
+        return out if starts[-1] else out[:0]
 
     def locator(self, positions):
         """``_FaceLocator`` of these faces over the box set's ``positions``."""
         return _FaceLocator(self.face_start, self._cells, self._first, self._shift,
                             positions.origin, positions.spacing, self.dimension)
+
+
+@tack.kernel
+def _box_boundaries(cells, face_start, starts, d, out):
+    # Box b's boundary faces, in index order: its x faces at i = 0 and cx by (k, j),
+    # then its y faces at j = 0 and cy by (k, i), then (3D) its z faces at k = 0 and cz.
+    for b in range(starts.shape[0] - 1):
+        cx = cells[3 * b]
+        cy = cells[3 * b + 1]
+        cz = cells[3 * b + 2]
+        if d == 2:
+            cz = 1
+        at = starts[b]
+        first = face_start[b]
+        for k in range(cz):
+            for j in range(cy):
+                base = first + (cx + 1) * (j + cy * k)
+                out[at] = base
+                out[at + 1] = base + cx
+                at += 2
+        first += (cx + 1) * cy * cz
+        for k in range(cz):
+            for side in range(2):
+                j = side * cy
+                for i in range(cx):
+                    out[at] = first + i + cx * (j + (cy + 1) * k)
+                    at += 1
+        if d == 3:
+            first += cx * (cy + 1) * cz
+            for side in range(2):
+                k = side * cz
+                for j in range(cy):
+                    for i in range(cx):
+                        out[at] = first + i + cx * (j + cy * k)
+                        at += 1
 
 
 class _HexahedronFaces:

@@ -156,7 +156,9 @@ def test_the_boundary_set_is_taken_as_the_faces_hold_it(backend, monkeypatch):
     monkeypatch.setattr(sets.Set, "_adopt", lambda s, flags: (checked.append(s), adopt(s, flags)))
     boundary = td.boundary_faces(data)
     assert not checked
-    assert boundary.ids is faces.boundary()
+    # A structured grid's boundary is computed on each call (its faces are
+    # computed, filters-memory.md D2): the same ids, not the same array.
+    np.testing.assert_array_equal(boundary.ids.numpy(), faces.boundary().numpy())
     expected = np.zeros(faces.num_faces, np.int32)
     expected[faces.boundary().numpy()] = 1
     np.testing.assert_array_equal(boundary.flags().numpy(), expected)

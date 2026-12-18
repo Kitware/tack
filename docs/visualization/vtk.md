@@ -527,6 +527,68 @@ then take `("p", "points")` and `SetInputArrayToProcess`, and `IMPLICIT` the
 ones that take VTK's implicit functions. The built-in algorithms are written
 so.
 
+## Use Tack's filters in ParaView and other applications
+
+`tack.interop.paraview` makes a ParaView proxy, `Tack<Name>`, of every VTK
+algorithm above that has a ParaView panel: all but `Interpolate` (its function
+is a `@tack.func`), `Composite` (its fields are in an order, which a list
+cannot say) and `SlicePlane` (`Slice` with a Plane is it). Each has a property
+for each of its parameters and its ServerManager XML, made when the module is
+imported; nothing in it imports ParaView. The target is ParaView master.
+
+A ParaView Python plugin that imports them all registers them all.
+`packages/tack-dataset/paraview/Tack.py` in Tack's repository is one; any file
+of these two lines is another:
+
+```python
+from tack.interop.paraview import *  # noqa: F403
+
+paraview_plugin_name = "Tack"
+```
+
+ParaView's Python needs Tack: make an environment with `pvpython -m
+paraview.envs create tack requirements.txt` (`tack-dataset`, and
+`tack-core[cuda]` or another backend's extra for a GPU; never the `vtk` wheel,
+which would replace ParaView's own VTK), start ParaView with `--venv` naming
+it (or `PV_VENV`), and load the plugin (Tools > Manage Plugins > Load New, or
+`PV_PLUGIN_PATH`). The filters are in the Filters menu's Tack category.
+
+A panel (`tack.interop.paraview.PANELS`) gives what the parameters cannot:
+ParaView's property names, labels, widgets (an implicit function for Clip,
+Slice, Extract Cells By Region and Extract Points, a transform for Transform,
+a line for Elevation, array menus and their ranges) and defaults, so a state or
+a script moves between ParaView's filter and Tack's by changing the proxy's
+name, for the properties both have. Every filter has a Device property: where
+its input's memory is, or a device of this machine. A wrapper added without a
+panel gets no proxy until it has one (a test lists the wrappers without).
+
+`describe(wrapper)` gives the same panel facts to another application that
+edits the filters without ParaView, such as a web interface, so the two show
+one panel: each parameter's kind, label, documentation, default, menu,
+whether it is a field, a list of values or advanced, the range of its useful
+values, the panel's order, and the devices found here:
+
+<!-- tack-check: paraview-describe -->
+```python
+from tack.interop.paraview import describe
+from tack.interop.vtk.algorithms import Clip, Streamlines
+
+clip = describe(Clip)
+assert list(clip)[:3] == ["by", "value", "inside"]
+assert clip["by"].kind == "field" and clip["by"].attribute == "point"
+assert clip["value"].range == ("field", "by")     # the chosen field's range
+assert clip["subdivision"].advanced               # for higher-order cells
+assert ("Runge-Kutta 4", "rk4") in describe(Streamlines)["integrator"].choices
+assert describe(Streamlines)["seeds"].hidden      # the seeds come on a port
+assert clip["device"].choices[0] == ("(input's)", None)
+```
+
+A wrapper of your own gets a menu from its parameter's `choices`
+(`Parameter("box", "the outside", choices=("box", "cylinder"))`), and a
+parameter that takes VTK objects says which with `accepts`
+(`"vtkImplicitFunction"` for the `IMPLICIT` ones), for an application that
+offers a type and then its properties.
+
 ## Read meshes with polyhedra, repeated points or inside-out cells
 
 `vtk_to_dataset` takes options for meshes as simulation codes write them:

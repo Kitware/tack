@@ -769,8 +769,13 @@ def visible(data, *arguments):
         return (data, *arguments) if arguments else data
     from tack.dataset.algorithms._extract import _keep_cells
 
-    names = {f"__tack_argument{k}__": a for k, a in enumerate(arguments)
-             if isinstance(a, Field) and a.space.topology is data.topology}
+    names = {}
+    for k, argument in enumerate(arguments):
+        if isinstance(argument, Field) and argument.space.topology is data.topology:
+            name = f"__tack_argument{k}__"
+            while name in data.fields:
+                name += "_"
+            names[name] = argument
     source = data
     if names:
         source = DataSet(data.topology, data.geometry, fields={**data.fields, **names},

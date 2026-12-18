@@ -508,17 +508,37 @@ _ASSOCIATIONS = {0: "points", 1: "cells"}
 _SUPPLIED = ("data", "device", "locator", "world")
 
 
-def _field_argument(value):
+def _associated_fields(data, name, where):
+    """Fields dataset_to_vtk exports under this name in point or cell data."""
+    import tack.dataset as td
+
+    kind = getattr(td, _WHERE[where])
+    return [f for f in data.fields.named(name) if isinstance(f.space, kind)
+            or (isinstance(f.space, td.Values) and f.space.on == where)]
+
+
+def _field_argument(value, data=None):
     """A field parameter's value as a Tack field argument: a name as it is, ``(name,
     "points")`` and ``(name, "cells")`` as ``(name, H1)`` and ``(name, Constant)``;
-    anything else (a ``Field``, ``(name, space)``) as it is."""
+    on a known piece also match Values exported at that association. Anything
+    else (a ``Field``, ``(name, space)``) stays as given."""
     import tack.dataset as td
 
     if (isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str)
             and isinstance(value[1], str)):
         if value[1] not in _WHERE:
             raise ValueError(f"a field is at 'points' or 'cells', not {value[1]!r}")
-        return value[0], getattr(td, _WHERE[value[1]])
+        name, where = value
+        kind = getattr(td, _WHERE[where])
+        if data is not None:
+            # A cached Tack output can keep Values on points or cells, which
+            # dataset_to_vtk exports alongside H1 or Constant at that association.
+            matches = _associated_fields(data, name, where)
+            if len(matches) > 1:
+                raise KeyError(f"{name!r} names {len(matches)} fields on {where}: give the space")
+            if matches:
+                return matches[0]
+        return name, kind
     return value
 
 
@@ -761,7 +781,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     image a filter samples onto), converted as the input is.
 
     ``compute(piece)`` gives a Tack dataset from a Tack dataset, by default
-    the function called with the parameters; ``execute(data)`` runs it on a
+    the function called with the parameters; a subclass may write its own,
+    reading its fields with ``input_field``. ``execute(data)`` runs it on a
     dataset or on each piece of a ``PartitionedDataSet``, and a subclass whose
     answer needs every piece overrides it.
 
@@ -868,7 +889,7 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
 
     # ── The arguments ───────────────────────────────────────────────
 
-    def _input_array(self, index):
+    def _input_array(self, index, data=None):
         """The field ``SetInputArrayToProcess`` chose for field parameter ``index``, as a
         field parameter's value, or ``None``."""
         arrays = self.GetInformation().Get(vtkAlgorithm.INPUT_ARRAYS_TO_PROCESS())
@@ -876,9 +897,16 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             return None
         info = self.GetInputArrayInformation(index)
         if not info.Has(vtkDataObject.FIELD_NAME()):
+            if data is not None and info.Has(vtkDataObject.FIELD_ATTRIBUTE_TYPE()):
+                raise ValueError("input_field needs a VTK array selected by name")
             return None
         name = info.Get(vtkDataObject.FIELD_NAME())
-        where = _ASSOCIATIONS.get(info.Get(vtkDataObject.FIELD_ASSOCIATION()))
+        association = info.Get(vtkDataObject.FIELD_ASSOCIATION())
+        where = _ASSOCIATIONS.get(association)
+        if data is not None and where is None:
+            if association != vtkDataObject.FIELD_ASSOCIATION_POINTS_THEN_CELLS:
+                raise ValueError(f"input_field needs point or cell data, got association {association}")
+            where = "points" if _associated_fields(data, name, "points") else "cells"
         return name if where is None else (name, where)
 
     def arguments(self):
@@ -919,6 +947,61 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if getattr(self, "_TAKES_WORLD", False):
             values["world"] = self._run_world
         return values
+
+    def input_field(self, data, name=None):
+        """Gives the field chosen for one of the field parameters.
+
+        For a subclass's own ``compute``; a filter that runs a
+        ``tack.dataset`` function gets its fields through ``arguments``.
+
+        Parameters
+        ----------
+        data : DataSet
+            The Tack dataset ``compute`` was given.
+        name : str, optional
+            The field parameter, one of ``FIELDS``; by default the first.
+
+        Returns
+        -------
+        Field or None
+            The parameter's value resolved on ``data``, or the named VTK input
+            array selected with ``SetInputArrayToProcess`` at this parameter's
+            index in ``FIELDS``. A field expression is evaluated on this
+            piece. Returns ``None`` when no field was selected.
+
+        Raises
+        ------
+        ValueError
+            If the class declares no such parameter or the selected field
+            belongs to another topology, or the VTK selection does not name
+            a point or cell array.
+        KeyError
+            If the chosen field is missing or its name is ambiguous.
+        TypeError
+            If the parameter is neither a field, a field key nor a field
+            expression.
+
+        Notes
+        -----
+        ``compute`` returns a new dataset: ``copy.copy(data)`` with ``fields``
+        assigned leaves the input's fields as they were (``TackAlgorithm``
+        keeps its input between runs).
+        """
+        if name is None:
+            if not self.FIELDS:
+                raise ValueError(f"{type(self).__name__} declares no FIELDS")
+            name = self.FIELDS[0]
+        if name not in self.FIELDS:
+            raise ValueError(f"{name!r} is not one of {type(self).__name__}'s FIELDS "
+                             f"{self.FIELDS}")
+        value = getattr(self, name, None)
+        if value is None:
+            value = self._input_array(self.FIELDS.index(name), data)
+        if value is None:
+            return None
+        from tack.dataset.algorithms._common import _field
+
+        return _field(data, _field_argument(value, data))
 
     def _world(self):
         """The World this run's pieces are spread over: ``world`` (a World, or an mpi4py

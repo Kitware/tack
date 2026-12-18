@@ -512,8 +512,14 @@ skin.upper = 250.0                     # marks the algorithm modified
 assert (source >> skin)().number_of_cells != boundary.number_of_cells
 ```
 
-`compute` runs once per piece of a partitioned input. An algorithm whose
-answer needs every piece overrides `execute(data)` instead. `OUTPUT` names
+`compute` runs once per piece of a partitioned input. If a subclass declares
+`FIELDS = ("velocity", "density")`, its `compute(data)` can call
+`self.input_field(data, "density")` to get the density field on that piece.
+The parameter takes precedence over a named VTK input array at index 1.
+Omitting the parameter name selects the first entry in `FIELDS`. An unset
+parameter with no VTK selection returns `None`.
+
+An algorithm whose answer needs every piece overrides `execute(data)` instead. `OUTPUT` names
 the output's VTK type for a dataset input: `"vtkUnstructuredGrid"` by
 default, `"vtkPolyData"` for a filter of points, lines and surfaces (its cells
 become the polydata's vertices, lines and polygons), or `None` for the input's own

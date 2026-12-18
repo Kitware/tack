@@ -14,6 +14,7 @@ from tack.dataset import ids, shapes
 from tack.dataset.algorithms._common import (
     _close,
     _compact,
+    _converted,
     _crossing,
     _end_at,
     _end_hit,
@@ -31,6 +32,18 @@ from tack.dataset.topology import UnstructuredTopology, uniform_cells
 from tack.runtime.dispatch import on_inputs_device
 
 __all__ = ['contour']
+
+
+def _floating(data, field):
+    """An integer scalar field (a mask, labels) as one of the geometry's floating
+    type, so that it contours as VTK's filters contour it: a mask at 0.5 is the
+    surface between its zeros and ones. Anything else as it is, for
+    `_scalar_floating` to judge."""
+    dtype = arrays.dtype_of(field.values)
+    if arrays.width_of(field.values) or dtype.numpy_dtype.kind not in "iu":
+        return field
+    to = data.dtype if data.dtype in (tack.f32, tack.f64) else tack.f32
+    return Field(field.space, _converted(field.values, to), field.unit, kind=field.kind)
 
 
 def _levels(value, field):
@@ -555,7 +568,10 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
     field : Field or str or tuple
         A scalar field with a basis, or its key: ``H1`` of order 1 (point
         data), ``H1`` above order 1 on the shapes subdivision takes, or ``L2``
-        (DG, an order per cell too).
+        (DG, an order per cell too). An integer field (a mask, labels) is
+        contoured as values of the geometry's floating type, as VTK's filters
+        contour one: a mask of zeros and ones at 0.5 gives the surface between
+        them.
     value : float or sequence of float
         The value, or values: the surfaces of every value, in one dataset
         made in one pass over the cells, with each output cell's value in a
@@ -603,8 +619,8 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
         close; or, of a hierarchy's cell field, ``level``, ``level_field``,
         ``subdivision`` or ``tolerance`` is given.
     TypeError
-        If the field is not a scalar floating field with a basis on the
-        cells, a polyhedral topology's field is not point data, or an
+        If the field is not a scalar field (floating-point or integer) with a
+        basis on the cells, a polyhedral topology's field is not point data, or an
         ``AMRDataSet``'s field is not given by name.
     NotImplementedError
         If an ``H1`` field above order 1 is on cells subdivision does not
@@ -665,7 +681,8 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
         return by_groups(contour, data, field, value, merge_points=merge_points,
                          fields=fields, dimension=dimension, exact=exact,
                          stack=needed(data, field, fields), copied=(field,))
-    value = _in_unit_of(_field(data, field), value, "contour's value")
+    field = _floating(data, _field(data, field))
+    value = _in_unit_of(field, value, "contour's value")
     from tack.dataset.ghosts import visible
 
     # Flying edges leaves hidden and refined cells out in place; elsewhere the
@@ -764,9 +781,11 @@ def _dual_contour(amr, name, value, merge_points, fields, subdivision, tolerance
         names = [*names, (name, name)]
 
     def checked(boxes):
-        # The values in the field's unit and type, from a rank with boxes.
+        # The values in the field's unit and type (an integer field's in the
+        # geometry's floating type), from a rank with boxes.
         field = boxes[0][1].fields[name]
         with boxes[0][1].device:
+            field = _floating(boxes[0][1], field)
             _scalar_floating("contour", field)
             levels, nlevels, several = _levels(_in_unit_of(field, value, "contour's value"),
                                                field)
@@ -779,8 +798,8 @@ def _dual_contour(amr, name, value, merge_points, fields, subdivision, tolerance
         carried = [n for n, _ in _cell_names(amr, fields)]
     with dual.device:
         levels = tack.array(host)
-        return _shaped_surface(dual, _with_basis(dual, dual.fields[name]), levels, nlevels,
-                               several, merge_points, carried, snap=False)
+        return _shaped_surface(dual, _with_basis(dual, _floating(dual, dual.fields[name])),
+                               levels, nlevels, several, merge_points, carried, snap=False)
 
 
 def _triangle_parts(data, field, levels, nlevels, merge_points, snap=True):

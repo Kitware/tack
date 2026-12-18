@@ -28,7 +28,7 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 |---|---|---|
 | [Cut filters' memory](cut-filters-memory.md) | [#318](https://github.com/Kitware/tack/issues/318) | Accepted |
 | [Inspecting device-class objects](inspect-template.md) | [#324](https://github.com/Kitware/tack/issues/324) | Done |
-| [Mutation rules, stage 1](mutation-rules.md) | [#323](https://github.com/Kitware/tack/issues/323) | Accepted |
+| [Mutation rules, stage 1](mutation-rules.md) | [#323](https://github.com/Kitware/tack/issues/323) | Done |
 | [Field quantities](field-quantities.md) | [#467](https://github.com/Kitware/tack/issues/467) | In progress |
 | [Filters over an AMR hierarchy at once](amr-box-sets.md) | [#372](https://github.com/Kitware/tack/issues/372) | Proposed |
 | [Device memory: copies, accounting and spilling](device-memory.md) | [#469](https://github.com/Kitware/tack/issues/469), [#387](https://github.com/Kitware/tack/issues/387) | Proposed |
@@ -40,3 +40,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Crack-free isosurfaces of AMR hierarchies](amr-crack-free-isosurfaces.md) | [#557](https://github.com/Kitware/tack/issues/557) | Proposed |
 | [AMR filters that need neighbours](amr-neighbour-filters.md) | [#580](https://github.com/Kitware/tack/issues/580) | Proposed |
 | [AMR box sets over per-box arrays](box-set-tables.md) | [#583](https://github.com/Kitware/tack/issues/583) | Proposed |
+| [Octrees: filters, distributed forests and rendering](octrees.md) | [#498](https://github.com/Kitware/tack/issues/498) | Proposed |

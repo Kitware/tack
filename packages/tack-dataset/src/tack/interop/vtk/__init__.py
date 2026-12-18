@@ -1319,7 +1319,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     polyhedral : str, optional
         ``None`` (default) reads polyhedra and polygons beside the shapes in
         one ``UnstructuredTopology``; ``"all"`` reads a grid of polyhedra as a
-        ``PolyhedralTopology``, every cell a polyhedron of its faces, and a
+        ``PolyhedralTopology``, every cell a polyhedron of its faces (read as
+        the default does, then ``tack.dataset.as_polyhedra``), and a
         grid of polygons as a ``PolygonalTopology``, its triangles and quads
         polygons too; ``"split"`` (deprecated since 0.8, removed in 0.9) gives
         a ``PartitionedDataSet``: its shaped cells one piece, its polyhedra
@@ -1373,7 +1374,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
         If ``grid`` is none of the types above.
     ValueError
         If ``polyhedral`` is none of its values; polylines or polygons stand
-        beside other cells; a cell type is not a shape Tack has; a structured
+        beside other cells; a cell type is not a shape Tack has; VTK finds
+        no tetrahedra for a convex point set; a structured
         grid's dimensions do not match its coordinates; an AMR block has
         ghost layers or does not fit its box; a hyper tree grid's branching
         factor is not 2; polyhedra are inconsistently wound without
@@ -1393,7 +1395,13 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     VTK Lagrange curves, quadrilaterals or hexahedra of one order ``p``, which
     become linear cells on their corner points, with the geometry and point
     data in ``H1(order=p, basis="equispaced")`` (VTK's Lagrange nodes).
-    Polyhedra stand beside the shapes, their faces matched once. A grid of
+    Polyhedra stand beside the shapes, their faces matched once. Pentagonal and
+    hexagonal prisms (``VTK_PENTAGONAL_PRISM``, ``VTK_HEXAGONAL_PRISM``) are read
+    as polyhedra of VTK's faces of them. A poly vertex (``VTK_POLY_VERTEX``) is
+    read as its vertices, a triangle strip (``VTK_TRIANGLE_STRIP``) as its
+    triangles, and a convex point set (``VTK_CONVEX_POINT_SET``) as the
+    tetrahedra VTK interpolates it on, which take its cell data; the cell
+    global ids are dropped where a cell becomes several. A grid of
     polylines becomes a ``PolylineTopology`` (its lines two-point polylines,
     and no other cells allowed). Polygons (``VTK_POLYGON``) stand beside
     triangles and quads, as polyhedra beside solids (no other cells allowed
@@ -1443,12 +1451,12 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     their own precision with ``dtype=None``. The shared arrays are read-only
     to Tack and hold VTK's arrays alive; what VTK changes in them afterwards,
     Tack sees. What cannot be shared -- an origin to subtract, a type to
-    convert, triangle strips, collapsed hexahedra, polyhedra -- is copied as
-    before. With Metal the default device, ``copy=False`` gives Metal arrays
-    instead, as Apple silicon's unified memory allows with any VTK: the
-    buffers a Metal dataset handed VTK (``dataset_to_vtk(copy=False)``) come
-    back as themselves, memory on whole pages is wrapped in place, and
-    anything else is copied to Metal.
+    convert, triangle strips, poly vertices, prisms and convex point sets,
+    collapsed hexahedra, polyhedra -- is copied as before. With Metal the
+    default device, ``copy=False`` gives Metal arrays instead, as Apple
+    silicon's unified memory allows with any VTK: the buffers a Metal dataset
+    handed VTK (``dataset_to_vtk(copy=False)``) come back as themselves, memory
+    on whole pages is wrapped in place, and anything else is copied to Metal.
 
     **Devices.** With a discrete GPU (CUDA, HIP, Level Zero) the default
     device, an unstructured grid of linear shapes and polyhedra is converted
@@ -1703,11 +1711,166 @@ def _polydata_as_grid(polydata):
     grid.cells = (vtkUnsignedCharArray(np.concatenate(types)),
                   vtkCellArray(offsets=offsets, connectivity=np.concatenate(members)))
     source = np.concatenate(sources)
-    if len(source) == polydata.number_of_cells:  # no strips or poly vertices: the same cells
+    if np.array_equal(source, np.arange(polydata.number_of_cells)):     # the same cells
         grid.GetCellData().ShallowCopy(polydata.GetCellData())
     else:
         _take_cell_data(polydata.GetCellData(), grid.GetCellData(), source)
+        ids = polydata.GetCellData().GetGlobalIds()     # a split cell's would repeat
+        if ids is not None and (np.diff(source) == 0).any():
+            grid.GetCellData().RemoveArray(ids.GetName())
     return grid
+
+
+#: VTK's cells read as others: a poly vertex as its vertices, a triangle strip as
+#: its triangles, a pentagonal or hexagonal prism as a polyhedron, and a convex
+#: point set as its tetrahedra.
+_READ_AS = {2: 1, 6: 5, 15: 42, 16: 42, 41: 10}
+
+
+def _convex_tetrahedra(grid, convex, x):
+    """``(rows, set of each)``: the convex point sets ``convex`` (cell ids of
+    ``grid``, whose points are ``x``) as VTK's triangulation of them, the
+    tetrahedra VTK interpolates them on, each turned to a positive volume and
+    those of none left out. Volumes are taken in f64 from each tetrahedron's
+    first point, so integer and far f32 coordinates keep their sign."""
+    import numpy as np
+    from vtkmodules.vtkCommonCore import vtkIdList
+
+    rows, owners = [], []
+    local = vtkIdList()
+    for k, c in enumerate(convex.tolist()):
+        cell = grid.GetCell(c)
+        cell.TriangulateLocalIds(0, local)
+        rows.append(np.array([cell.GetPointId(local.GetId(i))
+                              for i in range(local.GetNumberOfIds())], np.int64))
+        owners.append(np.full(len(rows[-1]) // 4, k))
+    rows, owners = np.concatenate(rows).reshape(-1, 4), np.concatenate(owners)
+    corners = x[rows].astype(np.float64)
+    edges = corners[:, 1:] - corners[:, :1]
+    volume = np.einsum("ij,ij->i", np.cross(edges[:, 0], edges[:, 1]), edges[:, 2])
+    size = np.abs(edges).max(axis=(1, 2))
+    solid = np.abs(volume) > 1e-12 * size ** 3
+    if np.bincount(owners[solid], minlength=len(convex)).min() == 0:
+        raise ValueError("VTK finds no tetrahedra for a convex point set "
+                         "(VTK_CONVEX_POINT_SET): its points hold no volume")
+    inverted = volume < 0
+    rows[inverted, 1], rows[inverted, 2] = rows[inverted, 2], rows[inverted, 1].copy()
+    return rows[solid], owners[solid]
+
+
+def _as_cells_tack_has(grid):
+    """``grid`` (a ``vtkUnstructuredGrid``) with its poly vertices, triangle strips,
+    prisms and convex point sets read as cells Tack has (``_READ_AS``), on the same
+    points and point data; ``grid`` itself where it has none. Split cells take
+    their cell's data, and the cell global ids are dropped where a cell becomes
+    several. The grid's polyhedra keep their faces."""
+    import numpy as np
+    from vtkmodules.numpy_interface.vtk_constant_array import VTKConstantArray
+    from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkUnstructuredGrid
+
+    from tack.dataset.polyhedra import _ranges
+
+    n = grid.number_of_cells
+    if not n:
+        return grid
+    types = grid.cell_types
+    if isinstance(types, VTKConstantArray):
+        # One type, a number: nothing to scan.
+        if int(types.value) not in _READ_AS:
+            return grid
+        types = np.full(n, int(types.value), np.uint8)
+    else:
+        types = np.asarray(types, np.uint8).reshape(-1)
+        if not _present_types(types) & set(_READ_AS):
+            return grid
+    offsets = np.asarray(grid.cells.offsets_array, np.int64)
+    connectivity = np.asarray(grid.cells.connectivity_array, np.int64)
+    sizes = np.diff(offsets)
+    starts = offsets[:-1]
+    vertices, strips, convex = types == 2, types == 6, types == 41
+    # A poly vertex's points are a cell each, where they are; a strip's triangles
+    # and a convex point set's tetrahedra take its points' place.
+    triangles = np.maximum(sizes - 2, 0)
+    made = np.where(vertices, sizes, np.where(strips, triangles, 1))    # cells of each cell
+    if convex.any():
+        tetrahedra, owner = _convex_tetrahedra(grid, np.flatnonzero(convex), _vtk_points(grid))
+        made[convex] = np.bincount(owner, minlength=int(convex.sum()))
+    width = np.where(vertices, 1, np.where(strips, 3, np.where(convex, 4, sizes)))  # points
+    source = np.repeat(np.arange(n), made)
+    new_offsets = np.concatenate([[0], np.cumsum(width[source])])
+    new_connectivity = connectivity
+    rewritten = strips | convex
+    if rewritten.any():
+        first = np.concatenate([[0], np.cumsum(made * width)])[:-1]    # each cell's first point
+        new_connectivity = np.empty(int(new_offsets[-1]), np.int64)
+        kept = ~rewritten
+        new_connectivity[_ranges(first[kept], sizes[kept])] = connectivity[
+            _ranges(starts[kept], sizes[kept])]
+    if strips.any():
+        rows, _ = _strip_triangles(np.concatenate([[0], np.cumsum(sizes[strips])]),
+                                   connectivity[_ranges(starts[strips], sizes[strips])])
+        new_connectivity[_ranges(first[strips], 3 * triangles[strips])] = rows.reshape(-1)
+    if convex.any():
+        new_connectivity[_ranges(first[convex], 4 * made[convex])] = tetrahedra.reshape(-1)
+    read = np.arange(256, dtype=np.uint8)
+    read[list(_READ_AS)] = list(_READ_AS.values())
+    new_types = vtkUnsignedCharArray(read[types[source]])
+    cells = vtkCellArray(offsets=new_offsets, connectivity=new_connectivity)
+    out = vtkUnstructuredGrid()
+    out.SetPoints(grid.GetPoints())
+    out.GetPointData().ShallowCopy(grid.GetPointData())
+    out.GetFieldData().ShallowCopy(grid.GetFieldData())
+    if (made != 1).any():
+        _take_cell_data(grid.GetCellData(), out.GetCellData(), source)
+        ids = grid.GetCellData().GetGlobalIds()     # a split cell's would repeat
+        if ids is not None and (made > 1).any():
+            out.GetCellData().RemoveArray(ids.GetName())
+    else:
+        out.GetCellData().ShallowCopy(grid.GetCellData())
+    if not np.isin(types, (15, 16, 42)).any():
+        out.cells = (new_types, cells)
+        return out
+    # ── the faces: the grid's own, then the prisms' ──
+    faces_of = np.zeros(n, np.int64)                                # each cell's face count
+    face_sizes, face_points = [], []
+    count = 0                                                       # faces so far
+    own = np.flatnonzero(types == 42)
+    if own.size:
+        locations, faces = grid.polyhedron_face_locations, grid.polyhedron_faces
+        own_offsets = np.asarray(locations.offsets_array, np.int64)
+        faces_of[own] = own_offsets[own + 1] - own_offsets[own]
+        face_sizes.append(np.diff(np.asarray(faces.offsets_array, np.int64)))
+        face_points.append(np.asarray(faces.connectivity_array, np.int64))
+        count = len(face_sizes[0])
+    prisms = {kind: np.flatnonzero(types == kind) for kind in (15, 16)}
+    tables = {kind: _face_tables(kind, int(sizes[members[0]]), int(members[0]))
+              for kind, members in prisms.items() if members.size}
+    for kind, rows in tables.items():
+        faces_of[prisms[kind]] = len(rows)
+    listed_starts = np.concatenate([[0], np.cumsum(faces_of)])
+    listed = np.empty(int(listed_starts[-1]), np.int64)
+    if own.size:
+        listed[_ranges(listed_starts[own], faces_of[own])] = np.asarray(
+            locations.connectivity_array, np.int64)[_ranges(own_offsets[own], faces_of[own])]
+    for kind, rows in tables.items():
+        members = prisms[kind]
+        # A row a prism: its faces' points, by VTK's table of its corners.
+        block = connectivity[starts[members, None] + [i for row in rows for i in row]]
+        face_sizes.append(np.tile([len(row) for row in rows], members.size))
+        face_points.append(block.reshape(-1))
+        listed[_ranges(listed_starts[members], faces_of[members])] = (
+            count + np.arange(members.size * len(rows)))
+        count += members.size * len(rows)
+    face_offsets = np.concatenate([[0], np.cumsum(np.concatenate(face_sizes))])
+    # A poly vertex, a strip or a convex point set has no faces listed, so the cells
+    # it becomes have none.
+    cell_offsets = np.concatenate([[0], np.cumsum(faces_of[source])])
+    out.SetPolyhedralCells(new_types, cells,
+                           vtkCellArray(offsets=cell_offsets, connectivity=listed),
+                           vtkCellArray(offsets=face_offsets,
+                                        connectivity=np.concatenate(face_points)))
+    return out
 
 
 def _merged_grid(grid, tolerance):
@@ -1809,10 +1972,11 @@ def _take_cell_data(source, target, rows):
     """``target`` (empty) given ``source``'s arrays at ``rows``, each its own class,
     name, component names and information (``UNITS_LABEL``), and active where
     ``source``'s was: a gather per array (``_host_take``), where ``CopyData`` takes a
-    ``vtkIdList`` filled one id at a time. An array that is not numeric (strings) is
-    copied by ``InsertTuples`` through such a list."""
+    ``vtkIdList`` filled one id at a time. An array that is not numeric (strings),
+    or a ``vtkBitArray`` (NumPy reads its packed bytes), is copied by
+    ``InsertTuples`` through such a list."""
     import numpy as np
-    from vtkmodules.vtkCommonCore import vtkIdList
+    from vtkmodules.vtkCommonCore import vtkBitArray, vtkIdList
 
     listed = None
     for i in range(source.GetNumberOfArrays()):
@@ -1825,7 +1989,7 @@ def _take_cell_data(source, target, rows):
                 out.SetComponentName(k, array.GetComponentName(k))
         out.SetNumberOfTuples(len(rows))
         out.CopyInformation(array.GetInformation(), 1)
-        if array.IsNumeric():
+        if array.IsNumeric() and not isinstance(array, vtkBitArray):
             values, taken = np.asarray(array), np.asarray(out)
             if values.dtype.kind == "S":            # a vtkCharArray, read as bytes
                 values, taken = values.view(np.int8), taken.view(np.int8)
@@ -1911,6 +2075,8 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
         pieces = (grid.GetPartition(i) for i in range(grid.number_of_partitions))
         return PartitionedDataSet(vtk_to_dataset(piece, **options)
                                   for piece in pieces if piece is not None)
+    if isinstance(grid, vtkUnstructuredGrid):
+        grid = _as_cells_tack_has(grid)
     if isinstance(grid, vtkUnstructuredGrid) and not share:
         # A discrete GPU the default device: VTK's arrays there once, the work
         # there (``_device_read``), where it is what this conversion would do.
@@ -1976,7 +2142,25 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
 
             return _lagrange.to_dataset(grid, present, dtype or tack.f64, id_dtype, shift,
                                         _units_label, float_fields)
-    if isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present:
+    whole = isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present
+    if whole:
+        from tack.dataset.shapes import _BY_ID
+
+        shaped = not (present - set(_BY_ID) - {42})
+    if whole and shaped:
+        # Read as VTK holds the cells, the shapes beside the polyhedra, then every
+        # cell a polyhedron (as_polyhedra): the shapes' faces from their tables, on
+        # the device, and only the polyhedra's matched by point set, where matching
+        # every face on the host was most of the time (#312).
+        from tack.dataset.algorithms.as_polyhedra import as_polyhedra
+
+        data = _vtk_to_dataset(grid, **{**options, "polyhedral": None}, placement=placement,
+                               _device=device, world=world, _stage=_stage)
+        return as_polyhedra(data)
+    if whole:
+        # A cell Tack has no shape for (VTK's pentagonal and hexagonal prisms): every
+        # cell's faces from VTK's face tables, matched by point set on the host, as
+        # before #312.
         topology = _polyhedral_topology(grid, orient=orient, id_dtype=id_dtype)
         geometry, geometry_dtype = _points_geometry(grid, shift, dtype, False)
     elif isinstance(grid, vtkUnstructuredGrid):
@@ -2935,13 +3119,30 @@ def _device_vtk_array(values, n_components=None, name=None):
     """A VTK array over ``values``' device memory (``_stored_on_device``): the VTK
     array ``values`` was shared from where there is one (of that name, if one is
     asked), else ``array_to_vtk`` -- of a copy, if ``values`` is read-only, which
-    a VTK array cannot be."""
+    a VTK array cannot be. A topology's own ids, read-only because they were handed
+    over to it (a filter's output's), are shared as before: VTK reads a mesh's ids
+    and never writes them, and a copy would cost the mesh's ids on the device (#323).
+    An owner's read-only view (``Array.read_only``) is still copied."""
+    from tack import arrays as tack_arrays
+    from tack.lang.array import HANDED_OVER_REMEDY
+
     source = getattr(values, "_vtk_source", None)
     if source is not None and (name is None or source.GetName() == name):
         return source
     if not values._writable:
-        values = values.copy()
+        handed = (getattr(values, "_why_read_only", None) == HANDED_OVER_REMEDY
+                  and not tack_arrays._root(values).sealed)
+        values = _for_vtk(values) if handed else values.copy()
     return array_to_vtk(values, n_components=n_components, name=name)
+
+
+def _for_vtk(values):
+    """``values``' memory as an array that exports it writable, for VTK alone."""
+    out = object.__new__(type(values))
+    out.__dict__.update((k, v) for k, v in vars(values).items()
+                        if k not in ("_sig", "_on_arrays", "_why_read_only"))
+    out._writable = True
+    return out
 
 
 def _set_values(attributes, name, values):

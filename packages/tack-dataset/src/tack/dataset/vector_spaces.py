@@ -463,6 +463,7 @@ class HDiv(Space):
 
     on = "cells"
     mixin = _HDivField
+    _follows_structure = True
 
     def mixin_for(self, key, shape=None):
         if shape is not None and _is_tetrahedral(shape):
@@ -543,6 +544,7 @@ class HCurl(Space):
 
     on = "cells"
     mixin = _HCurlField
+    _follows_structure = True
 
     def mixin_for(self, key, shape=None):
         if shape is not None and _is_tetrahedral(shape):

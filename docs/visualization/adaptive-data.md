@@ -235,7 +235,9 @@ Each rank passes its own boxes of each level and the
 [world](../reference/glossary.md):
 `td.AMRDataSet(levels, ratios, world=tc.World(comm))`. The hierarchy gathers
 every rank's boxes when it is made. Its marks, ghost cells, `average_down`,
-probes and reductions then work across the ranks. An octree's ranks each hold
+probes, reductions and `connected_components` then work across the ranks; a
+region that spans ranks gets one number, as one process numbers the same boxes
+in the same order. An octree's ranks each hold
 whole trees. Its reductions combine every rank's leaves, and a probe sends
 each point to the rank whose trees hold it.
 [Filters over pieces](over-pieces.md) covers worlds and MPI.

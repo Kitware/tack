@@ -96,6 +96,15 @@ graph, small, is joined on every rank.** The links come from the same halo the
 faces' reads use (a cell layer of the siblings and the coarser boxes against this
 rank's).
 
+**As built (step 2).** The pairs come from the hierarchy's box table, not a halo:
+every rank holds the table of every rank's boxes, so a cell on a box's surface finds
+its neighbour's box, and that box's rank, as it finds its own. Each rank sends each
+cell of another rank's box that one of its regions touches, and that rank answers
+with its own region there. Contacts are made unique on the device by one 64-bit key
+before they leave. On AMR-Wind's vortex cores (183M cells, 7,631 regions) the regions
+are those of one process at 1, 2 and 4 ranks; the exchange and the join cost a rank
+0.1 s on an RTX 4060 Ti and 0.6 s on the CPU.
+
 ### D5. The box set's faces
 
 **Recommendation: each box's own faces, numbered by index (each box's x faces, then
@@ -200,8 +209,8 @@ fluxes give zero divergence in every visible cell. The reflux costs 84 ms,
 
 Each step a pull request:
 
-1. **`connected_components` of a hierarchy on one rank** (D1 to D3).
-2. **Over MPI ranks** (D4).
+1. **`connected_components` of a hierarchy on one rank** (D1 to D3). Done.
+2. **Over MPI ranks** (D4). Done.
 3. **The box set's faces and `net_flux`, `divergence`, `perot`** (D5, D8) without
    the reflux, checked against box by box. Done.
 4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7). Done, on one rank.

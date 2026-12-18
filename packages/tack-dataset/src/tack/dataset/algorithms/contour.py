@@ -472,7 +472,7 @@ def _cells_of_dimension(data, field, dimension):
     from tack.dataset.dataset import DataSet
     from tack.dataset.ghosts import keep_marks
 
-    keep = tack.zeros((data.num_cells,), tack.i32)
+    keep = tack.zeros((data.num_cells,), tack.u8)
     for group in data.topology.groups():
         if group.count and group.shape.DIMENSION == dimension:
             _flag_cells(group.view(), keep)

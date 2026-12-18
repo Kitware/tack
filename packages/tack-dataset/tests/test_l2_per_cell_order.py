@@ -151,6 +151,23 @@ def test_integrals_and_gradients(cells, curved):
     np.testing.assert_allclose(gradient, _quadratic_gradient(positions), rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("cells", ["hexahedra", "tetrahedra"])
+def test_gradients_at_the_points_of_an_order_per_cell(cells):
+    """At the points, of an order per cell: each cell's gradient at the point, exact for
+    the quadratic at every order, averaged. The cells' gradients at their corners are
+    stored first here, a shape's cells being split by order (gradients' `_handle`)."""
+    data = _mesh(cells)
+    space = td.L2(data, order=_orders(data))
+    data.fields["w"] = td.interpolate(data, _quadratic, space, dtype=tack.f64)
+    data.fields["v"] = td.Field(space, tack.array(np.stack(
+        [data.fields["w"].values.numpy()] * 3, axis=1), tack.vec3(tack.f64)))
+    x = data.positions()
+    np.testing.assert_allclose(td.gradients(data, "w", at="points").values.numpy(),
+                               _quadratic_gradient(x), rtol=0, atol=1e-10)
+    np.testing.assert_allclose(td.gradients(data, "v", at="points").values.numpy(),
+                               np.tile(_quadratic_gradient(x), 3), rtol=0, atol=1e-10)
+
+
 @tack.func
 def _identity(x):
     return x

@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Averaging over each point's cells, through the point links: ``gradients(at="points")``,
-``to_points`` and ``surface_normals``.
+"""Averaging over each point's cells, through the point links: ``to_points`` and
+``surface_normals``; ``gradients(at="points")`` sums as these do in kernels of its own,
+each corner's gradient computed where they read it (``gradients._mean_short``).
 
 A point's links are a segment of the links' entries (``point_links``: CSR by
 point), so a point's mean is a segmented mean, ``tack.algorithms.segment_reduce``

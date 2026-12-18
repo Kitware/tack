@@ -47,8 +47,8 @@ def face_centers(data):
 
     Parameters
     ----------
-    data : DataSet
-        The dataset.
+    data : DataSet or AMRDataSet
+        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).
 
     Returns
     -------
@@ -62,7 +62,9 @@ def face_centers(data):
     from each box's origin and spacing when read.
     """
     from tack.dataset import _box_faces
+    from tack.dataset.box_set import over_box_set
 
+    data = over_box_set(data, [])
     if _box_faces.image_geometry(data):
         # Each box's faces by index, computed from its image when read.
         return Field(Values(data, "faces"), _box_faces.face_centers(data), data.unit)

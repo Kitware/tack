@@ -281,6 +281,21 @@ class _HexahedronFaces:
         """The axis of local face ``f``'s normal: 0, 1 or 2."""
         return f // 2
 
+    @tack.func
+    def box_cell(self, c):
+        """The cell's box (the box set's) and its index ``(i, j, k)`` in the box."""
+        return self.boxes[c[2] // self.cz], c[0], c[1], c[2] % self.cz
+
+    @tack.func
+    def local_face(self, a, up):
+        """The cell's local face on axis ``a``: its upper one if ``up`` is 1."""
+        return 2 * a + up
+
+    @tack.func
+    def cells_along(self, a):
+        """The boxes' cells along axis ``a`` (a group's boxes are all one shape)."""
+        return self.cx if a == 0 else (self.cy if a == 1 else self.cz)
+
 
 class _QuadFaces:
     """A 2D box set's cell's faces, its edges (mixed into ``box_set._BoxSetQuads``):
@@ -325,6 +340,21 @@ class _QuadFaces:
     @tack.func
     def face_axis(self, c, f):
         return 1 - f % 2
+
+    @tack.func
+    def box_cell(self, c):
+        return self.boxes[c[1] // self.cy], c[0], c[1] % self.cy, 0 * c[0]
+
+    @tack.func
+    def local_face(self, a, up):
+        out = 2 if up == 1 else 0                       # y faces: +y, -y
+        if a == 0:
+            out = 1 if up == 1 else 3                   # x faces: +x, -x
+        return out
+
+    @tack.func
+    def cells_along(self, a):
+        return self.cx if a == 0 else (self.cy if a == 1 else 1 + 0 * self.cx)
 
 
 @tack.device_class
@@ -381,6 +411,22 @@ class _FaceIndex:
         j = (local // nx) % ny
         k = local // (nx * ny)
         return b, axis, i, j, k
+
+    @tack.func
+    def number(self, b, axis, i, j, k):
+        """The face of box ``b`` on ``axis`` at index ``(i, j, k)`` (``where``'s
+        inverse)."""
+        cx = self.cells[3 * b]
+        cy = self.cells[3 * b + 1]
+        cz = self.cells[3 * b + 2]
+        out = self.face_start[b]
+        if axis == 0:
+            out += i + (cx + 1) * (j + cy * k)
+        elif axis == 1:
+            out += (cx + 1) * cy * cz + i + cx * (j + (cy + 1) * k)
+        else:
+            out += (cx + 1) * cy * cz + cx * (cy + 1) * cz + i + cx * (j + cy * k)
+        return out
 
     @tack.func
     def axis(self, f):

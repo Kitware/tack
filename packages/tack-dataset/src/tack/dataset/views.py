@@ -1555,6 +1555,29 @@ class _FaceIncidence:
         return (r + d) % m if (o & 1) == 0 else (r - d + m) % m
 
 
+class _GridFaceIncidence(_FaceIncidence):
+    """A structured grid's cell's faces, computed from its index ``c = (i, j, k)``
+    through ``face_grid`` (``_structured_incidence._FaceIndex``), with no division:
+    the tables ``side_face``/``side_slot``/``side_orientation`` compute the same
+    from an entry's number, dividing it back into its cell."""
+
+    @tack.func
+    def face_id(self, c, f):
+        p = self.point_index(c, 0)
+        return self.face_grid.face_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]), f)
+
+    @tack.func
+    def face_side(self, c, f):
+        p = self.point_index(c, 0)
+        return self.face_grid.slot_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]), f)
+
+    @tack.func
+    def face_orientation(self, c, f):
+        p = self.point_index(c, 0)
+        return self.face_grid.orientation_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]),
+                                             f)
+
+
 class _FaceWalk:
     """A shape-based cell's faces as a polyhedral cell's are walked -- the entity
     methods both paths share, so face-based algorithms run on either: the counts
@@ -1593,6 +1616,20 @@ class _EdgeIncidence:
     def edge_sign(self, c, e):
         """+1 if the cell's local edge ``e`` runs from the edge's low point id to its high one."""
         return self.side_sign[self.edge_start + self.index(c) * self.NUM_EDGES + e]
+
+
+class _GridEdgeIncidence(_EdgeIncidence):
+    """A structured grid's cell's edges, computed from its index ``c = (i, j, k)``
+    through ``edge_grid`` (``_structured_incidence._EdgeIndex``)."""
+
+    @tack.func
+    def edge_id(self, c, e):
+        p = self.point_index(c, 0)
+        return self.edge_grid.edge_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]), e)
+
+    @tack.func
+    def edge_sign(self, c, e):
+        return self.edge_grid.sign[e]
 
 
 # ── Storage: what get(k) reads ──────────────────────────────────────

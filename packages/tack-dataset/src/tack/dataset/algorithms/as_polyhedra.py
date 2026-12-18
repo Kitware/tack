@@ -16,7 +16,7 @@ __all__ = ['as_polyhedra']
 
 @tack.kernel
 def _face_sizes(kinds, sizes):
-    for f in range(kinds.shape[0]):
+    for f in range(len(kinds)):
         sizes[f] = 3 if kinds[f] == shapes.TRIANGLE else 4
 
 

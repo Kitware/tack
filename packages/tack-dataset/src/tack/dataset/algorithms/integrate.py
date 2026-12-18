@@ -630,8 +630,7 @@ class _Weights:
         return self._points
 
     def _point_weights(self):
-        from tack.algorithms import segment_reduce
-        from tack.arrays import Permutation
+        from tack.dataset.algorithms._links import reduce_links
         from tack.dataset.topology import (
             StructuredTopology,
             UnstructuredTopology,
@@ -667,8 +666,7 @@ class _Weights:
         weights = tack.zeros((data.num_points,), data.dtype)
         if total and data.num_points:
             offsets, entries = topology.point_links()
-            segment_reduce(Permutation(entries, corners), offsets, op="sum", out=weights,
-                           empty="keep")
+            reduce_links(offsets, entries, corners, "sum", weights)
         return weights
 
 

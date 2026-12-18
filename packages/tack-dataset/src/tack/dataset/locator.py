@@ -670,7 +670,7 @@ _MAX_FACES = 6
 @tack.kernel
 def _face_neighbors(sides, per_cell, neighbors):
     # Each interior face makes its two cells neighbours, in their local faces' slots.
-    for f in range(sides.shape[0]):
+    for f in range(len(sides)):
         s = sides[f]
         if s[2] >= 0:
             neighbors[per_cell * s[0] + s[1]] = s[2]
@@ -1015,8 +1015,9 @@ class CellLocator:
 
         Returns
         -------
-        tack.Array or None
-            ``_MAX_FACES`` ids a cell, cell ``c``'s across its local face ``k`` at
+        tack.Array or tack.arrays implicit array or None
+            ``_MAX_FACES`` ids a cell (computed on a structured grid), cell ``c``'s
+            across its local face ``k`` at
             ``_MAX_FACES * c + k``, -1 where there is none (the boundary, a face it
             does not have); ``None`` for a topology whose cells are not solids, or
             that has polyhedra, alone or beside shapes.
@@ -1024,7 +1025,7 @@ class CellLocator:
         Notes
         -----
         It costs ``_MAX_FACES`` ids a cell (1.1 GB at 46.9M cells), and the
-        faces' derivation the first time. They depend on the cells alone, so
+        faces' derivation the first time; nothing on a structured grid. They depend on the cells alone, so
         the topology keeps them, not the locator: a locator made again for moved
         points finds them made.
         """
@@ -1032,11 +1033,18 @@ class CellLocator:
         topology = data.topology._current()
         if topology.dimension != 3 or self.polyhedral or not data.num_cells:
             return None
+        from tack.dataset.topology import StructuredTopology
+
         neighbors = topology.__dict__.get("_cell_neighbors")
-        if neighbors is None:
+        if neighbors is None and isinstance(topology, StructuredTopology):
+            from tack.dataset._structured_incidence import cell_neighbors
+
+            # The next cell along each face's axis: computed, stored nowhere.
+            neighbors = topology._cell_neighbors = cell_neighbors(topology)
+        elif neighbors is None:
             neighbors = tack.full((_MAX_FACES * data.num_cells,), -1, data.id_dtype)
             sides = topology.faces().sides
-            if sides.shape[0]:
+            if arrays.size_of(sides):
                 _face_neighbors(sides, _MAX_FACES, neighbors)
             topology._cell_neighbors = topology._derived(neighbors)
         return neighbors

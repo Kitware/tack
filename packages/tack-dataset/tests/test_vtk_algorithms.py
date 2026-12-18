@@ -536,6 +536,73 @@ def test_a_name_both_kinds_have_is_refused_unless_told_which():
     assert threshold.error is not None
 
 
+class _Doubled(ta.TackAlgorithm):
+    """A filter of its own ``compute``: its chosen field doubled, as ``doubled``."""
+
+    OUTPUT = None
+    FIELDS = ("field",)
+    field = ta.Parameter(None, "the field to double")
+    seen = None
+
+    def compute(self, data):
+        import copy
+
+        f = self.input_field(data)
+        type(self).seen = f
+        if f is None:
+            return data
+        doubled = tack.empty_like(f.values)
+        _double(f.values, doubled)
+        out = copy.copy(data)
+        out.fields = {**data.fields, "doubled": td.Field(f.space, doubled, f.unit)}
+        return out
+
+
+@tack.kernel
+def _double(values, out):
+    for i in range(values.shape[0]):
+        out[i] = 2.0 * values[i]
+
+
+def test_a_filters_own_compute_reads_the_chosen_field():
+    grid = _two_of_one_name()
+    doubled = _Doubled()
+    doubled.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, "p")
+    out = doubled(grid)
+    assert isinstance(_Doubled.seen.space, td.H1)
+    np.testing.assert_allclose(np.asarray(out.point_data["doubled"]),
+                               2 * np.asarray(grid.point_data["p"]), rtol=1e-6)
+    doubled.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, "p")
+    out = doubled(grid)
+    assert isinstance(_Doubled.seen.space, td.Constant)
+    np.testing.assert_allclose(np.asarray(out.cell_data["doubled"]), 2e6)
+    # A parameter set wins over the input arrays.
+    doubled.field = ("p", "points")
+    doubled(grid)
+    assert isinstance(_Doubled.seen.space, td.H1)
+
+
+def test_input_field_leaves_the_input_as_it_was_and_is_none_unchosen():
+    doubled = _Doubled()
+    out = doubled(_wavelet()())                  # nothing chosen: the input as it was
+    assert _Doubled.seen is None and "doubled" not in out.point_data.keys()
+    doubled.field = "RTData"
+    source = _wavelet()                          # held: a port does not own its producer
+    doubled.SetInputConnection(source.GetOutputPort())
+    doubled.Update()
+    kept = doubled._dataset(doubled.GetInputDataObject(0, 0), doubled.device)
+    assert "doubled" not in kept.fields          # a new dataset, the kept one unchanged
+    with pytest.raises(ValueError, match="FIELDS"):
+        doubled.input_field(kept, "other")
+
+
+def test_input_field_names_both_kinds_unless_told_which():
+    doubled = _Doubled(field="p")
+    doubled.SetInputDataObject(0, _two_of_one_name())
+    doubled.Update()
+    assert isinstance(doubled.error, KeyError) and "2 fields" in str(doubled.error)
+
+
 # ── VTK's implicit functions ────────────────────────────────────────
 
 def _boolean(operation):

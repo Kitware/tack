@@ -761,7 +761,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     image a filter samples onto), converted as the input is.
 
     ``compute(piece)`` gives a Tack dataset from a Tack dataset, by default
-    the function called with the parameters; ``execute(data)`` runs it on a
+    the function called with the parameters; a subclass may write its own,
+    reading its fields with ``input_field``. ``execute(data)`` runs it on a
     dataset or on each piece of a ``PartitionedDataSet``, and a subclass whose
     answer needs every piece overrides it.
 
@@ -919,6 +920,58 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if getattr(self, "_TAKES_WORLD", False):
             values["world"] = self._run_world
         return values
+
+    def input_field(self, data, name=None):
+        """Gives the field chosen for one of the field parameters.
+
+        For a subclass's own ``compute``; a filter that runs a
+        ``tack.dataset`` function gets its fields through ``arguments``.
+
+        Parameters
+        ----------
+        data : DataSet
+            The Tack dataset ``compute`` was given.
+        name : str, optional
+            The field parameter, one of ``FIELDS``; by default the first.
+
+        Returns
+        -------
+        Field or None
+            The parameter's value if it is set, else the array
+            ``SetInputArrayToProcess`` chose (VTK's input arrays, in
+            ``FIELDS``' order), as a field of ``data``; ``None`` if neither
+            names one.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is not one of ``FIELDS``, or the class declares none.
+        KeyError
+            If a point and a cell field share the chosen name and the
+            association is not given, as ``arguments`` refuses it.
+
+        Notes
+        -----
+        ``compute`` returns a new dataset: ``copy.copy(data)`` with ``fields``
+        assigned leaves the input's fields as they were (``TackAlgorithm``
+        keeps its input between runs).
+        """
+        if name is None:
+            if not self.FIELDS:
+                raise ValueError(f"{type(self).__name__} declares no FIELDS")
+            name = self.FIELDS[0]
+        if name not in self.FIELDS:
+            raise ValueError(f"{name!r} is not one of {type(self).__name__}'s FIELDS "
+                             f"{self.FIELDS}")
+        value = getattr(self, name, None)
+        if value is None:
+            value = self._input_array(self.FIELDS.index(name))
+        if value is None:
+            return None
+        value = _field_argument(value)
+        if not isinstance(value, (str, tuple)):
+            return value                                      # a Field given as it is
+        return data.fields[value]
 
     def _world(self):
         """The World this run's pieces are spread over: ``world`` (a World, or an mpi4py

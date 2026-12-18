@@ -9,10 +9,11 @@ VTK's cell grids have a third order-2 basis beside the complete one (`C2`,
 Tack's order 2) and serendipity (`I2`, Tack's `basis="serendipity"`): `F2`,
 the complete order 2 plus bubble functions. Two of VTK's classic cell types,
 the 13-node quadratic and the 19-node triquadratic pyramid, live in its
-pyramid space. Tack reads none of them today: `vtk_to_dataset` refuses an
-`F2` cell grid shape, leaves out an `F2` attribute, and refuses both pyramid
-types, since reading them into Tack's complete order 2 would lose the
-bubbles.
+pyramid space, and a third, the 7-node biquadratic triangle, is its triangle.
+Tack reads none of them exactly today: `vtk_to_dataset` refuses an `F2` cell
+grid shape, leaves out an `F2` attribute, and refuses both pyramid types,
+since reading them into Tack's complete order 2 would lose the bubbles; the
+triangle it reads into its order 3, which raises every cell of the grid.
 
 This plan adds the basis as `basis="enriched"`, at order 2, on every shape. It
 is the complete space but on tetrahedra, wedges, pyramids and triangles, which
@@ -88,6 +89,18 @@ Tack stores no value there (`face_dofs` is `-(2 + face)`,
 corners (`views._PyramidCentres.dof_value`), so its trace is the neighbour's.
 In `F2` every triangle face has the same seven functions from every side.
 
+The pyramid's row is checked with `vtkTriQuadraticPyramid`: on each of its
+four triangle faces, 7 of its 19 functions are alive, and their traces lie in
+the quadratics plus the cubic bubble to 5e-15. Its first 18 functions alone,
+Tack's order 2, also span all 7. So the pyramid's face function and the
+tetrahedron's face bubble have the same trace, which D4 rests on.
+
+**VTK's seven-node triangle is the enriched triangle.**
+`vtkBiQuadraticTriangle` (34)'s functions lie in the quadratics plus the cubic
+bubble to 1.6e-15, with rank 7. `_lagrange._CLASSIC` reads it into Tack's
+order 3 today (`34: ("Triangle", 3)`), which raises the order of every cell in
+the grid.
+
 **Today's refusals** ([#665](https://github.com/Kitware/tack/pull/665), for #346): `_cellgrid._refuse_shape_basis`
 refuses an `F` shape; an `F` attribute is left out with a warning; types 27
 and 37 are in `_lagrange.REFUSED`.
@@ -112,7 +125,8 @@ The enriched space is defined on every shape Tack has at order 2:
   copies values without evaluating anything, matching nodes by their
   coordinates (D3).
 - **Triangles:** the seven-node triangle (corners, edge middles, centroid). VTK
-  has no triangle `F2`, but it is the trace of the three above, and a surface
+  has no triangle `F2`, but it is the trace of the three above and VTK's
+  `vtkBiQuadraticTriangle` (34), and a surface
   of an enriched volume (`extract_surface`, the face traces) needs it.
 - **Hexahedra, quads, edges, vertices:** the complete space, whose faces
   already have a node at their centres.
@@ -153,27 +167,34 @@ complete space is unchanged.
 
 ### D5. The functions on the device
 
-As the order-2 pyramid's are today (`shapes._PYRAMID_QUADRATIC`): each
-function's Bernstein coefficients, in the cell's own form, as small tables:
-simplex Bernstein of degree 4 on tetrahedra and 3 on triangles, triangle
-degree 3 times segment degree 2 on wedges, tensor degree (2, 2, 3) in the
-collapsed coordinates on pyramids, where the 19th function fits the same table
-as the 18. Values, gradients and Hessians are Bernstein sums, and `value_range`,
-`flatness` and `control_box` read the coefficients, so the cutting filters
-bound enriched cells as they bound others. Coefficients are computed in exact
+There are two ways to evaluate them:
+
+- **(a) Bernstein tables for every function,** as the order-2 pyramid's are
+  today (`shapes._PYRAMID_QUADRATIC`): each function's Bernstein coefficients
+  in the cell's own form, as small tables: simplex Bernstein of degree 4 on
+  tetrahedra and 3 on triangles, triangle degree 3 times segment degree 2 on
+  wedges, tensor degree (2, 2, 3) in the collapsed coordinates on pyramids.
+  Values, gradients and Hessians are Bernstein sums. A tetrahedron's table is
+  15 functions of 35 coefficients each.
+- **(b) The complete space's functions plus corrected bubbles,** VTK's own
+  form: each `F2` function is a `C2` function plus multiples of the bubbles,
+  so a field is a quadratic, which Tack's views evaluate today, plus a sum of
+  bubbles (five on a tetrahedron, three on a wedge, one on a triangle), each
+  weighted by a combination of the cell's values.
+
+Either way `value_range`, `flatness` and `control_box` read Bernstein
+coefficients in the cell's form above, so the cutting filters bound enriched
+cells as they bound others. In (b) the bubbles keep their Bernstein
+coefficients as tables, and a cell's coefficients are its quadratic part's,
+raised to the cell's degree, plus each bubble's times its weight. Since a
+polynomial's Bernstein coefficients are unique, these are the numbers (a)
+reads, and the bounds are the same. Coefficients are computed in exact
 arithmetic and stored scaled to integers where they can be, so f32 loses
 nothing in the tables themselves.
 
-The alternative is VTK's own form: the complete space's functions, which
-Tack's views evaluate today, plus a few bubbles with corrections (each `F2`
-function is a `C2` function plus multiples of the bubbles), with Bernstein
-coefficients only for `value_range`, `flatness` and `control_box`. A
-tetrahedron's tables are 15 functions of 35 coefficients each in the first
-form, against the quadratic's ten and four bubbles in the second.
-
-**Recommendation:** VTK's form on tetrahedra and wedges, where it reuses the
-quadratic views and keeps kernels small; the pyramid's table, which takes the
-19th function at no cost.
+**Recommendation:** (b) on tetrahedra, wedges and triangles, where it reuses
+the quadratic views and keeps kernels small; (a) on pyramids, whose 19th
+function fits the same table as the 18 at no cost.
 
 ### D6. `L2`
 
@@ -218,19 +239,25 @@ two spaces.
   pyramids' `C2` are (`_copied_pyramids`); `vtkTriQuadraticPyramid` (37) copied;
   `vtkQuadraticPyramid` (27) evaluated at the enriched pyramid's six nodes it
   lacks with VTK's own functions, exactly (the numbers in "Where things
-  stand"). A grid of other
+  stand"); `vtkBiQuadraticTriangle` (34) copied, no longer read into order 3.
+  A grid of other
   order-2 cells beside them reads into the enriched space, the complete cells'
   missing nodes from VTK's functions, as `_lagrange.to_dataset` fills a hex20's
   today.
-- **Out:** cell grids as `F2` on tetrahedra, wedges and pyramids and `C2`
-  elsewhere, exactly. An unstructured grid has no 15-node tetrahedron or
-  21-node wedge. Lagrange cells of the orders that hold them (4 and 3) and
-  pyramids as `vtkTriQuadraticPyramid` would each be exact, but their nodes do
-  not meet on a shared triangle face, so the grid would be cracked; writing
-  every cell at one order that holds them all raises the hexahedra too; and
-  projecting onto the complete order 2 loses the bubbles. So
-  `dataset_to_vtk(higher_order=True)` refuses an enriched field, naming
-  `cell_grid=True`.
+- **Out, unstructured grids:** triangles as `vtkBiQuadraticTriangle` (34),
+  pyramids as `vtkTriQuadraticPyramid` (37), and the complete shapes as today,
+  all exactly, so a surface of an enriched volume (`extract_surface`) goes out
+  whole. An unstructured grid has no 15-node tetrahedron or 21-node wedge.
+  Lagrange cells of the orders that hold them (4 and 3) would each be exact,
+  but their nodes do not meet a neighbour's on a shared triangle face, so the
+  grid would be cracked; writing every cell at one order that holds them all
+  raises the hexahedra too; and projecting onto the complete order 2 loses the
+  bubbles. So `dataset_to_vtk(higher_order=True)` refuses an enriched field on
+  tetrahedra or wedges alone, naming `cell_grid=True`.
+- **Out, cell grids:** `F2` on tetrahedra, wedges and pyramids and `C2` on
+  hexahedra, quads and edges, exactly. Cell grids have no triangle `F2`, and
+  `C2` would drop the bubble, so an enriched field on triangles is refused,
+  naming `higher_order=True`.
 - **MFEM** has no such spaces: refused.
 
 **Recommendation:** as above.

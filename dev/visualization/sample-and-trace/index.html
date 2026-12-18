@@ -2775,6 +2775,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#stop-a-long-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stop a long run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#details" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6131,6 +6142,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#stop-a-long-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stop a long run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#details" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6644,6 +6666,51 @@ walk finds the cell the search would, so the paths are the same, bit for bit:</p
 <span class="k">assert</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">uniform</span><span class="o">.</span><span class="n">positions</span><span class="p">(),</span> <span class="n">default</span><span class="o">.</span><span class="n">positions</span><span class="p">())</span>
 <span class="k">assert</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">walking</span><span class="o">.</span><span class="n">positions</span><span class="p">(),</span> <span class="n">default</span><span class="o">.</span><span class="n">positions</span><span class="p">())</span>
 </code></pre></div>
+<h2 id="stop-a-long-run">Stop a long run<a class="headerlink" href="#stop-a-long-run" title="Permanent link">&para;</a></h2>
+<p>An application that lets its user change a parameter while a trace runs,
+a web interface without an Apply button say, stops the run it no longer
+needs. <code>stop_when(should_stop)</code> says how to tell: within the block,
+<code>advect</code> and <code>streamlines</code> call <code>should_stop()</code> between their launches and
+between their rounds over pieces, and raise <code>Stopped</code> once it returns true.
+What they were making is dropped; their inputs are as they were, so the next
+call starts afresh.</p>
+<!-- tack-check: stop-when -->
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tack.dataset</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">td</span>
+
+<span class="n">tack</span><span class="o">.</span><span class="n">set_default_device</span><span class="p">(</span><span class="s2">&quot;cpu&quot;</span><span class="p">)</span>
+
+<span class="n">data</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">uniform_grid</span><span class="p">((</span><span class="mi">11</span><span class="p">,</span> <span class="mi">11</span><span class="p">,</span> <span class="mi">3</span><span class="p">),</span> <span class="n">origin</span><span class="o">=</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.1</span><span class="p">),</span> <span class="n">spacing</span><span class="o">=</span><span class="p">(</span><span class="mf">0.2</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">))</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">positions</span><span class="p">()</span>
+<span class="n">rotation</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="o">-</span><span class="n">x</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">x</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">x</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)],</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="n">data</span><span class="o">.</span><span class="n">fields</span><span class="p">[</span><span class="s2">&quot;velocity&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">Field</span><span class="p">(</span><span class="n">td</span><span class="o">.</span><span class="n">H1</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">tack</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rotation</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">tack</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="n">tack</span><span class="o">.</span><span class="n">f32</span><span class="p">)))</span>
+<span class="n">pieces</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">ghost_layers</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="n">seeds</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.5</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.75</span><span class="p">,</span> <span class="mi">0</span><span class="p">]],</span> <span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+
+<span class="n">cancelled</span> <span class="o">=</span> <span class="n">threading</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span>
+<span class="n">cancelled</span><span class="o">.</span><span class="n">set</span><span class="p">()</span>               <span class="c1"># as the interface&#39;s thread does when the user changes a parameter</span>
+<span class="k">try</span><span class="p">:</span>
+    <span class="k">with</span> <span class="n">td</span><span class="o">.</span><span class="n">stop_when</span><span class="p">(</span><span class="n">cancelled</span><span class="o">.</span><span class="n">is_set</span><span class="p">):</span>
+        <span class="n">paths</span> <span class="o">=</span> <span class="n">td</span><span class="o">.</span><span class="n">streamlines</span><span class="p">(</span><span class="n">pieces</span><span class="p">,</span> <span class="s2">&quot;velocity&quot;</span><span class="p">,</span> <span class="n">seeds</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">,</span> <span class="mi">100</span><span class="p">)</span>
+<span class="k">except</span> <span class="n">td</span><span class="o">.</span><span class="n">Stopped</span><span class="p">:</span>
+    <span class="n">paths</span> <span class="o">=</span> <span class="kc">None</span>
+<span class="k">assert</span> <span class="n">paths</span> <span class="ow">is</span> <span class="kc">None</span>
+</code></pre></div>
+<p><code>should_stop</code> is called on the algorithm's thread, so it must be quick:
+reading a flag another thread sets, as here. The setting is per thread, so
+run the algorithm on a worker thread and set the flag from the interface's.
+A stop already requested takes effect before the first advection launch.
+One launch runs to completion. On the CPU a dataset in one piece is traced
+in one launch. Longer GPU traces are split into launches. Over MPI
+ranks the decision is collective: if any rank's <code>should_stop</code> says stop,
+every rank raises <code>Stopped</code> at the same round, so none is left waiting for
+another. Tack's VTK algorithms stop this way when VTK's abort flag is set
+(<a href="../vtk/#stop-a-running-algorithm">VTK</a>). A filter of your own looks with
+<code>check_stop()</code> between its launches.</p>
 <h2 id="details">Details<a class="headerlink" href="#details" title="Permanent link">&para;</a></h2>
 <p><strong><code>rk45</code> and divergent flow.</strong> The adaptive integrator's step control makes
 yes-or-no choices. Where paths diverge, in a recirculation or at a wall, a

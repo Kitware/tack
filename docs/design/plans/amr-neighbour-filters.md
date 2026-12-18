@@ -112,9 +112,30 @@ y, then z, x fastest), the boxes' end to end; a face that two sibling boxes shar
 in both, each box's own, as AMReX keeps fluxes per box.**
 
 - **Face geometry by index:** centers, areas and normals from the box's spacing, no
-  derived face table (a face table of 183M cells would be about 550M faces).
+  derived face table (AMR-Wind's 183M cells have 570M faces).
 - **Shared faces:** the two copies hold the same flux when each box computes it with
   its neighbour's values in a ghost layer, as `upwind_flux` will (D6).
+
+**As built (step 3).** `BoxSetTopology.faces()` numbers each box's faces this way
+(`_box_faces.py`). A cell's faces come from its index (a mixin of the box set's
+cell views), and `face_geometry` and `face_centers` of a box set are implicit
+arrays, so a face stores nothing. Every normal is along +x, +y or +z, which makes a
+face's side 0 the cell below it, even on a box's lower boundary, where the box has
+no such cell. `perot` of a box set takes each axis's mean of a cell's two faces,
+which is Perot's sum on a cuboid. On AMR-Wind (183M cells, 570M faces), on an RTX
+4060 Ti, `net_flux`, `divergence` and `perot` take 15, 23 and 19 ms.
+
+The tables every mesh's faces have are implicit arrays too, computed from a face's
+number: `rows` (its points, going round outward from its side 0), `kinds` (all
+quads, or edges in 2D), `sides` (`[cell0, local0, cell1, local1]`), `groups()`
+(one group, whose view is the derived faces') and `boundary()`. So the filters
+written for any mesh's faces run on a box set's: `jump`, `traces`, `upwind_flux`,
+a kernel over `"faces"` or a set of them, and `extract_surface(faces=...)`. A
+boundary face's one cell is their side 0, as on any mesh, so on a box's lower
+boundary, where that cell is above the face, these tables' side differs from the
+normal's (`face_side` 1, `face_slot` 0), and the face's row goes round outward from
+the cell. Only the per-(cell, local face) tables (`side_face`, `side_slot`,
+`side_orientation`, `group_starts`) do not exist: the cell views compute them.
 
 ### D6. Fluxes across box faces
 
@@ -169,5 +190,5 @@ Each step a pull request:
 1. **`connected_components` of a hierarchy on one rank** (D1 to D3). Done.
 2. **Over MPI ranks** (D4). Done.
 3. **The box set's faces and `net_flux`, `divergence`, `perot`** (D5, D8) without
-   the reflux, checked against box by box.
+   the reflux, checked against box by box. Done.
 4. **`upwind_flux` across box faces** (D6) and **the reflux** (D7).

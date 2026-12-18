@@ -30,6 +30,19 @@ def _perot(cells, flux, areas, centers, centroids, volumes, out):
         out[e] = u / volumes[e]
 
 
+@tack.kernel
+def _box_perot(cells, flux, out):
+    # A box's cell is a cuboid: each face's offset from the centroid is half the
+    # spacing along its axis and its area the volume over that spacing, so Perot's sum
+    # is, on each axis, the mean of the two faces' components along it (the faces'
+    # normals are +axis, so no signs).
+    for c in cells:
+        u = tack.vec3(0.0, 0.0, 0.0)
+        for k in range(cells.num_faces(c)):
+            u[cells.face_axis(c, k)] += 0.5 * flux[cells.face_id(c, k)]
+        out[cells.entity_id(c)] = u
+
+
 @on_inputs_device
 def perot(data, flux):
     """Reconstructs a vector per cell from each face's normal component (Perot's method).
@@ -39,6 +52,10 @@ def perot(data, flux):
     areas and cell centroids and volumes are this module's, so a uniform
     field's normal components give it back exactly on cells with planar
     faces. It is first order, as Perot's method is.
+
+    Of an AMR hierarchy's box set, each box's faces are its own, as
+    ``net_flux`` says, and a coarse cell beside a finer level reconstructs
+    from its own faces.
 
     Parameters
     ----------
@@ -62,6 +79,15 @@ def perot(data, flux):
     flux = _field(data, flux)
     if not _on_faces(data, flux):
         raise TypeError("perot reconstructs from a field on faces")
+    from tack.dataset import _box_faces
+
+    if _box_faces.image_geometry(data):
+        out = _vectors(data.num_cells, data.dtype)
+        for group in data.launch_groups("cells", []):
+            if group.count:
+                _box_perot(data.domain_view("cells", group, incidence="faces"),
+                           flux.values, out)
+        return Field(Values(data, "cells"), out, flux.unit)
     _, areas = face_geometry(data)
     centers = face_centers(data)
     volumes, centroids = cell_geometry(data)

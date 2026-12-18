@@ -36,6 +36,13 @@ def net_flux(data, flux):
     Nothing is weighted: the values are summed as they are, so face area
     vectors sum to zero on a closed cell.
 
+    Of an AMR hierarchy's box set (``amr.box_set()``), the faces are each
+    box's own, numbered by index (each box's x faces, then y, then z, x
+    fastest; a face two sibling boxes share is in both), every normal along
+    +x, +y or +z, so a face's side 0 is the cell below it. A coarse cell
+    beside a finer level sums its own faces' values: the fine faces' fluxes
+    are not added up over it (no reflux).
+
     Parameters
     ----------
     data : DataSet

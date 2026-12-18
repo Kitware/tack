@@ -353,6 +353,23 @@ def test_contour_of_an_integer_field(backend, form):
                                       alg.cell_geometry(expected).measure.values.numpy())
 
 
+@pytest.mark.parametrize("by_name", [False, True])
+def test_integer_contour_carries_named_fields_past_hidden_cells(backend, by_name):
+    data = _with_radius(_grid(6, "explicit"))
+    r = data.fields["r"]
+    data.fields["mask"] = td.Field(r.space, _scalars(r.values.numpy() < 0.7, tack.u8))
+    # A user field can have the same name as visible()'s temporary argument.
+    name = "__tack_argument0__"
+    data.fields[name] = r
+    marks = np.zeros(data.num_cells, np.uint8)
+    marks[0] = td.Ghosts.HIDDENCELL
+    data.ghosts = td.Ghosts(cells=tack.array(marks))
+    surface = td.contour(data, "mask" if by_name else data.fields["mask"], 0.5, fields=[name, "r"])
+    assert surface.num_cells > 0
+    np.testing.assert_array_equal(surface.fields[name].values.numpy(),
+                                  surface.fields["r"].values.numpy())
+
+
 def _levels_data(form):
     """A field ``r`` (the distance from the origin) on a mesh of each kind contour has a
     path for."""

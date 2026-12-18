@@ -14,7 +14,6 @@ from tack.dataset import ids, shapes
 from tack.dataset.algorithms._common import (
     _close,
     _compact,
-    _converted,
     _crossing,
     _end_at,
     _end_hit,
@@ -26,7 +25,7 @@ from tack.dataset.algorithms._common import (
 )
 from tack.dataset.buckets import key_order, run_offsets
 from tack.dataset.carry import Interpolate, Pieces, _like, _point_values, carry
-from tack.dataset.dataset import Field
+from tack.dataset.dataset import Field, is_field_key
 from tack.dataset.spaces import H1, Values
 from tack.dataset.topology import UnstructuredTopology, uniform_cells
 from tack.runtime.dispatch import on_inputs_device
@@ -43,7 +42,8 @@ def _floating(data, field):
     if arrays.width_of(field.values) or dtype.numpy_dtype.kind not in "iu":
         return field
     to = data.dtype if data.dtype in (tack.f32, tack.f64) else tack.f32
-    return Field(field.space, _converted(field.values, to), field.unit, kind=field.kind)
+    return Field(field.space, arrays.Cast(field.values, to), field.unit,
+                 gradient=field.gradient, kind=field.kind)
 
 
 def _levels(value, field):
@@ -681,16 +681,17 @@ def contour(data, field, value, merge_points=True, fields=None, dimension=None,
         return by_groups(contour, data, field, value, merge_points=merge_points,
                          fields=fields, dimension=dimension, exact=exact,
                          stack=needed(data, field, fields), copied=(field,))
-    field = _floating(data, _field(data, field))
-    value = _in_unit_of(field, value, "contour's value")
+    selected = _field(data, field)
+    value = _in_unit_of(selected, value, "contour's value")
     from tack.dataset.ghosts import visible
 
     # Flying edges leaves hidden and refined cells out in place; elsewhere the
     # rest are extracted, a structured grid's into unstructured cells.
-    flying = _by_flying_edges(data, field, merge_points, dimension, subdivision, tolerance)
+    flying = _by_flying_edges(data, selected, merge_points, dimension, subdivision, tolerance)
     if not flying:
-        data, field = visible(data, field)
-    field = _field(data, field)
+        data, kept = visible(data, field if is_field_key(field) else selected)
+        selected = _field(data, kept)
+    field = _floating(data, selected)
     space = field.space
     from tack.dataset.algorithms.subdivide import subdivided_contour, subdivides
 
@@ -978,7 +979,7 @@ def _by_flying_edges(data, field, merge_points, dimension, subdivision, toleranc
     top = data.topology.dimension
     return bool((merge_points or top == 2) and dimension in (None, top)
                 and subdivision is None and tolerance is None
-                and _flying_edges.serves(data, _with_basis(data, _field(data, field))))
+                and _flying_edges.serves(data, _with_basis(data, field)))
 
 
 def _structured_contour(data, field, levels, nlevels, several, fields, shape=shapes.TRIANGLE):

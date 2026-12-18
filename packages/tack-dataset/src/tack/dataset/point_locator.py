@@ -374,16 +374,23 @@ class PointLocator:
         #: axis's two the same, 0), or None.
         self.periodic = periodic_box(periodic)
         if n:
-            x = arrays.to_host(self.positions).reshape(-1, 3).astype(np.float64)
-            low, high = x.min(axis=0), x.max(axis=0)
+            from tack.dataset.locator import _array_bounds
+
+            low, high = _array_bounds(self.positions, self.positions)
         else:
             low = high = np.zeros(3)
         axes = periodic_axes(self.periodic)
-        if axes.any():
-            _check_box(self.periodic, axes, high - low, n)
-            low = np.where(axes, np.asarray(self.periodic[0]) - np.asarray(data.origin), low)
-            high = np.where(axes, np.asarray(self.periodic[1]) - np.asarray(data.origin), high)
         extent = high - low
+        if axes.any():
+            _check_box(self.periodic, axes, extent, n)
+            lower, upper = np.asarray(self.periodic)
+            sides = upper[axes] - lower[axes]
+            # Choose the equivalent box corner just below the local points. A
+            # distant world origin can round both original corners to one float.
+            phase = (low[axes] % sides + np.asarray(data.origin)[axes] % sides
+                     - lower[axes] % sides) % sides
+            low[axes] -= phase
+            extent[axes] = sides
         size = max(float(extent.max()), 1e-30)
         live = extent > 1e-9 * size
         if bin_size is None:
@@ -439,10 +446,13 @@ class PointLocator:
             made from, with nothing written to them by Tack since, and the box is
             its own.
         """
+        from tack.dataset.algorithms._common import _length
+
         return (data.topology is self.data.topology
+                and data.origin == self.data.origin and data.unit == self.data.unit
                 and data.geometry.values is self._geometry
                 and arrays._revision(self._geometry) == self._revision
-                and self.periodic == periodic_box(periodic))
+                and self.periodic == periodic_box(_length(data, periodic, "the periodic box")))
 
     def grid(self):
         """Gives the sorted points and the grid, as a template for kernels (``_PointGrid``).
@@ -604,10 +614,13 @@ def periodic_box(periodic):
         if np.any(open_[0] != open_[1]):
             raise ValueError(f"an open axis of a periodic box is None in both corners, "
                              f"not {periodic!r}")
-        axes = ~open_[0]
+        # Accept the canonical corners returned by this function as input too.
+        axes = ~(open_[0] | ((lower == 0) & (upper == 0)))
     if not axes.any():
         return None
-    if not (np.all(np.isfinite(values)) and np.all(upper[axes] > lower[axes])):
+    with np.errstate(over="ignore", invalid="ignore"):
+        sides = upper[axes] - lower[axes]
+    if not (np.all(np.isfinite(sides)) and np.all(sides > 0)):
         raise ValueError(f"a periodic box must have positive, finite sides, not {periodic!r}")
     lower, upper = np.where(axes, lower, 0.0), np.where(axes, upper, 0.0)
     return tuple(map(float, lower)), tuple(map(float, upper))

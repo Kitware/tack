@@ -401,6 +401,12 @@ def test_point_pieces_across_mpi_ranks(mpiexec):
 def across(world):
     """What rank 0 compares under MPI: this rank's share of five pieces' clusters,
     outlier marks, halo catalogue rows and kept voxels, and the deposit."""
+    # Only rank zero has an isolated particle. All ranks must report the
+    # half-period failure before entering the next exchange.
+    x = [[100., 0., 0.]] if world.rank == 0 else [[0., 0., 0.], [.01, 0., 0.]]
+    sparse = td.PartitionedDataSet([td.point_cloud(np.array(x, np.float32))], world=world)
+    with pytest.raises(ValueError, match="half the periodic box"):
+        td.ghost_points(sparse, k=1, periodic=(None, None, 1.))
     x, fields = clumps(seed=5)
     mine = np.array_split(np.arange(5), world.size)[world.rank]
     pieces, rows = _split(x, fields, count=5, world=world, mine=mine)

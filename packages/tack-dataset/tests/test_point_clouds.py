@@ -455,6 +455,8 @@ def test_periodic_boxes_with_open_axes():
         periodic_box(((None, 0.0, 0.0), (1.0, 1.0, 1.0)))
     with pytest.raises(ValueError, match="positive, finite"):
         periodic_box((None, 0.0, 1.0))
+    with pytest.raises(ValueError, match="positive, finite"):
+        periodic_box(((None, None, -1e308), (None, None, 1e308)))
 
 
 def test_a_locator_periodic_along_one_axis_is_brute_force():
@@ -478,6 +480,21 @@ def test_a_locator_periodic_along_one_axis_is_brute_force():
     pair = td.point_cloud(np.array([[0.05, 1.0, 0.05], [0.05, 1.0, 1.95], [5.95, 1.0, 0.05]]))
     labels = td.connected_components(pair, radius=0.2, periodic=(None, None, 2.0))
     assert labels.fields["point_region"].values.numpy().tolist() == [0, 0, 1]
+
+
+def test_open_periodic_box_with_distant_origin():
+    # The device positions are local. Subtracting this origin from both world
+    # corners before computing their difference would lose the entire period.
+    x = tack.array(np.array([[0., 0., .1], [0., 0., .95]], np.float32), tack.vec3(tack.f32))
+    cloud = td.point_cloud(x, origin=(0, 0, 1e18), unit="m")
+    locator = td.PointLocator(cloud, periodic=(None, None, "100 cm"))
+    assert locator.serves(cloud, locator.periodic)
+    assert locator.serves(cloud, (None, None, "100 cm"))
+    moved = td.DataSet(cloud.topology, cloud.geometry, origin=(0, 0, 0))
+    assert not locator.serves(moved, locator.periodic)
+    offsets, ids = locator.neighbors(.2)
+    np.testing.assert_array_equal(offsets.numpy(), [0, 1, 2])
+    np.testing.assert_array_equal(ids.numpy(), [1, 0])
 
 
 def test_a_periodic_box_far_larger_than_the_points_is_refused():

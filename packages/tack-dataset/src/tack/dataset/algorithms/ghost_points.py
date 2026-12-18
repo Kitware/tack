@@ -331,6 +331,7 @@ def _nearest(blocks, pieces, hosts, k, slack, sides, codes, box):
     # The k best of each owned point's candidates, by distance, then piece, image
     # and index; those of other pieces (or images) are fetched.
     requests = {}
+    too_far = False
     for g in blocks.local:
         n = len(hosts[g])
         ids, d2s = local[g]
@@ -355,8 +356,8 @@ def _nearest(blocks, pieces, hosts, k, slack, sides, codes, box):
         best = order[rank < k]
         if box is not None and len(best) and \
                 float(np.sqrt(distance[best].max())) >= 0.5 * float(sides[sides > 0].min()):
-            raise ValueError("an owned point's k nearest reach half the periodic box: "
-                             "take fewer, or a bigger box")
+            too_far = True
+            break
         away = best[(piece_of[best] != g) | (code_of[best] != _HOME)]
         requests[g] = {}
         for b in np.unique(piece_of[away]).tolist():
@@ -367,6 +368,9 @@ def _nearest(blocks, pieces, hosts, k, slack, sides, codes, box):
             requests[g][int(b)] = {
                 "index": tack.array(pairs[:, 1].copy(), tack.i64, device=blocks.device(g)),
                 "shift": tack.array(pairs[:, 0].copy(), tack.i64, device=blocks.device(g))}
+    if box is not None and any(blocks.world._allgather(too_far)):
+        raise ValueError("an owned point's k nearest reach half the periodic box: "
+                         "take fewer, or a bigger box")
     wanted = blocks.exchange(requests)
     return {g: {asker: (message["index"].numpy(), message["shift"].numpy())
                 for asker, message in wanted[g].items()} for g in blocks.local}

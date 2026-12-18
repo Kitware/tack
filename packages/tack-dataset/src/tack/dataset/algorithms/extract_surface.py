@@ -70,7 +70,7 @@ def _open_side(cells, c, k, sides, marks, rows, kinds):
     or is -- and is not degenerate (``_is_degenerate``)."""
     f = cells.face_id(c, k)
     s = sides[f]
-    other = s[2] if cells.face_side(c, k) == 0 else s[0]
+    other = s[2] if cells.face_slot(c, k) == 0 else s[0]
     return (other < 0 or (tack.i32(marks[other]) & 40) != 0) and _is_degenerate(kinds, rows, f) == 0
 
 
@@ -410,6 +410,8 @@ def _fresh_boundary(data, fields):
     )
 
     topology = data.topology
+    if isinstance(topology, UnstructuredTopology):
+        topology._current()
     if (not isinstance(topology, UnstructuredTopology) or topology._faces is not None
             or topology.dimension != 3 or data.ghosts is not None or topology.mixed
             or any(isinstance(f.space, H1) and f.space.order != 1
@@ -780,7 +782,7 @@ def extract_surface(data, faces=None, fields=None, level=None, level_field=False
         fresh = _fresh_boundary(data, fields)
         if fresh is not None:
             return fresh
-        kept = data.topology._boundary
+        kept = data.topology._current()._boundary
         if kept is not None and kept[0] == "faces" and not (
                 data.topology.dimension == 3 and _has_high_order(data, fields)):
             return _on_boundary(data, fields)

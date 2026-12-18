@@ -7,7 +7,8 @@ import tack
 from tack.algorithms.scan import exclusive_scan
 from tack.arrays import size_of
 from tack.dataset import ids, shapes
-from tack.dataset.carry import Same, carry
+from tack.dataset._box_faces import BoxSetFaces
+from tack.dataset.carry import Same, Take, carry
 from tack.dataset.polyhedra import PolyhedralTopology
 from tack.runtime.dispatch import on_inputs_device
 
@@ -16,7 +17,7 @@ __all__ = ['as_polyhedra']
 
 @tack.kernel
 def _face_sizes(kinds, sizes):
-    for f in range(kinds.shape[0]):
+    for f in range(sizes.shape[0]):
         sizes[f] = 3 if kinds[f] == shapes.TRIANGLE else 4
 
 
@@ -70,7 +71,7 @@ def _cell_face_entries(cells, offsets, cell_faces, cell_face_sides):
         at = offsets[cells.entity_id(c)]
         for f in range(cells.NUM_FACES):
             cell_faces[at + f] = cells.face_id(c, f)
-            cell_face_sides[at + f] = tack.u8(cells.face_side(c, f))
+            cell_face_sides[at + f] = tack.u8(cells.face_slot(c, f))
 
 
 @tack.kernel
@@ -80,7 +81,7 @@ def _same_way(cells, count):
     # face's other cell go round it alike, one of them inside out.
     for c in cells:
         for f in range(cells.NUM_FACES):
-            if cells.face_orientation(c, f) % 2 != cells.face_side(c, f):
+            if cells.face_orientation(c, f) % 2 != cells.face_slot(c, f):
                 tack.atomic_add(count, 0, 1)
 
 
@@ -182,5 +183,11 @@ def as_polyhedra(data, fields=None):
     # The same points, cells and faces (in the shape path's numbering), so the
     # sets still apply; edges too, both paths numbering them by (low, high)
     # point ids.
-    return carry(data, out, points=Same(), cells=Same(), faces=Same(), edges=Same(),
+    face_map = Same()
+    if isinstance(faces, BoxSetFaces) and any(
+            getattr(field.space, "oriented", False) and field.space.on == "faces"
+            for field in data.fields.values()):
+        # Lower boundary rows wind outward; oriented input fields use +axis.
+        face_map = Take(tack.arange(nf, dtype=idt), faces.lower_boundary_flags())
+    return carry(data, out, points=Same(), cells=Same(), faces=face_map, edges=Same(),
                  fields=fields)

@@ -83,17 +83,19 @@ class World:
         """Every rank's ``value``, by rank."""
         return [value] if self._comm is None else self._comm.allgather(value)
 
-    def _exchange(self, messages, rank_of, device_of):
+    def _exchange(self, messages, rank_of, device_of, keep=False):
         """Deliver ``messages``, ``(source, destination, {name: Array})`` triples from
         this rank's blocks, to the ranks holding their destinations (``rank_of(gid)``),
         and return those addressed to this rank's blocks, each array on its
-        destination's device (``device_of(gid)``, a `tack.Device`)."""
+        destination's device (``device_of(gid)``, a `tack.Device`): over the sent
+        array's memory where that device addresses it, a copy if ``keep``
+        (`delivered`)."""
         delivered, remote = [], {}
         for source, destination, message in messages:
             rank = rank_of(destination)
             if rank == self.rank:
                 delivered.append((source, destination, {
-                    name: values.to_device(device_of(destination))
+                    name: _delivered(values, device_of(destination), keep)
                     for name, values in message.items()}))
             else:
                 remote.setdefault(rank, []).append((source, destination, message))
@@ -152,6 +154,23 @@ class World:
                     offset += size
                 delivered.append((source, destination, message))
         return delivered
+
+
+def _delivered(values, device, keep):
+    """A sent array as a receiver on the sender's rank gets it, on ``device``: a copy
+    where ``device`` does not address its memory, or the sender keeps its arrays
+    (``keep``); else a new array over the same memory, as writable as the sent one,
+    which becomes read-only to its sender (`Blocks.exchange`). Every transport's
+    same-rank delivery goes through it."""
+    moved = values.to_device(device)
+    if moved is not values:
+        return moved
+    if keep:
+        return values.copy()
+    out = object.__new__(type(values))  # the same memory and layout, a new object
+    out.__dict__.update((k, v) for k, v in vars(values).items()
+                        if k not in ("_sig", "_on_arrays"))
+    return out
 
 
 def _direct(values):

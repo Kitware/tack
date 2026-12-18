@@ -543,6 +543,10 @@ class _Topology:
     #: owner who kept the writable original (``Array.read_only``) -- with the write
     #: count each had when its structure was derived (`_settle`, `_current`).
     _watched = ()
+    #: The implicit arrays among them (a ``CountingArray`` connectivity) with their
+    #: numbers' token when its structure was derived (`tack.arrays._revision`): an
+    #: implicit array's numbers can be set, which changes its values with no write.
+    _implicit = ()
     #: What it keeps when it derives its structure again: what its constructor set.
     _own = frozenset()
 
@@ -560,12 +564,15 @@ class _Topology:
         self._own = frozenset(k for k, v in self.__dict__.items() if v is not None)
 
     def _watch(self):
+        given = [self.__dict__.get("_" + name) for name in self._STORED]
         roots = {}
-        for array in arrays._stored([self.__dict__.get("_" + name) for name in self._STORED]):
+        for array in arrays._stored(given):
             root = arrays._root(array)
             if not root.sealed:
                 roots[id(root)] = root
         self._watched = tuple((root, root.version) for root in roots.values())
+        implicit = tuple(v for v in given if isinstance(v, arrays._Implicit))
+        self._implicit = (implicit, arrays._revision(implicit)) if implicit else ()
 
     def _current(self):
         """Itself, its derived structure dropped if the arrays it was given have been
@@ -579,13 +586,15 @@ class _Topology:
         for root, version in self._watched:
             if root.version != version:
                 self._rebuild()
-                break
+                return self
+        if self._implicit and arrays._revision(self._implicit[0]) != self._implicit[1]:
+            self._rebuild()
         return self
 
     def _rebuild(self):
         if _checks_ids():
             _refuse(f"{type(self).__name__} rebuilt", self._id_problems())
-        own = self._own | {"_own", "_watched", "_structure"}
+        own = self._own | {"_own", "_watched", "_implicit", "_structure"}
         spaces = self.__dict__.get("_spaces")
         for name in [k for k in self.__dict__ if k not in own]:
             del self.__dict__[name]
@@ -595,9 +604,11 @@ class _Topology:
             self._spaces = {key: ref for key, ref in spaces.items()
                             if (space := ref()) is not None
                             and not space._follows_structure}
-        self._rebuilt()
+        # Current again before the hook runs, so that nothing it asks for (a space)
+        # finds the topology stale and rebuilds it again.
         self._structure += 1
         self._watch()
+        self._rebuilt()
 
     def _rebuilt(self):
         """What a topology derives in its constructor, derived again (`_rebuild`)."""

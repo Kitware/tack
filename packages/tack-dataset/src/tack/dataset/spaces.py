@@ -204,6 +204,12 @@ class Space:
                 type.__setattr__(cls, "_plain", (params, key, kept))
         else:
             params, key, kept = plain
+        # A topology whose given arrays were written since its structure was derived
+        # drops the spaces laid out by it first: the space asked for is a new one,
+        # not the stale one interned (`_Topology._current`).
+        current = getattr(topology, "_current", None)
+        if current is not None:
+            current()
         # Weak references in a plain dict: a WeakValueDictionary costs 20 us to make,
         # once a topology, and an AMR hierarchy has a topology a box. A dead entry
         # stays until its key is asked for again; a topology has a few.

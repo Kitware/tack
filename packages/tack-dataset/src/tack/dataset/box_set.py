@@ -440,7 +440,10 @@ class BoxSetTopology(_Topology):
     point_start = _Fixed("Each box's first point id.")
 
     def __init__(self, cells, dimension, device):
-        cells = np.asarray(cells, np.int64).reshape(-1, 3)
+        # Its own copy, read-only: the boxes' dimensions are the structure the starts
+        # and groups were made from, which neither the caller nor a reader may change.
+        cells = np.array(cells, np.int64).reshape(-1, 3)
+        cells.setflags(write=False)
         if dimension not in (2, 3):
             raise ValueError(f"a box set's boxes have 2 or 3 dimensions, not {dimension}")
         self._dimension = int(dimension)

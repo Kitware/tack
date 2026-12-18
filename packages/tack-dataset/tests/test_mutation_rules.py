@@ -320,3 +320,49 @@ def test_ghosts_of_a_read_only_field_are_not_updated():
         piece.fields["u"] = td.Field(td.H1(piece), u.read_only())
     with pytest.raises(ValueError, match=r"read-only array.*halo exchange"):
         td.update_ghosts(pieces, "u")
+
+
+def test_an_implicit_connectivitys_numbers_are_watched(backend):
+    """An implicit connectivity changes its values when its numbers are set, with no
+    write to any storage: the derived structure is derived again from the new ids."""
+    from tack.arrays import CountingArray
+
+    connectivity = CountingArray(4, start=0, dtype=tack.i64)
+    topology = td.UnstructuredTopology(np.full(1, TETRA, np.uint8), np.array([0, 4]),
+                                       connectivity, num_points=5)
+    assert 0 in topology.faces().rows.numpy()
+    connectivity.start = 1                                   # ids [1, 2, 3, 4] now
+    explicit = td.UnstructuredTopology(np.full(1, TETRA, np.uint8), np.array([0, 4]),
+                                       np.array([1, 2, 3, 4], np.int64), num_points=5)
+    _same(_structure(topology), _structure(explicit))
+    assert topology._structure == 1
+    assert topology.faces() is topology.faces()              # and once only
+
+
+def test_a_space_asked_for_again_after_a_write_is_a_new_one(backend):
+    """A space laid out by the old structure, asked for again straight after the
+    write, before anything else reads the topology: the new one, usable at once."""
+    connectivity = tack.array(FIRST)
+    topology = _tets(connectivity.read_only())
+    old = td.H1(topology, 2)
+    _ = old.size
+    topology.connectivity.modified()
+    again = td.H1(topology, 2)
+    assert again is not old
+    expected = td.H1(_tets(FIRST.copy()), 2)
+    assert again.size == expected.size
+    td.Field(again, tack.zeros((again.size,), tack.f32))     # not refused
+
+
+def test_a_box_sets_dimensions_are_its_own_and_read_only(backend):
+    """The boxes' dimensions are the structure the starts and groups were made from:
+    neither the caller's array nor the attribute changes them."""
+    from tack.dataset.box_set import BoxSetTopology
+
+    given = np.array([[2, 3, 4], [4, 4, 4]], np.int64)
+    topology = BoxSetTopology(given, 3, tack.get_default_device())
+    given[0] = (9, 9, 9)                                     # the caller's array
+    np.testing.assert_array_equal(topology.box_cells, [[2, 3, 4], [4, 4, 4]])
+    with pytest.raises(ValueError, match="read-only"):
+        topology.box_cells[0, 0] = 5
+    assert topology.num_cells == 2 * 3 * 4 + 4 * 4 * 4

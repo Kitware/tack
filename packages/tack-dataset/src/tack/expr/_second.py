@@ -267,6 +267,11 @@ class Second:
                 "abs": (f"tm.sign({c})", None),
             }.get(fn)
             return self.chain(v, x, *d) if d else (v, None, None)
+        if fn == "mod":
+            want(2)
+            x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)
+            n = self.e(f"floor({x[0]} / {y[0]})")
+            return self.add(x, self.mul(y, self.const(n)), "-")
         if fn in ("min", "max"):
             want(2)
             x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)

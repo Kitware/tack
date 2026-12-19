@@ -38,6 +38,8 @@ algorithms that work on them are in [Algorithms](algorithms.md).
 
 ::: tack.dataset.rectilinear_grid
 
+::: tack.dataset.brick_grid
+
 ::: tack.dataset.point_cloud
 
 ### Sources

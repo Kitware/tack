@@ -352,3 +352,152 @@ def test_a_vectors_cell_gradients_are_its_components_bit_for_bit(make):
         data.fields[f"u{k}"] = td.Field(td.H1(data), tack.array(np.ascontiguousarray(u[:, k])))
         np.testing.assert_array_equal(whole[:, 3 * k:3 * k + 3],
                                       td.gradients(data, f"u{k}").values.numpy())
+
+
+# ── Point gradients computed where the links read them (#720, D5) ───
+
+def _stored(data, name, monkeypatch):
+    """Gradients of ``name`` at the points through every corner's gradient stored first
+    (`_corner_rows`, `_at_points`): the path a field whose space splits a shape's cells
+    still takes, and every field's before D5."""
+    module = importlib.import_module("tack.dataset.algorithms.gradients")
+    with monkeypatch.context() as m:
+        m.setattr(module, "_corner_means", lambda *args: None)
+        m.setattr(module, "_grid_corners", lambda data, field: False)
+        return td.gradients(data, name, at="points").values.numpy()
+
+
+def _with_fields(data, dtype=np.float64):
+    x = data.positions().astype(np.float64)
+    s = np.sin(x[:, 0]) * x[:, 1] + x[:, 2] ** 2 + 0.3 * np.cos(3 * x[:, 1])
+    v = np.c_[np.sin(x[:, 1]) * x[:, 2], x[:, 0] * x[:, 2] - x[:, 1] ** 3,
+              np.cos(x[:, 0] + x[:, 2])]
+    data.fields["s"] = td.Field(td.H1(data), tack.array(s.astype(dtype)))
+    data.fields["v"] = td.Field(td.H1(data), tack.array(
+        np.ascontiguousarray(v.astype(dtype)), tack.vec3(tack.f32 if dtype == np.float32
+                                                         else tack.f64)))
+    return data
+
+
+def _curvilinear(dims=(7, 6, 5), bad=False, dtype=tack.f64):
+    grid = td.uniform_grid(dims, dtype=tack.f64)
+    x = grid.positions().copy()
+    x = x + 0.12 * np.c_[np.sin(2 * x[:, 1]), np.cos(x[:, -1]), np.sin(x[:, 0])]
+    if bad and len(dims) == 3:
+        nx, ny = dims[0], dims[1]
+        x[1] = x[0] + (x[2] - x[0]) * 0.5            # a corner on a straight edge: flat
+        x[2 * nx * ny + 2 * nx + 3] += [1.6, 1.4, 1.2]  # a cell folded over
+    elif bad:
+        x[dims[0] + 1] = x[dims[0]]                    # an edge of no length: no area
+    return td.DataSet(grid.topology, x.astype(dtype.numpy_dtype), dtype=dtype)
+
+
+def _pole(flat=False, n=300, id_dtype=tack.i32):
+    """``n`` tetrahedra round one pole, which has more links than a thread sums alone
+    (segment_reduce's chunks); with ``flat``, one tetrahedron of no volume."""
+    angles = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    points = np.vstack([[0, 0, 1.0], [0, 0, -0.2], np.c_[np.cos(angles), np.sin(angles),
+                                                         np.zeros(n)]])
+    if flat:
+        points[3] = points[2]
+    connectivity = np.ravel([[0, 2 + i, 2 + (i + 1) % n, 1] for i in range(n)])
+    topology = td.UnstructuredTopology(np.full(n, 10, np.uint8), np.arange(0, 4 * n + 1, 4),
+                                       connectivity, num_points=len(points),
+                                       id_dtype=id_dtype)
+    return td.DataSet(topology, points)
+
+
+def _computed_makes():
+    from test_dataset_api import _two_hexes_and_a_pyramid
+    from test_mixed_cells import _located
+
+    def located(which):
+        return lambda: _located(distorted=True)[which]
+
+    def i64(make):
+        def made():
+            data = make()
+            t = data.topology
+            topology = td.UnstructuredTopology(
+                np.asarray(t.types.numpy(), np.uint8), np.asarray(t.offsets.numpy(), np.int64),
+                np.asarray(t.connectivity.numpy(), np.int64), num_points=t.num_points,
+                id_dtype=tack.i64)
+            return td.DataSet(topology, data.positions())
+        return made
+
+    tetrahedra = lambda: td.tetrahedralize(_curvilinear((5, 4, 4)))
+    return {
+        "turned image": lambda: td.uniform_grid((6, 5, 4), direction=[[0, -1, 0], [1, 0, 0],
+                                                                      [0, 0, 1]]),
+        "image 2D": lambda: td.uniform_grid((7, 6), spacing=(0.3, 1.7)),
+        "curvilinear": _curvilinear,
+        "curvilinear f32": lambda: _curvilinear(dtype=tack.f32),
+        "curvilinear flat and folded": lambda: _curvilinear(bad=True),
+        "curvilinear 2D, no area": lambda: _curvilinear((7, 6), bad=True),
+        "tetrahedra": tetrahedra,
+        "tetrahedra i64": i64(tetrahedra),
+        "hexahedra": located(0),
+        "hexahedra i64": i64(located(0)),
+        "tangled": _tangled,
+        "pole": _pole,
+        "pole with a flat tetrahedron": lambda: _pole(flat=True),
+        "hexahedra and a pyramid": _two_hexes_and_a_pyramid,
+        "hexahedra and polyhedra": located(1),
+    }
+
+
+@pytest.mark.parametrize("make", list(_computed_makes()))
+def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monkeypatch,
+                                                                    f64_backend):
+    """Each point's gradient is its cells' gradients at it averaged, each corner's
+    computed where the point links read it, nothing stored by corner: the same bits as
+    through every corner's gradient stored first, scalar and vector, on grids,
+    meshes of one shape and of several (whose sums keep the links' order), with flat
+    and folded corners, cells of no volume or area, and a point of more links than
+    a thread sums alone."""
+    data = _computed_makes()[make]()
+    dtype = np.float32 if data.dtype == tack.f32 else np.float64
+    data = _with_fields(data, dtype)
+    for name in ("s", "v"):
+        ours = td.gradients(data, name, at="points").values.numpy()
+        theirs = _stored(data, name, monkeypatch)
+        assert ours.dtype == theirs.dtype
+        assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8)), (make, name)
+        again = td.gradients(data, name, at="points").values.numpy()
+        assert np.array_equal(ours.view(np.uint8), again.view(np.uint8))
+
+
+def test_point_gradients_computed_in_debug_mode_are_plains(f64_backend):
+    """Debug mode's bounds checks pass over the corners computed as they are read (a
+    flagged mesh, so the settling reads them too), and change nothing."""
+    data = _with_fields(_curvilinear(bad=True))
+    plain = [td.gradients(data, n, at="points").values.numpy() for n in ("s", "v")]
+    was = tack.runtime.dispatch.debug_enabled()
+    tack.set_debug(True)
+    try:
+        checked = [td.gradients(data, n, at="points").values.numpy() for n in ("s", "v")]
+    finally:
+        tack.set_debug(was)
+    for a, b in zip(plain, checked):
+        assert np.array_equal(a.view(np.uint8), b.view(np.uint8))
+
+
+@pytest.mark.parametrize("make", ["curvilinear", "tetrahedra"])
+def test_point_gradients_need_no_more_than_their_output(make, f64_backend):
+    """Nothing is stored by corner (9 values a corner of a vector field's, 9.3 GB on a
+    320^3 image): the peak is the output, a byte a cell for the cells' flags and, on
+    a mesh, an i32 a point for segment_reduce's long points, once the links and the
+    shape groups exist (kept on the topology, D3's)."""
+    data = _curvilinear((24, 22, 20)) if make == "curvilinear" else \
+        td.tetrahedralize(_curvilinear((14, 12, 10)))
+    data = _with_fields(data)
+    td.gradients(data, "v", at="points")
+    allowed = data.num_points * 9 * np.dtype(data.dtype.numpy_dtype).itemsize + data.num_cells
+    if make == "tetrahedra":
+        allowed += 4 * data.num_points
+    live = tack.memory_info().live
+    tack.reset_peak_memory()
+    out = td.gradients(data, "v", at="points")
+    peak = tack.memory_info().peak - live
+    assert peak <= allowed + 4096, (peak, allowed)
+    del out

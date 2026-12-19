@@ -6,13 +6,27 @@ a field between spaces."""
 
 
 import tack
-from tack.arrays import CartesianProduct, CountingArray, UniformCoordinates, dtype_of, materialize
+from tack.arrays import (
+    CartesianProduct,
+    CountingArray,
+    Permutation,
+    UniformCoordinates,
+    dtype_of,
+    materialize,
+    width_of,
+)
 from tack.dataset import bases, ids, shapes
 from tack.dataset.algorithms._common import _field, _with_basis
 from tack.dataset.algorithms._links import (
     _average_cell_values,
     _average_links,
     _cell_values_at_corners,
+    _CellCorners,
+    _EntryOwners,
+    _ValueCorners,
+    chained,
+    corner_values,
+    group_corners,
 )
 from tack.dataset.algorithms.integrate import (
     _cell_integral,
@@ -235,13 +249,6 @@ def _listed_node_contributions(cells, u, t, start, node_of, count, keys, contrib
 
 
 @tack.kernel
-def _cell_contributions(point_offsets, values, contributions, n_cells):
-    for c in range(n_cells):
-        for e in range(point_offsets[c], point_offsets[c + 1]):
-            contributions[e] = values[c]
-
-
-@tack.kernel
 def _first_values(source, out, n):
     for i in range(n):
         out[i] = source[i]
@@ -304,6 +311,35 @@ def _cell_means_at_points(grid, values, out):
         out[grid.point_start[g] + p[0] + grid.nx * (p[1] + grid.ny * k)] = total / n
 
 
+def _corner_contributions_read(data, field, values, start_of, total):
+    """Each (cell, corner) entry's contribution, its cell's value at the corner, as an
+    implicit array computed where the links read it (`_links.corner_values`): what
+    `_corner_contributions` stores, without a value a corner. None where a group's
+    cells cannot be found from their entries (a subgroup: a field whose order
+    varies by cell)."""
+    parts = []
+    held = None
+    for group in data.launch_groups("cells", [field]):
+        if not group.count:
+            continue
+        start = start_of[group.root]
+        if group.shape.REFERENCE:
+            corners = group_corners(_ValueCorners, group, data.domain_view("cells", group),
+                                    (field.view(group),), start=start)
+            if corners is None:
+                return None
+            parts.append((corners, start + group.count * group.shape.NUM_POINTS))
+        else:
+            # The polyhedra beside the shapes, of cell values: each its own.
+            held = materialize(field.values) if held is None else held
+            offsets, count = polyhedral_corners(data.topology)
+            parts.append((_CellCorners(group.view(), held, offsets, group.count, start),
+                          start + count))
+    if not parts:
+        return _like(values, total)
+    return corner_values(data, chained(parts), total, width_of(values), dtype_of(values))
+
+
 def _onto_points(data, field, values):
     """Order-1 H1: each point the mean of what the cells around it give it -- their
     corner values -- summed in a fixed order through the point links. Cell values on
@@ -334,26 +370,28 @@ def _onto_points(data, field, values):
         _average_cell_values(link_offsets, entries, groups[0].view(), values, out)
         return out
     if not getattr(topology, "reference_cells", True) and not topology.mixed:
+        # Each entry its cell's value, read through the entry's cell.
         offsets, point_ids = topology.cell_points()
         total = int(point_ids.shape[0])
-        contributions = _like(values, total)
-        if total:
-            _cell_contributions(offsets, materialize(field.values), contributions,
-                                data.num_cells)
+        contributions = Permutation(_EntryOwners(offsets, total, data.id_dtype),
+                                    materialize(field.values))
     else:
         start_of, total = corner_layout(topology)
-        contributions = _like(values, total)
-        for group in data.launch_groups("cells", [field]):
-            if not group.count:
-                continue
-            if group.shape.REFERENCE:
-                _corner_contributions(data.domain_view("cells", group), field.view(group),
-                                      start_of[group.root], contributions)
-            else:
-                # The polyhedra beside the shapes, of cell values: each its own.
-                _cell_values_at_corners(group.view(), materialize(field.values),
-                                       start_of[group.root],
-                                       polyhedral_corners(topology)[0], contributions)
+        contributions = _corner_contributions_read(data, field, values, start_of, total)
+        if contributions is None:
+            contributions = _like(values, total)
+            for group in data.launch_groups("cells", [field]):
+                if not group.count:
+                    continue
+                if group.shape.REFERENCE:
+                    _corner_contributions(data.domain_view("cells", group),
+                                          field.view(group), start_of[group.root],
+                                          contributions)
+                else:
+                    # The polyhedra beside the shapes, of cell values: each its own.
+                    _cell_values_at_corners(group.view(), materialize(field.values),
+                                           start_of[group.root],
+                                           polyhedral_corners(topology)[0], contributions)
     out = _like(values, data.num_points)
     _start(data, field, out)
     if total:

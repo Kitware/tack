@@ -1590,8 +1590,8 @@ def _as_unstructured(topology):
 
 @pytest.mark.parametrize("dims", [(4, 3, 5), (2, 2, 2), (2, 7, 3), (6, 2, 2), (3, 4), (5, 2)])
 def test_structured_faces_and_edges_are_the_general_derivations(backend, dims):
-    """A structured grid derives its faces and edges by arithmetic, in one pass over
-    its cells with no sort, and gets what the general derivation (emit, sort,
+    """A structured grid computes its faces and edges from indices, as implicit
+    arrays stored nowhere, and gets what the general derivation (emit, sort,
     match) gives the same cells as unstructured: every array, id for id."""
     grid = td.StructuredTopology(dims)
     other = _as_unstructured(grid)

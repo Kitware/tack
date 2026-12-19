@@ -211,6 +211,31 @@ shell = fx.compile_many({"r": "mag(coords)", "shell": "abs(r - 1) - 0.1", "cut":
 
 A name hides a field of the same name, and has no derivative: `grad()` and the others do not take it.
 
+## Parameters and their derivatives
+
+`parameters` are numbers the expressions use by name. Their values can be given again at each call,
+without compiling:
+
+```python
+ball = fx.compile_many({"d": "mag(coords - {a, 0, 0}) - r"}, data, at="points", parameters={"r": 0.5, "a": 0.0})
+ball(data, parameters={"r": 0.6})["d"]
+```
+
+With `rates=True` the result also has the derivatives with respect to them, in up to three directions
+a call. A direction gives the rate of change of some of the parameters; the 3-vector field `rate(d)` has
+one entry a direction:
+
+```python
+ball = fx.compile_many({"d": "mag(coords - {a, 0, 0}) - r"}, data, at="points", parameters={"r": 0.5, "a": 0.0},
+                       rates=True)
+ball(data, rates=[{"r": 1}, {"a": 1}])["rate(d)"]    # -1, then minus the x component of the normal
+```
+
+They are exact, by the chain rule in the kernel, and one-sided at a corner (`min`, `abs`). The length and
+square root of zero have the derivative 0. An expression may use the names before it and the `grad()` of
+expressions of `coords`, parameters and constants; fields do not move with the parameters. Rates are of
+scalars, and `div`, `curl`, `laplacian` and `qcrit` have none.
+
 ## Without storing it
 
 `fx.field(expression, data)` is a `td.Field` that computes the expression wherever an algorithm

@@ -419,14 +419,14 @@ _BINARY_UFUNCS = {"+", "-", "*", "/", "^", "%", "<", "<=", ">", ">="}
 
 
 def compile_many(expressions, data, at="cells", replace_invalid=None, fields=None, units=None,
-                 outputs=None):
+                 outputs=None, parameters=None, rates=False):
     """tack.expr.compile_many of a mapping of names to expressions or calculator text, sharing
-    the bound fields' names. fields, units and outputs: as tack.expr.compile_many's."""
+    the bound fields' names. The other arguments: as tack.expr.compile_many's."""
     from . import _front
     trees = {key: _wrap(e) if not isinstance(e, str) else e for key, e in expressions.items()}
     if fields is not None or units is not None or any(
             not isinstance(e, str) and _front.needs_tree(e) for e in trees.values()):
-        return P.compile_many(trees, data, at, replace_invalid, fields, units, outputs)
+        return P.compile_many(trees, data, at, replace_invalid, fields, units, outputs, parameters, rates)
     texts, names = {}, {}
     for key, e in expressions.items():
         if isinstance(e, str):
@@ -434,7 +434,7 @@ def compile_many(expressions, data, at="cells", replace_invalid=None, fields=Non
         else:
             texts[key], names = _wrap(e).render(data, names)
     with P.bound(names):
-        return P.compile_many(texts, data, at, replace_invalid, outputs=outputs)
+        return P.compile_many(texts, data, at, replace_invalid, outputs=outputs, parameters=parameters, rates=rates)
 
 
 def _install():

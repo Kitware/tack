@@ -70,6 +70,10 @@ class Derivative:
     def need(self, got, want, pos):
         self.p.need(got, want, pos)
 
+    def over(self, code):
+        """A length or square root to divide by."""
+        return code
+
     def sum(self, terms, t):
         terms = [term for term in terms if term is not None]
         return self.d(" + ".join(f"({term})" for term in terms)) if terms else None
@@ -241,7 +245,7 @@ class Derivative:
                 "asin": f"1.0 / sqrt(1.0 - {x} * {x})", "atan": f"1.0 / (1.0 + {x} * {x})",
                 "cos": f"-sin({x})", "cosh": f"sinh({x})", "exp": v, "ln": f"1.0 / {x}",
                 "log": f"1.0 / {x}", "log10": f"1.0 / ({x} * 2.302585092994046)", "sin": f"cos({x})",
-                "sinh": f"cosh({x})", "sqrt": f"0.5 / {v}", "tan": f"1.0 / (cos({x}) * cos({x}))",
+                "sinh": f"cosh({x})", "sqrt": f"0.5 / {self.over(v)}", "tan": f"1.0 / (cos({x}) * cos({x}))",
                 "tanh": f"1.0 - {v} * {v}",
             }.get(fn)
             if factor is None or g[0] is None:
@@ -265,7 +269,7 @@ class Derivative:
             check(S, S)
             y, x = c
             v = self.emit(f"atan2({y}, {x})", S)
-            r = self.emit(f"{x} * {x} + {y} * {y}", S)
+            r = self.over(self.emit(f"{x} * {x} + {y} * {y}", S))
             return v, S, self.sum([f"{x} * {g[0]} / {r}" if g[0] else None,
                                    f"-{y} * {g[1]} / {r}" if g[1] else None], S)
         if fn == "pow":
@@ -276,7 +280,7 @@ class Derivative:
             x, J = c[0], g[0]
             if fn == "mag":
                 v = self.emit(f"{x}.norm()", S)
-                return v, S, (self.d(f"({J}.transpose() @ {x}) / {v}") if J else None)
+                return v, S, (self.d(f"({J}.transpose() @ {x}) / {self.over(v)}") if J else None)
             if fn == "mag2":
                 v = self.emit(f"{x}.norm_sqr()", S)
                 return v, S, (self.d(f"2.0 * ({J}.transpose() @ {x})") if J else None)

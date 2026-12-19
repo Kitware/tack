@@ -47,6 +47,12 @@ class Second:
         H = self.total([a[2], f"-({b[2]})" if (b[2] and sign == "-") else b[2]])
         return (self.e(f"{a[0]} {sign} {b[0]}"), g, H)
 
+    def negated(self, a):
+        return (self.e(f"-{a[0]}"), *(self.e(f"-{d}") if d else None for d in a[1:]))
+
+    def constant(self, a):
+        return a[1] is None
+
     def mul(self, a, b):
         g = self.total([f"{a[0]} * {b[1]}" if b[1] else None, f"{b[0]} * {a[1]}" if a[1] else None])
         H = self.total([f"{a[0]} * {b[2]}" if b[2] else None, f"{b[0]} * {a[2]}" if a[2] else None,
@@ -145,9 +151,7 @@ class Second:
             if val == "+":
                 return a
             if val == "-":
-                neg = lambda s: (self.e(f"-{s[0]}"), self.e(f"-{s[1]}") if s[1] else None,
-                                 self.e(f"-{s[2]}") if s[2] else None)
-                return self.vec([neg(c) for c in a.comps]) if self.is_vec(a) else neg(a)
+                return self.vec([self.negated(c) for c in a.comps]) if self.is_vec(a) else self.negated(a)
             return self.const(self.e(f"tack.select({self.scalar(a, pos)[0]} == 0.0, 1.0, 0.0)"))
         raise self.p.failure("the expression ends too early" if kind == "end" else f"unexpected '{val}'", pos)
 
@@ -266,7 +270,7 @@ class Second:
                 "acos": (f"-1.0 / sqrt(1.0 - {c} * {c})", f"-{c} / ((1.0 - {c} * {c}) * sqrt(1.0 - {c} * {c}))"),
                 "abs": (f"tm.sign({c})", None),
             }.get(fn)
-            return self.chain(v, x, *d) if d else (v, None, None)
+            return self.chain(v, x, *d) if d else self.const(v)
         if fn == "mod":
             want(2)
             x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)
@@ -296,8 +300,8 @@ class Second:
             lo, x, hi = (self.scalar(t, pos) for t in a)
             # the derivatives of whichever of lo, x and hi the value is
             low = self.blend(self.e(f"tack.select({x[0]} > {lo[0]}, 1.0, 0.0)"), x, lo)
-            _, g, H = self.blend(self.e(f"tack.select({low[0]} >= {hi[0]}, 1.0, 0.0)"), hi, low)
-            return (self.e(f"min(max({x[0]}, {lo[0]}), {hi[0]})"), g, H)
+            _, *moving = self.blend(self.e(f"tack.select({low[0]} >= {hi[0]}, 1.0, 0.0)"), hi, low)
+            return (self.e(f"min(max({x[0]}, {lo[0]}), {hi[0]})"), *moving)
         if fn in ("dot", "mag2", "mag", "norm", "cross"):
             if fn == "dot":
                 want(2)
@@ -335,7 +339,7 @@ class Second:
         return r
 
     def power(self, a, b):
-        if b[1] is None:
+        if self.constant(b):
             e = b[0]
             v = self.e(f"{a[0]} ** {e}")
             return self.chain(v, a, f"{e} * {a[0]} ** ({e} - 1.0)", f"{e} * ({e} - 1.0) * {a[0]} ** ({e} - 2.0)")

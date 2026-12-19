@@ -262,6 +262,7 @@ class _Compiler:
         self.uses_pc = False
         self.bindings = _BINDINGS.get() or {}
         self.matrices = set()
+        self.defined = {}        # name -> (code, type), expressions later ones may name
         self.toks = self._expand(self.toks, ())
 
     def _expand(self, toks, within):
@@ -275,7 +276,7 @@ class _Compiler:
             before = [t[1] for t in out[-2:]]
             takes_name = len(before) == 2 and before[1] == "(" and before[0] in _TAKES_A_NAME
             stored = None
-            if name and not takes_name and (i + 1 == len(toks) or toks[i + 1][1] != "("):
+            if name and name not in self.defined and not takes_name and (i + 1 == len(toks) or toks[i + 1][1] != "("):
                 stored = _stored_expression(self._named(name))
             if stored is None:
                 out.append((kind, val, pos))
@@ -736,6 +737,8 @@ class _Compiler:
         raise self.failure("the expression ends too early" if kind == "end" else f"unexpected '{val}'", pos)
 
     def name(self, val, pos):
+        if val in self.defined:
+            return self.defined[val]
         if self.has_field(val):
             return self.field(val, pos)
         if val in ("iHat", "jHat", "kHat"):
@@ -1235,12 +1238,18 @@ def _incidence(code):
                  if read in code)
 
 
+#: Constants a kernel takes as arguments of their own; more go in one array (the CPU's calls
+#: take 1024 arguments, and a GPU's a few thousand bytes of them).
+MAX_CONSTANTS = 256
+_CONSTANT = re.compile(r"\bc(\d+)\b")
+
+
 class Compiled:
     """Compiled expressions: their kernels, output location and arguments.
 
     Kernel sources depend only on the expressions' structure, the output and how
-    each field is read. Constants are scalar arguments, so expressions that differ
-    only in their numbers share compiled kernels. compile_expression makes one with a
+    each field is read. Constants are scalar arguments, or one array of more than
+    MAX_CONSTANTS, so expressions that differ only in their numbers share compiled kernels. compile_expression makes one with a
     single output; compile_many one with several, computed in the same loop.
     """
 
@@ -1291,7 +1300,10 @@ class Compiled:
         results = [td.Field(self.space, o, unit.get(n)) for n, o in zip(self.names or [None], outs)]
         memo = {}
         payloads = [get(data, memo) for _, get in self.args]
-        consts = [_scalar(data, v) for v in self.consts]
+        if len(self.consts) > MAX_CONSTANTS:
+            consts = [tack.array(np.asarray(self.consts, data.dtype.numpy_dtype), device=data.device)]
+        else:
+            consts = [_scalar(data, v) for v in self.consts]
         if self.mode == "pointloop":
             self.kernel("main")(data.num_points, *payloads, *outs, *consts)
         elif self.mode == "nodes":
@@ -1392,27 +1404,29 @@ def _kinds_of_cells(data):
     return kinds if len(kinds) > 1 else None
 
 
-def _compile(texts, data, at, replace_invalid, names):
+def _compile(texts, data, at, replace_invalid, names, outputs=None):
     """One Compiled, or on a mixed topology a _Grouped of one for its shapes and one for
     its polyhedra or polygons, each read as cells of its kind are."""
     if _kinds_of_cells(data) is None:
-        return _compile_one(texts, data, at, replace_invalid, names)
-    shapes_part = _compile_one(texts, data, at, replace_invalid, names, reference=True)
+        return _compile_one(texts, data, at, replace_invalid, names, outputs=outputs)
+    shapes_part = _compile_one(texts, data, at, replace_invalid, names, reference=True, outputs=outputs)
     if shapes_part.mode not in ("cells", "corners", "nodes"):
-        return _compile_one(texts, data, at, replace_invalid, names)
-    fanned_part = _compile_one(texts, data, at, replace_invalid, names, reference=False)
+        return _compile_one(texts, data, at, replace_invalid, names, outputs=outputs)
+    fanned_part = _compile_one(texts, data, at, replace_invalid, names, reference=False, outputs=outputs)
     shapes_part.only, fanned_part.only = True, False
     return _Grouped({True: shapes_part, False: fanned_part})
 
 
-def _compile_one(texts, data, at, replace_invalid, names, reference=None):
+def _compile_one(texts, data, at, replace_invalid, names, reference=None, outputs=None):
     mode, space = _output(data, at)
     continuous = isinstance(space, td.H1) and mode == "nodes"
 
     def parse_all(mode, continuous):
         c = _Compiler(texts[0], data, mode, continuous, reference)
         parsed = [c.parse()]
-        for text in texts[1:]:
+        for k, text in enumerate(texts[1:]):
+            if outputs is not None:
+                c.defined[names[k]] = parsed[k]
             c.restart(text)
             parsed.append(c.parse())
         return c, parsed
@@ -1422,6 +1436,9 @@ def _compile_one(texts, data, at, replace_invalid, names, reference=None):
     except _NeedCorners:
         mode = "corners"
         c, parsed = parse_all(mode, False)
+    text = texts[0] if names is None else "; ".join(f"{n}={t}" for n, t in zip(names, texts))
+    if outputs is not None:
+        parsed, names = [parsed[names.index(n)] for n in outputs], list(outputs)
     results, types = [], []
     for result, rtype in parsed:
         if replace_invalid is not None and rtype != M:
@@ -1432,17 +1449,19 @@ def _compile_one(texts, data, at, replace_invalid, names, reference=None):
     outs = ["out"] if len(results) == 1 else [f"out{k}" for k in range(len(results))]
     params = (["n"] if mode == "pointloop" else ["dom"]) + [f"A{k}" for k in range(len(c.args))]
     params += (["target", "node_list", "node_count"] if mode == "nodes" else [])
-    params += outs + [f"c{k}" for k in range(len(c.consts))]
+    many = len(c.consts) > MAX_CONSTANTS
+    params += outs + (["K"] if many else [f"c{k}" for k in range(len(c.consts))])
     head = _imports(c) + "\n\n@tack.kernel\ndef fx(" + ", ".join(params) + "):\n"
 
     lines, uses_pc, reference = _live(c.lines, results), c.uses_pc, c.reference
+    if many:
+        lines, results = ([_CONSTANT.sub(r"K[\1]", line) for line in part] for part in (lines, results))
 
     def make(variant):
         count = variant if mode == "nodes" else ("dom.NUM_POINTS" if reference else "")
         source = head + "\n".join("    " + line for line in _loop(mode, lines, results, uses_pc, count)) + "\n"
         return source, _load(source, "fx")
 
-    text = texts[0] if names is None else "; ".join(f"{n}={t}" for n, t in zip(names, texts))
     compiled = Compiled(text, make, mode, space, list(c.args), list(c.consts), types, names)
     compiled.fields = sorted(c.fields_read)
     compiled.incidence = _incidence("\n".join(lines))
@@ -1487,15 +1506,32 @@ def compile_expression(text, data, at="cells", replace_invalid=None, fields=None
         raise
 
 
-def compile_many(expressions, data, at="cells", replace_invalid=None, fields=None, units=None):
+def compile_many(expressions, data, at="cells", replace_invalid=None, fields=None, units=None,
+                 outputs=None):
     """Several expressions, {name: text}, compiled into one kernel for output at: one
     launch, and each field read, derivative and conversion done once for all of them.
-    Calling the result gives {name: td.Field}. units: one unit for all, or {name: unit}."""
+    Calling the result gives {name: td.Field}. units: one unit for all, or {name: unit}.
+
+    outputs: the names to return. With it, an expression may use the names before it, each
+    computed once in the kernel however often it is read, and the names left out are not
+    stored: {"r": "mag(coords)", "shell": "abs(r - 1) - 0.1"}, outputs=["shell"]. A name
+    hides a field of the same name. Its derivative is not known, so grad() and the others
+    do not take it, and fields, units, complex values and derivatives of tensors are for
+    compile_many without outputs."""
     from ._front import expands, needs_front
     if not expressions:
         raise ValueError("compile_many needs at least one expression")
     names = list(expressions)
     sources = [expressions[n] for n in names]
+    if outputs is not None:
+        outputs = list(outputs)
+        unknown = [n for n in outputs if n not in expressions]
+        if unknown or not outputs:
+            raise ValueError(f"outputs names expressions to return, not {unknown or outputs!r}")
+        if any(needs_front(s, fields, units, data) for s in sources):
+            raise NotImplementedError("outputs is for expressions without units, complex values or a field "
+                                      "dictionary")
+        return _compile(sources, data, at, replace_invalid, names, outputs)
     if any(needs_front(s, fields, units, data) for s in sources):
         return _prepared(sources, data, at, replace_invalid, names, fields, units)
     try:

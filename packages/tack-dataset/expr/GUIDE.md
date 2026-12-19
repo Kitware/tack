@@ -201,6 +201,53 @@ several expressions at one location into one kernel. Each field read, derivative
 is done once for all of them, and calling the result gives `{name: td.Field}`. Four derived fields
 of a velocity field on a 192 x 64 x 32 grid take 0.20 ms this way, 0.62 ms as four kernels.
 
+With `outputs`, the names to return, an expression may use the names before it. Each is computed
+once in the kernel however often it is read, and the names left out are not stored:
+
+```python
+shell = fx.compile_many({"r": "mag(coords)", "shell": "abs(r - 1) - 0.1", "cut": "max(shell, coordsZ)"},
+                        data, at="points", outputs=["cut"])(data)["cut"]
+```
+
+A name hides a field of the same name, and has no derivative: `grad()` and the others do not take it.
+
+## Parameters and their derivatives
+
+`parameters` are numbers the expressions use by name. Their values can be given again at each call,
+without compiling:
+
+```python
+ball = fx.compile_many({"d": "mag(coords - {a, 0, 0}) - r"}, data, at="points", parameters={"r": 0.5, "a": 0.0})
+ball(data, parameters={"r": 0.6})["d"]
+```
+
+With `rates=True` the result also has the derivatives with respect to them, in up to three directions
+a call. A direction gives the rate of change of some of the parameters; the 3-vector field `rate(d)` has
+one entry a direction:
+
+```python
+ball = fx.compile_many({"d": "mag(coords - {a, 0, 0}) - r"}, data, at="points", parameters={"r": 0.5, "a": 0.0},
+                       rates=True)
+ball(data, rates=[{"r": 1}, {"a": 1}])["rate(d)"]    # -1, then minus the x component of the normal
+```
+
+They are exact, by the chain rule in the kernel, and one-sided at a corner (`min`, `abs`). The length and
+square root of zero have the derivative 0. An expression may use the names before it and the `grad()` of
+expressions of `coords`, parameters and constants; fields do not move with the parameters. Rates are of
+scalars, and `div`, `curl`, `laplacian` and `qcrit` have none.
+
+For the derivatives of a weighted sum over the points, such as a chain rule's `sum(dJ/dd * dd/dp)`,
+`compile_vjp` goes back from the weights to all the parameters in one launch, however many there are:
+
+```python
+back = fx.compile_vjp({"d": "mag(coords - {a, 0, 0}) - r"}, data, {"r": 0.5, "a": 0.0})
+slopes, _ = back(data, {"d": weights})               # {"r": ..., "a": ...}
+```
+
+`fields=["f"]` also gives the derivative with respect to a scalar field the expressions read, at each point,
+so that what the field was computed from can be reached in turn. It is exact as the rates are, and takes
+the same side of a `min` as the value does.
+
 ## Without storing it
 
 `fx.field(expression, data)` is a `td.Field` that computes the expression wherever an algorithm

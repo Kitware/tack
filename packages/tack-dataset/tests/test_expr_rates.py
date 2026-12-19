@@ -1,0 +1,181 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""tack.expr's parameters, and the derivatives of expressions with respect to them, forward and back."""
+
+import numpy as np
+import pytest
+
+import tack
+import tack.dataset as td
+import tack.expr as fx
+
+TEXTS = [
+    "a * coordsX + b / (2 + coordsY) - a / b", "(a + coordsX)^2 * b", "pow(2 + coordsX, a)", "sin(a * coordsX) * cos(b)",
+    "exp(a * coordsX) + ln(b + coordsY^2)", "sqrt(a + coordsX^2) * tanh(b * coordsZ)", "atan2(a + coordsX, b + 2)",
+    "asin(a * coordsX) + acos(b * coordsY) + atan(a * b)", "min(a * coordsX, b * coordsY) + max(a, coordsZ)",
+    "abs(a * coordsX - b)", "mod(coordsX + a, 0.4 * b + 0.2)", "clamp(a * coordsX, -0.1, b * 0.3)",
+    "coordsX > a ? a * coordsY : b * coordsZ", "if(coordsX > 0, a, b) * coordsY", "dot({a, b, a * b}, coords)",
+    "mag(cross({a, 1, b}, coords))", "dot(norm(coords + {a, b, 0}), {1, b, a})", "mag2(a * coords + {0, b, 0})",
+    "(coords * {a, b, 1})[1] - a", "sinh(a * coordsX) + cosh(b) + log10(a + 2) + tan(a)",
+    # with a gradient in space: a gyroid's distance, and each rule of the mixed derivative
+    "(sin(a * coordsX) * cos(b * coordsY) + sin(b * coordsY)) / mag(grad(sin(a * coordsX) * cos(b * coordsY) + sin(b * coordsY)))",
+    "dot(grad(exp(a * coordsX) / (b + coordsY^2)), {a, 1, 1})", "grad(mag(coords * a + {b, 0, 3}))[0]",
+    "grad(min(a * coordsX, -b * coordsY^2))[1]", "grad(atan2(a * coordsX, 2 + b * coordsY) - pow(2 + coordsX, a))[0]",
+    "grad(clamp(a * coordsX^2, -0.1, b * 0.3))[0]", "mag2(grad(norm(coords + {a, 2, b})[0] + mod(a * coordsZ, 0.3)))",
+    "grad(ln(a + coordsX^2) * tanh(b * coordsX) - abs(a * coordsX) + (coordsY > a ? b * coordsX^2 : a))[0]",
+]
+
+
+def _points(n=400, dtype=tack.f64, seed=1):
+    points = np.random.default_rng(seed).uniform(-1, 1, (n, 3)).astype(dtype.numpy_dtype)
+    return points, td.point_cloud(tack.array(points, dtype=tack.vec3(dtype)))
+
+
+def test_a_sphere_moves_with_its_radius_and_center():
+    points, data = _points()
+    compiled = fx.compile_many({"d": "mag(coords - {a, b, 0}) - r"}, data, at="points",
+                               parameters={"r": 0.5, "a": 0.1, "b": -0.2}, rates=True)
+    got = compiled(data, rates=[{"r": 1}, {"a": 1}, {"a": 2, "b": -3, "r": 1}])
+    out = points - [0.1, -0.2, 0]
+    far = np.linalg.norm(out, axis=1)
+    normal = out / far[:, None]
+    np.testing.assert_allclose(got["d"].values.numpy(), far - 0.5, atol=1e-12)
+    np.testing.assert_allclose(got["rate(d)"].values.numpy(),
+                               np.stack([-np.ones(len(far)), -normal[:, 0], -2 * normal[:, 0] + 3 * normal[:, 1] - 1], axis=1),
+                               atol=1e-12)
+
+
+def test_a_box_moves_with_its_sides_inside_and_out():
+    """Inside, the length of max(q, 0) is 0 everywhere, and has no say."""
+    points, data = _points()
+    text = {"qx": "abs(coordsX) - x", "qy": "abs(coordsY) - y", "qz": "abs(coordsZ) - z",
+            "d": "mag({max(qx, 0), max(qy, 0), max(qz, 0)}) + min(max(qx, max(qy, qz)), 0)"}
+    got = fx.compile_many(text, data, at="points", outputs=["d"], parameters={"x": 0.6, "y": 0.5, "z": 0.4},
+                          rates=True)(data, rates=[{"x": 1}, {"y": 1}, {"z": 1}])
+    q = np.abs(points) - [0.6, 0.5, 0.4]
+    inside = (q < 0).all(axis=1)
+    assert inside.sum() > 20
+    over = np.maximum(q, 0)
+    outside = over / np.maximum(np.linalg.norm(over, axis=1), 1e-300)[:, None]
+    want = -np.where(inside[:, None], q == q.max(axis=1, keepdims=True), outside)
+    np.testing.assert_allclose(got["rate(d)"].values.numpy(), want, atol=1e-12)
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_rates_match_differences(text):
+    points, data = _points()
+    at = {"a": 0.37, "b": 0.71}
+    compiled = fx.compile_many({"v": text}, data, at="points", parameters=at, rates=True)
+    rates = compiled(data, rates=[{"a": 1}, {"b": 1}, {"a": 0.5, "b": -2}])["rate(v)"].values.numpy()
+
+    def differences(h):
+        return np.stack([(compiled(data, parameters={n: at[n] + h})["v"].values.numpy()
+                          - compiled(data, parameters={n: at[n] - h})["v"].values.numpy()) / (2 * h) for n in "ab"], axis=1)
+
+    two = differences(1e-5), differences(5e-6)
+    smooth = np.abs(two[0] - two[1]).max(axis=1) < 1e-6  # no corner between the two sides
+    assert smooth.mean() > 0.98
+    np.testing.assert_allclose(rates[smooth][:, :2], two[1][smooth], atol=2e-6, rtol=2e-6)
+    np.testing.assert_allclose(rates[:, 2], rates[:, 0] * 0.5 - 2 * rates[:, 1], atol=1e-12)
+
+
+def test_names_carry_their_rates():
+    points, data = _points(dtype=tack.f32)
+    text = {"r": "mag(coords) * s", "shell": "abs(r - 1) - w", "unused": "shell * 3"}
+    got = fx.compile_many(text, data, at="points", outputs=["shell", "r"], parameters={"s": 2.0, "w": 0.1},
+                          rates=True)(data, rates=[{"s": 1}, {"w": 1}])
+    assert list(got) == ["shell", "r", "rate(shell)", "rate(r)"]
+    far = np.linalg.norm(points, axis=1)
+    np.testing.assert_allclose(got["rate(shell)"].values.numpy(),
+                               np.stack([np.sign(2 * far - 1) * far, -np.ones(len(far)), 0 * far], axis=1), atol=1e-5)
+
+
+def test_parameters_change_without_compiling():
+    _, data = _points()
+    compiled = fx.compile_many({"v": "a * coordsX + b"}, data, at="points", parameters={"a": 1.0, "b": 0.0})
+    source = compiled.source
+    for a, b in ((1.0, 0.0), (3.0, -1.0)):
+        want = fx.evaluate(f"{a} * coordsX + {b}", data, at="points").values.numpy()
+        np.testing.assert_allclose(compiled(data, parameters={"a": a, "b": b})["v"].values.numpy(), want, atol=1e-12)
+    assert compiled.source == source
+
+
+@pytest.mark.parametrize("at", ["points", "cells"])
+def test_fields_do_not_move_with_the_parameters(at):
+    data = td.uniform_grid((5, 4, 3))
+    values = np.random.default_rng(2).random(data.num_points if at == "points" else data.num_cells, dtype=np.float32)
+    data.fields["p"] = td.Field(td.H1(data) if at == "points" else td.Constant(data), tack.array(values))
+    got = fx.compile_many({"v": "k * p^2 + p"}, data, at=at, parameters={"k": 2.0}, rates=True)(data, rates=[{"k": 1}])
+    np.testing.assert_allclose(got["rate(v)"].values.numpy()[:, 0], values**2, rtol=1e-5)
+    np.testing.assert_allclose(got["v"].values.numpy(), 2 * values**2 + values, rtol=1e-5)
+
+
+def test_what_it_refuses():
+    _, data = _points()
+    with pytest.raises(ValueError, match="there are none"):
+        fx.compile_many({"v": "coordsX"}, data, at="points", rates=True)
+    with pytest.raises(fx.ExprError, match="scalar"):
+        fx.compile_many({"v": "a * coords"}, data, at="points", parameters={"a": 1}, rates=True)
+    with pytest.raises(fx.ExprError, match="not implemented"):
+        fx.compile_many({"v": "div(a * coords)"}, data, at="points", parameters={"a": 1}, rates=True)
+    plain = fx.compile_many({"v": "a * coordsX"}, data, at="points", parameters={"a": 1})
+    with pytest.raises(ValueError, match="rates=True"):
+        plain(data, rates=[{"a": 1}])
+    with pytest.raises(ValueError, match="not parameters"):
+        plain(data, parameters={"b": 1})
+    moving = fx.compile_many({"v": "a * coordsX"}, data, at="points", parameters={"a": 1}, rates=True)
+    with pytest.raises(ValueError, match="3 directions"):
+        moving(data, rates=[{"a": 1}] * 4)
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_back_is_the_weighted_sum_of_the_rates(text):
+    points, data = _points()
+    at, weights = {"a": 0.37, "b": 0.71}, np.random.default_rng(5).normal(size=len(points))
+    rates = fx.compile_many({"v": text}, data, at="points", parameters=at, rates=True)(
+        data, rates=[{"a": 1}, {"b": 1}])["rate(v)"].values.numpy()
+    got, _ = fx.compile_vjp({"v": text}, data, at)(data, {"v": weights})
+    want = weights @ rates[:, :2]
+    np.testing.assert_allclose([got["a"], got["b"]], want, rtol=1e-11, atol=1e-11 * np.abs(weights[:, None] * rates).sum())
+
+
+def test_back_through_names_and_fields():
+    """Two sums at once, a name read twice, and a field's own derivative at each point."""
+    points, data = _points()
+    f = np.random.default_rng(3).normal(size=len(points))
+    data.fields["f"] = td.Field(td.H1(data), tack.array(f))
+    text = {"r": "mag(coords) * s", "v": "r * r * f + abs(f) * s", "w": "min(r, f)"}
+    one, two = np.random.default_rng(4).normal(size=(2, len(points)))
+    back = fx.compile_vjp(text, data, {"s": 1.5}, outputs=["v", "w"], fields=["f"])
+    slopes, by_field = back(data, {"v": one, "w": td.Field(td.H1(data), tack.array(two))})
+    far = np.linalg.norm(points, axis=1)
+    less = 1.5 * far <= f
+    np.testing.assert_allclose(slopes["s"], (one * (3 * far**2 * f + np.abs(f)) + two * less * far).sum(), rtol=1e-12)
+    np.testing.assert_allclose(by_field["f"].values.numpy(), one * (2.25 * far**2 + 1.5 * np.sign(f)) + two * ~less, atol=1e-12)
+    again, _ = back(data, {"v": one, "w": two}, parameters={"s": 0.5})
+    assert again["s"] != slopes["s"]
+
+
+def test_back_costs_the_same_for_many_parameters():
+    """A thousand numbers, each with its own derivative, from one launch."""
+    points, data = _points(5000, tack.f32)
+    names = {f"p{k}": 0.001 * k for k in range(1000)}
+    text = {"s0": "0"} | {f"s{k + 1}": f"s{k} + sin(p{k} * coordsX)" for k in range(1000)}
+    got, _ = fx.compile_vjp(text, data, names, outputs=["s1000"])(data, {"s1000": np.ones(len(points))})
+    x = points[:, 0].astype(float)
+    np.testing.assert_allclose([got[f"p{k}"] for k in (0, 400, 999)],
+                               [(np.cos(0.001 * k * x) * x).sum() for k in (0, 400, 999)], rtol=1e-4, atol=0.02)
+
+
+def test_what_back_refuses():
+    points, data = _points()
+    back = fx.compile_vjp({"v": "a * coordsX"}, data, {"a": 1.0})
+    with pytest.raises(ValueError, match="shape"):
+        back(data, {"v": np.ones(3)})
+    with pytest.raises(ValueError, match="weights are for"):
+        back(data, {"w": np.ones(len(points))})
+    with pytest.raises(fx.ExprError, match="scalar"):
+        fx.compile_vjp({"v": "a * coords"}, data, {"a": 1.0})
+    with pytest.raises(ValueError, match="outputs"):
+        fx.compile_vjp({"v": "a"}, data, {"a": 1.0}, outputs=["w"])

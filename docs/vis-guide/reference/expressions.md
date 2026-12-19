@@ -69,6 +69,8 @@ every backend since 0.8.
 
 ::: tack.expr.compile_many
 
+::: tack.expr.compile_vjp
+
 ::: tack.expr.clear_cache
 
 ::: tack.expr.ExprError
@@ -162,6 +164,8 @@ solver replaces between steps, or each piece's own field over a
 ::: tack.expr.where
 
 ::: tack.expr.minimum
+
+::: tack.expr.mod
 
 ::: tack.expr.maximum
 

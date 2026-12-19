@@ -21,6 +21,11 @@ ZERO_V = "tack.vec3(0.0, 0.0, 0.0)"
 ZERO_M = "(0.0 * tack.identity(3))"
 
 
+# At a point, a field's derivative differs from cell to cell; coords and constants have one.
+POINT_GRADIENT = ("a point derivative reads only coords and constants; a field's point gradient "
+                  "needs averaging over cells (td.gradients(at='points'))")
+
+
 def _zero(t):
     return ZERO_V if t == S else ZERO_M
 
@@ -28,10 +33,11 @@ def _zero(t):
 class Derivative:
     """Compiles one argument's tokens into the parent compiler's kernel."""
 
-    def __init__(self, parent, toks):
+    def __init__(self, parent, toks, pointwise=False):
         self.p = parent
         self.toks = toks
         self.k = 0
+        self.pointwise = pointwise
         parent.uses_derivatives = True
 
     # --- helpers --------------------------------------------------------
@@ -63,6 +69,10 @@ class Derivative:
 
     def need(self, got, want, pos):
         self.p.need(got, want, pos)
+
+    def over(self, code):
+        """A length or square root to divide by."""
+        return code
 
     def sum(self, terms, t):
         terms = [term for term in terms if term is not None]
@@ -146,6 +156,8 @@ class Derivative:
     def field(self, name, pos):
         p = self.p
         field = p.lookup(name, pos)
+        if self.pointwise and not isinstance(field.space, P.td.Constant):
+            self.error(POINT_GRADIENT, pos)
         value, t = p.field(name, pos)
         kind = P._kind(field)
         if t == P.M:
@@ -233,7 +245,7 @@ class Derivative:
                 "asin": f"1.0 / sqrt(1.0 - {x} * {x})", "atan": f"1.0 / (1.0 + {x} * {x})",
                 "cos": f"-sin({x})", "cosh": f"sinh({x})", "exp": v, "ln": f"1.0 / {x}",
                 "log": f"1.0 / {x}", "log10": f"1.0 / ({x} * 2.302585092994046)", "sin": f"cos({x})",
-                "sinh": f"cosh({x})", "sqrt": f"0.5 / {v}", "tan": f"1.0 / (cos({x}) * cos({x}))",
+                "sinh": f"cosh({x})", "sqrt": f"0.5 / {self.over(v)}", "tan": f"1.0 / (cos({x}) * cos({x}))",
                 "tanh": f"1.0 - {v} * {v}",
             }.get(fn)
             if factor is None or g[0] is None:
@@ -247,11 +259,17 @@ class Derivative:
             m = self.emit(f"tack.select({c[0]} {'<=' if fn == 'min' else '>='} {c[1]}, 1.0, 0.0)", S)
             return v, S, self.sum([f"{m} * {g[0]}" if g[0] else None,
                                    f"(1.0 - {m}) * {g[1]}" if g[1] else None], S)
+        if fn == "mod":
+            check(S, S)
+            q = self.emit(f"{c[0]} / {c[1]}", S)
+            n = self.emit(f"floor({q})", S)
+            v = self.emit(f"{c[0]} - {c[1]} * {n}", S)
+            return v, S, self.sum([g[0], f"-{n} * {g[1]}" if g[1] else None], S)
         if fn == "atan2":
             check(S, S)
             y, x = c
             v = self.emit(f"atan2({y}, {x})", S)
-            r = self.emit(f"{x} * {x} + {y} * {y}", S)
+            r = self.over(self.emit(f"{x} * {x} + {y} * {y}", S))
             return v, S, self.sum([f"{x} * {g[0]} / {r}" if g[0] else None,
                                    f"-{y} * {g[1]} / {r}" if g[1] else None], S)
         if fn == "pow":
@@ -262,7 +280,7 @@ class Derivative:
             x, J = c[0], g[0]
             if fn == "mag":
                 v = self.emit(f"{x}.norm()", S)
-                return v, S, (self.d(f"({J}.transpose() @ {x}) / {v}") if J else None)
+                return v, S, (self.d(f"({J}.transpose() @ {x}) / {self.over(v)}") if J else None)
             if fn == "mag2":
                 v = self.emit(f"{x}.norm_sqr()", S)
                 return v, S, (self.d(f"2.0 * ({J}.transpose() @ {x})") if J else None)
@@ -305,6 +323,9 @@ class Derivative:
         """grad, div or curl of an expression inside a derivative: its value from the
         expression's gradients, its derivative from their Hessians."""
         from ._second import argument_tokens, hessian_of, vector_second
+        if self.pointwise:
+            self.error(f"{fn}() inside a point derivative is a second derivative, which is taken in "
+                       "cell and node expressions", pos)
         inner, self.k = argument_tokens(self.toks, self.k, self.error, pos, fn)
         if fn == "grad":
             _, g, H = hessian_of(self.p, inner, pos)
@@ -447,9 +468,10 @@ def compile_argument(parent, fn, pos):
         i += 1
     inner = [*toks[open_index + 1:i], ("end", "", toks[i][2])]
     parent.k = i + 1
+    if parent.mode in ("corners", "pointloop"):
+        return Derivative(parent, inner, pointwise=True).parse()
     if parent.mode not in ("cells", "nodes"):
-        parent.error(f"{fn}() is for cell and node expressions; a point gradient needs "
-                     "averaging over cells (td.gradients(at='points'))", pos)
+        parent.error(f"{fn}() is for cell, node and point expressions", pos)
     parent.pc(pos)
     return Derivative(parent, inner).parse()
 

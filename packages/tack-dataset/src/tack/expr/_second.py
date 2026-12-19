@@ -47,6 +47,10 @@ class Second:
         H = self.total([a[2], f"-({b[2]})" if (b[2] and sign == "-") else b[2]])
         return (self.e(f"{a[0]} {sign} {b[0]}"), g, H)
 
+    def over(self, code):
+        """A length or square root to divide by."""
+        return code
+
     def negated(self, a):
         return (self.e(f"-{a[0]}"), *(self.e(f"-{d}") if d else None for d in a[1:]))
 
@@ -254,7 +258,7 @@ class Second:
             c = x[0]
             v = self.e(f"{P._UNARY_S[fn]}({c})")
             d = {
-                "sqrt": (f"0.5 / {v}", f"-0.25 / ({v} * {v} * {v})"),
+                "sqrt": (f"0.5 / {self.over(v)}", f"-0.25 / ({v} * {v} * {v})"),
                 "exp": (v, v),
                 "ln": (f"1.0 / {c}", f"-1.0 / ({c} * {c})"),
                 "log": (f"1.0 / {c}", f"-1.0 / ({c} * {c})"),
@@ -319,7 +323,7 @@ class Second:
             if fn == "mag2":
                 return m2
             v = self.e(f"sqrt({m2[0]})")
-            m = self.chain(v, m2, f"0.5 / {v}", f"-0.25 / ({v} * {v} * {v})")
+            m = self.chain(v, m2, f"0.5 / {self.over(v)}", f"-0.25 / ({v} * {v} * {v})")
             if fn == "mag":
                 return m
             r = self.recip(m)

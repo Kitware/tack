@@ -236,6 +236,18 @@ square root of zero have the derivative 0. An expression may use the names befor
 expressions of `coords`, parameters and constants; fields do not move with the parameters. Rates are of
 scalars, and `div`, `curl`, `laplacian` and `qcrit` have none.
 
+For the derivatives of a weighted sum over the points, such as a chain rule's `sum(dJ/dd * dd/dp)`,
+`compile_vjp` goes back from the weights to all the parameters in one launch, however many there are:
+
+```python
+back = fx.compile_vjp({"d": "mag(coords - {a, 0, 0}) - r"}, data, {"r": 0.5, "a": 0.0})
+slopes, _ = back(data, {"d": weights})               # {"r": ..., "a": ...}
+```
+
+`fields=["f"]` also gives the derivative with respect to a scalar field the expressions read, at each point,
+so that what the field was computed from can be reached in turn. It is exact as the rates are, and takes
+the same side of a `min` as the value does.
+
 ## Without storing it
 
 `fx.field(expression, data)` is a `td.Field` that computes the expression wherever an algorithm

@@ -69,6 +69,8 @@ every backend since 0.8.
 
 ::: tack.expr.compile_many
 
+::: tack.expr.compile_vjp
+
 ::: tack.expr.clear_cache
 
 ::: tack.expr.ExprError

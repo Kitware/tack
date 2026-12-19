@@ -481,7 +481,7 @@ def test_cell_values_onto_a_grids_points_go_by_index(backend, dims, monkeypatch)
 
 
 @pytest.mark.parametrize("mesh", ["tetrahedra", "hexahedra and polyhedra", "polyhedra"])
-def test_onto_points_reads_each_corner_where_the_links_do(mesh, monkeypatch):
+def test_onto_points_reads_each_corner_where_the_links_do(mesh, monkeypatch, f64_backend):
     """Onto the points, each cell's value at each corner is read where the point links
     read it, not stored a value a corner (#720): the same bits as stored, of cell
     data and of a discontinuous field, on a mesh of one shape, with polyhedra beside

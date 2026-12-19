@@ -447,7 +447,8 @@ def _computed_makes():
 
 
 @pytest.mark.parametrize("make", list(_computed_makes()))
-def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monkeypatch):
+def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monkeypatch,
+                                                                    f64_backend):
     """Each point's gradient is its cells' gradients at it averaged, each corner's
     computed where the point links read it, nothing stored by corner: the same bits as
     through every corner's gradient stored first, scalar and vector, on grids,
@@ -466,7 +467,7 @@ def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monke
         assert np.array_equal(ours.view(np.uint8), again.view(np.uint8))
 
 
-def test_point_gradients_computed_in_debug_mode_are_plains():
+def test_point_gradients_computed_in_debug_mode_are_plains(f64_backend):
     """Debug mode's bounds checks pass over the corners computed as they are read (a
     flagged mesh, so the settling reads them too), and change nothing."""
     data = _with_fields(_curvilinear(bad=True))
@@ -482,7 +483,7 @@ def test_point_gradients_computed_in_debug_mode_are_plains():
 
 
 @pytest.mark.parametrize("make", ["curvilinear", "tetrahedra"])
-def test_point_gradients_need_no_more_than_their_output(make):
+def test_point_gradients_need_no_more_than_their_output(make, f64_backend):
     """Nothing is stored by corner (9 values a corner of a vector field's, 9.3 GB on a
     320^3 image): the peak is the output, a byte a cell for the cells' flags and, on
     a mesh, an i32 a point for segment_reduce's long points, once the links and the

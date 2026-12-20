@@ -14,6 +14,8 @@ locator; ``sources`` the wavelet and tangle; ``algorithms`` every algorithm,
 one module each, all re-exported here.
 """
 
+from importlib import import_module as _import_module
+
 from tack.dataset import (
     algorithms,
     implicit,
@@ -25,100 +27,6 @@ from tack.dataset import (
     units,
 )
 from tack.dataset._stop import Stopped, check_stop, stop_when, stopping
-from tack.dataset.algorithms import (
-    CellGeometry,
-    EdgeKind,
-    FaceGeometry,
-    FlowQuantities,
-    Integrals,
-    ParticleStatus,
-    Statistics,
-    advect,
-    as_polygons,
-    as_polyhedra,
-    average_down,
-    boundary_faces,
-    cell_centers,
-    cell_geometry,
-    cell_ids,
-    cell_quality,
-    check_winding,
-    clip,
-    composite,
-    connected_components,
-    contour,
-    convert,
-    cross,
-    cylindrical,
-    deposit,
-    divergence,
-    dot,
-    dual_grid,
-    edge_lengths,
-    entropy,
-    extract_cells,
-    extract_edges,
-    extract_extent,
-    extract_geometry,
-    extract_points,
-    extract_surface,
-    face_centers,
-    face_geometry,
-    feature_edges,
-    finite_differences,
-    flow_quantities,
-    generate_global_ids,
-    ghost_cells,
-    ghost_points,
-    glyphs,
-    gradients,
-    halo_catalog,
-    implicit_values,
-    integrate,
-    interpolate,
-    isovolume,
-    jump,
-    log_values,
-    magnitude,
-    mask,
-    mask_points,
-    merge_pieces,
-    merge_points,
-    net_flux,
-    outliers,
-    perot,
-    point_elevation,
-    point_ids,
-    point_normals,
-    probe,
-    project,
-    remove_ghosts,
-    shrink,
-    slice,
-    slice_plane,
-    sph_density,
-    sph_interpolate,
-    spherical,
-    split,
-    statistics,
-    streamlines,
-    subdivide,
-    surface_normals,
-    tetrahedralize,
-    threshold,
-    threshold_points,
-    transform,
-    triangulate,
-    tubes,
-    update_ghosts,
-    upwind_flux,
-    values_at_centers,
-    voxel_downsample,
-    voxelize,
-    warp,
-)
-from tack.dataset.algorithms._common import edge_crossing
-from tack.dataset.algorithms.gradients import world_gradient, world_hessian, world_jet
 from tack.dataset.amr import AMRDataSet
 from tack.dataset.box_set import BoxSetTopology
 from tack.dataset.carry import Interpolate, Pieces, Same, Take, carry
@@ -347,3 +255,26 @@ __all__ = [
     "world_hessian",
     "world_jet",
 ]
+
+_ALGORITHM_HELPERS = {
+    "edge_crossing": "_common",
+    "world_gradient": "gradients",
+    "world_hessian": "gradients",
+    "world_jet": "gradients",
+}
+
+
+def __getattr__(name):
+    if name in algorithms.__all__:
+        value = getattr(algorithms, name)
+    elif name in _ALGORITHM_HELPERS:
+        module = _import_module(f".algorithms.{_ALGORITHM_HELPERS[name]}", __name__)
+        value = getattr(module, name)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))

@@ -80,9 +80,20 @@ kernel written by hand with its own derivative.
 
 It is separate from `compile_many` because it takes weights and returns sums
 instead of fields. The expression's operations go onto a tape while it is
-compiled, and the kernel walks back over it, so there is one launch and nothing
-is stored per point. Points add into 4096 copies of the sums, which are then
-added up, to keep few writes to one place at once.
+compiled, and one kernel computes a point's values and walks back over them, so
+no tape is stored.
+
+A call is more than that launch:
+
+1. **The derivative kernel**, one launch. Points add into copies of the sums, to
+   keep few writes to one place at once: 4096 copies of each parameter's, fewer
+   when they would take more than 8 MiB together, or when there are fewer points.
+2. **The reduction**, on the device (`segment_reduce`), to one number a parameter.
+3. **The readback** of those numbers, which is where the call waits.
+
+So the workspace is 8 MiB at most and the transfer is one number a parameter: for
+1,000 parameters in double precision, 1048 copies and 8 KB. Each name in `fields`
+adds an output of one value a point, which stays on the device.
 
 ## D4. Corners and zeros
 
@@ -90,8 +101,9 @@ added up, to keep few writes to one place at once.
 side the value took. At the zero of a length or a square root, 0.
 
 The second is what a box's distance needs: `mag(max(q, 0))` is 0 everywhere
-inside, and dividing by it would make every interior derivative NaN. `grad()`
-keeps what it does today.
+inside, and dividing by it would make every interior derivative NaN. It holds at
+exactly zero: for any positive `a`, however small, `sqrt(a)` has `0.5 / sqrt(a)`.
+`grad()` keeps what it does today, NaN at such a zero, with and without rates.
 
 ## D5. What the first version leaves out
 
@@ -102,6 +114,12 @@ keeps what it does today.
 - derivatives by a parameter of `div`, `curl`, `laplacian` and `qcrit`, and of
   `grad` of a field. `grad` of an expression of coordinates, parameters and
   constants is supported, as the distance to a gyroid divides by its own slope.
+
+Naming an intermediate keeps its derivative. With `q = a * coordsX` before it,
+`grad(q)[0]` is `grad(a * coordsX)[0]`: the same value, rate and reverse
+derivative. The named expression is compiled again with its derivative, once
+however often it is read. This holds for `compile_many(outputs=)` without
+parameters as well.
 
 ## D6. Only expressions, for now
 
@@ -117,12 +135,18 @@ move with its 10 dimensions. One million points, RTX 4070 SUPER.
 
 | | Double precision | Single precision |
 |---|---|---|
-| Reverse, all 10 dimensions | 74 ms | 129 ms |
-| Forward, three directions | 140 ms | 12 ms |
+| Reverse, all 10 dimensions | 64 ms | 7 ms |
+| Forward, three directions | 58 ms | 6 ms |
 | First call, compiling | 7 s | 8 s |
 
-Why the reverse pass is slower in single precision than in double has not been
-looked into.
+These are whole calls, the median of 25: the reverse ones include the reduction on
+the device, the wait and the readback, with weights already there; the forward ones
+include reading the rates back. In double precision the derivative kernel alone,
+waited for, is 63 of the 64 ms.
+
+A sum of 1,000 terms with a parameter each, over the same million points, takes
+147 ms in double precision and 57 ms in single. A workspace of 32 MiB, enough for
+all 4096 copies, makes neither faster.
 
 ## How it is checked
 
@@ -131,4 +155,8 @@ looked into.
   expressions, to rounding.
 - Closed forms: a sphere by its radius and center, a box by its sides, inside
   and out.
+- Zero by itself, as the two modes could agree and both be wrong: at `a = 0`,
+  `sqrt(a)` and `mag({a, 0, 0})` give exactly 0 in each mode, and `0.5 / sqrt(a)`
+  for `a` down to 1e-36 in single precision and 1e-300 in double.
+- `grad` of a name against `grad` of its expression written out, in each mode.
 - A thousand parameters from one launch.

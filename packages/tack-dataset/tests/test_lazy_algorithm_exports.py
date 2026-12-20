@@ -14,7 +14,12 @@ def test_lazy_algorithm_exports_in_fresh_interpreter():
     subprocess.run([sys.executable, "-c", dedent("""
         import sys
         from importlib import import_module
+        import tack.dataset as td
         from tack.dataset import UnstructuredTopology, algorithms
+
+        # The kernel compiler reads these bindings without invoking __getattr__.
+        for name in ("edge_crossing", "world_gradient", "world_hessian", "world_jet"):
+            assert name in vars(td)
 
         name = "tack.dataset.algorithms.advect"
         assert name not in sys.modules

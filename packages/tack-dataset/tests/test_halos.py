@@ -5,7 +5,7 @@
 and ``halo_catalog``, ported from Viskores' cosmotools. Against Viskores' own
 test cases (``UnitTestCosmoTools.cxx``) and brute force."""
 
-import sys
+from importlib import import_module
 
 import numpy as np
 import pytest
@@ -16,7 +16,7 @@ import tack.dataset as td
 pytestmark = pytest.mark.quick
 
 #: The module, not the function of the same name ``tack.dataset.algorithms`` exports.
-catalog_module = sys.modules["tack.dataset.algorithms.halo_catalog"]
+catalog_module = import_module("tack.dataset.algorithms.halo_catalog")
 
 
 @pytest.fixture(autouse=True)

@@ -70,9 +70,9 @@ class Derivative:
     def need(self, got, want, pos):
         self.p.need(got, want, pos)
 
-    def over(self, code):
-        """A length or square root to divide by."""
-        return code
+    def per(self, top, length):
+        """Divided by a length or a square root."""
+        return f"{top} / {length}"
 
     def sum(self, terms, t):
         terms = [term for term in terms if term is not None]
@@ -132,6 +132,10 @@ class Derivative:
 
     def name(self, val, pos):
         p = self.p
+        if val in p.texts:
+            return self.named(val)
+        if val in p.parameters:
+            return (*p.name(val, pos), None)
         if p.has_field(val):
             return self.field(val, pos)
         if val in ("iHat", "jHat", "kHat", "pi", "true", "false"):
@@ -152,6 +156,10 @@ class Derivative:
             k = "XYZ".index(comp)
             return self.emit(f"{a}[{k}]", S), S, (self.d(f"ad.row({J}, {k})") if J else None)
         raise self.failure(f"unknown name '{val}'", pos)
+
+    def named(self, name):
+        """An expression before this one, compiled again with its derivative, once for each kind of it."""
+        return self.p.again(name, type(self).__name__, lambda toks: type(self)(self.p, toks, self.pointwise).parse())
 
     def field(self, name, pos):
         p = self.p
@@ -245,7 +253,7 @@ class Derivative:
                 "asin": f"1.0 / sqrt(1.0 - {x} * {x})", "atan": f"1.0 / (1.0 + {x} * {x})",
                 "cos": f"-sin({x})", "cosh": f"sinh({x})", "exp": v, "ln": f"1.0 / {x}",
                 "log": f"1.0 / {x}", "log10": f"1.0 / ({x} * 2.302585092994046)", "sin": f"cos({x})",
-                "sinh": f"cosh({x})", "sqrt": f"0.5 / {self.over(v)}", "tan": f"1.0 / (cos({x}) * cos({x}))",
+                "sinh": f"cosh({x})", "sqrt": self.per("0.5", v), "tan": f"1.0 / (cos({x}) * cos({x}))",
                 "tanh": f"1.0 - {v} * {v}",
             }.get(fn)
             if factor is None or g[0] is None:
@@ -269,9 +277,9 @@ class Derivative:
             check(S, S)
             y, x = c
             v = self.emit(f"atan2({y}, {x})", S)
-            r = self.over(self.emit(f"{x} * {x} + {y} * {y}", S))
-            return v, S, self.sum([f"{x} * {g[0]} / {r}" if g[0] else None,
-                                   f"-{y} * {g[1]} / {r}" if g[1] else None], S)
+            r = self.emit(f"{x} * {x} + {y} * {y}", S)
+            return v, S, self.sum([self.per(f"{x} * {g[0]}", r) if g[0] else None,
+                                   self.per(f"-{y} * {g[1]}", r) if g[1] else None], S)
         if fn == "pow":
             check(S, S)
             return self.power(c[0], g[0], c[1], g[1])
@@ -280,7 +288,7 @@ class Derivative:
             x, J = c[0], g[0]
             if fn == "mag":
                 v = self.emit(f"{x}.norm()", S)
-                return v, S, (self.d(f"({J}.transpose() @ {x}) / {self.over(v)}") if J else None)
+                return v, S, (self.d(self.per(f"({J}.transpose() @ {x})", v)) if J else None)
             if fn == "mag2":
                 v = self.emit(f"{x}.norm_sqr()", S)
                 return v, S, (self.d(f"2.0 * ({J}.transpose() @ {x})") if J else None)

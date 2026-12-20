@@ -47,9 +47,9 @@ class Second:
         H = self.total([a[2], f"-({b[2]})" if (b[2] and sign == "-") else b[2]])
         return (self.e(f"{a[0]} {sign} {b[0]}"), g, H)
 
-    def over(self, code):
-        """A length or square root to divide by."""
-        return code
+    def per(self, top, length):
+        """Divided by a length or a square root."""
+        return f"{top} / {length}"
 
     def negated(self, a):
         return (self.e(f"-{a[0]}"), *(self.e(f"-{d}") if d else None for d in a[1:]))
@@ -161,6 +161,10 @@ class Second:
 
     def name(self, val, pos):
         p = self.p
+        if val in p.texts:
+            return self.named(val)
+        if val in p.parameters:
+            return self.const(p.name(val, pos)[0])
         if p.has_field(val):
             return self.field(val, pos)
         if val in ("pi", "true", "false"):
@@ -258,7 +262,7 @@ class Second:
             c = x[0]
             v = self.e(f"{P._UNARY_S[fn]}({c})")
             d = {
-                "sqrt": (f"0.5 / {self.over(v)}", f"-0.25 / ({v} * {v} * {v})"),
+                "sqrt": (self.per("0.5", v), f"-0.25 / ({v} * {v} * {v})"),
                 "exp": (v, v),
                 "ln": (f"1.0 / {c}", f"-1.0 / ({c} * {c})"),
                 "log": (f"1.0 / {c}", f"-1.0 / ({c} * {c})"),
@@ -287,15 +291,7 @@ class Second:
             return self.blend(m, x, y)
         if fn == "atan2":
             want(2)
-            y, x = self.scalar(a[0], pos), self.scalar(a[1], pos)
-            # atan2(y, x) = 2 atan(y / (r + x)), finite at x = 0 off the branch cut
-            r2 = self.add(self.mul(x, x), self.mul(y, y))
-            s = self.e(f"sqrt({r2[0]})")
-            r = self.chain(s, r2, f"0.5 / {s}", f"-0.25 / ({s} * {s} * {s})")
-            q = self.mul(y, self.recip(self.add(r, x)))
-            c = q[0]
-            return self.chain(self.e(f"atan2({y[0]}, {x[0]})"), q, f"2.0 / (1.0 + {c} * {c})",
-                              f"-4.0 * {c} / ((1.0 + {c} * {c}) * (1.0 + {c} * {c}))")
+            return self.atan2(self.scalar(a[0], pos), self.scalar(a[1], pos))
         if fn == "pow":
             want(2)
             return self.power(self.scalar(a[0], pos), self.scalar(a[1], pos))
@@ -323,7 +319,7 @@ class Second:
             if fn == "mag2":
                 return m2
             v = self.e(f"sqrt({m2[0]})")
-            m = self.chain(v, m2, f"0.5 / {self.over(v)}", f"-0.25 / ({v} * {v} * {v})")
+            m = self.chain(v, m2, self.per("0.5", v), f"-0.25 / ({v} * {v} * {v})")
             if fn == "mag":
                 return m
             r = self.recip(m)
@@ -335,6 +331,22 @@ class Second:
             want(1)
             return self.const(self.e(f"tack.select({self.scalar(a[0], pos)[0]} == 0.0, 1.0, 0.0)"))
         raise p.failure(f"unknown function '{fn}'", pos)
+
+    def atan2(self, y, x):
+        # atan2(y, x) = 2 atan(y / (r + x)), finite at x = 0 off the branch cut
+        r2 = self.add(self.mul(x, x), self.mul(y, y))
+        s = self.e(f"sqrt({r2[0]})")
+        r = self.chain(s, r2, f"0.5 / {s}", f"-0.25 / ({s} * {s} * {s})")
+        q = self.mul(y, self.recip(self.add(r, x)))
+        c = q[0]
+        return self.chain(self.e(f"atan2({y[0]}, {x[0]})"), q, f"2.0 / (1.0 + {c} * {c})",
+                          f"-4.0 * {c} / ((1.0 + {c} * {c}) * (1.0 + {c} * {c}))")
+    def named(self, name):
+        """An expression before this one, compiled again with its derivatives, once for each kind of them."""
+        return self.p.again(name, type(self).__name__, self.like)
+
+    def like(self, toks):
+        return type(self)(self.p, toks).parse()
 
     def sum(self, terms):
         r = terms[0]

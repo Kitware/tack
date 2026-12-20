@@ -179,3 +179,77 @@ def test_what_back_refuses():
         fx.compile_vjp({"v": "a * coords"}, data, {"a": 1.0})
     with pytest.raises(ValueError, match="outputs"):
         fx.compile_vjp({"v": "a"}, data, {"a": 1.0}, outputs=["w"])
+
+
+ZERO = {"sqrt(a)": lambda a: 0.5 / np.sqrt(a), "mag({a, 0, 0})": lambda a: 1.0, "sqrt(a * a)": lambda a: 1.0,
+        "mag({a, 0, 0} * coordsX) + 2 * a": None, "atan2(a, a)": None, "sqrt(max(a, 0)) + 3 * a": None}
+
+
+@pytest.mark.parametrize("dtype", [tack.f32, tack.f64])
+@pytest.mark.parametrize("text", ZERO)
+def test_the_zero_of_a_length_has_the_derivative_zero(text, dtype):
+    """Each mode against the stated value, and not only against the other."""
+    _, data = _points(8, dtype)
+    want = {"mag({a, 0, 0} * coordsX) + 2 * a": 2.0, "sqrt(max(a, 0)) + 3 * a": 3.0}.get(text, 0.0)
+    rates = fx.compile_many({"v": text}, data, at="points", parameters={"a": 0.0}, rates=True)(data, rates=[{"a": 1}])
+    np.testing.assert_array_equal(rates["rate(v)"].values.numpy()[:, 0], np.full(8, want))
+    assert fx.compile_vjp({"v": text}, data, {"a": 0.0})(data, {"v": np.ones(8)})[0] == {"a": 8 * want}
+
+
+@pytest.mark.parametrize("text", [t for t, slope in ZERO.items() if slope])
+@pytest.mark.parametrize("a, dtype", [(1e-12, tack.f32), (1e-36, tack.f32), (1e-12, tack.f64), (1e-70, tack.f64), (1e-300, tack.f64)])
+def test_beside_the_zero_it_is_the_derivative(text, a, dtype):
+    if text != "sqrt(a)" and a < {tack.f32: 1e-18, tack.f64: 1e-150}[dtype]:
+        pytest.skip("its square is 0 in this precision")
+    _, data = _points(8, dtype)
+    want = ZERO[text](a)
+    rates = fx.compile_many({"v": text}, data, at="points", parameters={"a": a}, rates=True)(data, rates=[{"a": 1}])
+    np.testing.assert_allclose(rates["rate(v)"].values.numpy()[:, 0], want, rtol=1e-5)
+    np.testing.assert_allclose(fx.compile_vjp({"v": text}, data, {"a": a})(data, {"v": np.ones(8)})[0]["a"], 8 * want, rtol=1e-5)
+
+
+@pytest.mark.parametrize("named, written_out", [
+    ({"q": "a * coordsX", "v": "grad(q)[0]"}, "grad(a * coordsX)[0]"),
+    ({"r": "mag(coords - {a, 0, 2})", "q": "r * r + b * r", "v": "q / mag(grad(q))"},
+     "(mag(coords - {a, 0, 2})^2 + b * mag(coords - {a, 0, 2})) / mag(grad(mag(coords - {a, 0, 2})^2 + b * mag(coords - {a, 0, 2})))"),
+    ({"p": "{a * coordsX^2, b * coordsY, 1}", "q": "p[0] * p[1]", "v": "dot(grad(q), p)"},
+     "dot(grad(a * coordsX^2 * b * coordsY), {a * coordsX^2, b * coordsY, 1})"),
+])
+def test_grad_of_a_name_is_that_of_its_expression(named, written_out):
+    points, data = _points()
+    at, w = {"a": 0.37, "b": 0.71}, np.random.default_rng(5).normal(size=len(points))
+    names = [n for n in "ab" if any(n in t for t in named.values())]
+    at = {n: at[n] for n in names}
+    found = []
+    for text in (named, {"v": written_out}):
+        plain = fx.compile_many(text, data, at="points", outputs=["v"], parameters=at)(data)["v"]
+        moving = fx.compile_many(text, data, at="points", outputs=["v"], parameters=at, rates=True)(data, rates=[{n: 1} for n in names])
+        back, _ = fx.compile_vjp(text, data, at, outputs=["v"])(data, {"v": w})
+        found.append((plain.values.numpy(), moving["v"].values.numpy(), moving["rate(v)"].values.numpy(), [back[n] for n in names]))
+        np.testing.assert_allclose(back["a"], w @ found[-1][2][:, 0], rtol=1e-10)
+    for mine, its in zip(*found):
+        np.testing.assert_allclose(mine, its, rtol=1e-10, atol=1e-10)
+
+
+def test_a_name_means_in_its_expression_what_it_did_there():
+    """An expression may read the field its own name then hides."""
+    points, data = _points()
+    data.fields["q"] = td.Field(td.H1(data), tack.array(np.ones(len(points))))
+    got = fx.compile_many({"q": "a * coordsX", "r": "q * q", "q2": "grad(r)[0]"}, data, at="points", outputs=["q2"],
+                          parameters={"a": 3.0})(data)
+    np.testing.assert_allclose(got["q2"].values.numpy(), 18 * points[:, 0], atol=1e-12)
+
+
+def test_the_workspace_is_bounded():
+    from tack.expr._reverse import COPIES, WORKSPACE
+
+    _, data = _points(8)
+    few, many = (fx.compile_vjp({"v": "p0 * coordsX"}, data, {f"p{k}": 1.0 for k in range(n)}) for n in (10, 50_000))
+    assert few.copies(10**6, tack.f64) == COPIES and few.copies(8, tack.f64) == 8
+    assert 8 * 50_000 * many.copies(10**6, tack.f64) <= WORKSPACE
+
+
+def test_grad_of_a_parameter_without_rates():
+    points, data = _points()
+    got = fx.compile_many({"v": "grad(a * coordsX^2)[0]"}, data, at="points", parameters={"a": 2.0})
+    np.testing.assert_allclose(got(data)["v"].values.numpy(), 4 * points[:, 0], atol=1e-12)

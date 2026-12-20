@@ -7,7 +7,8 @@ A value carries its derivative as in ``_derivative``, with three directions of c
 parameters in place of the three directions in space: the parameters have derivatives, and
 coords and fields, which do not change with them, have none. At the zero of a length or a
 square root, where there is no derivative, it is 0: a distance built from ``mag(max(q, 0))``
-then has the derivative of its other terms where that one is out of play.
+then has the derivative of its other terms where that one is out of play. Inside ``grad()``
+such a zero gives NaN, as it does without rates.
 """
 
 from . import parser as P
@@ -20,6 +21,11 @@ S, V = P.S, P.V
 DIRECTIONS = 3
 
 
+def per(top, length):
+    """Divided by a length or a square root, or 0 where that is 0."""
+    return f"{top} * tack.select({length} == 0.0, 0.0, 1.0 / {length})"
+
+
 class Rates(Derivative):
     """Compiles the parent compiler's text, its values with their rates of change."""
 
@@ -27,8 +33,8 @@ class Rates(Derivative):
         super().__init__(parent, parent.toks)
         self.defined = defined
 
-    def over(self, code):
-        return f"max({code}, 1e-30)"
+    def per(self, top, length):
+        return per(top, length)
 
     def name(self, val, pos):
         p = self.p
@@ -51,7 +57,7 @@ class Rates(Derivative):
             return (*got, None)
         if fn == "grad":
             inner, self.k = argument_tokens(self.toks, self.k, self.error, pos, fn)
-            found = Mixed(p, inner, self.defined).parse()
+            found = Mixed(p, inner).parse()
             if isinstance(found, tuple):
                 return found[1] or ZERO_V, V, found[2]
             self.error("the rate of a vector's grad() is not implemented", pos)
@@ -70,10 +76,6 @@ def parameter_rate(parent, name):
 class Mixed(Second):
     """The rates of a gradient in space: a scalar carries its value, gradient, the gradient's rates (a matrix,
     a row for each axis and a column for each direction) and its own rates."""
-
-    def __init__(self, parent, toks, defined):
-        super().__init__(parent, toks)
-        self.defined = defined
 
     def const(self, value):
         return (value, None, None, None)
@@ -105,8 +107,8 @@ class Mixed(Second):
 
     def name(self, val, pos):
         p = self.p
-        if val in self.defined:
-            p.error(f"grad() does not take '{val}', whose derivative is not known", pos)
+        if val in p.texts:
+            return self.named(val)
         if val in p.parameters:
             return (p.name(val, pos)[0], None, None, parameter_rate(p, val))
         got = super().name(val, pos)

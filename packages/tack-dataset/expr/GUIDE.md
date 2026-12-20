@@ -209,7 +209,8 @@ shell = fx.compile_many({"r": "mag(coords)", "shell": "abs(r - 1) - 0.1", "cut":
                         data, at="points", outputs=["cut"])(data)["cut"]
 ```
 
-A name hides a field of the same name, and has no derivative: `grad()` and the others do not take it.
+A name hides a field of the same name. `grad()` and the others take it as they take its expression written out:
+`grad(r)` above is `grad(mag(coords))`.
 
 ## Parameters and their derivatives
 
@@ -232,7 +233,7 @@ ball(data, rates=[{"r": 1}, {"a": 1}])["rate(d)"]    # -1, then minus the x comp
 ```
 
 They are exact, by the chain rule in the kernel, and one-sided at a corner (`min`, `abs`). The length and
-square root of zero have the derivative 0. An expression may use the names before it and the `grad()` of
+square root of zero have the derivative 0 (inside `grad()` they give NaN, as without rates). An expression may use the names before it and the `grad()` of
 expressions of `coords`, parameters and constants; fields do not move with the parameters. Rates are of
 scalars, and `div`, `curl`, `laplacian` and `qcrit` have none.
 
@@ -247,6 +248,9 @@ slopes, _ = back(data, {"d": weights})               # {"r": ..., "a": ...}
 `fields=["f"]` also gives the derivative with respect to a scalar field the expressions read, at each point,
 so that what the field was computed from can be reached in turn. It is exact as the rates are, and takes
 the same side of a `min` as the value does.
+
+That launch adds into partial sums, 8 MiB of them at most. A call then adds those up on the device and waits for
+one number a parameter. Each name in `fields` takes one value a point.
 
 ## Without storing it
 

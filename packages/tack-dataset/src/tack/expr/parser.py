@@ -264,6 +264,8 @@ class _Compiler:
         self.matrices = set()
         self.defined = {}        # name -> (code, type), expressions later ones may name
         self.parameters = {}          # name: its place in the array of their values
+        self.texts = {}               # the tokens and text of the expressions before this one, by name
+        self.compiled_again = {}
         self.toks = self._expand(self.toks, ())
 
     def _expand(self, toks, within):
@@ -338,6 +340,20 @@ class _Compiler:
 
     def has_field(self, name):
         return name in self.bindings or name in self.data.fields or _derived(name)
+
+    def again(self, name, kind, parse):
+        """``parse`` of the tokens of an expression before this one, which sees the names before it. Kept
+        for each kind, as it is read often."""
+        if (kind, name) not in self.compiled_again:
+            seen, defined, text = self.texts, self.defined, self.text
+            before = list(seen)[:list(seen).index(name)]
+            self.texts, self.defined = {n: seen[n] for n in before}, {n: defined[n] for n in before}
+            try:
+                toks, self.text = seen[name]
+                self.compiled_again[kind, name] = parse(toks)
+            finally:
+                self.texts, self.defined, self.text = seen, defined, text
+        return self.compiled_again[kind, name]
 
     @staticmethod
     def once(key, make):
@@ -1465,7 +1481,7 @@ def _compile_one(texts, data, at, replace_invalid, names, reference=None, output
         parsed = [parse()]
         for k, text in enumerate(texts[1:]):
             if outputs is not None:
-                c.defined[names[k]] = parsed[k][:2]
+                c.defined[names[k]], c.texts[names[k]] = parsed[k][:2], (c.toks, c.text)
                 moving[names[k]] = parsed[k]
             c.restart(text)
             parsed.append(parse())
@@ -1560,9 +1576,9 @@ def compile_many(expressions, data, at="cells", replace_invalid=None, fields=Non
     outputs: the names to return. With it, an expression may use the names before it, each
     computed once in the kernel however often it is read, and the names left out are not
     stored: {"r": "mag(coords)", "shell": "abs(r - 1) - 0.1"}, outputs=["shell"]. A name
-    hides a field of the same name. Its derivative is not known, so grad() and the others
-    do not take it, and fields, units, complex values and derivatives of tensors are for
-    compile_many without outputs.
+    hides a field of the same name. grad() and the others take it as they take its expression
+    written out: "grad(r)" is "grad(mag(coords))". fields, units, complex values and
+    derivatives of tensors are for compile_many without outputs.
 
     parameters: {name: value}, numbers the expressions use by name, whose values can be given
     again at each call without compiling: compiled(data, parameters={"r": 2}). A parameter hides

@@ -9,19 +9,25 @@ vector is its three scalars. The kernel computes a point's values, then goes bac
 from the weights to the parameters, so one launch gives the derivatives with respect to all of
 them. A choice (min, max, a condition) is taken as in the value. At the zero of a length or a
 square root the derivative is 0, as in ``_rates``.
+
+Points add into copies of the sums, one of at most ``COPIES`` for each parameter, so that few write to one
+place at once. The copies are then added up on the device, and one number a parameter is read back.
 """
 
 import numpy as np
 
 import tack
+from tack.algorithms import segment_reduce
 
 from . import parser as P
+from ._rates import per
 from ._second import Second, Vec, argument_tokens
 
 S = P.S
 
-#: Points add to the sums through this many copies of them, so that few write to one place at once.
+#: Copies of the sums, and the bytes they may take together: with many parameters there are fewer.
 COPIES = 4096
+WORKSPACE = 8 << 20
 
 
 class Tape(Second):
@@ -34,8 +40,8 @@ class Tape(Second):
         self.leaves = leaves if leaves is not None else {}
         self.fields = fields
 
-    def over(self, code):
-        return f"max({code}, 1e-30)"
+    def per(self, top, length):
+        return per(top, length)
 
     def node(self, code, partials):
         partials = [(n, d) for n, d in partials if n is not None and d is not None]
@@ -70,6 +76,10 @@ class Tape(Second):
     def chain(self, value, a, d1, d2):
         return self.node(value, [(a[1], d1)])
 
+    def atan2(self, y, x):
+        r = self.e(f"{x[0]} * {x[0]} + {y[0]} * {y[0]}")
+        return self.node(self.e(f"atan2({y[0]}, {x[0]})"), [(y[1], per(x[0], r)), (x[1], per(f"-{y[0]}", r))])
+
     def blend(self, m, a, b):
         return self.node(self.e(f"{m} * {a[0]} + (1.0 - {m}) * {b[0]}"), [(a[1], m), (b[1], f"(1.0 - {m})")])
 
@@ -77,7 +87,7 @@ class Tape(Second):
 
     def name(self, val, pos):
         p = self.p
-        if val in self.defined:
+        if val in self.defined and val in p.texts:
             return self.defined[val]
         if val in p.parameters:
             return self.leaf_node("parameter", val, p.name(val, pos)[0])
@@ -133,8 +143,8 @@ class Slope(Second):
         super().__init__(tape.p, toks)
         self.tape = tape
 
-    def over(self, code):
-        return self.tape.over(code)
+    def like(self, toks):
+        return Slope(self.tape, toks).parse()
 
     def each(self, *terms):
         """The gradient's components from functions of k giving tape scalars or None, added."""
@@ -173,8 +183,8 @@ class Slope(Second):
                 self.each(self.times((m, None), a[2]), self.times((self.e(f"1.0 - {m}"), None), b[2])))
 
     def name(self, val, pos):
-        if val in self.tape.defined:
-            self.p.error(f"grad() does not take '{val}', whose derivative is not known", pos)
+        if val in self.p.texts:
+            return self.named(val)
         if val in self.p.parameters:
             return (*self.tape.name(val, pos), None)
         if val in ("coords", "coordsX", "coordsY", "coordsZ") and not self.p.has_field(val):
@@ -194,6 +204,11 @@ class WeightedSums:
     def __init__(self, names, parameters, fields, kernel, source, args, consts, reached):
         self.names, self.parameters, self.fields = names, parameters, fields
         self.kernel, self.source, self.args, self.consts, self.reached = kernel, source, args, consts, reached
+
+    def copies(self, n, dtype):
+        """How many copies of the sums a call over n points makes."""
+        size = np.dtype(dtype.numpy_dtype).itemsize * max(len(self.parameters), 1)
+        return max(min(COPIES, WORKSPACE // size, n), 1)
 
     def __call__(self, data, weights, parameters=None):
         """weights: {name: array or td.Field}, one weight a point for each expression that is summed.
@@ -216,14 +231,15 @@ class WeightedSums:
             if tuple(w.shape) != (n,):
                 raise ValueError(f"the weights of '{name}' have shape {tuple(w.shape)}, for {n} points")
             given.append(w)
-        count = max(len(self.parameters), 1)
-        copies = min(COPIES, max(n, 1))
-        sums = tack.zeros((copies * count,), dtype, device=device)
+        count = len(self.parameters)
+        copies = self.copies(n, dtype)
+        sums = tack.zeros((copies * max(count, 1),), dtype, device=device)
         outs = [tack.zeros((n,), dtype, device=device) for _ in self.fields]
         memo = {"parameters": on(list(values.values()) or [0.0])}
         consts = ([on(self.consts)] if len(self.consts) > P.MAX_CONSTANTS else [P._scalar(data, v) for v in self.consts])
         self.kernel(n, *[get(data, memo) for _, get in self.args], *given, sums, copies, *outs, *consts)
-        total = sums.numpy().reshape(copies, count).sum(axis=0, dtype=np.float64)
+        ends = tack.array(np.arange(count + 1, dtype=np.int32) * copies, device=device)
+        total = segment_reduce(sums, ends).numpy() if count else np.zeros(0)
         return (dict(zip(self.parameters, total.tolist())),
                 {name: td.Field(td.H1(data), out) for name, out in zip(self.fields, outs)})
 
@@ -241,7 +257,9 @@ def compile_vjp(expressions, data, parameters, outputs=None, fields=()):
         back = fx.compile_vjp({"d": "mag(coords - {a, 0, 0}) - r"}, data, {"r": 0.5, "a": 0.0})
         slopes, _ = back(data, {"d": weights})       # {"r": -weights.sum(), "a": ...}
 
-    They cost a few evaluations of the expressions. ``compile_many``'s rates are the derivatives at
+    The derivatives come from one launch, which costs a few evaluations of the expressions. A call also adds up
+    on the device the partial sums it keeps (8 MiB at most) and waits for one number a parameter; a field in
+    ``fields`` takes one value a point. ``compile_many``'s rates are the derivatives at
     each point, in a few directions."""
     if not expressions:
         raise ValueError("compile_vjp needs at least one expression")
@@ -255,6 +273,7 @@ def compile_vjp(expressions, data, parameters, outputs=None, fields=()):
     tape = Tape(c, fields=fields)
     for k, name in enumerate(names):
         if k:
+            c.texts[names[k - 1]], c.defined[names[k - 1]] = (c.toks, c.text), None
             c.restart(expressions[name])
         tape.toks, tape.k = c.toks, 0
         tape.defined[name] = tape.parse()
@@ -270,7 +289,7 @@ def compile_vjp(expressions, data, parameters, outputs=None, fields=()):
     for (kind, name), code in reached.items():
         if kind == "parameter":
             ends += [f"if {code} != 0.0:",
-                     f"    tack.atomic_add(sums, (p % copies) * {len(parameters)} + {c.parameters[name]}, {code})"]
+                     f"    tack.atomic_add(sums, {c.parameters[name]} * copies + p % copies, {code})"]
         else:
             ends.append(f"o{fields.index(name)}[p] = {code}")
     many = len(c.consts) > P.MAX_CONSTANTS

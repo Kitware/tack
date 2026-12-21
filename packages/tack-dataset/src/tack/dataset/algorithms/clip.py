@@ -709,6 +709,15 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
                              (by, value, inside), fields, level, level_field)
     if level is not None or level_field:
         raise ValueError("level and level_field are for an AMRDataSet")
+    return _clip(data, by, value, inside, fields, subdivision, tolerance, exact)
+
+
+def _clip(data, by, value, inside, fields, subdivision=None, tolerance=None, exact=True,
+          above=None):
+    """``clip`` of a dataset. ``above``, for ``isovolume``'s lower clip (``inside``
+    false): a box set's cells kept whole that a clip below ``above`` would drop whole
+    may be left out, as nothing of them is in the range (``_clip_box_set``); the
+    other paths keep them."""
     from tack.dataset.ghosts import visible
     from tack.dataset.polyhedra import PolygonalTopology, PolyhedralTopology
 
@@ -791,8 +800,19 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
 
         steps = steps_of(data, groups)
         if steps is not None:
-            return clip_structured(data, groups, values, value, invert, marks, hidden, idt,
-                                   odt, precision, fields, steps)
+            from tack.dataset.algorithms import _clip_box_set
+
+            if not _clip_box_set.applies(data):
+                return clip_structured(data, groups, values, value, invert, marks, hidden,
+                                       idt, odt, precision, fields, steps)
+            # A box set's: read box by box, counted by batches (_clip_box_set).
+            out, points, sources = _clip_box_set.box_set_parts(
+                data, groups, values, value, invert, marks, hidden, idt, odt, precision,
+                steps, None if inside else above)
+            # The values cut by are not carried: an implicit function's, or the stored
+            # copy of a table of the boxes' arrays, go before the fields are carried.
+            del values, field
+            return carry(data, out, points=points, cells=Pieces(sources), fields=fields)
     out, points, sources = _clip_parts(data, groups, values, value, invert, marks, hidden,
                                        idt, odt, precision)
     return carry(data, out, points=points, cells=Pieces(sources), fields=fields)

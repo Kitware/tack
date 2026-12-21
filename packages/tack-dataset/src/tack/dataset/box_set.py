@@ -88,6 +88,21 @@ class _BoxSetQuads:
         return c[0] + self.cx * c[1]
 
     @tack.func
+    def cell_of(self, b, l):
+        """Cell ``l`` (x fastest) of the group's box ``b`` (its place in ``boxes``)."""
+        return [l % self.cx, b * self.cy + l // self.cx]
+
+    @tack.func
+    def next_cell(self, c):
+        """The cell after ``c``, x fastest: past its box's last, the next box's first."""
+        i = c[0] + 1
+        j = c[1]
+        if i == self.cx:
+            i = c[0] * 0
+            j += 1
+        return [i, j]
+
+    @tack.func
     def point_box(self, c):
         """The box cell ``c`` is in, whose image gives its corners' positions."""
         return self.boxes[c[1] // self.cy]
@@ -152,6 +167,25 @@ class _BoxSetHexahedra:
     @tack.func
     def index(self, c):
         return c[0] + self.cx * (c[1] + self.cy * c[2])
+
+    @tack.func
+    def cell_of(self, b, l):
+        """Cell ``l`` (x fastest) of the group's box ``b`` (its place in ``boxes``)."""
+        return [l % self.cx, (l // self.cx) % self.cy, b * self.cz + l // (self.cx * self.cy)]
+
+    @tack.func
+    def next_cell(self, c):
+        """The cell after ``c``, x fastest: past its box's last, the next box's first."""
+        i = c[0] + 1
+        j = c[1]
+        k = c[2]
+        if i == self.cx:
+            i = c[0] * 0
+            j += 1
+            if j == self.cy:
+                j = c[1] * 0
+                k += 1
+        return [i, j, k]
 
     @tack.func
     def point_box(self, c):

@@ -164,11 +164,20 @@ def _counts_of(cells, case, at, invert, data):
 def _emit_structured_cell(cells, c, e, first, kept_case, records, invert, data, whole_type,
                           types, offsets, connectivity, sources, centroid_offsets,
                           centroid_cells, members, ncent):
-    # Read this cell's record before reusing its storage for the slots it uses:
-    # four bits per corner in x-fastest order (point, +x, +y, +z).
+    # Read this cell's record before reusing its storage for the slots it uses.
+    records[e] = _emit_case(cells, c, e, first, tack.i32(kept_case[e]), records[e], invert,
+                            data, whole_type, types, offsets, connectivity, sources,
+                            centroid_offsets, centroid_cells, members, ncent)
+
+
+@tack.func
+def _emit_case(cells, c, e, first, case, record, invert, data, whole_type, types, offsets,
+               connectivity, sources, centroid_offsets, centroid_cells, members, ncent):
+    # A cell's pieces from ``first``, its start of each kind, by its case and its
+    # record in ``data``; the slots it uses returned as marks: four bits per corner
+    # in x-fastest order (point, +x, +y, +z).
     full = (1 << cells.NUM_POINTS) - 1
-    case = tack.i32(kept_case[e])
-    at = records[e]
+    at = record
     cell = first[0]
     conn = first[1]
     centroid = first[3]
@@ -215,7 +224,7 @@ def _emit_structured_cell(cells, c, e, first, kept_case, records, invert, data, 
                         marks = marks | _ENTRY_MARK[entry]
                     conn += 1
             at += count
-    records[e] = marks
+    return marks
 
 
 @tack.kernel

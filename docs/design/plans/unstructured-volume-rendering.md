@@ -969,7 +969,14 @@ Meshes are sampled in place, so for them the record is nearly all of it.
    staying the default for post hoc.
 
 **Outcome (steps 1 to 5, 2026-12-17, branch `vis/render-memory-700`):** per rank on
-AMR-Wind by space over 4 ranks (CPU, 1280×800, 97 MB of data a rank):
+AMR-Wind by space over 4 ranks (CPU, 1280×800). The data a rank holds, two ways:
+
+- **97 MB, counted by `tack.memory_info`:** the Tack arrays, mostly the ghost marks
+  (a byte a cell and a point). This is the baseline of the table below, whose
+  figures are Tack's count too.
+- **About 280 MB, the data itself:** velocity, 183 MB of f32 the reader holds in
+  NumPy arrays Tack does not count, and the marks, 98 MB. As the process's RSS
+  grows over reading, 373-382 MB a rank, which adds the reader's own and Python's.
 
 | | Renderer kept | A frame adds at its peak |
 |---|---|---|
@@ -980,7 +987,23 @@ AMR-Wind by space over 4 ranks (CPU, 1280×800, 97 MB of data a rank):
 | ... tiles of 2^17 rays (5) | 151-159 MB | 68-94 MB |
 | Regions, all of them | 135-146 MB (was 478-512) | 26-35 MB (was 75) |
 
-A rank's peak in fragments mode, data included: 1.16 GB to about 350 MB. The pool's
+A rank's peak in fragments mode, data included: 1.16 GB to about 350 MB.
+
+**The first frame, from before the renderer is made** (2026-12-21, at #717's
+`fbbc4190`, on mustafar's CPU, 8 threads a rank, 32-bit bricks, whole frames): the
+renderer's construction and its first frame, a second march where the pool runs out
+included, in Tack's count and in the process's RSS, per rank:
+
+| | High water, Tack | High water, RSS | Kept after it, Tack | A warm frame adds | RSS at the high water, data included |
+|---|---|---|---|---|---|
+| Regions | 479-514 MB | 964-1,015 MB | 280-301 MB | 74-75 MB | 1,491-1,546 MB |
+| Fragments | 502-535 MB | 1,008-1,065 MB | 296-316 MB | 105-116 MB | 1,543-1,593 MB |
+
+So an in-situ caller needs about 1.6 GB a rank free for the first frame here, on top
+of the process as it was before reading. The RSS high water is about twice Tack's: it
+adds what the first frame compiles (each kernel's LLVM module and machine code) and
+NumPy's transients, which a warm frame does not repeat. On a GPU the device's share
+is Tack's count; the compiled code stays on the host. The pool's
 re-march showed that a fragment's ends depended on where launches split a ray (the
 last sample without data, and the last with, were local to a launch); the record
 keeps both across launches (12 bytes a ray), and rounds now give one launch's

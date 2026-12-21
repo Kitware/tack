@@ -9508,7 +9508,7 @@ cell field <code>level</code> (default false).</p>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">&quot;cell ids must be integers&quot;</span><span class="p">)</span>
         <span class="n">cells</span> <span class="o">=</span> <span class="n">values</span>
     <span class="n">chosen</span> <span class="o">=</span> <span class="n">ids</span><span class="o">.</span><span class="n">as_ids</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">id_dtype</span><span class="p">)</span>
-    <span class="n">keep</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>
+    <span class="n">keep</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">u8</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">chosen</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]:</span>
         <span class="n">ids</span><span class="o">.</span><span class="n">check_bounds</span><span class="p">(</span><span class="n">chosen</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,</span> <span class="s2">&quot;cell&quot;</span><span class="p">)</span>
         <span class="n">_flag_ids</span><span class="p">(</span><span class="n">chosen</span><span class="p">,</span> <span class="n">keep</span><span class="p">)</span>
@@ -10381,7 +10381,8 @@ a dataset that is not an <code>AMRDataSet</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/mask.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">13</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">12</span>
+<span class="normal">13</span>
 <span class="normal">14</span>
 <span class="normal">15</span>
 <span class="normal">16</span>
@@ -10428,11 +10429,7 @@ a dataset that is not an <code>AMRDataSet</code>.</p>
 <span class="normal">57</span>
 <span class="normal">58</span>
 <span class="normal">59</span>
-<span class="normal">60</span>
-<span class="normal">61</span>
-<span class="normal">62</span>
-<span class="normal">63</span>
-<span class="normal">64</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">60</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">mask</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Keeps every ``stride``-th cell (0, stride, 2 * stride, ...), as Viskores&#39; ``Mask``.</span>
 
@@ -10480,10 +10477,7 @@ a dataset that is not an <code>AMRDataSet</code>.</p>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;level and level_field are for an AMRDataSet&quot;</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;stride must be at least 1, not </span><span class="si">{</span><span class="n">stride</span><span class="si">!r}</span><span class="s2">&quot;</span><span class="p">)</span>
-    <span class="n">keep</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">:</span>
-        <span class="n">_every</span><span class="p">(</span><span class="n">keep</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">))</span>
-    <span class="k">return</span> <span class="n">_keep_cells</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">keep</span><span class="p">,</span> <span class="n">fields</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_keep_cells</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">_Every</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">stride</span><span class="p">),</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">),</span> <span class="n">fields</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -34319,7 +34313,8 @@ a dataset that is not an <code>AMRDataSet</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/algorithms/mask_points.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">13</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">12</span>
+<span class="normal">13</span>
 <span class="normal">14</span>
 <span class="normal">15</span>
 <span class="normal">16</span>
@@ -34358,8 +34353,7 @@ a dataset that is not an <code>AMRDataSet</code>.</p>
 <span class="normal">49</span>
 <span class="normal">50</span>
 <span class="normal">51</span>
-<span class="normal">52</span>
-<span class="normal">53</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
+<span class="normal">52</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@on_inputs_device</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">mask_points</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">stride</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">level_field</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Keeps every ``stride``-th point (0, stride, 2 * stride, ...) as vertex cells.</span>
 
@@ -39433,12 +39427,12 @@ which of its cells are ghosts is not known.</p>
     <span class="n">ghosts</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">ghosts</span>
     <span class="k">if</span> <span class="n">ghosts</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">ghosts</span><span class="o">.</span><span class="n">cells</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">data</span>
-    <span class="n">keep</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>
+    <span class="n">keep</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">u8</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">num_cells</span><span class="p">:</span>
         <span class="n">_unmarked</span><span class="p">(</span><span class="n">ghosts</span><span class="o">.</span><span class="n">cells</span><span class="p">,</span> <span class="n">Ghosts</span><span class="o">.</span><span class="n">SKIPPED_CELLS</span><span class="p">,</span> <span class="n">keep</span><span class="p">)</span>
     <span class="n">owned</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">ghosts</span><span class="o">.</span><span class="n">points</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">owned</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">i32</span><span class="p">)</span>
+        <span class="n">owned</span> <span class="o">=</span> <span class="n">tack</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">,),</span> <span class="n">tack</span><span class="o">.</span><span class="n">u8</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">num_points</span><span class="p">:</span>
             <span class="n">_unmarked</span><span class="p">(</span><span class="n">ghosts</span><span class="o">.</span><span class="n">points</span><span class="p">,</span> <span class="n">Ghosts</span><span class="o">.</span><span class="n">DUPLICATEPOINT</span><span class="p">,</span> <span class="n">owned</span><span class="p">)</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">topology</span><span class="p">,</span> <span class="n">StructuredTopology</span><span class="p">):</span>

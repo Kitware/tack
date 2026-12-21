@@ -141,10 +141,15 @@ rows.
 
 **Periodic boxes are in the locator.** A cosmology box is periodic. With
 `periodic=`, the bins tile the box exactly and wrap, and every distance is to
-a point's nearest image. Periodicity is a class constant of `_PointGrid`, so
-it is compiled in, and without a box every kernel is as before. Every filter
-that searches neighbours takes the same `periodic=`. A search radius must stay
-under half the box.
+a point's nearest image. Periodicity is a class constant of `_PointGrid`, one
+per axis (`PX`, `PY`, `PZ`), so it is compiled in, and without a box every
+kernel is as before. An axis may be left open (`None` for its side): a flow
+periodic in its span alone wraps one axis, and along the others the bins cover
+the points. A box far larger than the points along an axis (more than eight
+times their extent) is refused: its bins would hold every point in a few, and
+the points never meet across those faces anyway. Every filter that searches
+neighbours takes the same `periodic=`. A search radius must stay under half
+the smallest periodic side.
 
 **One filter, one job: `outliers` marks.** PDAL marks outliers (class 7), and
 VTK removes them. `outliers` adds `outlier`, a u8 point field, with

@@ -597,8 +597,9 @@ def _written_array_args(template, effective_args) -> tuple:
 
 
 def check_writable_arrays(kernel_name, written_arrays, args):
-    """Refuse a read-only array where the kernel may store to it, and count the
-    store on every other (`DeviceBuffer.version`).
+    """Refuse a read-only array or sealed storage (`DeviceBuffer.sealed`) where
+    the kernel may store to it, and count the store on every other
+    (`DeviceBuffer.version`).
 
     `array_from_ptr` makes read-only arrays by default, and a read-only
     DLPack tensor imports as one; `copyto` and `fill` already honour
@@ -611,7 +612,12 @@ def check_writable_arrays(kernel_name, written_arrays, args):
             raise ValueError(
                 f"Kernel '{kernel_name}': {name} may be written, "
                 f"but its array is read-only. {read_only_remedy(array)}")
-        array._buffer.version += 1
+        buffer = array._buffer
+        if buffer.sealed:
+            from tack.lang.array import SEALED_REMEDY
+            raise ValueError(f"Kernel '{kernel_name}': {name} may be written, but its "
+                             f"array is sealed. {SEALED_REMEDY}")
+        buffer.version += 1
 
 
 def _source_name(name, held):

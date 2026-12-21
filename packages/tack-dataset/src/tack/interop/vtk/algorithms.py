@@ -65,10 +65,12 @@ wrapper's field parameters numbered in order. Where an implicit function goes
 ``vtkCylinder``, ``vtkPlanes``, ``vtkImplicitSelectionLoop``,
 ``vtkImplicitBoolean``, any of them with a linear transform) work as Tack's: the
 same function, so the same zero set and values; a ``vtkPlane`` is normalized, its
-values those of the unit normal. A selection loop in a plane of two axes differs
-where VTK's test against its bounds, of no thickness, misses the projection
-(``tack.dataset.SelectionLoop``); one given a normal not of unit length is
-refused, since VTK projects along it unnormalized.
+values those of the unit normal, with its ``Offset`` and ``AxisAligned``. A
+selection loop in a plane of two axes differs where VTK's test against its bounds,
+of no thickness, misses the projection (``tack.dataset.SelectionLoop``); one given a
+normal not of unit length is refused, since VTK projects along it unnormalized.
+ParaView's ``vtkPVBox`` and ``vtkPVCylinder`` work as the ``vtkBox`` and
+``vtkCylinder`` they are, with their transforms.
 
 The temporal filters (``RunningStatistics``, ``TimeDerivative``, ``Advection``,
 ``Pathlines``, ``Streaklines``) run in situ, taking the step their input holds at
@@ -469,11 +471,23 @@ class Parameter:
         The value before one is set (default ``None``).
     doc : str, optional
         What the parameter is.
+    accepts : str, optional
+        The VTK class whose objects it takes, where it takes VTK objects
+        (``"vtkImplicitFunction"`` for a cut function): what an application
+        that edits the parameter offers, a type and then that type's
+        properties. It may take other values besides (a field's name, Tack's
+        own implicit functions), which the wrapper checks. The ``IMPLICIT``
+        parameters take ``"vtkImplicitFunction"`` unless they say otherwise.
+    choices : sequence, optional
+        The values it takes, where they are few (``("box", "cylinder")``),
+        or ``(label, value)`` pairs: what a panel offers as a menu.
     """
 
-    def __init__(self, default=None, doc=None):
+    def __init__(self, default=None, doc=None, accepts=None, choices=()):
         self.default = default
         self.__doc__ = doc
+        self.accepts = accepts
+        self.choices = tuple(choices)
 
     def __set_name__(self, owner, name):
         self.name = name
@@ -508,17 +522,37 @@ _ASSOCIATIONS = {0: "points", 1: "cells"}
 _SUPPLIED = ("data", "device", "locator", "world")
 
 
-def _field_argument(value):
+def _associated_fields(data, name, where):
+    """Fields dataset_to_vtk exports under this name in point or cell data."""
+    import tack.dataset as td
+
+    kind = getattr(td, _WHERE[where])
+    return [f for f in data.fields.named(name) if isinstance(f.space, kind)
+            or (isinstance(f.space, td.Values) and f.space.on == where)]
+
+
+def _field_argument(value, data=None):
     """A field parameter's value as a Tack field argument: a name as it is, ``(name,
     "points")`` and ``(name, "cells")`` as ``(name, H1)`` and ``(name, Constant)``;
-    anything else (a ``Field``, ``(name, space)``) as it is."""
+    on a known piece also match Values exported at that association. Anything
+    else (a ``Field``, ``(name, space)``) stays as given."""
     import tack.dataset as td
 
     if (isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str)
             and isinstance(value[1], str)):
         if value[1] not in _WHERE:
             raise ValueError(f"a field is at 'points' or 'cells', not {value[1]!r}")
-        return value[0], getattr(td, _WHERE[value[1]])
+        name, where = value
+        kind = getattr(td, _WHERE[where])
+        if data is not None:
+            # A cached Tack output can keep Values on points or cells, which
+            # dataset_to_vtk exports alongside H1 or Constant at that association.
+            matches = _associated_fields(data, name, where)
+            if len(matches) > 1:
+                raise KeyError(f"{name!r} names {len(matches)} fields on {where}: give the space")
+            if matches:
+                return matches[0]
+        return name, kind
     return value
 
 
@@ -530,7 +564,15 @@ def _untransformed(function, name):
     import tack.dataset as td
 
     if name == "vtkPlane":
-        return td.Plane(function.GetOrigin(), function.GetNormal())
+        # AxisAligned snaps the normal to the axes (every axis of the largest
+        # magnitude, as VTK does), and Offset moves the origin along it, unnormalized.
+        normal = function.GetNormal()
+        if function.GetAxisAligned():
+            largest = max(abs(n) for n in normal)
+            normal = tuple(1.0 if abs(n) == largest else 0.0 for n in normal)
+        offset = function.GetOffset()
+        origin = tuple(o + offset * n for o, n in zip(function.GetOrigin(), normal))
+        return td.Plane(origin, normal)
     if name == "vtkSphere":
         return td.Sphere(function.GetCenter(), function.GetRadius())
     if name == "vtkBox":
@@ -576,13 +618,21 @@ def _untransformed(function, name):
                      "vtkImplicitBoolean, or a Tack implicit function")
 
 
+#: C++ subclasses of VTK's implicit functions that evaluate as their base class:
+#: ParaView's box and cylinder, a ``vtkBox`` and a ``vtkCylinder`` placed by their
+#: transforms (Python sees them as those classes, but their names are their own).
+_AS_VTKS = {"vtkPVBox": "vtkBox", "vtkPVCylinder": "vtkCylinder"}
+
+
 def _implicit(function):
     """``function`` as a Tack implicit function where it is one of VTK's: a ``vtkPlane``,
     ``vtkSphere``, ``vtkBox``, ``vtkCylinder``, ``vtkPlanes``,
     ``vtkImplicitSelectionLoop`` or ``vtkImplicitBoolean`` (union, intersection,
     difference) of them, each with or without a linear transform (``Transformed``);
     anything else as it is. Tack's are VTK's functions, so a clip or slice at any
-    value is the same; a ``vtkPlane``'s normal is normalized."""
+    value is the same; a ``vtkPlane``'s normal is normalized, with its ``Offset`` and
+    ``AxisAligned``. ParaView's ``vtkPVBox`` and ``vtkPVCylinder`` are their base
+    classes with a transform."""
     from vtkmodules.vtkCommonDataModel import vtkImplicitFunction
     from vtkmodules.vtkCommonTransforms import vtkLinearTransform
 
@@ -593,6 +643,7 @@ def _implicit(function):
     # By VTK's class name: the pythonic API makes some of these Python subclasses (VTK
     # master's vtkPlane), and a C++ subclass may evaluate otherwise.
     name = function.GetClassName()
+    name = _AS_VTKS.get(name, name)
     converted = _untransformed(function, name)
     transform = function.GetTransform()
     if transform is None:
@@ -761,7 +812,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     image a filter samples onto), converted as the input is.
 
     ``compute(piece)`` gives a Tack dataset from a Tack dataset, by default
-    the function called with the parameters; ``execute(data)`` runs it on a
+    the function called with the parameters; a subclass may write its own,
+    reading its fields with ``input_field``. ``execute(data)`` runs it on a
     dataset or on each piece of a ``PartitionedDataSet``, and a subclass whose
     answer needs every piece overrides it.
 
@@ -823,6 +875,7 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         if cls.FUNCTION is None:
+            cls._declare_implicit()
             return
         function = cls._function()
         arguments, required = [], set()
@@ -845,6 +898,16 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         cls._ARGUMENTS = tuple(arguments)
         cls._REQUIRED = frozenset(required)
         cls._TAKES_WORLD = "world" in inspect.signature(function).parameters
+        cls._declare_implicit()
+
+    @classmethod
+    def _declare_implicit(cls):
+        """The ``IMPLICIT`` parameters take VTK's implicit functions (``accepts``),
+        whether made from the function's signature or given by the class."""
+        for name in cls.IMPLICIT:
+            parameter = getattr(cls, name, None)
+            if isinstance(parameter, Parameter) and parameter.accepts is None:
+                parameter.accepts = "vtkImplicitFunction"
 
     @classmethod
     def _function(cls):
@@ -868,7 +931,7 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
 
     # ── The arguments ───────────────────────────────────────────────
 
-    def _input_array(self, index):
+    def _input_array(self, index, data=None):
         """The field ``SetInputArrayToProcess`` chose for field parameter ``index``, as a
         field parameter's value, or ``None``."""
         arrays = self.GetInformation().Get(vtkAlgorithm.INPUT_ARRAYS_TO_PROCESS())
@@ -876,9 +939,16 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             return None
         info = self.GetInputArrayInformation(index)
         if not info.Has(vtkDataObject.FIELD_NAME()):
+            if data is not None and info.Has(vtkDataObject.FIELD_ATTRIBUTE_TYPE()):
+                raise ValueError("input_field needs a VTK array selected by name")
             return None
         name = info.Get(vtkDataObject.FIELD_NAME())
-        where = _ASSOCIATIONS.get(info.Get(vtkDataObject.FIELD_ASSOCIATION()))
+        association = info.Get(vtkDataObject.FIELD_ASSOCIATION())
+        where = _ASSOCIATIONS.get(association)
+        if data is not None and where is None:
+            if association != vtkDataObject.FIELD_ASSOCIATION_POINTS_THEN_CELLS:
+                raise ValueError(f"input_field needs point or cell data, got association {association}")
+            where = "points" if _associated_fields(data, name, "points") else "cells"
         return name if where is None else (name, where)
 
     def arguments(self):
@@ -919,6 +989,61 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         if getattr(self, "_TAKES_WORLD", False):
             values["world"] = self._run_world
         return values
+
+    def input_field(self, data, name=None):
+        """Gives the field chosen for one of the field parameters.
+
+        For a subclass's own ``compute``; a filter that runs a
+        ``tack.dataset`` function gets its fields through ``arguments``.
+
+        Parameters
+        ----------
+        data : DataSet
+            The Tack dataset ``compute`` was given.
+        name : str, optional
+            The field parameter, one of ``FIELDS``; by default the first.
+
+        Returns
+        -------
+        Field or None
+            The parameter's value resolved on ``data``, or the named VTK input
+            array selected with ``SetInputArrayToProcess`` at this parameter's
+            index in ``FIELDS``. A field expression is evaluated on this
+            piece. Returns ``None`` when no field was selected.
+
+        Raises
+        ------
+        ValueError
+            If the class declares no such parameter or the selected field
+            belongs to another topology, or the VTK selection does not name
+            a point or cell array.
+        KeyError
+            If the chosen field is missing or its name is ambiguous.
+        TypeError
+            If the parameter is neither a field, a field key nor a field
+            expression.
+
+        Notes
+        -----
+        ``compute`` returns a new dataset: ``copy.copy(data)`` with ``fields``
+        assigned leaves the input's fields as they were (``TackAlgorithm``
+        keeps its input between runs).
+        """
+        if name is None:
+            if not self.FIELDS:
+                raise ValueError(f"{type(self).__name__} declares no FIELDS")
+            name = self.FIELDS[0]
+        if name not in self.FIELDS:
+            raise ValueError(f"{name!r} is not one of {type(self).__name__}'s FIELDS "
+                             f"{self.FIELDS}")
+        value = getattr(self, name, None)
+        if value is None:
+            value = self._input_array(self.FIELDS.index(name), data)
+        if value is None:
+            return None
+        from tack.dataset.algorithms._common import _field
+
+        return _field(data, _field_argument(value, data))
 
     def _world(self):
         """The World this run's pieces are spread over: ``world`` (a World, or an mpi4py
@@ -1047,11 +1172,26 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     def ProcessRequest(self, request, inInfo, outInfo):
         from vtkmodules.vtkCommonExecutionModel import vtkDemandDrivenPipeline
 
+        from tack.dataset._stop import Stopped, _should_stop, stop_when
+
         if not request.Has(vtkDemandDrivenPipeline.REQUEST_DATA()):
             return VTKPythonAlgorithmBase.ProcessRequest(self, request, inInfo, outInfo)
         self.error = None
+        outer = _should_stop.get()
+
+        def should_stop():
+            return bool(self.CheckAbort()) or (outer is not None and bool(outer()))
+
         try:
-            return VTKPythonAlgorithmBase.ProcessRequest(self, request, inInfo, outInfo)
+            # VTK's abort flag (SetAbortExecute, or one upstream), or a stop_when the
+            # caller runs the pipeline in, stops the Tack algorithm where it looks.
+            with stop_when(should_stop):
+                return VTKPythonAlgorithmBase.ProcessRequest(self, request, inInfo, outInfo)
+        except Stopped:
+            # The output is aborted, whoever decided (this flag, the caller, another
+            # rank): VTK empties it, marks it ABORTED and runs it again next time.
+            self.SetAbortOutput(True)
+            return 1
         except Exception as error:
             import traceback
 
@@ -1129,6 +1269,8 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         the same tree, each unit in it (a partitioned dataset, or a block that is one
         dataset) replaced by the filter's result for it, the blocks' names and a
         collection's data assembly kept."""
+        from tack.dataset._stop import _unchecked
+
         if isinstance(node, vtkPartitionedDataSetCollection):
             out = vtkPartitionedDataSetCollection()
             count = node.GetNumberOfPartitionedDataSets()
@@ -1153,7 +1295,10 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
             elif isinstance(child, vtkMultiPieceDataSet):
                 out.SetBlock(i, _as_multipiece(self._unit_of(child)))
             else:
-                out.SetBlock(i, self._unit(child))
+                # A plain leaf can be absent on another rank. A local stop
+                # here would skip later partitioned leaves and their collectives.
+                with _unchecked(self._run_world.size > 1 and child.IsA("vtkDataSet")):
+                    out.SetBlock(i, self._unit(child))
         _block_names(node, out, count)
         return out
 
@@ -1194,11 +1339,20 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         DataSet or PartitionedDataSet
             The result, of the input's form.
         """
-        from tack.dataset import PartitionedDataSet
+        from tack.dataset import PartitionedDataSet, check_stop
+        from tack.dataset._stop import _unchecked
 
         if isinstance(data, PartitionedDataSet):
-            return PartitionedDataSet([self.compute(piece) for piece in data],
-                                      world=data.world)
+            # Between pieces, a stop (VTK's abort) is looked at in one process only:
+            # over ranks, what follows is collective, and a rank stopping alone would
+            # leave the others waiting.
+            alone = data.world.size == 1
+            results = []
+            with _unchecked(not alone):
+                for piece in data:
+                    check_stop()
+                    results.append(self.compute(piece))
+            return PartitionedDataSet(results, world=data.world)
         return self.compute(data)
 
     def compute(self, data):
@@ -1386,11 +1540,13 @@ class _FieldAlgorithm(TackAlgorithm):
 
     def _output_name(self):
         """The new field's name: the ``name`` parameter, or by default the field the
-        filter reads (``field``)."""
+        filter reads (``field``, or the one ``SetInputArrayToProcess`` chose)."""
         name = getattr(self, "name", None)
         if name is not None:
             return name
         field = getattr(self, "field", None)
+        if field is None and "field" in self.FIELDS:
+            field = self._input_array(self.FIELDS.index("field"))
         if isinstance(field, str):
             return field
         if isinstance(field, tuple) and field and isinstance(field[0], str):
@@ -4714,6 +4870,8 @@ class _Particles(_Temporal):
     INPUTS = 2
     REQUIRED_INPUTS = 1
     OUTPUT = "vtkPolyData"
+    # Read by _arguments, not arguments(): SetInputArrayToProcess(0, ...) chooses it.
+    FIELDS = ("field",)
 
     field = Parameter(None, "the velocity field (required): a name, or (name, 'points' "
                             "/ 'cells')")

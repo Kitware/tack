@@ -267,7 +267,7 @@ def _stored(hide, storage):
 
 
 @pytest.mark.parametrize("hide", [0.0, 0.05])
-def test_values_are_read_where_they_are(hide):
+def test_values_are_read_where_they_are(hide, f64_backend):
     """The boxes' values in one buffer (read through a view of it), in an array a box
     (through a table of them) or computed (copied, the one way left): the same
     contours bit for bit, their points, triangles and carried fields, of a float

@@ -320,6 +320,24 @@ def check_fragment_pool(world, ranks, view, table):
     whole = ranks.render(*args, unit_distance=4.0, budget=None, round_ms=None)
     assert ranks._fragments is None
     room = ranks._room
+    # A frame whose pool runs out is marched again: the first pass's picture and
+    # record are let go before the second march allocates, so the second starts
+    # with no more live than the first did.
+    starts = []
+    marching = ranks._marching
+
+    def counted(*a, **k):
+        tack.sync()
+        starts.append(tack.memory_info().live)
+        return marching(*a, **k)
+
+    ranks._marching = counted
+    try:
+        ranks._room = 1
+        ranks.render(*args, unit_distance=4.0, budget=None, round_ms=None)
+    finally:
+        del ranks._marching
+    assert len(starts) == 2 and starts[1] <= starts[0], starts
     for options in ({"budget": None, "round_ms": None}, {"budget": 3, "round_ms": None}):
         ranks._room = 1
         got = ranks.render(*args, unit_distance=4.0, **options)

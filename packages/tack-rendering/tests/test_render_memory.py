@@ -9,7 +9,6 @@ import pytest
 import test_march as case
 
 import tack
-import tack.rendering as tr
 
 pytestmark = pytest.mark.quick
 

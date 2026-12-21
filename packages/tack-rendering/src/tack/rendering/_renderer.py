@@ -309,6 +309,12 @@ class VolumeRenderer:
             return out
         demand = record.demand
         if demand > record.size and not self.interrupted:
+            # Let the first pass go before the second allocates: its picture and its
+            # record (here, on the renderer and as ``_fragments``), once the device
+            # has finished with them.
+            out = record = None
+            self._recording = self._fragments = None
+            self.device.synchronize()
             self._room = demand
             out = self._marching(*args)
             demand = self._recording.demand

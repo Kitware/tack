@@ -242,6 +242,23 @@ This is the AMR plan's D2, owned here since every kind takes this path.
 - their ids written once, and everything after sized by them;
 - the points used flagged as u8.
 
+**Done in #730:** counted by chunks of 256, flags read in place, a byte a cell and a
+point. A 1,000-cell `extract_cells` of the 320³ image peaks at 67 MB, most of it
+those two bytes for every input cell and point (about 65 MB).
+
+**An explicit list of cell ids**, then, gets a path of its own; a predicate over all
+cells (`threshold`, `mask`, a dense selection) keeps #730's.
+- The given ids are sorted and made unique in source order, and hidden cells dropped.
+- Only their connectivity is gathered, and the point ids it names are compacted in
+  source order.
+- The remap reads that sorted point list.
+
+Its scratch then scales with the cells asked for and their corners, not with the
+input, independently of D10's batches. *Checked against #730:* the 1,000-id image
+case, unsorted and duplicate ids, and cells sharing points: the same output, a
+smaller peak. Where a list is dense enough that the whole-input path is cheaper,
+that one is used.
+
 ### D7. The locator: kept, sized, releasable
 
 **Today:** the cell locator is 2.2 GB on the M6: per-cell boxes (`lo`, `hi`, 24 bytes
@@ -263,6 +280,18 @@ measures are its spacing's product, or arithmetic on its corners.
 *Recommended:*
 - measures computed in the kernels that use them, as the AMR plan's D7 does;
 - nothing kept.
+
+**`integrate`'s point weights** are a separate whole-input cost, which stays after
+measures and point links are computed. `_point_weights` allocates one weight for every
+cell corner (`corners`) before reducing them to points: 1.04 GB in f32 for a scalar
+integral of the 320³ image.
+- On a uniform Q1 image, a point's weight follows from its owned top-dimensional cells
+  and their equal corner shares, with nothing per corner.
+- On other cells, each corner's quadrature contribution is computed where the
+  reduction reads it, as D5 does for gradients (#733), or summed in partial sums.
+
+*Checked:* a point field on an image with hidden cells and on a warped mesh, the peak,
+and the time when many fields reuse the weights.
 
 ### D9. Output-sized filters counted in batches, later
 

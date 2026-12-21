@@ -203,6 +203,47 @@ M6. So are its point links.
   is shown to rebuild the same structure often enough to matter, it becomes a search
   structure under the exception, held and freed as one.
 
+**Done in #748:** narrow types, records freed before the kept tables, edges by
+buckets, face groups as id lists, point links made per call. Faces and edges are
+kept as search structures (rebuilding them cost the filters that read them 3-70x
+their own work), freed by `release_faces()` and `release_edges()`. The M6's faces
+are 4.5 GB kept (a 9.3 GB peak before), its edges 2.2 GB.
+
+### D3b. Faces as a side map, as VTK's
+
+**Today, after #748:** a mesh's faces are six tables, the mapping in both directions
+and what can be computed from it. Per face: `rows` (a vec4 of point ids, padded,
+16 bytes), `sides` (two cells and their local faces, 16 bytes) and `kinds`. Per cell
+side: `side_face` (4 bytes), `side_slot` and `side_orientation` (a byte each). On the
+M6's 200M cell sides and 100M faces that is 3.3 GB per face and 1.2 GB per side.
+
+VTK's `vtkUnstructuredGridSideMap` (with `vtkSideData`, side data beside point and
+cell data) stores only the mapping:
+- a half-side, a (cell, local side) pair, is addressed by arithmetic,
+  `CellSideOffsets[cell] + localSide`;
+- stored: `HalfSideToSide`, a side id per half-side, and the inverse, each side's
+  half-sides, the first its representative;
+- computed: a side's points from the representative cell's template
+  (`vtkCellTypeSides`), its cells from the inverse, a cell's orientation by whether
+  it is the representative (VTK's templates are wound outward, so the other cell
+  sees the side reversed);
+- derived from `vtkUnstructuredGridSides` when nothing supplies a numbering, or
+  authored (`SetSideIds()`, a reader's own ids); pinned once side data exists.
+
+*Recommended:* `Faces` on the same scheme.
+- **Stored:** `side_face` per half-side, and per face its half-sides (two, the
+  second -1 on the boundary), a half-side id holding the cell and its local face.
+- **Computed:** `rows`, `kinds`, `sides`, `side_slot` and `side_orientation`,
+  through implicit arrays, as #729's grids and #672's box sets already read theirs,
+  so the filters read them as they do today.
+- **Numbering:** today's, unchanged, so face fields keep their meaning.
+- **Edges of a 2D mesh** (its sides) the same way.
+
+Expected on the M6: about 0.8 GB per half-side and 0.8 GB per face, about 1.6 GB kept
+in place of 4.5, and a cheaper build. Tack's face fields and VTK's side data would
+then share one scheme, so exchanging them is a mapping of half-side ids, or none
+where the numbering is authored.
+
 ### D4. A mixed mesh's cells read in place by shape
 
 **Today:** most filters on the M6 first sort its cells by shape (`argsort`, 750 MB).
@@ -360,6 +401,7 @@ and its peak stays under the budget.
 3. D4, a mixed mesh's cells in place: almost every filter on a mesh.
 4. D5, point gradients.
 5. D3, a mesh's derived topology, with D10's batch helper if its keys still need it.
+   D3b, faces as a side map, after it.
 6. D7, the locator.
 7. D8, derived geometry.
 8. D9.

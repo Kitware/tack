@@ -278,8 +278,7 @@ each, so a slow worker takes fewer. Idle workers block on a futex (Linux)
 or `os_sync_wait_on_address` (macOS 14.4+) and poll elsewhere. Arguments
 reach the wrapper as array addresses packed into 8-byte slots with one
 `struct.pack_into`. `TACK_CPU_POOL=python` uses a `ThreadPoolExecutor`
-instead, which is also the fallback on Windows and wherever the pool
-cannot be built; tests that simulate workers through the Python path's
+instead, which is also the fallback wherever the pool cannot be built; tests that simulate workers through the Python path's
 seams set it.
 
 Periodic serial rechecks sample different positions in the range. Long

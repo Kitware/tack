@@ -88,8 +88,8 @@ thread count from `TACK_CPU_THREADS`, or else `_physical_core_count()`,
 which asks each platform for physical cores rather than logical processors.
 It creates the variant cache and, at the first fan-out, reaches the
 process's thread pool: the pool JIT'd from LLVM IR in `cpu_pool.py`, or a
-`ThreadPoolExecutor` with `TACK_CPU_POOL=python`, on Windows, or where the
-pool cannot be made ([CPU Threading Policy](cpu-threading.md#what-a-fan-out-costs)).
+`ThreadPoolExecutor` with `TACK_CPU_POOL=python` or where the pool cannot
+be made ([CPU Threading Policy](cpu-threading.md#what-a-fan-out-costs)).
 With `TACK_CPU_MALLOC=1` on Linux it also tells glibc to keep freed pages.
 There is no device to select. `allocate_array` returns uninitialized
 NumPy storage, first touched by the kernel that writes it.

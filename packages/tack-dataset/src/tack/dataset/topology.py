@@ -32,6 +32,7 @@ Every id a topology stores or derives has its ``id_dtype`` (``tack.dataset.ids``
 ``i32``, or ``i64`` for a topology too large for it or asked to use it.
 """
 
+import itertools
 import math
 import threading
 import warnings
@@ -1858,12 +1859,6 @@ def _faces_from_runs(order, offsets, rows, kinds, owners, face_rows, face_kinds,
                 orientation[s] = o
 
 
-@tack.kernel
-def _select_kind(face_kinds, kind, flags):
-    for f in range(face_kinds.shape[0]):
-        flags[f] = 1 if face_kinds[f] == kind else 0
-
-
 @tack.func
 def _before(i, j, k, nx, ny, a, b, c):
     """How many points before (i, j, k), x fastest, have their own i < a, j < b and
@@ -2719,31 +2714,37 @@ class Faces(_OnItsArrays):
             ids_in = None
             n = self.num_faces
             kinds = self.kinds
-        topology = getattr(self, "topology", None)
-        present = [shapes.Line, shapes.Triangle, shapes.Quad]
-        if topology is not None and topology.mixed:
-            # Polyhedral faces of more than four points: their points are the
-            # topology's face_points, under their own (stored) ids.
-            present.append(shapes.Polygon)
-        groups = []
-        for shape in present:
-            flags = tack.empty((n,), tack.u8)
-            slots = tack.empty((n,), idt)
-            if n:
-                _select_kind(kinds, int(shape.ID), flags)
-            count = exclusive_scan(flags, slots, n) if n else 0
+        chunk = _KIND_CHUNK
+        nchunks = max(-(-n // chunk), 1)
+        chunk_counts = tack.zeros((4 * nchunks,), idt)
+        if n:
+            _count_face_kinds(kinds, chunk_counts, n, chunk, nchunks)
+        offsets = tack.empty((4 * nchunks + 1,), idt)
+        exclusive_scan(chunk_counts, offsets, 4 * nchunks, total=False, close=True)
+        del chunk_counts
+        bases = [int(offsets[k * nchunks]) for k in range(5)]
+        counts = [b - a for a, b in itertools.pairwise(bases)]
+        lists = []
+        for count in counts:
             if count == n and count:
-                # Every face of this shape: they are the ids given, or all of them.
-                face_ids = ids_in if ids_in is not None else CountingArray(n, dtype=idt)
+                # Every face of this kind: they are the ids given, or all of them.
+                lists.append(ids_in if ids_in is not None else CountingArray(n, dtype=idt))
             else:
-                face_ids = tack.empty((count,), idt)
-                if count:
-                    _compact_ids(flags, slots, face_ids)
-                    if ids_in is not None:
-                        face_ids = _take_scalar(ids_in, face_ids)
-            del flags, slots
+                lists.append(tack.empty((count,), idt))
+        if n and any(isinstance(a, Array) and a is not ids_in and a.shape[0] for a in lists):
+            outputs = [a if isinstance(a, Array) and a is not ids_in and a.shape[0]
+                       else tack.empty((1,), idt) for a in lists]
+            _list_face_kinds(kinds, ids_in if ids_in is not None else offsets,
+                             1 if ids_in is not None else 0, offsets, *outputs, n, chunk,
+                             nchunks, tack.array(bases[:4], idt))
+        del offsets
+        topology = getattr(self, "topology", None)
+        groups = []
+        for shape, face_ids, count in zip(_KINDS, lists, counts):
             if shape is shapes.Polygon:
-                if count:
+                if count and topology is not None and topology.mixed:
+                    # Polyhedral faces of more than four points: their points are the
+                    # topology's face_points, under their own (stored) ids.
                     groups.append(DomainGroup(_PolygonFaces, shapes.Polygon,
                                               (topology.face_offsets, topology.face_points,
                                                face_ids, self.sides, count), count, 0))
@@ -2770,6 +2771,68 @@ class Faces(_OnItsArrays):
                 _compact_ids(flags, slots, boundary)
             self._boundary = _sealed(boundary)
         return self._boundary
+
+
+# The faces of each kind listed by chunks (as the kept cells are counted): each
+# chunk's faces of every kind counted, the counts scanned kind by kind, then each
+# chunk's ids written in order at its offsets -- two passes over the kinds, with
+# no flag or slot a face.
+_KIND_CHUNK = 256
+
+
+@tack.kernel
+def _count_face_kinds(kinds, chunk_counts, n, chunk, nchunks):
+    # chunk_counts[k * nchunks + c]: chunk c's faces of _KINDS' kind k.
+    for c in range(nchunks):
+        lines = 0
+        triangles = 0
+        quads = 0
+        polygons = 0
+        for i in range(c * chunk, min(c * chunk + chunk, n)):
+            k = kinds[i]
+            if k == shapes.LINE:
+                lines += 1
+            elif k == shapes.TRIANGLE:
+                triangles += 1
+            elif k == shapes.QUAD:
+                quads += 1
+            elif k == shapes.POLYGON:
+                polygons += 1
+        chunk_counts[c] = lines
+        chunk_counts[nchunks + c] = triangles
+        chunk_counts[2 * nchunks + c] = quads
+        chunk_counts[3 * nchunks + c] = polygons
+
+
+@tack.kernel
+def _list_face_kinds(kinds, given, listed, offsets, lines, triangles, quads, polygons, n,
+                     chunk, nchunks, bases):
+    # Each chunk's faces of every kind at its offsets, in order: a face's id, or
+    # the id given at its place (``listed``).
+    for c in range(nchunks):
+        at_line = offsets[c] - bases[0]
+        at_triangle = offsets[nchunks + c] - bases[1]
+        at_quad = offsets[2 * nchunks + c] - bases[2]
+        at_polygon = offsets[3 * nchunks + c] - bases[3]
+        for i in range(c * chunk, min(c * chunk + chunk, n)):
+            k = kinds[i]
+            face = given[i] if listed == 1 else i
+            if k == shapes.LINE:
+                lines[at_line] = face
+                at_line += 1
+            elif k == shapes.TRIANGLE:
+                triangles[at_triangle] = face
+                at_triangle += 1
+            elif k == shapes.QUAD:
+                quads[at_quad] = face
+                at_quad += 1
+            elif k == shapes.POLYGON:
+                polygons[at_polygon] = face
+                at_polygon += 1
+
+
+#: The face kinds a group is made of, in the groups' order.
+_KINDS = (shapes.Line, shapes.Triangle, shapes.Quad, shapes.Polygon)
 
 
 @tack.kernel

@@ -687,7 +687,7 @@ _MAX_FACES = 6
 @tack.kernel
 def _face_neighbors(sides, per_cell, neighbors):
     # Each interior face makes its two cells neighbours, in their local faces' slots.
-    for f in range(sides.shape[0]):
+    for f in range(len(sides)):
         s = sides[f]
         if s[2] >= 0:
             neighbors[per_cell * s[0] + s[1]] = s[2]
@@ -1043,7 +1043,7 @@ class CellLocator:
         if neighbors is None:
             neighbors = tack.full((_MAX_FACES * data.num_cells,), -1, data.id_dtype)
             sides = topology.faces().sides
-            if sides.shape[0]:
+            if arrays.size_of(sides):
                 _face_neighbors(sides, _MAX_FACES, neighbors)
             topology._cell_neighbors = topology._derived(neighbors)
         return neighbors

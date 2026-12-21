@@ -175,7 +175,8 @@ def _boundary_points(topology):
         elif isinstance(faces.rows, tack.Array):
             chosen = arrays.to_host(_take(faces.rows, on_device)).reshape(-1)
         else:
-            chosen = arrays.to_host(faces.rows).reshape(-1, 4)[boundary].reshape(-1)
+            # Computed rows (a mesh's side map): the boundary's alone, computed.
+            chosen = arrays.to_host(arrays.Permutation(on_device, faces.rows)).reshape(-1)
         if getattr(topology, "has_polyhedra", False):
             stored = boundary[boundary < topology.num_polyhedral_faces]
     if stored is not None and len(stored):

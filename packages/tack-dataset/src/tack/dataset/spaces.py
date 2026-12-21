@@ -438,7 +438,7 @@ def _only_order_one(family, order):
 
 @tack.kernel
 def _face_counts(kinds, per_quad, per_triangle, counts):
-    for f in range(kinds.shape[0]):
+    for f in range(len(kinds)):
         counts[f] = per_quad if kinds[f] == shapes.QUAD else (
             per_triangle if kinds[f] == shapes.TRIANGLE else 0)
 

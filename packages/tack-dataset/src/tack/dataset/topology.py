@@ -26,7 +26,9 @@ the keys give the same numbering. Point links are the corners bucketed by point.
 What is derived is sized by what is made (counted first), its small numbers --
 kinds, slots, orientations, signs -- a byte each. Faces and edges are kept until
 ``release_faces``/``release_edges``; point links and face groups are made for the
-caller and not kept (``docs/design/plans/filters-memory.md``, D3).
+caller and not kept (``docs/design/plans/filters-memory.md``, D3). A mesh's faces
+are kept as a side map (``_side_map``, D3b): each (cell, local face)'s face and each
+face's two (cell, local face) half-sides, the rest computed from them.
 
 Every id a topology stores or derives has its ``id_dtype`` (``tack.dataset.ids``):
 ``i32``, or ``i64`` for a topology too large for it or asked to use it.
@@ -1441,15 +1443,12 @@ def _order(a, b):
 
 
 @tack.kernel
-def _emit_faces(cells, start, rows, kinds, owners):
-    # kinds: the cell's own face shape, whose points a collapsed face's row has
-    # fewer of (_orientation).
+def _emit_rows(cells, start, rows):
+    # Each (cell, local face)'s row as the cell walks it, at its half-side.
     for c in cells:
         first = start + cells.index(c) * cells.NUM_FACES
         for f in range(cells.NUM_FACES):
             rows[first + f] = _face_row(cells, c, f)
-            kinds[first + f] = cells.face_shape(f)
-            owners[first + f] = [cells.entity_id(c), f]
 
 
 @tack.func
@@ -1533,11 +1532,6 @@ def _is_degenerate(kinds, rows, f):
     # mesh's face; a polygon has no row): 1 if so, never a boundary face.
     return 1 if kinds[f] != shapes.LINE and kinds[f] != shapes.POLYGON and _degenerate(
         rows[f]) == 1 else 0
-
-
-@tack.func
-def _kind_points(kind):
-    return 2 if kind == shapes.LINE else (3 if kind == shapes.TRIANGLE else 4)
 
 
 @tack.func
@@ -1741,44 +1735,14 @@ def _assign_faces(starts, records, first, side_face, side_slot, too_many, nbucke
 
 
 @tack.kernel
-def _side_zero_rows(cells, start, side_face, side_slot, face_rows, face_kinds, face_sides,
-                    orientation):
-    # The faces' rows, kinds and side 0 from the cells that are their side 0,
-    # in the cells' order; a side 0 walks its face's row, orientation 0.
-    for c in cells:
-        first = start + cells.index(c) * cells.NUM_FACES
-        for f in range(cells.NUM_FACES):
-            e = first + f
-            if side_slot[e] == 0:
-                face = side_face[e]
-                row = _face_row(cells, c, f)
-                face_rows[face] = row
-                face_kinds[face] = _row_kind(row)
-                face_sides[face] = [cells.entity_id(c), f, -1, -1]
-                # Orientation 0, plus the collapsed flag when the cell's face has
-                # more points than the row.
-                collapsed = cells.face_num_points(f) > _row_points(row)
-                orientation[e] = _COLLAPSED_SIDE if collapsed else 0
-
-
-@tack.kernel
-def _side_one_rows(cells, start, side_face, side_slot, face_rows, face_sides, orientation, bad):
-    # Side 1 of each face, and its orientation against the face's row.
-    for c in cells:
-        first = start + cells.index(c) * cells.NUM_FACES
-        for f in range(cells.NUM_FACES):
-            e = first + f
-            if side_slot[e] == 1:
-                face = side_face[e]
-                face_sides[face][2] = cells.entity_id(c)
-                face_sides[face][3] = f
-                o = _orientation(_face_row(cells, c, f), face_rows[face],
-                                 cells.face_num_points(f))
-                if o < 0:
-                    orientation[e] = 0
-                    tack.atomic_add(bad, 0, 1)
-                else:
-                    orientation[e] = o
+def _half_sides_of(side_face, side_slot, half_sides):
+    # Each face's half-sides from theirs: the half-side in slot 0, then slot 1. A
+    # face of one side keeps -1 in slot 1; a slot past 1 (refused) or a shaped
+    # cell waiting for a polyhedral face's free side (_MATCHED) is not written.
+    for e in range(side_face.shape[0]):
+        s = side_slot[e]
+        if s == 0 or s == 1:
+            half_sides[side_face[e]][s] = e
 
 
 @tack.kernel
@@ -1829,34 +1793,18 @@ def _orientation(mine, face, corners):
 
 
 @tack.kernel
-def _faces_from_runs(order, offsets, rows, kinds, owners, face_rows, face_kinds, face_sides,
-                     side_face, side_slot, orientation, too_many, bad, count):
-    # Each run of equal keys is a face: its row (side 0's), kind and two sides;
-    # each of its entries learns its face, slot and orientation, in this one pass
-    # over the runs (a separate pass over the entries read every face row again,
-    # at random).
+def _sides_from_runs(order, offsets, side_face, side_slot, too_many, count):
+    # Each run of equal keys is a face: each of its entries learns its face and
+    # slot, the first (lowest) entry side 0.
     for r in range(count):
         begin = offsets[r]
         end = offsets[r + 1]
-        first = order[begin]
-        face = rows[first]
-        face_rows[r] = face
-        face_kinds[r] = _row_kind(face)
-        o0 = owners[first]
-        o1 = owners[order[begin + 1]] if end - begin > 1 else [-1, -1]
-        face_sides[r] = [o0[0], o0[1], o1[0], o1[1]]
         if end - begin > 2:
             tack.atomic_add(too_many, 0, 1)
         for i in range(begin, end):
             s = order[i]
             side_face[s] = r
             side_slot[s] = i - begin
-            o = _orientation(rows[s], face, _kind_points(kinds[s]))
-            if o < 0:
-                orientation[s] = 0
-                tack.atomic_add(bad, 0, 1)
-            else:
-                orientation[s] = o
 
 
 @tack.func
@@ -1948,6 +1896,24 @@ def _corner_offset(j):
 _FACE_TABLES = {}
 
 
+def _tiny_grid(solid):
+    """A grid of 2x2x2 hexahedra (2x2 quads) as an unstructured topology, its cells
+    and corners as a ``StructuredTopology`` numbers them (``_corner_offset``): what
+    the general derivation reads a structured cell's faces from."""
+    n = 3
+    cells = []
+    for k in range(2 if solid else 1):
+        for j in range(2):
+            for i in range(2):
+                corners = [_corner_offset(c) for c in range(8 if solid else 4)]
+                cells.append([(i + a) + n * ((j + b) + n * (k + d)) for a, b, d in corners])
+    k = len(cells[0])
+    return UnstructuredTopology(
+        ConstantArray(int(shapes.HEXAHEDRON if solid else shapes.QUAD), len(cells), tack.u8),
+        CountingArray(len(cells) + 1, step=k, dtype=tack.i32),
+        tack.array(np.array(cells, np.int32).reshape(-1)), num_points=n ** (3 if solid else 2))
+
+
 def _structured_face_tables(shape):
     """Per local face of a structured cell (``Hexahedron``, or ``Quad`` whose faces
     are its edges): its normal axis, whether it is the cell's high side on it,
@@ -1969,8 +1935,7 @@ def _structured_face_tables(shape):
                     high.append(values.pop())
                     break
         with tack.device("cpu"):
-            tiny = StructuredTopology((3, 3, 3) if solid else (3, 3))
-            faces = Faces._derive_sorted(tiny)
+            faces = Faces._derive_sorted(_tiny_grid(solid))
             slots = faces.side_slot.numpy()
             orientations = faces.side_orientation.numpy()
         turned = [0] * shape.NUM_FACES
@@ -2038,81 +2003,31 @@ def _classify_runs(order, offsets, shaped, candidates, sides, fresh, problems, c
 
 
 @tack.kernel
-def _polyhedral_face_rows(face_offsets, face_points, sides_in, face_rows, face_kinds,
-                          face_sides):
-    # The polyhedral faces' records under their own ids: a row of three or four
-    # points, or none (-1s) for a polygon of more, whose points stay in
-    # face_points.
-    for f in range(sides_in.shape[0]):
-        begin = face_offsets[f]
-        n = face_offsets[f + 1] - begin
-        if n <= 4:
-            face_rows[f] = [face_points[begin], face_points[begin + 1],
-                            face_points[begin + 2] if n >= 3 else _NO_POINT,
-                            face_points[begin + 3] if n == 4 else _NO_POINT]
-            face_kinds[f] = (shapes.LINE if n == 2 else
-                             (shapes.TRIANGLE if n == 3 else shapes.QUAD))
-        else:
-            face_rows[f] = [_NO_POINT, _NO_POINT, _NO_POINT, _NO_POINT]
-            face_kinds[f] = shapes.POLYGON
-        face_sides[f] = sides_in[f]
-
-
-@tack.kernel
-def _mixed_faces_from_runs(order, offsets, rows, kinds, owners, candidates, shaped, fresh,
-                           first_fresh, polyhedral, face_rows, face_kinds, face_sides,
-                           side_face, side_slot, orientation, problems, count):
-    # Each run's face: a fresh one, its row and sides from its shaped cells' entries
-    # as _faces_from_runs makes them; or a polyhedral face, whose free side its
-    # shaped cell takes -- side 0 walking it as stored, side 1 the other way.
-    # problems: [2] a cell face that goes round its face's points neither way,
-    # [3] a shaped cell walking a polyhedral face the way of the side it cannot
-    # take (both cells wound the same way).
+def _mixed_sides_from_runs(order, offsets, candidates, shaped, fresh, first_fresh, polyhedral,
+                           side_face, side_slot, count):
+    # Each run's face: a fresh one, numbered after the polyhedral faces, whose
+    # first two entries take its sides (the first, lowest, side 0); or a polyhedral
+    # face, whose shaped entry waits for its free side (_MATCHED).
     for r in range(count):
         begin = offsets[r]
         end = offsets[r + 1]
         if fresh[r] == 1:
             face = polyhedral + first_fresh[r]
-            first = order[begin]
-            row = rows[first]
-            face_rows[face] = row
-            face_kinds[face] = _row_kind(row)
-            o0 = owners[first]
-            o1 = owners[order[begin + 1]] if end - begin > 1 else [-1, -1]
-            face_sides[face] = [o0[0], o0[1], o1[0], o1[1]]
             for i in range(begin, min(end, begin + 2)):
                 s = order[i]
                 side_face[s] = face
                 side_slot[s] = i - begin
-                o = _orientation(rows[s], row, _kind_points(kinds[s]))
-                if o < 0:
-                    orientation[s] = 0
-                    tack.atomic_add(problems, 2, 1)
-                else:
-                    orientation[s] = o
         else:
             face = -1
-            s = -1
             for i in range(begin, end):
                 e = order[i]
                 if e >= shaped:
                     face = candidates[e - shaped]
-                else:
-                    s = e
-            if s >= 0 and face >= 0:
-                slot = 0 if face_sides[face][0] < 0 else 1
-                face_sides[face][2 * slot] = owners[s][0]
-                face_sides[face][2 * slot + 1] = owners[s][1]
-                side_face[s] = face
-                side_slot[s] = slot
-                o = _orientation(rows[s], face_rows[face], _kind_points(kinds[s]))
-                if o < 0:
-                    orientation[s] = 0
-                    tack.atomic_add(problems, 2, 1)
-                else:
-                    orientation[s] = o
-                    if o % 2 != slot:
-                        tack.atomic_add(problems, 3, 1)
+            for i in range(begin, end):
+                e = order[i]
+                if e < shaped:
+                    side_face[e] = face
+                    side_slot[e] = _MATCHED
 
 
 @tack.kernel
@@ -2255,31 +2170,44 @@ def _assign_mixed_faces(starts, records, shaped, first, polyhedral, candidates, 
 
 
 @tack.kernel
-def _side_of_polyhedral_face(cells, start, side_face, side_slot, face_rows, face_sides,
-                             orientation, problems):
+def _side_of_polyhedral_face(cells, start, side_face, side_slot, face_offsets, face_points,
+                             polyhedral_sides, half_sides, problems):
     # A shaped cell beside a polyhedral face takes its free side: side 0 walking
-    # it as stored, side 1 the other way. problems: [2] a cell face that goes
-    # round its face's points neither way, [3] one walking it the way of the side
-    # it cannot take.
+    # it as stored, side 1 the other way; it is that side's half-side, and its
+    # cell and local face that side's in the stored sides. problems: [2] a cell
+    # face that goes round its face's points neither way, [3] one walking it the
+    # way of the side it cannot take.
     for c in cells:
         first = start + cells.index(c) * cells.NUM_FACES
         for f in range(cells.NUM_FACES):
             e = first + f
             if side_slot[e] == _MATCHED:
                 face = side_face[e]
-                slot = 0 if face_sides[face][0] < 0 else 1
-                face_sides[face][2 * slot] = cells.entity_id(c)
-                face_sides[face][2 * slot + 1] = f
-                side_slot[e] = slot
-                o = _orientation(_face_row(cells, c, f), face_rows[face],
+                slot = 0 if polyhedral_sides[face][0] < 0 else 1
+                polyhedral_sides[face][2 * slot] = cells.entity_id(c)
+                polyhedral_sides[face][2 * slot + 1] = f
+                half_sides[face][slot] = e
+                o = _orientation(_face_row(cells, c, f),
+                                 _stored_row(face_offsets, face_points, face),
                                  cells.face_num_points(f))
                 if o < 0:
-                    orientation[e] = 0
                     tack.atomic_add(problems, 2, 1)
-                else:
-                    orientation[e] = o
-                    if o % 2 != slot:
-                        tack.atomic_add(problems, 3, 1)
+                elif o % 2 != slot:
+                    tack.atomic_add(problems, 3, 1)
+
+
+@tack.func
+def _stored_row(face_offsets, face_points, f):
+    # Polyhedral face f's row: three or four points (a polygon's edge two), padded
+    # with _NO_POINT; none for a polygon of more, whose points stay in face_points.
+    begin = face_offsets[f]
+    n = face_offsets[f + 1] - begin
+    row = [_NO_POINT, _NO_POINT, _NO_POINT, _NO_POINT]
+    if n <= 4:
+        row = [face_points[begin], face_points[begin + 1],
+               face_points[begin + 2] if n >= 3 else _NO_POINT,
+               face_points[begin + 3] if n == 4 else _NO_POINT]
+    return row
 
 
 class Faces(_OnItsArrays):
@@ -2298,6 +2226,16 @@ class Faces(_OnItsArrays):
     and ``side_orientation`` are bytes (``i8``). ``groups()`` are the faces by shape,
     for ``for_each``, made per call and reading these arrays in place; ``boundary()``
     the faces with one side.
+
+    A mesh's faces are a side map, as VTK's ``vtkUnstructuredGridSideMap``
+    (``_side_map``; ``docs/design/plans/filters-memory.md``, D3b): a (cell,
+    local face) pair is a *half-side*, its id its place in the group layout,
+    and what is stored is ``side_face`` and each face's two half-sides,
+    ``half_sides`` (the first side 0, -1 for none); ``rows``, ``kinds``,
+    ``sides``, ``side_slot`` and ``side_orientation`` are implicit arrays
+    (``tack.arrays``) computed from them, the cells' points and their shapes'
+    face tables. A mixed topology's polyhedral faces keep their sides stored
+    (``polyhedral_sides``). A structured grid's faces are explicit arrays.
 
     A cell face that names a corner twice in a row (a collapsed hexahedron's
     quadrilateral) is the polygon of its distinct corners: its row, kind and
@@ -2318,6 +2256,81 @@ class Faces(_OnItsArrays):
         return derived if derived is not None else cls._derive_sorted(topology)
 
     @classmethod
+    def _mapped(cls, topology, cell_groups, starts, side_face, side_slot, count,
+                polyhedral_sides=None):
+        """The faces as a side map (``_side_map``), from each half-side's face and
+        slot (``side_slot``, dropped here): each face's half-sides gathered, the
+        tables made implicit arrays over them, and the sides checked -- every side
+        1 goes round side 0's row; on a mixed topology, every shaped cell beside a
+        polyhedral face takes its free side the way that side goes, and no face is
+        wound into its only cell."""
+        from tack.dataset import _side_map
+
+        idt = topology.id_dtype
+        shaped = size_of(side_face)
+        nfp = topology.num_polyhedral_faces if polyhedral_sides is not None else 0
+        half_sides = tack.empty((count,), tack.vec(2, ids.at_least(idt, shaped)))
+        if count:
+            half_sides.fill(-1)
+        if shaped:
+            _half_sides_of(side_face, side_slot, half_sides)
+        problems = tack.zeros((5,), tack.i32)
+        if polyhedral_sides is not None:
+            for group, start in zip(cell_groups, starts[:-1]):
+                if group.count:
+                    _side_of_polyhedral_face(group.view(), int(start), side_face, side_slot,
+                                             topology.face_offsets, topology.face_points,
+                                             polyhedral_sides, half_sides, problems)
+            if nfp:
+                _wound_into_only_cell(polyhedral_sides, problems)
+        del side_slot
+        self = cls()
+        self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
+        self.id_dtype = idt
+        self.num_faces = count
+        self.side_face = side_face
+        self.half_sides = half_sides
+        if polyhedral_sides is not None:
+            self.topology = topology
+            self.polyhedral_sides = polyhedral_sides
+        at = _side_map.side_map(topology, cell_groups, self.group_starts, side_face,
+                                half_sides, nfp, polyhedral_sides)
+        self._map = at
+        self.rows = _side_map.FaceRows(at, count, idt)
+        self.kinds = _side_map.FaceKinds(at, count)
+        self.sides = _side_map.FaceSides(at, count, idt)
+        self.side_slot = _side_map.SideSlots(at, shaped)
+        self.side_orientation = _side_map.SideOrientations(at, shaped)
+        if count > nfp:
+            _side_map.side_one_problems(at, half_sides, nfp, problems)
+        if problems[0] or problems[2]:
+            raise ValueError(f"{problems[0] + problems[2]} cell faces do not go round their "
+                             "face's points in either direction")
+        if problems[3]:
+            raise ValueError(f"{problems[3]} faces a polyhedron shares with a shaped cell are "
+                             "wound the same way by both: a shape's faces wind out of it, so "
+                             "the polyhedron's face must wind into the shape")
+        if problems[4]:
+            raise ValueError(f"{problems[4]} faces are wound into their only cell (side 1 "
+                             "with no side 0); tack.dataset.polyhedra.orient turns them "
+                             "around")
+        self._boundary = None
+        return self
+
+    @staticmethod
+    def _cell_groups(topology):
+        """The groups whose cells have the faces -- those of the top dimension: a
+        surface's edges, not also the edges of its polygons' lines; a solid mesh's
+        faces, not its triangles' -- and where each one's half-sides start, then
+        their count."""
+        top = topology.dimension
+        cell_groups = [g for g in topology.groups()
+                       if g.shape.NUM_FACES and g.shape.DIMENSION == top]
+        starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_FACES
+                                                 for g in cell_groups])]).astype(int)
+        return cell_groups, starts
+
+    @classmethod
     def _derive_mixed(cls, topology):
         """The faces of shaped cells and polyhedra together. The polyhedral faces
         keep their stored ids (so a polyhedral view's ``face_id`` is a face here),
@@ -2332,16 +2345,9 @@ class Faces(_OnItsArrays):
         polyhedron's are its ``cell_faces`` and ``cell_face_sides``. A polyhedral
         face of more than four points has kind ``POLYGON`` and no row: its points
         are the topology's ``face_points``."""
-        self = cls()
-        top = topology.dimension
-        cell_groups = [g for g in topology.groups()
-                       if g.shape.NUM_FACES and g.shape.DIMENSION == top]
-        starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_FACES
-                                                 for g in cell_groups])]).astype(int)
+        cell_groups, starts = cls._cell_groups(topology)
         shaped = int(starts[-1])
-        self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
-        self.id_dtype = idt = topology.id_dtype
-        self.topology = topology
+        idt = topology.id_dtype
         nfp = topology.num_polyhedral_faces
         sides_in = _polyhedral_sides_in(topology)
 
@@ -2354,21 +2360,24 @@ class Faces(_OnItsArrays):
         m = exclusive_scan(flags, slots, nfp) if nfp else 0
         total = shaped + m
         rows = tack.empty((total,), tack.vec(4, idt))
-        kinds = tack.empty((total,), _BYTE)
-        owners = tack.empty((total,), tack.vec(2, idt))
         candidates = tack.empty((max(m, 1),), idt)
         for group, start in zip(cell_groups, starts[:-1]):
             if group.count:
-                _emit_faces(group.view(), int(start), rows, kinds, owners)
+                _emit_rows(group.view(), int(start), rows)
         if m:
+            kinds = tack.empty((m + shaped,), _BYTE)
             _candidate_rows(flags, slots, topology.face_offsets, topology.face_points, shaped,
                             rows, kinds, candidates)
+            del kinds
         del flags, slots
 
         problems = tack.zeros((5,), tack.i32)
+        side_face = tack.empty((shaped,), idt)
+        side_slot = tack.empty((shaped,), _BYTE)
         if total:
             keys = tack.empty((total,), tack.vec(4, idt))
             _face_keys(rows, keys)
+            del rows
             order, ordered = sorted_key_order(keys, topology.num_points, idt)
             offsets, runs = run_offsets(keys, order, ordered)
             del keys
@@ -2376,44 +2385,19 @@ class Faces(_OnItsArrays):
             _classify_runs(order, offsets, shaped, candidates, sides_in, fresh, problems, runs)
             first_fresh = tack.empty((runs,), idt)
             new = exclusive_scan(fresh, first_fresh, runs)
+            if not problems[0] and not problems[1]:
+                _mixed_sides_from_runs(order, offsets, candidates, shaped, fresh, first_fresh,
+                                       nfp, side_face, side_slot, runs)
+            del order, offsets, fresh, first_fresh
         else:
-            runs = new = 0
+            new = 0
         if problems[0]:
             raise ValueError(f"{problems[0]} faces are shared by more than two cells")
         if problems[1]:
             raise ValueError(f"{problems[1]} polyhedral faces have the same points as another "
                              "polyhedral face: a face two polyhedra share is stored once")
-        count = nfp + new
-        self.num_faces = count
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), _BYTE)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
-        self.side_face = tack.empty((shaped,), idt)
-        self.side_slot = tack.empty((shaped,), _BYTE)
-        self.side_orientation = tack.empty((shaped,), _BYTE)
-        if nfp:
-            _polyhedral_face_rows(topology.face_offsets, topology.face_points, sides_in,
-                                  self.rows, self.kinds, self.sides)
-        if runs:
-            _mixed_faces_from_runs(order, offsets, rows, kinds, owners, candidates, shaped,
-                                   fresh, first_fresh, nfp, self.rows, self.kinds, self.sides,
-                                   self.side_face, self.side_slot, self.side_orientation,
-                                   problems, runs)
-        if count:
-            _wound_into_only_cell(self.sides, problems)
-        if problems[2]:
-            raise ValueError(f"{problems[2]} cell faces do not go round their face's points "
-                             "in either direction")
-        if problems[3]:
-            raise ValueError(f"{problems[3]} faces a polyhedron shares with a shaped cell are "
-                             "wound the same way by both: a shape's faces wind out of it, so "
-                             "the polyhedron's face must wind into the shape")
-        if problems[4]:
-            raise ValueError(f"{problems[4]} faces are wound into their only cell (side 1 "
-                             "with no side 0); tack.dataset.polyhedra.orient turns them "
-                             "around")
-        self._boundary = None
-        return self
+        return cls._mapped(topology, cell_groups, starts, side_face, side_slot, nfp + new,
+                           polyhedral_sides=sides_in)
 
     @classmethod
     def _derive_mixed_bucketed(cls, topology):
@@ -2425,11 +2409,7 @@ class Faces(_OnItsArrays):
         those). On AhmedML (21.5M cells, 65.7M faces) its matching read each
         entry's row and owner through the sort's permutation, the derivation's
         largest kernel."""
-        top = topology.dimension
-        cell_groups = [g for g in topology.groups()
-                       if g.shape.NUM_FACES and g.shape.DIMENSION == top]
-        starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_FACES
-                                                 for g in cell_groups])]).astype(int)
+        cell_groups, starts = cls._cell_groups(topology)
         shaped = int(starts[-1])
         idt = topology.id_dtype
         np_ = topology.num_points
@@ -2486,56 +2466,14 @@ class Faces(_OnItsArrays):
                              "polyhedral face: a face two polyhedra share is stored once")
         first = counts if idt == tack.i32 else tack.empty((np_,), idt)
         new = exclusive_scan(counts, first, np_)
-
-        self = cls()
-        self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
-        self.id_dtype = idt
-        self.topology = topology
-        count = nfp + new
-        self.num_faces = count
-        self.side_face = tack.empty((shaped,), idt)
-        self.side_slot = tack.empty((shaped,), _BYTE)
+        side_face = tack.empty((shaped,), idt)
+        side_slot = tack.empty((shaped,), _BYTE)
         _assign_mixed_faces(bucket_starts, records, shaped, first, nfp, candidates,
-                            self.side_face, self.side_slot, np_)
+                            side_face, side_slot, np_)
         # The records go before the faces' own arrays are made (_derive_bucketed).
         del records, counts, first, bucket_starts, candidates
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), _BYTE)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
-        self.side_orientation = tack.empty((shaped,), _BYTE)
-        if nfp:
-            _polyhedral_face_rows(topology.face_offsets, topology.face_points, sides_in,
-                                  self.rows, self.kinds, self.sides)
-        # Rows and sides from the cells, in their order: side 0's first, since
-        # side 1's orientation reads its face's row; then the shaped cells beside
-        # polyhedral faces.
-        for group, start in zip(cell_groups, starts[:-1]):
-            if group.count:
-                _side_zero_rows(group.view(), int(start), self.side_face, self.side_slot,
-                                self.rows, self.kinds, self.sides, self.side_orientation)
-        bad = tack.zeros((1,), tack.i32)
-        for group, start in zip(cell_groups, starts[:-1]):
-            if group.count:
-                _side_one_rows(group.view(), int(start), self.side_face, self.side_slot,
-                               self.rows, self.sides, self.side_orientation, bad)
-                _side_of_polyhedral_face(group.view(), int(start), self.side_face,
-                                         self.side_slot, self.rows, self.sides,
-                                         self.side_orientation, problems)
-        if count:
-            _wound_into_only_cell(self.sides, problems)
-        if bad[0] or problems[2]:
-            raise ValueError(f"{bad[0] + problems[2]} cell faces do not go round their face's "
-                             "points in either direction")
-        if problems[3]:
-            raise ValueError(f"{problems[3]} faces a polyhedron shares with a shaped cell are "
-                             "wound the same way by both: a shape's faces wind out of it, so "
-                             "the polyhedron's face must wind into the shape")
-        if problems[4]:
-            raise ValueError(f"{problems[4]} faces are wound into their only cell (side 1 "
-                             "with no side 0); tack.dataset.polyhedra.orient turns them "
-                             "around")
-        self._boundary = None
-        return self
+        return cls._mapped(topology, cell_groups, starts, side_face, side_slot, nfp + new,
+                           polyhedral_sides=sides_in)
 
     @classmethod
     def _derive_bucketed(cls, topology):
@@ -2547,12 +2485,7 @@ class Faces(_OnItsArrays):
         than ``_CROWDED`` faces, or buckets crowded overall
         (``_face_buckets_affordable``: a point of thousands of faces): the sorted path
         takes those. At 20M hexahedra a third of the sorted path's time."""
-        self = cls()
-        top = topology.dimension
-        cell_groups = [g for g in topology.groups()
-                       if g.shape.NUM_FACES and g.shape.DIMENSION == top]
-        starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_FACES
-                                                 for g in cell_groups])]).astype(int)
+        cell_groups, starts = cls._cell_groups(topology)
         total = int(starts[-1])
         if not total:
             return None
@@ -2580,89 +2513,45 @@ class Faces(_OnItsArrays):
         _bucket_face_counts(bucket_starts, records, counts, np_)
         first = counts if idt == tack.i32 else tack.empty((np_,), idt)
         count = exclusive_scan(counts, first, np_)
-        self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
-        self.id_dtype = idt
-        self.num_faces = count
-        self.side_face = tack.empty((total,), idt)
-        self.side_slot = tack.empty((total,), _BYTE)
+        side_face = tack.empty((total,), idt)
+        side_slot = tack.empty((total,), _BYTE)
         too_many = tack.zeros((1,), tack.i32)
-        _assign_faces(bucket_starts, records, first, self.side_face, self.side_slot, too_many,
-                      np_)
+        _assign_faces(bucket_starts, records, first, side_face, side_slot, too_many, np_)
         if too_many[0]:
             raise ValueError(f"{too_many[0]} faces are shared by more than two cells")
-        # The records go before the faces' own arrays are made, so the peak is the
-        # larger of the two, not their sum.
+        # The records go before the faces' half-sides are made, so the peak is the
+        # records', not theirs and the map's.
         del records, counts, first, bucket_starts
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), _BYTE)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
-        self.side_orientation = tack.empty((total,), _BYTE)
-        # Rows and sides from the cells, in their order: side 0's first, since
-        # side 1's orientation reads its face's row.
-        for group, start in zip(cell_groups, starts[:-1]):
-            if group.count:
-                _side_zero_rows(group.view(), int(start), self.side_face, self.side_slot,
-                                self.rows, self.kinds, self.sides, self.side_orientation)
-        bad = tack.zeros((1,), tack.i32)
-        for group, start in zip(cell_groups, starts[:-1]):
-            if group.count:
-                _side_one_rows(group.view(), int(start), self.side_face, self.side_slot,
-                               self.rows, self.sides, self.side_orientation, bad)
-        if bad[0]:
-            raise ValueError(f"{bad[0]} cell faces do not go round their face's points "
-                             "in either direction")
-        self._boundary = None
-        return self
+        return cls._mapped(topology, cell_groups, starts, side_face, side_slot, count)
 
     @classmethod
     def _derive_sorted(cls, topology):
-        """Any topology's faces: emitted by every cell, matched by a sort of their
-        points."""
-        self = cls()
-        # Codimension 1 of the top dimension: a surface's edges, not also the
-        # edges of its polygons' lines; a solid mesh's faces, not its triangles'.
-        top = topology.dimension
-        cell_groups = [g for g in topology.groups()
-                       if g.shape.NUM_FACES and g.shape.DIMENSION == top]
-        starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_FACES
-                                                 for g in cell_groups])]).astype(int)
+        """Any unstructured topology's faces: emitted by every cell, matched by a
+        sort of their points."""
+        cell_groups, starts = cls._cell_groups(topology)
         total = int(starts[-1])
-        self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
-        self.id_dtype = idt = topology.id_dtype
+        idt = topology.id_dtype
         rows = tack.empty((total,), tack.vec(4, idt))
-        kinds = tack.empty((total,), _BYTE)
-        owners = tack.empty((total,), tack.vec(2, idt))
         for group, start in zip(cell_groups, starts[:-1]):
             if group.count:
-                _emit_faces(group.view(), int(start), rows, kinds, owners)
-
-        self.side_face = tack.empty((total,), idt)
-        self.side_slot = tack.empty((total,), _BYTE)
-        self.side_orientation = tack.empty((total,), _BYTE)
+                _emit_rows(group.view(), int(start), rows)
+        side_face = tack.empty((total,), idt)
+        side_slot = tack.empty((total,), _BYTE)
+        count = 0
         if total:
             keys = tack.empty((total,), tack.vec(4, idt))
             _face_keys(rows, keys)
+            del rows
             order, ordered = sorted_key_order(keys, topology.num_points, idt)
             offsets, count = run_offsets(keys, order, ordered)
-        else:
-            count = 0
-        self.num_faces = count
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), _BYTE)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
-        if count:
+            del keys
             too_many = tack.zeros((1,), tack.i32)
-            bad = tack.zeros((1,), tack.i32)
-            _faces_from_runs(order, offsets, rows, kinds, owners, self.rows, self.kinds,
-                             self.sides, self.side_face, self.side_slot, self.side_orientation,
-                             too_many, bad, count)
+            if count:
+                _sides_from_runs(order, offsets, side_face, side_slot, too_many, count)
             if too_many[0]:
                 raise ValueError(f"{too_many[0]} faces are shared by more than two cells")
-            if bad[0]:
-                raise ValueError(f"{bad[0]} cell faces do not go round their face's points "
-                                 "in either direction")
-        self._boundary = None
-        return self
+            del order, offsets
+        return cls._mapped(topology, cell_groups, starts, side_face, side_slot, count)
 
     @classmethod
     def _derive_structured(cls, topology):

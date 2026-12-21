@@ -197,7 +197,7 @@ def test_faces_and_edges_are_kept_until_released_and_links_never(backend):
     before = _live()
     faces = t.faces()
     assert t.faces() is faces
-    kept = _bytes(*(getattr(faces, name) for name in _FACE_ARRAYS))
+    kept = _bytes(faces.side_face, faces.half_sides)        # the side map (D3b)
     assert _live() - before == kept
     edges = t.edges()
     kept += _bytes(edges.rows, edges.side_edge, edges.side_sign)
@@ -223,7 +223,7 @@ def test_the_peaks_are_near_what_is_made(backend, peak_memory):
     gc.collect()
     faces, peak = peak_memory(t.faces)
     entries = faces.side_face.size
-    kept = _bytes(*(getattr(faces, name) for name in _FACE_ARRAYS))
+    kept = _bytes(faces.side_face, faces.half_sides)
     assert peak <= max(kept, (4 * w + w + 1) * entries) + per_point * t.num_points
     edges, peak = peak_memory(t.edges)
     kept = _bytes(edges.rows, edges.side_edge, edges.side_sign)

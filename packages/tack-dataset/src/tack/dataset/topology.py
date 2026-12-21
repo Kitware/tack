@@ -312,7 +312,7 @@ def polyhedral_corners(topology):
 def corner_keys(topology, start_of, total):
     """Each (cell, corner) entry's point id, in `corner_layout`'s order."""
     keys = tack.empty((total,), topology.id_dtype)
-    for group in topology.groups():
+    for group in start_of:
         if not group.count:
             continue
         if group.shape.REFERENCE:
@@ -407,9 +407,11 @@ def _links_by_buckets(topology):
     ``bucket_order``'s radix sort take those."""
     from tack.algorithms.sort import _index_dtype
 
+    # The groups the layout was made of: another thread rebuilding the topology
+    # makes new ones (_current), which the layout does not know.
     start_of, total = corner_layout(topology)
     np_ = topology.num_points
-    groups = [g for g in topology.groups() if g.count]
+    groups = [g for g in start_of if g.count]
     indices = _index_dtype(max(total, np_), topology.id_dtype)
     if not total:
         return None
@@ -839,7 +841,7 @@ class _Topology:
         found = _links_by_buckets(self._current())
         if found is None:
             start_of, total = corner_layout(self)
-            groups = [g for g in self.groups() if g.count]
+            groups = [g for g in start_of if g.count]
             connectivity = getattr(self, "connectivity", None)
             if (len(groups) == 1 and isinstance(connectivity, Array)
                     and connectivity.dtype is self.id_dtype and size_of(connectivity) == total):

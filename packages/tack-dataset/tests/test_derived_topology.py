@@ -214,37 +214,42 @@ def test_faces_and_edges_are_kept_until_released_and_links_never(backend):
 def test_the_peaks_are_near_what_is_made(backend, peak_memory):
     """The faces' records are dropped before their arrays are made, and the edges'
     records are a pair of ids an entry: each derivation's peak is within the
-    records of what it keeps, the links' within their counts."""
+    records of what it keeps, besides a few numbers a point (counts and offsets),
+    and the links' within their counts."""
     t = _tetrahedra()
     t.groups()
+    w = t.id_dtype.numpy_dtype.itemsize
+    per_point = 8 + 2 * w
     gc.collect()
     faces, peak = peak_memory(t.faces)
     entries = faces.side_face.size
     kept = _bytes(*(getattr(faces, name) for name in _FACE_ARRAYS))
-    assert peak <= max(kept, 16 * entries + 5 * entries) + 16 * t.num_points
+    assert peak <= max(kept, (4 * w + w + 1) * entries) + per_point * t.num_points
     edges, peak = peak_memory(t.edges)
     kept = _bytes(edges.rows, edges.side_edge, edges.side_sign)
-    assert peak <= kept + 8 * edges.side_edge.size + 16 * t.num_points
+    assert peak <= kept + 2 * w * edges.side_edge.size + per_point * t.num_points
     (offsets, entries), peak = peak_memory(t.point_links)
-    assert peak <= _bytes(offsets, entries) + 8 * t.num_points
+    assert peak <= _bytes(offsets, entries) + per_point * t.num_points
 
 
 @pytest.mark.parametrize("mesh", ["tetrahedra", "polyhedra", "collapsed"])
 def test_edges_in_batches_are_the_edges_whole(backend, monkeypatch, mesh):
     """Under a budget too small for the records at once, the edges are derived by
     ranges of low points (D10), the same arrays as whole, and the records held at
-    once stay within the budget."""
+    once stay within the budget (and a bucket: a range never splits one)."""
     t = _MESHES[mesh]()
     t.groups()
     whole = Edges._derive_bucketed(t)
     monkeypatch.setattr(_batches, "_LEAST", 1)
     entries = whole.side_edge.size + (whole.face_edge.size if t.mixed else 0)
+    w = t.id_dtype.numpy_dtype.itemsize
+    record = 2 * w
     for parts in (2, 5):
         gc.collect()
         live = tack.memory_info().live
-        tack.set_memory_budget(live + 8 * entries // parts)
+        tack.set_memory_budget(live + record * entries // parts)
         try:
-            assert _batches.batch_count(entries, 8) >= parts
+            assert _batches.batch_count(entries, record) >= parts
             tack.reset_peak_memory()
             ours = Edges._derive_bucketed(t)
             peak = tack.memory_info().peak - live
@@ -252,8 +257,12 @@ def test_edges_in_batches_are_the_edges_whole(backend, monkeypatch, mesh):
             tack.set_memory_budget(None)
         _same(ours, whole, ("rows", "side_edge", "side_sign", "face_edge", "face_edge_sign"),
               "edges")
-        kept = _bytes(ours.rows, ours.side_edge, ours.side_sign)
-        assert peak <= kept + 8 * entries // parts + 8 * 8 + 16 * t.num_points, parts
+        kept = _bytes(*(getattr(ours, name) for name in ("rows", "side_edge", "side_sign",
+                                                         "face_edge", "face_edge_sign")
+                        if getattr(ours, name, None) is not None))
+        bucket = record * 24                       # a point's edges, at most, here
+        assert peak <= (kept + record * entries // parts + bucket
+                        + (12 + 2 * w) * t.num_points), parts
 
 
 def test_whole_when_it_fits():

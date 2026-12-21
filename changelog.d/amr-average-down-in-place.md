@@ -7,5 +7,6 @@
   cell, and no weighted copies of the values or measures: only the fine values
   another device or rank holds are staged and sent. Boxes whose values are each
   their own array are read through an `ArrayTable` and written a box at a time,
-  not copied. Outputs are the same, bit for bit. On a synthetic hierarchy of
-  131,072 fine cells its peak goes from 7.7-9.7 MB to under 0.1 MB.
+  not copied. Outputs are the same, bit for bit. On AMR-Wind (183M cells, 4 ranks
+  of 8 CPU threads) a rank's peak goes from 1,496-1,814 MB to 39-66 MB, and the
+  call takes 2.4 s (0.9 s warm) rather than 9.7 s (7.0 s).

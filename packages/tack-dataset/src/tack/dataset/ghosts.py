@@ -767,7 +767,7 @@ def visible(data, *arguments):
     ghosts = data.ghosts
     if ghosts is None or not _has(ghosts.cells, Ghosts.MASKED_CELLS):
         return (data, *arguments) if arguments else data
-    from tack.dataset.algorithms._extract import _keep_cells
+    from tack.dataset.algorithms._extract import _all_cells, _keep_cells
 
     names = {}
     for k, argument in enumerate(arguments):
@@ -780,9 +780,7 @@ def visible(data, *arguments):
     if names:
         source = DataSet(data.topology, data.geometry, fields={**data.fields, **names},
                          sets=dict(data.sets), ghosts=data.ghosts, **data._frame())
-    keep = tack.empty((data.num_cells,), tack.i32)
-    keep.fill(1)
-    out = _keep_cells(source, keep)
+    out = _keep_cells(source, _all_cells(data))
     if not arguments:
         return out
     carried = {id(a): out.fields.pop(name) for name, a in names.items() if name in out.fields}

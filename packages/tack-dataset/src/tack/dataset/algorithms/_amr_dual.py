@@ -26,11 +26,11 @@ box table (``_box_table``, D5), copied into 32-bit indices where every index fit
 64-bit integer arithmetic is emulated on Apple's GPUs.
 
 How the dual cells are made (D3): one kernel counts each leaf's dual cells (only
-those a contour's values cross, with ``crossing``), a scan places them, and the
-same kernel writes them. A corner in the leaf's own box is read there; only corners
-outside it are snapped, from the leaf's own level, the last box found tried first,
-then the coarser levels (finer boxes nest in their level's boxes, so none can hold
-a corner its own level does not). A cell a cell or more inside its box makes only
+those a contour's values cross, with ``crossing``), a scan places them (by chunks of
+cells with ``crossing``, below), and the same kernel writes them. A corner in the
+leaf's own box is read there; only corners outside it are snapped, from the leaf's
+own level, the last box found tried first, then the coarser levels (finer boxes nest
+in their level's boxes, so none can hold a corner its own level does not). A cell a cell or more inside its box makes only
 its eighth dual cell, from 8 loads. The CPU takes a row of a box a thread; a GPU a
 cell a thread, over rows as wide as the widest box.
 
@@ -42,7 +42,29 @@ and receives (``_needs``: the pairs by ``_box_pairs``), so there is no round of
 requests. Rule 3 makes a dual cell's lowest leaf of its finest level make it, so
 across the ranks each dual cell comes out once. A rank's points are its own cells'
 centres, then its halo's; the halo's emit nothing. A rank with no boxes takes part
-in every exchange and makes an empty mesh."""
+in every exchange and makes an empty mesh.
+
+A contour's dual mesh (``crossing``) needs little more than its output
+(``docs/design/plans/amr-filters-memory.md``, D4):
+
+- **Read in place.** Cells are numbered by slot, this rank's boxes' then its
+  halo's, but no array holds them so: the boxes' marks and values are read where
+  they are (`_in_place`: a view of the buffer they are in, else a table of the
+  boxes' arrays, else, for values a table cannot read, a copy), and the halo's
+  beside them (`_Slots`), never joined.
+- **The halo split.** The first exchange brings the marks and the crossed field
+  alone. The fields carried to the output come once the points the dual cells use
+  are known, for the halo's among them alone (`_carried_halo`: each rank asks each
+  source for those cells, and the source answers from its boxes in place).
+- **Counted first.** A leaf's dual cells are counted in a byte a cell, the counts
+  summed by chunks of ``_CHUNK`` cells and the sums scanned (`_crossed_duals`); a
+  crossed cell's corners go at its chunk's start and its chunk's earlier cells'
+  counts (`_base`), so there is no start a cell. The points used are flagged in the
+  same bytes, gathered by chunks (`_flagged`) and the corners renumbered by a search
+  within a chunk (`_rank`), so there is no new id a point.
+
+The whole dual mesh (``dual_grid``) is its output: a count and a start a cell, and
+every field's halo whole."""
 
 import numpy as np
 
@@ -50,6 +72,7 @@ import tack
 from tack import arrays
 from tack.algorithms import exclusive_scan
 from tack.algorithms.sort import gather
+from tack.arrays import _Implicit, _metadata
 
 __all__ = ["dual_mesh"]
 
@@ -133,6 +156,50 @@ class _Snap:
             (q1 - self.lo[3 * b + 1]) + ny * (q2 - self.lo[3 * b + 2]))
 
 
+@tack.device_class
+class _Slots(_Implicit):
+    """A rank's cells' values (or marks) by slot, read where they are: its own boxes'
+    below ``n_own`` (``own``, `_in_place`), then its halo's (``halo``, as received),
+    never joined into one array (the AMR memory plan's D4)."""
+
+    def __init__(self, own, halo, n_own, element):
+        self.own = own
+        self.halo = halo
+        self.n_own = n_own
+        _metadata(self, n_own + arrays.size_of(halo), None, element)
+
+    @tack.func
+    def get(self, g):
+        return self.own[g] if g < self.n_own else self.halo[g - self.n_own]
+
+
+def _in_place(parts, starts, element):
+    """``parts`` (1-D, of one element type, a box's or a message's each) end to end,
+    read where they are: a view of the buffer they are in, where they are views of
+    one that abut in order (an AMR hierarchy's fields and marks); else a table of
+    them (`box_set._box_table`, ``starts`` each part's first value then the total);
+    else, where a table cannot read them, a copy."""
+    from tack.dataset.box_set import _box_table
+
+    if not parts:
+        return tack.empty((0,), element)
+    if len(parts) == 1 and type(parts[0]) is tack.Array:
+        return parts[0]
+    view = arrays._joined_view(parts)
+    if view is not None:
+        return view
+    table = _box_table(parts, starts)
+    if table is not None:
+        return table
+    return tack.concat([arrays.materialize(p) for p in parts])
+
+
+def _slots(own, halo, n_own, element):
+    """The values by slot: ``own`` alone where there is no halo (one process: as cheap
+    as a stored array), else `_Slots`."""
+    return own if not arrays.size_of(halo) else _Slots(own, halo, n_own, element)
+
+
 @tack.func
 def _snap_from(snap, marks, level, c0, c1, c2, hint):
     """The leaf holding a corner of a dual of ``level``, its cell ``c`` on that level:
@@ -204,10 +271,10 @@ def _crossed(u, corners, levels, nlevels):
 
 
 @tack.func
-def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, starts, connectivity,
+def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, base, connectivity,
                 crossing, u, levels, nlevels, corners):
     """How many of leaf ``g``'s (cell ``q`` of box ``b``) 8 dual cells Wald's rules
-    keep, written with ``write`` at ``starts[g]`` (8 corners each, VTK's hexahedron
+    keep, written with ``write`` at ``base`` (8 corners each, VTK's hexahedron
     order). A corner in the leaf's own box is read there: a leaf of this level, or a
     refined cell (snapping would find a finer level: not this dual's) or a hidden one
     (no leaf); only corners outside the box are snapped. Corner 0 is a dual's lowest,
@@ -240,7 +307,7 @@ def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, starts, connectivit
         if ok == 1:
             if write == 1:
                 for m in range(8):
-                    connectivity[starts[g] + m] = corners[m]
+                    connectivity[base + m] = corners[m]
             kept = 1 + 0 * g
         return kept
     hint = 0 * g - 1
@@ -280,14 +347,47 @@ def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, starts, connectivit
         if ok == 1:
             if write == 1:
                 for c in range(8):
-                    connectivity[starts[g] + 8 * kept + c] = corners[c]
+                    connectivity[base + 8 * kept + c] = corners[c]
             kept += 1
     return kept
 
 
+#: Cells whose dual cells are counted together, then placed by a scan of the counts
+#: (with ``crossing``), and points whose use is counted together (`_flagged`).
+_CHUNK = tack.constant(256)
+
+
+@tack.func
+def _base(write, chunked, starts, counts, g):
+    """Where leaf ``g``'s dual cells' corners go (``write``): ``starts[g]``, a start a
+    cell; or ``chunked``, its chunk's start (``starts``, one a chunk of ``_CHUNK``)
+    and 8 corners for each dual cell of the chunk's cells before it (``counts``, a
+    byte a cell): at most 255 bytes read, for the few cells a surface crosses."""
+    at = starts[0] - starts[0]
+    if write == 1:
+        if chunked == 1:
+            k = g // _CHUNK
+            at = starts[k]
+            for h in range(k * _CHUNK, g):
+                at += 8 * tack.i32(counts[h])
+        else:
+            at = starts[g]
+    return at
+
+
+@tack.func
+def _counted(chunked, counts, g, kept):
+    """Leaf ``g``'s count: its dual cells (``chunked``: a byte a cell) or their corners
+    (an i32 a cell)."""
+    if chunked == 1:
+        counts[g] = kept
+    else:
+        counts[g] = 8 * kept
+
+
 @tack.kernel
 def _duals_by_row(snap, marks, row_box, row_local, nrows, write, starts, counts,
-                  connectivity, crossing, u, levels, nlevels):
+                  connectivity, crossing, u, levels, nlevels, chunked):
     # A thread a row of a box (``row_box`` its box, ``row_local`` the row in it), its
     # cells along x in turn, each leaf's dual cells by _leaf_duals.
     for t in range(nrows):
@@ -308,15 +408,15 @@ def _duals_by_row(snap, marks, row_box, row_local, nrows, write, starts, counts,
             # most of them, when only crossed duals are kept.
             if (tack.i32(marks[g]) & _NOT_LEAF) == 0 and (write == 0 or counts[g] > 0):
                 kept = _leaf_duals(snap, marks, g, b, level, snap.lo[3 * b] + i, q1, q2,
-                                   write, starts, connectivity, crossing, u, levels, nlevels,
-                                   corners)
+                                   write, _base(write, chunked, starts, counts, g),
+                                   connectivity, crossing, u, levels, nlevels, corners)
             if write == 0:
-                counts[g] = 8 * kept
+                _counted(chunked, counts, g, kept)
 
 
 @tack.kernel
 def _duals_by_cell(snap, marks, row_box, row_local, nrows, width, write, starts, counts,
-                   connectivity, crossing, u, levels, nlevels):
+                   connectivity, crossing, u, levels, nlevels, chunked):
     # A thread a cell, launched over (row, cell in the row), the rows as wide as the
     # widest box, so neighbouring threads take neighbouring cells; threads past their
     # row's end do nothing.
@@ -335,10 +435,11 @@ def _duals_by_cell(snap, marks, row_box, row_local, nrows, width, write, starts,
             if (tack.i32(marks[g]) & _NOT_LEAF) == 0 and (write == 0 or counts[g] > 0):
                 kept = _leaf_duals(snap, marks, g, b, level, snap.lo[3 * b] + i,
                                    snap.lo[3 * b + 1] + row % ny,
-                                   snap.lo[3 * b + 2] + row // ny, write, starts,
+                                   snap.lo[3 * b + 2] + row // ny, write,
+                                   _base(write, chunked, starts, counts, g),
                                    connectivity, crossing, u, levels, nlevels, corners)
             if write == 0:
-                counts[g] = 8 * kept
+                _counted(chunked, counts, g, kept)
 
 
 @tack.kernel
@@ -383,24 +484,109 @@ def _row_totals(snap, counts, row_box, row_local, nrows, block, partial):
 
 
 @tack.kernel
+def _chunk_totals(counts, n, nchunks, totals):
+    # Each chunk of ``_CHUNK`` cells' corners: 8 for each of its cells' dual cells.
+    for k in range(nchunks):
+        s = 0
+        for g in range(k * _CHUNK, min(k * _CHUNK + _CHUNK, n)):
+            s += 8 * tack.i32(counts[g])
+        totals[k] = s
+
+
+@tack.kernel
 def _mark_used(connectivity, used):
-    # 1 for every point a dual cell uses (the same value from every cell using it).
+    # 1 for every point a dual cell uses: the same byte from every cell using it.
     for k in range(connectivity.shape[0]):
-        tack.atomic_max(used, connectivity[k], 1)
+        used[connectivity[k]] = 1
 
 
 @tack.kernel
-def _kept_points(used, new_id, kept):
-    # The used points in order: kept[new_id[g]] = g.
-    for g in range(used.shape[0]):
-        if used[g] != 0:
-            kept[new_id[g]] = g
+def _count_flagged(flags, at, n, nchunks):
+    for k in range(nchunks):
+        kept = 0
+        for i in range(k * _CHUNK, min(k * _CHUNK + _CHUNK, n)):
+            if flags[i] != 0:
+                kept += 1
+        at[k] = kept
 
 
 @tack.kernel
-def _renumber(connectivity, new_id):
+def _write_flagged(flags, at, out, n, nchunks):
+    for k in range(nchunks):
+        slot = at[k]
+        for i in range(k * _CHUNK, min(k * _CHUNK + _CHUNK, n)):
+            if flags[i] != 0:
+                out[slot] = i
+                slot += 1
+
+
+def _flagged(flags, n, idt):
+    """``(ids, at, count)``: the indices below ``n`` whose flag is set, in order
+    (``idt``), and where each chunk of ``_CHUNK`` indices' start among them, closed
+    with the count (`_rank`'s table). Only a count a chunk is stored, not a new id
+    a point (#720's D6)."""
+    nchunks = -(-n // int(_CHUNK))
+    at = tack.empty((nchunks + 1,), idt)
+    if nchunks:
+        _count_flagged(flags, at, n, nchunks)
+    count = int(exclusive_scan(at, at, nchunks, close=True))
+    out = tack.empty((count,), idt)
+    if count:
+        _write_flagged(flags, at, out, n, nchunks)
+    return out, at, count
+
+
+@tack.func
+def _rank(kept, at, x):
+    """How many of ``kept`` (increasing) are below ``x`` (below the flags' length): a
+    search within ``x``'s chunk's stretch, ``at[x // _CHUNK]`` to the next, at most
+    ``_CHUNK``; ``x``'s place in ``kept`` where it holds it."""
+    k = x // _CHUNK
+    lo = at[k]
+    hi = at[k + 1]
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if kept[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+@tack.kernel
+def _renumber(connectivity, kept, at):
     for k in range(connectivity.shape[0]):
-        connectivity[k] = new_id[connectivity[k]]
+        connectivity[k] = _rank(kept, at, connectivity[k])
+
+
+@tack.kernel
+def _places(kept, at, xs, n, m, out):
+    # How many of the ``m`` kept points lie below each of ``xs`` (at most ``n``, the
+    # flags' length).
+    for i in range(xs.shape[0]):
+        x = xs[i]
+        if x >= n:
+            out[i] = m
+        else:
+            out[i] = _rank(kept, at, x)
+
+
+@tack.kernel
+def _owner_slots(kept, first, count, firsts, boxes, nslots, owner_start, out):
+    # Kept points ``first`` to ``first + count`` (halo cells of one rank's boxes) as
+    # that rank's own cells: their box found by bisecting the boxes' first cells, as
+    # ``_centres_at`` does, then its place in the box from the box's first cell there.
+    for p in range(count):
+        g = kept[first + p]
+        lo = 0 * g
+        hi = 0 * g + nslots - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if firsts[mid] <= g:
+                lo = mid
+            else:
+                hi = mid - 1
+        out[p] = owner_start[boxes[lo]] + (g - firsts[lo])
 
 
 @tack.kernel
@@ -510,9 +696,11 @@ def _needs(amr, owner, scale, device):
 def _halo(amr, owner, scale, boxes, names, device):
     """The halo this rank needs (``_needs``), received whole through
     ``tack.communication`` (one block a rank, one exchange): ``(ids, marks,
-    {name: values})``, the boxes' global ids by source rank, and their cells' marks
-    and values one box after another in that order. This rank's boxes go to the
-    ranks that need them."""
+    {name: values})``, a list each, one entry a source rank in order: its boxes'
+    global ids, and their cells' marks and values of the fields ``names``, one box
+    after another in that order. This rank's boxes go to the ranks that need them.
+    A contour asks for the field it crosses alone; the fields it carries come for the
+    halo cells its dual cells use (`_carried_halo`)."""
     from tack import communication as tc
 
     world = amr.world
@@ -531,6 +719,7 @@ def _halo(amr, owner, scale, boxes, names, device):
                     [arrays.materialize(mine[g].fields[key].values) for g in send])
         outgoing[rank] = message
     received = tc.Blocks([device], world).exchange({world.rank: outgoing})[world.rank]
+    del outgoing
     ids, marks, values = [], [], {name: [] for name, _ in names}
     for source in sorted(received):
         message = received[source]
@@ -538,7 +727,45 @@ def _halo(amr, owner, scale, boxes, names, device):
         marks.append(message["marks"])
         for name, _ in names:
             values[name].append(message["field " + name])
-    return (np.concatenate(ids) if ids else np.zeros(0, np.int64), marks, values)
+    return ids, marks, values
+
+
+def _carried_halo(world, device, carried, own_of, kept, places, sources, slot_firsts,
+                  slot_boxes, owner_start):
+    """The carried fields' values at the halo points a contour's dual cells use,
+    ``{name: [values from each source rank, in order]}``: a second, small exchange
+    once those points are known, rather than every field's halo whole (D4). Each rank
+    asks each source for its points as the source's own cells (``owner_start``, each
+    box's first cell among its rank's), ``places[s]`` to ``places[s + 1]`` of
+    ``kept`` being source ``sources[s]``'s; each answers from its boxes' values read
+    where they are (``own_of(name, key)``, one field's at a time). Collective."""
+    from tack import communication as tc
+
+    blocks = tc.Blocks([device], world)
+    asks = {}
+    with device:
+        for s, source in enumerate(sources):
+            first, count = int(places[s]), int(places[s + 1] - places[s])
+            if not count:
+                continue
+            out = tack.empty((count,), tack.i64)
+            _owner_slots(kept, first, count, slot_firsts, slot_boxes, len(slot_boxes),
+                         owner_start, out)
+            asks[int(source)] = {"cells": out}
+    asked = blocks.exchange({world.rank: asks})[world.rank]
+    del asks
+    answers = {rank: {} for rank in asked}
+    with device:
+        for name, key in carried:
+            values = own_of(name, key)
+            for rank, message in asked.items():
+                cells = message["cells"]
+                answers[rank]["field " + name] = gather(values, cells, cells.shape[0])
+            del values
+    del asked
+    received = blocks.exchange({world.rank: answers})[world.rank]
+    return {name: [received[source]["field " + name] for source in sorted(received)]
+            for name, _ in carried}
 
 
 def dual_mesh(amr, names, crossing=None):
@@ -590,45 +817,51 @@ def dual_mesh(amr, names, crossing=None):
     extent = np.concatenate([amr._boxes[level][:, 1] - amr._boxes[level][:, 0]
                              for level in range(nlevels)])
     cells_of = np.prod(np.maximum(extent, 1), axis=1).astype(np.int64)
+    # A contour fetches the halo of the field it crosses alone (D4); the whole dual
+    # mesh, of every field, since all its points are its output.
+    fetched = names if crossing is None else [(n, k) for n, k in names if n == crossing[0]]
     if world.size > 1:
-        halo_ids, halo_marks, halo_values = _halo(amr, owner, scale, boxes, names, device)
+        halo_ids, halo_marks, halo_values = _halo(amr, owner, scale, boxes, fetched, device)
     else:
-        halo_ids, halo_marks, halo_values = np.zeros(0, np.int64), [], {}
+        halo_ids, halo_marks, halo_values = [], [], {}
     # Slots: this rank's boxes, then its halo's, each box's cells one after another.
-    slots = np.concatenate([mine, halo_ids]).astype(np.int64)
+    sources = np.cumsum([0] + [int(cells_of[ids].sum()) for ids in halo_ids])
+    slots = np.concatenate([mine, *halo_ids]).astype(np.int64)
     slot_start = np.full(len(owner), -1, np.int64)
     slot_start[slots] = np.concatenate([[0], np.cumsum(cells_of[slots])[:-1]])
     n = int(cells_of[slots].sum())
+    n_own = int(cells_of[mine].sum())
     reach = 2 * int(np.abs(np.concatenate([amr._boxes[level].reshape(-1, 3)
                                            for level in range(nlevels)])).max() + 1) \
         * int(scale[0].max()) + 2
     # 32-bit indices where every index and snapped position fits.
     idt = tack.i32 if max(n, reach) < _I32_MOST else tack.i64
+    own_starts = np.concatenate([[0], np.cumsum(cells_of[mine])]).astype(np.int64)
+    halo_starts = np.concatenate([[0], np.cumsum([arrays.size_of(m) for m in halo_marks])]) \
+        .astype(np.int64)
 
-    def joined(own, halo, element):
-        own = [arrays._joined(own)] if own else []
-        if not own and not halo:
-            return tack.empty((0,), element)
-        return own[0] if not halo else tack.concat([*own, *halo])
+    def own_of(name, key):
+        # This rank's boxes' values of field ``name`` (``key`` in each box), read
+        # where they are.
+        return _in_place([box.fields[key].values for _, box in boxes], own_starts,
+                         known["fields"][name][0])
 
     with device:
         table = box_table(amr, device)
         snap = _Snap(table, slot_start, scale, nlevels, idt)
-        marks = joined([box.ghosts.cells for _, box in boxes], halo_marks, tack.u8)
-        values = {name: joined([arrays.materialize(box.fields[key].values)
-                                for _, box in boxes], halo_values.get(name, []),
-                               known["fields"][name][0]) for name, key in names}
+        marks = _slots(_in_place([box.ghosts.cells for _, box in boxes], own_starts, tack.u8),
+                       _in_place(halo_marks, halo_starts, tack.u8), n_own, tack.u8)
         row_box, row_local, nrows = _rows(mine, extent, idt)
         width = int(extent[mine, 0].max()) if len(mine) else 1
-        # At most 64 corners a cell: counts in 32 bits, their sums in 64.
-        counts = tack.zeros((n,), tack.i32)        # the halo's cells make nothing
-        one = tack.zeros((1,), tack.i64)
         if crossing is None:
             test = (0, tack.zeros((1,), dtype), tack.zeros((1,), dtype), 0)
         else:
             name, levels = crossing
             element = known["fields"][name][0]
-            u = values[name]
+            u = _slots(own_of(name, dict(names)[name]),
+                       _in_place(halo_values.get(name, []), halo_starts, element), n_own,
+                       element)
+            contoured = u
             if element.numpy_dtype.kind in "iu":
                 # An integer field (a mask, labels) crosses as values of the geometry's
                 # type, as contour cuts it: read through a cast, not copied.
@@ -646,61 +879,135 @@ def dual_mesh(amr, names, crossing=None):
             else:
                 _duals_by_row(snap, marks, row_box, row_local, nrows, *args)
 
-        duals(0, one, counts, one, *test)
-        # The starts and corners in 32 bits where they fit (the corners are cell
-        # ids, as idt holds them): on AMR-Wind 1.1 GB less, with 105M corners.
-        total = 0
-        if nrows:
-            partial = tack.empty(((nrows + _TOTAL_ROWS - 1) // _TOTAL_ROWS,), tack.i64)
-            _row_totals(snap, counts, row_box, row_local, nrows, _TOTAL_ROWS, partial)
-            total = int(partial.numpy().sum())
-        wide = idt if total < _I32_MOST else tack.i64
-        starts = tack.empty((n,), wide)
-        if n:
-            exclusive_scan(counts, starts, n)
-        connectivity = tack.empty((max(total, 1),), idt)
-        if total:
-            duals(1, starts, counts, connectivity, *test)
-        else:
-            connectivity = tack.empty((0,), idt)
-        del starts
         origin = tack.array(np.ascontiguousarray(images[:, 0:3], dtype.numpy_dtype)
                             .reshape(-1), dtype)
         spacing = tack.array(np.ascontiguousarray(images[:, 3:6], dtype.numpy_dtype)
                              .reshape(-1), dtype)
         if crossing is None:
-            # Every cell's centre, this rank's and its halo's: point g is cell g.
-            del counts
+            connectivity, total = _every_dual(duals, snap, row_box, row_local, nrows, n, idt,
+                                              test)
+            # Every cell's centre, this rank's and its halo's: point g is cell g; and
+            # every field's values, its output.
             positions = tack.empty((n,), tack.vec(3, dtype))
             all_box, all_local, all_rows = _rows(slots, extent, idt)
             if all_rows:
                 _centres(snap, origin, spacing, all_box, all_local, all_rows, positions)
-            m, kept = n, None
+            m = n
+            fields = {}
+            for name, key in names:
+                own = [arrays.materialize(box.fields[key].values) for _, box in boxes]
+                own = [arrays._joined(own)] if own else []
+                halo = halo_values.get(name, [])
+                fields[name] = (tack.empty((0,), known["fields"][name][0])
+                                if not own and not halo
+                                else own[0] if not halo else tack.concat([*own, *halo]))
         else:
-            # Only the points the dual cells use (D3; 13.6M of AMR-Wind's 183M cells):
-            # marked, numbered by a scan, the corners renumbered, and their centres
-            # and values found for them alone.
-            used = counts                            # no longer needed: reused
-            used.fill(0)
-            if total:
-                _mark_used(connectivity, used)
-            new_id = tack.empty((n,), idt)
-            m = exclusive_scan(used, new_id, n) if n else 0
-            kept = tack.empty((max(m, 1),), idt)
-            if m:
-                _kept_points(used, new_id, kept)
-                _renumber(connectivity, new_id)
-            del used, counts, new_id
+            connectivity, total, kept, at, m = _crossed_duals(duals, n, n_own, idt, test)
+            del marks, u, test
             positions = tack.empty((m,), tack.vec(3, dtype))
             firsts = tack.array(slot_start[slots].astype(idt.numpy_dtype), idt)
             boxes_of = tack.array(slots.astype(idt.numpy_dtype), idt)
             if m:
                 _centres_at(snap, origin, spacing, firsts, boxes_of, len(slots), kept,
                             positions)
+            fields = {crossing[0]: gather(contoured, kept, m)}
+            del contoured
+            carried = [(nm, key) for nm, key in names if nm != crossing[0]]
+            # The kept points below the halo, then below each source's halo.
+            places = np.zeros(len(sources), np.int64)
+            if m:
+                xs = tack.array(np.asarray([n_own + int(x) for x in sources], np.int64))
+                out = tack.empty((len(sources),), tack.i64)
+                _places(kept, at, xs, n, m, out)
+                places = out.numpy()
+            del at
+            m_own = int(places[0])
+            halo = {}
+            if world.size > 1 and carried:
+                owner_start = np.zeros(len(owner), np.int64)
+                order = np.argsort(owner, kind="stable")
+                before = np.cumsum(cells_of[order]) - cells_of[order]
+                first = np.searchsorted(owner[order], owner[order])
+                owner_start[order] = before - before[first]
+                senders = [int(owner[ids[0]]) for ids in halo_ids]
+                halo = _carried_halo(world, device, carried, own_of, kept, places, senders,
+                                     firsts, boxes_of,
+                                     tack.array(owner_start, tack.i64))
+            for name, key in carried:
+                values = own_of(name, key)
+                own = gather(values, kept, m_own)
+                del values
+                parts = [p for p in halo.get(name, []) if p.shape[0]]
+                fields[name] = tack.concat([own, *parts]) if parts else own
+            del kept
         types, offsets = uniform_cells(shapes.HEXAHEDRON, total // 8, tack.i64)
         topology = UnstructuredTopology(types, offsets, connectivity, num_points=m)
         data = DataSet(topology, positions, dtype=dtype, **known["frame"])
         for name, _ in names:
-            field = values[name] if kept is None else gather(values[name], kept, m)
-            data.fields[name] = Field(H1(data), field, known["fields"][name][1])
+            data.fields[name] = Field(H1(data), fields[name], known["fields"][name][1])
     return data
+
+
+def _every_dual(duals, snap, row_box, row_local, nrows, n, idt, test):
+    """The whole dual mesh's corners (``dual_grid``), counted a cell at a time (an
+    i32 a cell: its output is sized by the cells anyway), placed by a scan of a start
+    a cell, and written: ``(connectivity, total)``."""
+    one = tack.zeros((1,), tack.i64)
+    # At most 64 corners a cell: counts in 32 bits, their sums in 64.
+    counts = tack.zeros((n,), tack.i32)        # the halo's cells make nothing
+    duals(0, one, counts, one, *test, 0)
+    # The starts and corners in 32 bits where they fit (the corners are cell
+    # ids, as idt holds them): on AMR-Wind 1.1 GB less, with 105M corners.
+    total = 0
+    if nrows:
+        partial = tack.empty(((nrows + _TOTAL_ROWS - 1) // _TOTAL_ROWS,), tack.i64)
+        _row_totals(snap, counts, row_box, row_local, nrows, _TOTAL_ROWS, partial)
+        total = int(partial.numpy().sum())
+    wide = idt if total < _I32_MOST else tack.i64
+    starts = tack.empty((n,), wide)
+    if n:
+        exclusive_scan(counts, starts, n)
+    connectivity = tack.empty((max(total, 1),), idt)
+    if total:
+        duals(1, starts, counts, connectivity, *test, 0)
+    else:
+        connectivity = tack.empty((0,), idt)
+    return connectivity, total
+
+
+def _crossed_duals(duals, n, n_own, idt, test):
+    """The dual cells a contour's values cross, sized by their count (D4): each own
+    cell's count of them in a byte, the counts summed by chunks of ``_CHUNK`` cells
+    and the sums scanned (no start a cell), each crossed cell's corners written at
+    its chunk's start and its chunk's earlier cells' counts; then the points they use
+    flagged in the same bytes, gathered in order (`_flagged`) and the corners
+    renumbered by their place among them (`_rank`; no new id a point). Gives
+    ``(connectivity, total, kept, at, m)``: the corners, renumbered, their number,
+    the ``m`` kept points' slots (increasing) and `_rank`'s table of them."""
+    one = tack.zeros((1,), tack.i64)
+    flags = tack.zeros((max(n, 1),), tack.u8)        # the halo's cells make nothing
+    duals(0, one, flags, one, *test, 1)
+    nchunks = -(-n_own // int(_CHUNK))
+    totals = tack.empty((max(nchunks, 1),), tack.i32)
+    total = 0
+    if nchunks:
+        _chunk_totals(flags, n_own, nchunks, totals)
+        total = int(totals.numpy().astype(np.int64).sum())
+    # The chunks' starts and the corners in 32 bits where they fit.
+    wide = idt if total < _I32_MOST else tack.i64
+    at = tack.empty((nchunks + 1,), wide)
+    if nchunks:
+        exclusive_scan(totals, at, nchunks, close=True)
+    del totals
+    connectivity = tack.empty((total,), idt)
+    if total:
+        duals(1, at, flags, connectivity, *test, 1)
+    del at
+    flags.fill(0)
+    if total:
+        _mark_used(connectivity, flags)
+    kept, at, m = _flagged(flags, n, idt)
+    del flags
+    if total:
+        _renumber(connectivity, kept, at)
+    return connectivity, total, kept, at, m

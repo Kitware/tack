@@ -236,3 +236,108 @@ def test_on_every_device(backend):
     amr = _radial(_levels3(), (3.2, 2.0, 1.9))
     count, open_edges, non_manifold, repeated, same_way, _ = _edges(td.contour(amr, "r", 1.4))
     assert (count, open_edges, non_manifold, repeated, same_way) == (162, 0, 0, 0, 0)
+
+
+def _stored(hide, storage):
+    """``_levels3`` with cell fields ``r`` (f32), ``k`` (i32), ``w`` (3-vectors) and
+    ``d`` (f64), stored as ``storage`` says: one buffer, each box's value a view of
+    it (``"buffers"``); an array a box (``"arrays"``); or ``r`` and ``d`` computed
+    (``"computed"``, a ``Cast`` a box)."""
+    from tack import arrays
+
+    levels = _levels3(hide=hide, as_levels=True)
+    for level in levels:
+        for box in level:
+            c = td.cell_centers(box).values.numpy().reshape(-1, 3)
+            r = np.linalg.norm(c - (3.2, 2.0, 1.9), axis=1)
+            box.fields["r"] = td.Field(td.Constant(box), tack.array(r.astype(np.float32)))
+            box.fields["k"] = td.Field(td.Constant(box),
+                                       tack.array((10 * r).astype(np.int32)))
+            box.fields["w"] = td.Field(td.Constant(box),
+                                       tack.array(c.astype(np.float32), tack.vec(3, tack.f32)))
+            box.fields["d"] = td.Field(td.Constant(box),
+                                       tack.array(np.sin(c[:, 0]).astype(np.float64)))
+    amr = amr_of(levels, [2, 2]) if storage == "buffers" else td.AMRDataSet(levels, [2, 2])
+    if storage == "computed":
+        for _, box in amr:
+            for name, dtype in (("r", tack.f32), ("d", tack.f64)):
+                field = box.fields[name]
+                box.fields[name] = td.Field(field.space, arrays.Cast(field.values, dtype))
+    return amr
+
+
+@pytest.mark.parametrize("hide", [0.0, 0.05])
+def test_values_are_read_where_they_are(hide):
+    """The boxes' values in one buffer (read through a view of it), in an array a box
+    (through a table of them) or computed (copied, the one way left): the same
+    contours bit for bit, their points, triangles and carried fields, of a float
+    field at two values and of an integer field."""
+    from tack.dataset.algorithms._amr_dual import _in_place
+    from tack.dataset.box_set import _BoxTable
+
+    surfaces = {}
+    for storage in ("buffers", "arrays", "computed"):
+        amr = _stored(hide, storage)
+        boxes = list(amr)
+        starts = np.cumsum([0] + [box.num_cells for _, box in boxes])
+        read = _in_place([box.fields["r"].values for _, box in boxes], starts, tack.f32)
+        assert isinstance(read, _BoxTable) == (storage == "arrays")
+        surfaces[storage] = [td.contour(amr, "r", [1.2, 1.4]),
+                             td.contour(amr, "k", 13.5, fields=["w", "d"])]
+    for storage in ("arrays", "computed"):
+        for ours, theirs in zip(surfaces[storage], surfaces["buffers"]):
+            assert ours.num_cells == theirs.num_cells > 0
+            assert ours.positions().tobytes() == theirs.positions().tobytes()
+            np.testing.assert_array_equal(ours.topology.connectivity.numpy(),
+                                          theirs.topology.connectivity.numpy())
+            assert list(ours.fields) == list(theirs.fields)
+            for name in ours.fields:
+                a, b = ours.fields[name].values.numpy(), theirs.fields[name].values.numpy()
+                assert a.dtype == b.dtype and a.tobytes() == b.tobytes(), name
+
+
+def test_the_contours_memory_is_a_byte_a_cell_and_its_surface():
+    """The contour of a small sphere in 262,144 cells carrying four fields, its boxes'
+    values in one buffer and in an array a box: no copy of the values, no start or
+    new id a cell. Its peak is within a byte a cell (the dual cells' counts, then the
+    points used) and four times its output (the surface's own work); with a copy of
+    the field and three i32 a cell it was 8.8 and 28.8 bytes a cell."""
+    import gc
+
+    from tack.dataset.amr import in_device_buffers
+
+    root, b = np.asarray((4, 4, 2)), 16
+    for tables in (False, True):
+        levels = []
+        for level in range(2):
+            whole = root * b * 2 ** level
+            span = whole // 2 ** level
+            a = (whole - span) // 2
+            made = []
+            for k, j, i in np.ndindex(*(span[::-1] // b)):
+                lo = tuple(int(x) for x in a + b * np.array((i, j, k)))
+                box = image(lo, (b, b, b), 1.0 / 2 ** level)
+                c = td.cell_centers(box).values.numpy().reshape(-1, 3) / (root * b)
+                u = np.linalg.norm(c - 0.4, axis=1)
+                box.fields["u"] = td.Field(td.Constant(box), tack.array(u.astype(np.float32)))
+                for f in range(3):
+                    box.fields[f"f{f}"] = td.Field(td.Constant(box),
+                                                   tack.array((u + f).astype(np.float32)))
+                made.append(box)
+            levels.append(made)
+        amr = td.AMRDataSet(levels if tables else in_device_buffers(levels), [2])
+        cells = sum(box.num_cells for _, box in amr)
+        td.contour(amr, "u", 0.08)                   # the box table, made once and kept
+        gc.collect()
+        tack.sync()
+        live = tack.memory_info().live
+        tack.reset_peak_memory()
+        surface = td.contour(amr, "u", 0.08)
+        tack.sync()
+        peak = tack.memory_info().peak - live
+        out = tack.memory_info().live - live
+        assert cells == 262_144 and surface.num_cells > 1000
+        assert {"c", "u", "f0", "f1", "f2"} <= set(surface.fields)
+        assert peak <= cells + 4 * out, (tables, peak, cells, out)
+        del amr, surface
+        gc.collect()

@@ -97,6 +97,24 @@ def test_a_cell_fields_contour_does_not_crack_between_levels(case):
         assert area == pytest.approx(4.7347, rel=1e-3)
 
 
+def test_an_integer_cell_fields_contour_is_its_floating_ones():
+    """An integer cell field (a mask) contours as its values in the boxes' floating
+    type, as VTK's filters contour one: the mask's surface at 0.5 is the float mask's,
+    triangle for triangle."""
+    amr = _radial(_levels3(), (3.2, 2.0, 1.9))
+    for _, box in amr:
+        inside = box.fields["r"].values.numpy() < 1.4
+        box.fields["mask"] = td.Field(td.Constant(box), tack.array(inside.astype(np.uint8)))
+        box.fields["mask_f"] = td.Field(td.Constant(box),
+                                        tack.array(inside.astype(np.float32)))
+    ours = td.contour(amr, "mask", 0.5, fields=[])
+    theirs = td.contour(amr, "mask_f", 0.5, fields=[])
+    assert ours.num_cells == theirs.num_cells > 0
+    np.testing.assert_array_equal(ours.positions(), theirs.positions())
+    np.testing.assert_array_equal(ours.topology.connectivity.numpy(),
+                                  theirs.topology.connectivity.numpy())
+
+
 def test_holes_open_the_surface_around_them_alone():
     """Hidden cells are no leaves: the surface opens around them (48 open edges here,
     where the same hierarchy without holes has none) and nowhere else, still a

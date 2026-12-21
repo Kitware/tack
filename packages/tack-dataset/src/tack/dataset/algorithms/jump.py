@@ -39,7 +39,7 @@ def _side_centers(cells, u, out):
                     if j != 4:
                         base += cells.parametric_point(j)
                 pc = tack.vec3(0.5 * base[0], 0.5 * base[1], 1.0 / 3.0)
-            out[2 * cells.face_id(c, k) + cells.face_side(c, k)] = u.value(c, pc)
+            out[2 * cells.face_id(c, k) + cells.face_slot(c, k)] = u.value(c, pc)
 
 
 @tack.kernel

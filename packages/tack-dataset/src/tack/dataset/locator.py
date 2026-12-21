@@ -511,6 +511,23 @@ _BOUNDS_THREADS = 1 << 16
 _BOUNDS_BLOCKS = 256
 
 
+def _array_bounds(lo, hi):
+    """Reduce nonempty arrays of vector bounds on their device."""
+    n = lo.shape[0]
+    if lo.device.type == "cpu":
+        count = -(-n // min(n, _BOUNDS_BLOCKS))
+        k, first, step = -(-n // count), count, 1
+    else:
+        k = min(n, _BOUNDS_THREADS)
+        first, step, count = 1, k, -(-n // k)
+    lows = tack.empty((k,), lo.dtype)
+    highs = tack.empty((k,), lo.dtype)
+    _bounds(lo, hi, first, step, count, lows, highs)
+    low = lows.numpy().min(axis=0).astype(float)
+    high = highs.numpy().max(axis=0).astype(float)
+    return low, high
+
+
 # ── The two-level grid the search from the points reads ─────────────
 #
 # Viskores' CellLocatorTwoLevel (Kalojanov, Billeter and Slusallek, "Two-Level
@@ -739,6 +756,7 @@ class CellLocator:
         #: cell's fan (a polyline's segment), which ``find`` says (``tets``). True
         #: of a mixed mesh too, whose shapes beside them are located by their
         #: coordinates (``tets`` -1 there).
+        self._structure = data.topology._current()._structure
         self.polyhedral = not getattr(data.topology, "reference_cells", True)
         #: An image's or a rectilinear grid's layout (``_Structured``), whose cells
         #: are found by arithmetic (``by_id._GridSearch``), with no boxes or bins;
@@ -801,17 +819,7 @@ class CellLocator:
             # On the device: reading the boxes back to take their bounds there
             # was 1.0 of the M6's 1.4 s build on an M1 Max's GPU (NumPy's
             # strided reductions, and the copy, over PCIe elsewhere).
-            if self.lo.device.type == "cpu":
-                count = -(-n // min(n, _BOUNDS_BLOCKS))
-                k, first, step = -(-n // count), count, 1
-            else:
-                k = min(n, _BOUNDS_THREADS)
-                first, step, count = 1, k, -(-n // k)
-            lows = tack.empty((k,), tack.vec(3, dtype))
-            highs = tack.empty((k,), tack.vec(3, dtype))
-            _bounds(self.lo, self.hi, first, step, count, lows, highs)
-            low = lows.numpy().min(axis=0).astype(float)
-            high = highs.numpy().max(axis=0).astype(float)
+            low, high = _array_bounds(self.lo, self.hi)
         else:
             low = high = np.zeros(3)
         #: The box of its cells' boxes, relative to the dataset's origin: what a
@@ -877,6 +885,7 @@ class CellLocator:
             made from, with nothing written to them by Tack since.
         """
         return (data.topology is self.data.topology
+                and data.topology._current()._structure == self._structure
                 and data.geometry.values is self._geometry
                 and arrays._revision(self._geometry) == self._revision)
 
@@ -898,6 +907,7 @@ class CellLocator:
         """
         mine, theirs = self._geometry, data.geometry.values
         return (data.topology is self.data.topology
+                and data.topology._current()._structure == self._structure
                 and np.array_equal(np.asarray(data.origin), np.asarray(self.data.origin))
                 and arrays._revision(mine) == self._revision
                 and _same_values(mine, theirs, data))
@@ -1021,19 +1031,22 @@ class CellLocator:
         Notes
         -----
         It costs ``_MAX_FACES`` ids a cell (1.1 GB at 46.9M cells), and the
-        faces' derivation the first time.
+        faces' derivation the first time. They depend on the cells alone, so
+        the topology keeps them, not the locator: a locator made again for moved
+        points finds them made.
         """
-        if "_cell_neighbors" not in self.__dict__:
-            data = self.data
-            topology = data.topology
-            neighbors = None
-            if topology.dimension == 3 and not self.polyhedral and data.num_cells:
-                neighbors = tack.full((_MAX_FACES * data.num_cells,), -1, data.id_dtype)
-                sides = topology.faces().sides
-                if sides.shape[0]:
-                    _face_neighbors(sides, _MAX_FACES, neighbors)
-            self._cell_neighbors = neighbors
-        return self._cell_neighbors
+        data = self.data
+        topology = data.topology._current()
+        if topology.dimension != 3 or self.polyhedral or not data.num_cells:
+            return None
+        neighbors = topology.__dict__.get("_cell_neighbors")
+        if neighbors is None:
+            neighbors = tack.full((_MAX_FACES * data.num_cells,), -1, data.id_dtype)
+            sides = topology.faces().sides
+            if sides.shape[0]:
+                _face_neighbors(sides, _MAX_FACES, neighbors)
+            topology._cell_neighbors = topology._derived(neighbors)
+        return neighbors
 
     @property
     def _device(self):
@@ -1085,6 +1098,8 @@ class CellLocator:
 
     def _find(self, points, want_held=False, hidden=None):
         data = self.data
+        if data.topology._current()._structure != self._structure:
+            raise ValueError("the topology changed after the locator was built: make a new locator")
         dtype = data.dtype
         if not hasattr(points, "numpy"):
             host = np.ascontiguousarray(np.asarray(points, dtype.numpy_dtype).reshape(-1, 3))
@@ -1257,7 +1272,7 @@ def cached_locator(data):
     now if it has none or the one it has does not serve ``data``: another
     geometry, or positions Tack has written since. `probe` and advection use
     it when given no locator, so repeated calls build the bins once."""
-    topology = data.topology
+    topology = data.topology._current()
     locator = topology._locator
     if locator is None or not locator.serves(data):
         # A geometry of the same positions -- a temporal filter's copy of a step,

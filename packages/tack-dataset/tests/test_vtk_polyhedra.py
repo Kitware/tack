@@ -158,3 +158,30 @@ def test_merging_points_keeps_the_shared_faces():
     data = _strict(lambda: vtk_to_dataset(grid, merge_points=True, polyhedral="all"))
     assert _faces(data)[0] == _faces(vtk_to_dataset(grid, polyhedral="all"))[0]
     np.testing.assert_allclose(_faces(data)[1], [1, 1, 1 / 3], rtol=1e-6)
+
+
+def test_cells_tack_has_no_shape_for_read_whole_by_vtks_faces():
+    """A pentagonal prism, a cell Tack has no shape for, read whole as a polyhedron:
+    its seven faces from VTK's face tables, as before the fast reading (berk's
+    review of #662), which takes only Tack's shapes."""
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkUnstructuredGrid
+
+    from tack.interop.vtk import vtk_to_dataset
+
+    angles = 2 * np.pi * np.arange(5) / 5
+    ring = np.stack([np.cos(angles), np.sin(angles), np.zeros(5)], 1)
+    x = np.concatenate([ring, ring + np.array([0.0, 0.0, 1.0])]).astype(np.float64)
+    grid = vtkUnstructuredGrid()
+    grid.points = vtkPoints(data=x)
+    grid.cells = (dm.VTK_PENTAGONAL_PRISM,
+                  vtkCellArray(offsets=np.array([0, 10], np.int64),
+                               connectivity=np.arange(10, dtype=np.int64)))
+    data = vtk_to_dataset(grid, polyhedral="all")
+    assert isinstance(data.topology, td.PolyhedralTopology)
+    assert data.num_cells == 1 and data.topology.num_faces == 7
+    sizes = np.diff(data.topology.face_offsets.numpy())
+    assert sorted(sizes.tolist()) == [4, 4, 4, 4, 4, 5, 5]
+    area = 5 / 2 * np.sin(2 * np.pi / 5)                     # the pentagon, unit radius
+    np.testing.assert_allclose(td.cell_geometry(data).measure.values.numpy(), [area],
+                               rtol=1e-6)

@@ -26,7 +26,7 @@ The causes are the octree audit's (#716, D5):
 - caches left on the hierarchy.
 
 This plan holds the filters over a hierarchy to six rules (D1), then fixes them
-filter by filter, largest first (D2 to D11).
+filter by filter, largest first (D2 to D13).
 
 ## What was measured
 
@@ -37,6 +37,14 @@ the fields and the ghost marks.
 **Setup:** an M1 Max, the CPU, 2 threads a rank. Each filter ran in a 4-rank
 process of its own, at `main` 04d9f425. The scripts and their JSON are in
 `studies/amr_memory/` on the study branch (`study/amr-memory`, on the fork).
+
+**Not yet measured** (Jeff Lee's review):
+- **Filters that merged after 04d9f425:** `connected_components` of a hierarchy (#639,
+  #670) and the flux filters (`upwind_flux`, the reflux, #672 and #676). `upwind_flux`
+  builds a grown box set on every call, which falls under the same rules as D5. They
+  join the table at the first step's rerun.
+- **A GPU:** the figures are the CPU's. On a discrete GPU the device's memory is the
+  tighter limit, so the steps' reruns include CUDA (Validation).
 
 **Columns,** each per rank, the largest over the ranks:
 
@@ -130,7 +138,7 @@ frame in `tack.dataset`):
 Every filter that takes an `AMRDataSet` follows these rules, the octree plan's D5
 with one more for the hierarchy's layout. They are the rules every filter holds to,
 in the companion plan for images, curvilinear grids and meshes
-(`filters-memory.md`, #720, its D1):
+(#721, issue #720, its D1; `filters-memory.md` once it merges):
 
 1. **Sized by counts, never by bounds.** A filter that keeps some cells or points
    counts them first, in batches where a count per entity would itself be large (the
@@ -145,10 +153,11 @@ in the companion plan for images, curvilinear grids and meshes
    fits (`id_dtype`), and the field's own precision.
 5. **Nothing cached on the hierarchy but search structures.** Derived topology and
    geometry are made for a call and dropped.
-   - **The exception:** a search structure (advection's boxes and halo layout, a box
-     table) is kept, since advection, streamlines and probing are run again on the
-     same data (berk, 2026-12-17). It must be sized by the hierarchy and counted by
-     `tack.memory_info`, and one call must free it.
+   - **The exception:** a search structure (advection's boxes and halo layout; a box
+     table only where D11 keeps one, reused across calls) is kept, since advection,
+     streamlines and probing are run again on the same data (berk, 2026-12-17). It
+     must be sized by the hierarchy and counted by `tack.memory_info`, and one call
+     must free it.
 
 6. **Batched where the working memory would be large, whole where it fits.** A
    filter whose intermediates are per cell or point, and whose output is much
@@ -237,6 +246,16 @@ children are found by index arithmetic from the ratio, and the coarse cells
 covered are found from the box lists, so no per-fine-cell table is needed. Any list
 that remains is i32 and sized by the covered coarse cells.
 
+The same kernel also replaces the other whole-level arrays:
+`_average_cells_in_place`'s `weighted` and `sums`, `n + m` long per group, and the
+separate-box fallback's weighted copies of the field and copied measures. It sums
+numerator and denominator from the fine values where they are and writes the coarse
+value at once. Only contributions that cross devices or ranks are kept, to be sent.
+
+*Checked against today's:* joined-buffer and separate-box inputs, a coarse cell whose
+fine children are split across boxes, and an extensive integer field, so weighted
+averages and exact counts are unchanged.
+
 Expected: tens of MB.
 
 ### D7. `integrate` sums measures as it computes them
@@ -295,6 +314,23 @@ hierarchy after `ghost_cells`, `contour`, `average_down`, `extract_surface` and
 the first two's counting (the cut filters' D3) once the steps above are done; the
 rest stand.
 
+### D13. `extract_surface` of a hierarchy classifies faces before gathering fields
+
+`_hierarchy_boundary` passes the requested fields into `by_groups(extract_surface,
+...)`, then `_boundary_faces` discards the faces between boxes and between levels. So
+a face that will be discarded pays for gathering its fields and assembling its
+surface: 1,378 MB for a 7 MB output.
+
+*Recommended:*
+- the candidate faces are classified from geometry and source ids alone (a box's outer
+  faces, then which of them another box or a finer level covers);
+- the survivors are compacted;
+- the requested fields are gathered once, from the survivors' source cells and points.
+
+*Checked:* on AMR-Wind with `fields=[]` and with every field: the peak, and output
+identical to today's in its order, its field values, and its coarse/fine and
+cross-rank boundary decisions.
+
 ## Not in this plan
 
 - **The hierarchy's ghost marks** (98 MB a rank here, a byte a cell and a point).
@@ -313,16 +349,18 @@ rest stand.
 - **Batches:** a batched filter gives the same output, bit for bit, under a small
   budget (`tack.set_memory_budget`) as without one, and stays under it.
 - **GPUs:** the steps that change kernels run on CUDA, HIP, Level Zero and Metal, as
-  usual.
+  usual. Each step's peak rerun also runs the filters it touches on CUDA, since a
+  discrete GPU's memory is the tighter limit and the ranking may differ there.
 
 ## Order
 
 1. D4, the crack-free contour: the AMR filter in most use, at 400 times its output.
 2. D3, clip and isovolume.
-3. D2 and D9, kept cells, ids and flags counted first. One path serves six filters.
+3. D9, owned ids and point flags, after #720's D6 (#730, which also does D2 here).
 4. D5, finite differences on one field.
 5. D6, `average_down`.
 6. D7, `integrate`.
 7. D8, advection's copies and halos.
-8. D10 and D11, `voxelize` and the box tables.
-9. D12.
+8. D13, `extract_surface` of a hierarchy.
+9. D10 and D11, `voxelize` and the box tables.
+10. D12.

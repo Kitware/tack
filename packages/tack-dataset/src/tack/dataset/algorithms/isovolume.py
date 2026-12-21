@@ -9,7 +9,7 @@ import tack
 from tack import arrays
 from tack.dataset.algorithms._common import _field, _in_unit_of
 from tack.dataset.algorithms._refine import _masks
-from tack.dataset.algorithms.clip import clip
+from tack.dataset.algorithms.clip import _clip, clip
 from tack.dataset.algorithms.implicit_values import implicit_values
 from tack.dataset.carry import selected
 from tack.dataset.dataset import DataSet, Field
@@ -24,6 +24,10 @@ _RANGE = "__tack_isovolume__"
 
 #: False clips twice on structured grids too (a test compares the two).
 _ONE_PASS = True
+
+#: False makes a box set's whole lower clip, where the two clips are made, rather
+#: than leave out the cells above the range (a test compares the two).
+_ABOVE = True
 
 
 @on_inputs_device
@@ -176,7 +180,16 @@ def isovolume(data, by, lower, upper, fields=None, subdivision=None, tolerance=N
             joined = isovolume_structured(data, name, lower, upper, with_range, kept)
             if joined is not None:
                 return joined
-        first = clip(data, name, lower, False, with_range)
+        if _ABOVE:
+            # A box set's cells the upper clip would drop whole are left out of the lower
+            # clip (_clip_box_set): a part of it, in its order, which the upper clip
+            # cuts as it cuts the whole.
+            first = _clip(data, name, lower, False, with_range, above=upper)
+        else:
+            first = clip(data, name, lower, False, with_range)
+        # The range's values (an implicit function's, joined as _RANGE) are carried with
+        # the lower clip's points; the input's go before the upper clip.
+        del data, field
         remaining = None if kept is None else [k for k in kept if k in first.fields]
         return clip(first, name, upper, True, remaining)
     if _masks(data)[1]:

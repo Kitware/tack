@@ -353,6 +353,20 @@ def test_contour_of_a_hierarchy_is_each_boxs_contour(d, value):
     assert general.num_cells == whole.num_cells
 
 
+def test_contour_of_a_hierarchys_integer_point_field():
+    """An integer point field (a mask) of a hierarchy contours over the box set as its
+    values in the boxes' floating type: the float mask's cells, exactly."""
+    amr = hierarchy(3)
+    for _, box in amr:
+        inside = box.fields["p"].values.numpy() < 1.6
+        box.fields["mask"] = td.Field(td.H1(box), tack.array(inside.astype(np.uint8)))
+        box.fields["mask_f"] = td.Field(td.H1(box), tack.array(inside.astype(np.float32)))
+    ours = td.contour(amr, "mask", 0.5, fields=["c"])
+    theirs = td.contour(amr, "mask_f", 0.5, fields=["c"])
+    assert ours.num_cells == theirs.num_cells > 0
+    assert _cells_by_corners(ours, ["c"]) == _cells_by_corners(theirs, ["c"])
+
+
 def test_slice_of_a_hierarchy_is_each_boxs_slice():
     """``slice_plane`` of a hierarchy makes each box's triangles exactly, the boxes the
     plane cannot cut left out, with each triangle's level on request; a plane past

@@ -112,29 +112,32 @@ class World:
         """Every rank's ``value``, by rank."""
         return [value] if self._comm is None else self._comm.allgather(value)
 
-    def _local(self, messages, rank_of, device_of):
-        """``messages`` split into those to this rank's blocks, delivered, and the
-        rest by the rank holding their destination."""
+    def _local(self, messages, rank_of, device_of, keep=False):
+        """``messages`` split into those to this rank's blocks, delivered (over the
+        sent array's memory where the destination's device addresses it, a copy if
+        ``keep``: `_delivered`), and the rest by the rank holding their destination."""
         delivered, remote = [], {}
         for source, destination, message in messages:
             rank = rank_of(destination)
             if rank == self.rank:
                 delivered.append((source, destination, {
-                    name: values.to_device(device_of(destination))
+                    name: _delivered(values, device_of(destination), keep)
                     for name, values in message.items()}))
             else:
                 remote.setdefault(rank, []).append((source, destination, message))
         return delivered, remote
 
-    def _exchange(self, messages, rank_of, device_of, sources=None):
+    def _exchange(self, messages, rank_of, device_of, sources=None, keep=False):
         """Deliver ``messages``, ``(source, destination, {name: Array})`` triples from
         this rank's blocks, to the ranks holding their destinations (``rank_of(gid)``),
         and return those addressed to this rank's blocks, each array on its
-        destination's device (``device_of(gid)``, a `tack.Device`). With ``sources``,
-        the ranks this rank receives from, no collective runs (`_arrivals`)."""
+        destination's device (``device_of(gid)``, a `tack.Device`); on this rank, over
+        the sent array's memory, or a copy if ``keep`` (`_delivered`). With
+        ``sources``, the ranks this rank receives from, no collective runs
+        (`_arrivals`)."""
         if sources is not None:
-            return list(self._arrivals(messages, rank_of, device_of, sources))
-        delivered, remote = self._local(messages, rank_of, device_of)
+            return list(self._arrivals(messages, rank_of, device_of, sources, keep))
+        delivered, remote = self._local(messages, rank_of, device_of, keep)
         if self._comm is None:
             return delivered
 
@@ -182,13 +185,13 @@ class World:
             delivered.extend(_unstaged(listed, staged, device_of))
         return delivered
 
-    def _arrivals(self, messages, rank_of, device_of, sources):
+    def _arrivals(self, messages, rank_of, device_of, sources, keep=False):
         """As `_exchange`, between known partners: ``sources`` are the ranks this
         rank receives from, each of which sends it a header of its own (no
         collective), and the messages are yielded as they complete, those to
         this rank's own blocks first. Every send and receive has completed once
         the generator is done or closed."""
-        delivered, remote = self._local(messages, rank_of, device_of)
+        delivered, remote = self._local(messages, rank_of, device_of, keep)
         partners = set(sources) - {self.rank}
         if self._comm is None:
             if partners:
@@ -391,6 +394,23 @@ class Flag:
             if rank != self.root:
                 value = np.full(1, word, np.uint8)
                 self._sends.append((world._comm.Isend(value, dest=rank, tag=_FLAG), value))
+
+
+def _delivered(values, device, keep):
+    """A sent array as a receiver on the sender's rank gets it, on ``device``: a copy
+    where ``device`` does not address its memory, or the sender keeps its arrays
+    (``keep``); else a new array over the same memory, as writable as the sent one,
+    which becomes read-only to its sender (`Blocks.exchange`). Every transport's
+    same-rank delivery goes through it."""
+    moved = values.to_device(device)
+    if moved is not values:
+        return moved
+    if keep:
+        return values.copy()
+    out = object.__new__(type(values))  # the same memory and layout, a new object
+    out.__dict__.update((k, v) for k, v in vars(values).items()
+                        if k not in ("_sig", "_on_arrays"))
+    return out
 
 
 def _direct(values):

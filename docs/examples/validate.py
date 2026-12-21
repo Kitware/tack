@@ -18,6 +18,9 @@ EXAMPLES = ("heat", "dye", "physarum", "contours", "mpm", "nbody",
             "data3_build", "vis2_amr", "vis2_finite_volume", "vis2_pieces", "vis3_mesh_algorithm")
 GUIDES = ("core", "communication", "data", "visualization", "vis-guide",
           "users-guide/tutorials")
+# The agent guide, shipped in the wheels.
+AGENT_GUIDES = ("packages/tack-core/src/tack/_guide",
+                "packages/tack-dataset/src/tack/dataset/_guide")
 
 
 def _imports_vtk(code, filename):
@@ -44,7 +47,8 @@ def check_quickstarts(with_vtk=False):
         # Execute the displayed Markdown so its inputs and assertions cannot
         # drift away from a separate validation script.
         for page in sorted([docs / "index.md", docs / "install.md", docs / "use-cases.md"]
-                           + [p for guide in GUIDES for p in (docs / guide).glob("*.md")]):
+                           + [p for guide in GUIDES for p in (docs / guide).glob("*.md")]
+                           + [p for d in AGENT_GUIDES for p in (docs.parent / d).glob("*.md")]):
             blocks = re.findall(
                 r"<!-- tack-check: ([a-z0-9-]+) -->\s*```python\n(.*?)```",
                 page.read_text(encoding="utf-8"), flags=re.S)

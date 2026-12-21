@@ -47,14 +47,27 @@ def face_centers(data):
 
     Parameters
     ----------
-    data : DataSet
-        The dataset.
+    data : DataSet or AMRDataSet
+        The dataset; of an ``AMRDataSet``, its box set (``amr.box_set()``).
 
     Returns
     -------
     Field
         The centroids, a field on faces, in the spatial unit.
+
+    Notes
+    -----
+    Of an AMR hierarchy's box set the faces are each box's own, numbered by
+    index (``net_flux`` says how), and the centres an implicit array computed
+    from each box's origin and spacing when read.
     """
+    from tack.dataset import _box_faces
+    from tack.dataset.box_set import over_box_set
+
+    data = over_box_set(data, [])
+    if _box_faces.image_geometry(data):
+        # Each box's faces by index, computed from its image when read.
+        return Field(Values(data, "faces"), _box_faces.face_centers(data), data.unit)
     out = _vectors(data.topology.faces().num_faces, data.dtype)
     for_each(_face_centers, data, "faces", out)
     return Field(Values(data, "faces"), out, data.unit)

@@ -20,6 +20,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.dataset import ids, units
+from tack.dataset._stop import check_stop
 from tack.dataset.algorithms._common import _field, _has_quantity, _length, _time_unit
 from tack.dataset.by_id import _as_vectors, cells_by_id, field_by_id, mesh_search
 from tack.dataset.dataset import Field
@@ -647,7 +648,8 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
     """Run ``_advect`` (``args``, its arguments from ``method`` to ``handoff``;
     ``adaptive``, from ``tol`` to ``beyond_length``) until no particle has steps left
     or is not stopped: on the CPU in one launch, else in launches of a bounded
-    number of steps."""
+    number of steps, looking before each whether the caller wants to stop
+    (``stop_when``)."""
     import time
 
     xs, taken, status = args[3], args[5], args[6]
@@ -672,6 +674,7 @@ def _launches(mesh, velocity, step_size, steps, args, device, adaptive):
         left = int(count[0])
         if left == 0:
             return
+        check_stop()
         if left <= tail:
             _finish_on_cpu(mesh, velocity, step_size, steps, args, adaptive, moved, hints,
                            _moving(taken, status, steps), 0)
@@ -852,6 +855,7 @@ def _run(data, field, seeds, step_size, steps, integrator, locator, record, resu
     (step, travelled))``."""
     tol, low, high = check_arguments(steps, integrator, step_size, tolerance, min_step,
                                      max_step, max_length, terminal_speed, unit)
+    check_stop()  # before building the locator and allocating the trace buffers
     if mesh is None:
         velocity, positions = check_piece(data, field)
     else:

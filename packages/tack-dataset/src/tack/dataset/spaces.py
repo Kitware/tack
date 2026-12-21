@@ -54,6 +54,13 @@ from tack.arrays import CountingArray, size_of
 from tack.dataset import bases, ids, shapes, views
 from tack.runtime.dispatch import on_inputs_device
 
+
+def _sealed(value):
+    """``value``, a space's table that Tack made, sealed (`topology._sealed`)."""
+    from tack.dataset.topology import _sealed as seal
+
+    return seal(value)
+
 __all__ = ["H1", "L2", "Constant", "SideTraces", "Space", "Values"]
 
 
@@ -101,6 +108,48 @@ class Space:
     #: (``default_level``), as an ``H1`` field's order does; 1 samples the cell's
     #: corners only.
     default_subdivision = 1
+
+    #: Whether its layout follows its topology's derived structure (edges, faces,
+    #: an order-2 numbering, cells' offsets), so that it cannot be used once the
+    #: topology has derived that structure again (`_current`). Spaces on points
+    #: and cells (``H1`` of order 1, ``Constant``, ``Values`` on points or cells)
+    #: do not, and stay usable.
+    _follows_structure = False
+    #: Its topology's ``_structure`` when it was made.
+    _structure = 0
+
+    #: What a space makes from its topology's structure and keeps: its layout
+    #: (`_offsets`, `_size`), its tables by group (`_tables`, `_node_tables`,
+    #: `_dof_table`) and ``interpolate``'s writers (`_writers`).
+    _DERIVED = ("_offsets", "_size", "_tables", "_node_tables", "_dof_table", "_writers")
+
+    def _forget(self):
+        """Let go of what it made from its topology's structure (`_DERIVED`), keeping
+        everything else it holds (an expression field's compiled mixin, a subclass's
+        own state). For a space that does not follow the derived structure and so
+        outlives a rebuild (`_Topology._rebuild`): what it made may still name the
+        old groups."""
+        for name in self._DERIVED:
+            self.__dict__.pop(name, None)
+
+    def _current(self):
+        """Itself, if its topology's structure is the one it was laid out by: refused
+        (``ValueError``) once the arrays the topology was given have been written and
+        it has derived its faces and edges again, since this space's values are laid
+        out by the old ones and nothing can reinterpret them (the mutation-rules
+        plan's D2). Every field view calls it (`dataset._space_parts`), and so does
+        making a field."""
+        topology = self.topology
+        current = getattr(topology, "_current", None)
+        if current is not None:
+            current()
+        if self._follows_structure and self._structure != getattr(topology, "_structure", 0):
+            raise ValueError(
+                f"{self!r} was laid out by its topology's derived structure (its edges, "
+                "faces or cell offsets) before the arrays the topology was given were "
+                "written, and the topology has derived that structure again: make the "
+                "space, and its fields, again on the topology")
+        return self
 
     #: For an evaluated space: the polynomial order along each axis ``integrate``
     #: integrates it exactly to. Its quadrature takes enough points for that order
@@ -169,6 +218,12 @@ class Space:
                 type.__setattr__(cls, "_plain", (params, key, kept))
         else:
             params, key, kept = plain
+        # A topology whose given arrays were written since its structure was derived
+        # drops the spaces laid out by it first: the space asked for is a new one,
+        # not the stale one interned (`_Topology._current`).
+        current = getattr(topology, "_current", None)
+        if current is not None:
+            current()
         # Weak references in a plain dict: a WeakValueDictionary costs 20 us to make,
         # once a topology, and an AMR hierarchy has a topology a box. A dead entry
         # stays until its key is asked for again; a topology has a few.
@@ -180,6 +235,7 @@ class Space:
         if space is None:
             space = super().__new__(cls)
             space.topology = topology
+            space._structure = getattr(topology, "_structure", 0)
             space.params = dict(params)
             for name, value in kept:
                 setattr(space, name, value)
@@ -670,6 +726,10 @@ class H1(Space):
     basis = None
     dofs = None
 
+    @property
+    def _follows_structure(self):
+        return self.order >= 2
+
     _defaults = classmethod(_default_basis)
 
     @classmethod
@@ -698,7 +758,7 @@ class H1(Space):
         """The element-to-DOF table, flat on the topology's device, checked: ``(table,
         nodes a cell, size)``."""
         if "_dof_table" not in self.__dict__:
-            self.__dict__["_dof_table"] = _checked_table(self)
+            self.__dict__["_dof_table"] = _sealed(_checked_table(self))
         return self.__dict__["_dof_table"]
 
     @property
@@ -791,7 +851,7 @@ class H1(Space):
             inside = exclusive_scan(counts, slots, n) if n else 0
             if n:
                 _place(counts, slots, base + on_faces, cell_dofs)
-            self._order2 = (face_dofs, cell_dofs, base + on_faces + inside)
+            self._order2 = _sealed((face_dofs, cell_dofs, base + on_faces + inside))
         return self._order2
 
     @property
@@ -1111,6 +1171,13 @@ class L2(Space):
     always blocks.
     """
 
+    @property
+    def _follows_structure(self):
+        """Its cells' offsets follow the topology's (or its groups', for an order per
+        cell); one value a cell (order 0) is a ramp over the cells, which no write to
+        the connectivity moves."""
+        return self.varies or self.order != 0
+
     interpolated = True
     basis = None
     LAYOUTS = ("auto", "blocks", "cells")
@@ -1341,7 +1408,7 @@ class L2(Space):
             orders = tack.empty(host.shape, tack.i32)
             if host.size:
                 tack.copyto(orders, host.astype(np.int32))
-            self._orders = orders
+            self._orders = _sealed(orders)
         return self._orders
 
     @on_inputs_device
@@ -1398,6 +1465,7 @@ class L2(Space):
                 dtype = ids.at_least(topology.id_dtype, n * k)
                 self._offsets = CountingArray(n + 1, 0, k, dtype=dtype)    # k values a cell
                 self._size = n * k
+            _sealed(self._offsets)          # Tack's, not the topology's offsets it shares
         return self._offsets, self._size
 
     def _check_orders(self):
@@ -1512,6 +1580,10 @@ class Values(Space):
 
     mixin = views._ValuesField
 
+    @property
+    def _follows_structure(self):
+        return self.on in ("faces", "edges")
+
     @classmethod
     def _params(cls, on, oriented=False):
         if on not in ("points", "edges", "faces", "cells"):
@@ -1548,6 +1620,7 @@ class SideTraces(Space):
     on = "faces"
     mixin = views._SideTracesField
     interpolated = True
+    _follows_structure = True
     #: Values per face: two sides of at most four points.
     PER_FACE = 8
 

@@ -95,6 +95,7 @@ class Field:
         if not isinstance(space, Space):
             raise TypeError(f"a field's space is a Space on a topology, not {space!r}")
         views.storage(values)                       # refuses what is not an array
+        space._current()                            # refuses a space of an old layout
         if arrays.size_of(values) != space.size:
             raise ValueError(f"{space!r} holds {space.size} values, not "
                              f"{arrays.size_of(values)}")
@@ -290,7 +291,7 @@ def _space_parts(field, group, space_mixin=None, corners_only=False):
     """The mixins and attributes that read ``field`` for ``group``: its space's (or
     ``space_mixin``, for the geometry), an addressing mixin for values shared by
     points, and its storage's."""
-    space = field.space
+    space = field.space._current()
     values = field.values
     if isinstance(space, H1) and space.basis == bases.SERENDIPITY:
         from tack.dataset._serendipity import full_values
@@ -1454,7 +1455,13 @@ class DataSet:
             # A subgroup's index(c) is its position in the topology's group, so
             # it shares that group's incidence.
             # The cells the faces were derived from: those of the top dimension.
-            if faces is not None and group.root in getattr(faces, "group_starts", {}):
+            from tack.dataset._box_faces import BoxSetFaces
+
+            if faces is not None and isinstance(faces, BoxSetFaces):
+                # A box set's faces, numbered by index: a cell's from its index.
+                mixins.extend((faces.incidence_mixin, views._FaceWalk))
+                attributes.update(face_start=faces.face_start)
+            elif faces is not None and group.root in getattr(faces, "group_starts", {}):
                 mixins.extend((views._FaceIncidence, views._FaceWalk))
                 attributes.update(side_face=faces.side_face, side_slot=faces.side_slot,
                                   side_orientation=faces.side_orientation,
@@ -1868,10 +1875,14 @@ def _subgroups(group, spaces):
     and kept on the topology, since the spaces' keys are fixed when they are made.
     A subgroup's cells are gathered into rows, ids and positions sorted by key,
     shared by all the subgroups; each is a slice of them."""
-    cache = spaces[0].topology.__dict__.setdefault("_subgroups", {})
+    cache = spaces[0].topology._current().__dict__.setdefault("_subgroups", {})
     cache_key = (group, spaces)
-    if cache_key in cache:
-        return cache[cache_key]
+    # A set's membership is a value, which may be written: the subgroups by it are
+    # made again when it has been (`Set._membership`).
+    tokens = tuple(s._membership() if hasattr(s, "_membership") else None for s in spaces)
+    kept = cache.get(cache_key)
+    if kept is not None and kept[0] == tokens:
+        return kept[1]
     if len(spaces) > 7:
         raise NotImplementedError("at most 7 spaces that vary per cell in one launch")
     n = group.count
@@ -1898,7 +1909,7 @@ def _subgroups(group, spaces):
                 group.kind._selected, group.shape, (*group.args[:-1], count, perm, first),
                 count, group.start, parent=group,
                 keys=_decode(int(sorted_keys[first]), spaces)))
-        cache[cache_key] = subgroups
+        cache[cache_key] = (tokens, subgroups)
         return subgroups
     rank = tack.empty((n,), idt)
     _invert(perm, rank)
@@ -1913,7 +1924,7 @@ def _subgroups(group, spaces):
                                            (rows, cell_ids, count, positions, first), count,
                                            group.start, parent=group,
                                            keys=_decode(int(sorted_keys[first]), spaces)))
-    cache[cache_key] = subgroups
+    cache[cache_key] = (tokens, subgroups)
     return subgroups
 
 

@@ -321,13 +321,22 @@ The buffer belongs to the array's device (`a.device`; see
 |---|---|---|
 | `tack.copyto(a, src)` | With host `src` (a NumPy array, sequence or scalar): converts it to `a`'s scalar dtype with `np.asarray`, an unchecked cast, and copies it in. Its shape must be `a.numpy()`'s shape or broadcast to it, as in `np.copyto`; a flat array is not accepted for a vector or matrix array. Works on reshaped views. With a Tack array `src` of the same shape and scalar count on `a`'s device: a device copy (`src.to_device(a.device)` brings one from another device) | `RuntimeError` if `a` is read-only. `ValueError` "copyto() into an array whose values have shape (8,): cannot broadcast shape (4,)", for a Tack `src` of another shape, or "copyto() was given arrays on two devices ..." for one on another device. `TypeError` if `a` is not a Tack array |
 | `a.numpy()`, `np.asarray(a)` | Returns a **new** NumPy array with the scalar component dtype and component axes appended to `a.shape`. Never a view, including on Metal; `np.asarray(a, copy=False)` raises `ValueError` | — |
-| `a.fill(value)` | Sets every element to a scalar, or, for a vector or matrix array, to one element's components | `RuntimeError` if read-only. `TypeError` for a sequence on a scalar array; `ValueError` for a sequence of the wrong element shape |
+| `a.fill(value)` | Sets every element to a scalar, or, for a vector or matrix array, to one element's components | `RuntimeError` if read-only or sealed (below). `TypeError` for a sequence on a scalar array; `ValueError` for a sequence of the wrong element shape |
 | `a[i]`, `a[i, j]`, `a[()]` | Reads one element: a Python number, or a NumPy array for a vector or matrix element. `a[()]` reads a 0-d array, as in NumPy. There is no host assignment: `a[i] = x` and iteration raise `TypeError` | `TypeError` for anything but one integer per dimension or a slice (below), including `a[None]`, whose message names `a[()]`; `IndexError` out of range |
 | `a[i:j]` | A **view**: rows `i` to `j` of the first dimension over the same storage, bounds as NumPy's (negative from the end, clamped). Kernels, `fill`, `tack.copyto`, reductions, copies and DLPack take it as any array; writes through it land in `a` and count as writes to all of `a`'s memory. It keeps `a` alive and is read-only if `a` is. A structure-of-arrays array slices component by component. `tack.copyto` between overlapping views (`copyto(a[1:], a[:-1])`) reads the whole source first, as NumPy does | `TypeError` for a step other than 1 (`tack.arrays.Strided` reads every k-th element) or a zero-dimensional array |
 | `a.reshape(*shape)` | A metadata-only view that shares the buffer, the element type, the writability and any DLPack hold. Takes a tuple or separate integers; one extent may be `-1` | `ValueError` if the element count differs or more than one extent is `-1` |
+| `a.read_only()` | A view of the same memory that cannot write it, from the host or in a kernel, and neither can any view made from it (a slice, `reshape`). No copy; `a` writes as before and the view sees its values, with the same revision. A structure-of-arrays array gives one of read-only components. `tack.dataset` topologies take one from a caller who keeps writing `a` in place (#323) | — |
 | `a.copy()` / `a.astype(dtype)` | A new array on `a`'s device, filled by a device copy kernel. `astype` converts with the kernel language's conversion rules; a scalar dtype keeps a vector or matrix element's dimensions | Kernel errors, if any. `TypeError` if `astype` would change element dimensions |
 | `a.shape`, `a.ndim`, `a.size`, `len(a)`, `a.nbytes` | `shape`, `ndim` and `size` count elements, not components. `len` is `shape[0]`. `nbytes` is the storage in bytes | `TypeError` from `len` of a 0-d array |
 | `a.export_memory()` | Returns an `ExportedMemory` handle for cross-API sharing. On CUDA, an array allocated without `exportable=True` is copied **once** into exportable memory, so the export is a snapshot | `RuntimeError` on CPU, HIP and Level Zero |
+
+**Sealed storage.** Storage `tack.dataset` builds as a dataset's structure (a
+topology's converted ids, the faces, edges and links derived from them, a
+space's tables) is *sealed* once built: every array over it, whenever made,
+refuses host writes (`RuntimeError`) and kernel stores (`ValueError`) with a
+message to copy it, and a DLPack 1.0 export is flagged read-only. A copy is
+writable. A seal is one-way. Writes Tack does not make, through memory it
+shares, are not refused (the mutation-rules plan, D1).
 
 **Current behavior:** on Metal, CUDA, HIP and Level Zero a kernel call
 returns once the launch is queued, not once it has run. Host operations

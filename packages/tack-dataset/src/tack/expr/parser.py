@@ -1011,6 +1011,9 @@ class _Compiler:
 
 def _kept(topology, key, make):
     """make()'s result, kept on the topology so it goes when the topology does."""
+    current = getattr(topology, "_current", None)
+    if current is not None:
+        current()
     kept = topology.__dict__.setdefault("_tack_expr", {})
     if key not in kept:
         kept[key] = make()

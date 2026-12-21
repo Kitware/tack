@@ -254,6 +254,7 @@ class _Comgr:
 _lock = threading.Lock()
 _comgr = None
 _loaded = False
+_missing_header = None  # Why a loaded comgr was disabled, if it was.
 
 
 def _load():
@@ -278,12 +279,38 @@ def comgr():
     return _comgr
 
 
+def _rocm_root(maps="/proc/self/maps"):
+    """The ROCm directory of the comgr this process loaded (``/opt/rocm-7.0.2``
+    for ``/opt/rocm-7.0.2/lib/libamd_comgr.so.3``), or None where it cannot tell."""
+    try:
+        with open(maps) as f:
+            for line in f:
+                path = line.rsplit(None, 1)[-1] if line.strip() else ""
+                if os.path.basename(path).startswith("libamd_comgr.so"):
+                    lib = os.path.dirname(path)
+                    if os.path.basename(lib) in ("lib", "lib64"):
+                        return os.path.dirname(lib)
+    except OSError:
+        pass
+    return None
+
+
+def remedy():
+    """How to point comgr at its own LLVM: the environment to set before the
+    process starts, with the ROCm comgr came from where it can be found."""
+    root = _rocm_root()
+    if root is None:
+        return "LLVM_PATH=<ROCm>/lib/llvm or ROCM_PATH=<ROCm> (the ROCm comgr comes from)"
+    return f"LLVM_PATH={root}/lib/llvm or ROCM_PATH={root}"
+
+
 def _turn_off(header):
     """Compile through hipRTC for the rest of the process, saying why once."""
-    global _comgr, _loaded
+    global _comgr, _loaded, _missing_header
     with _lock:
         if _comgr is None:
             return
+        _missing_header = header
         _comgr, _loaded = None, True
     warnings.warn(
         f"Tack's HIP backend: comgr cannot find {header!r}, which Tack's "
@@ -291,8 +318,10 @@ def _turn_off(header):
         "<ROCm>/llvm/lib/clang/<version>/include; it is missing where "
         "<ROCm>/llvm is not the LLVM that comgr was built with). Kernels "
         "compile through hipRTC from now on: the same code, but about four "
-        "times as slow to compile. TACK_HIP_COMPILER=hiprtc chooses hipRTC "
-        "without this warning.", RuntimeWarning, stacklevel=2)
+        "times as slow to compile. To use comgr, point it at its own LLVM "
+        f"before starting the process: {remedy()}. "
+        "TACK_HIP_COMPILER=hiprtc chooses hipRTC without this warning.",
+        RuntimeWarning, stacklevel=2)
 
 
 def needs_hiprtc(source):

@@ -41,7 +41,7 @@ from tack.dataset.dataset import Field, field_label
 from tack.dataset.ghosts import Ghosts
 from tack.dataset.global_ids import GlobalIds
 from tack.dataset.partitioned import PartitionedDataSet, common_origin, field_units
-from tack.dataset.point_locator import PointLocator, check_k, periodic_box
+from tack.dataset.point_locator import PointLocator, check_k, periodic_axes, periodic_box
 from tack.dataset.sets import Set
 from tack.dataset.spaces import H1, Constant, Values
 from tack.dataset.topology import UnstructuredTopology
@@ -162,7 +162,9 @@ def _ghosted(data, radius, k, periodic, around, fields, world):
         raise ValueError(f"ghost_points handles up to {1 << (63 - INDEX_BITS)} pieces")
     box = periodic_box(periodic)
     sides = np.zeros(3) if box is None else np.asarray(box[1]) - np.asarray(box[0])
-    codes = range(27) if box is not None else (_HOME,)
+    # Images across the periodic axes' faces alone (an open axis's side is 0).
+    axes = periodic_axes(box)
+    codes = [c for c in range(27) if not np.any(_SHIFTS[c][~axes])]
     hosts = {g: piece.positions().reshape(-1, 3).astype(np.float64)
              for g, piece in zip(blocks.local, pieces)}
     # Distances are measured in the geometry's type; a copy is sent a few of its
@@ -173,9 +175,9 @@ def _ghosted(data, radius, k, periodic, around, fields, world):
     eps = max((float(np.finfo(d.numpy_dtype).eps) for d in dtypes), default=0.0)
     slack = 8.0 * eps * (scale + float(radius or 0.0) + float(sides.max()))
     if radius is not None:
-        if box is not None and radius >= 0.5 * float(sides.min()):
+        if box is not None and radius >= 0.5 * float(sides[axes].min()):
             raise ValueError(f"a radius of {radius} reaches half the periodic box "
-                             f"({float(sides.min())} across): ghost less far")
+                             f"({float(sides[axes].min())} across): ghost less far")
         boxes = _boxes(blocks, hosts, around, origin)
         sends = _within(blocks, hosts, boxes, float(radius) + slack, sides, codes)
     else:
@@ -329,6 +331,7 @@ def _nearest(blocks, pieces, hosts, k, slack, sides, codes, box):
     # The k best of each owned point's candidates, by distance, then piece, image
     # and index; those of other pieces (or images) are fetched.
     requests = {}
+    too_far = False
     for g in blocks.local:
         n = len(hosts[g])
         ids, d2s = local[g]
@@ -352,9 +355,9 @@ def _nearest(blocks, pieces, hosts, k, slack, sides, codes, box):
         rank = np.arange(len(point)) - np.searchsorted(point, point, side="left")
         best = order[rank < k]
         if box is not None and len(best) and \
-                float(np.sqrt(distance[best].max())) >= 0.5 * float(sides.min()):
-            raise ValueError("an owned point's k nearest reach half the periodic box: "
-                             "take fewer, or a bigger box")
+                float(np.sqrt(distance[best].max())) >= 0.5 * float(sides[sides > 0].min()):
+            too_far = True
+            break
         away = best[(piece_of[best] != g) | (code_of[best] != _HOME)]
         requests[g] = {}
         for b in np.unique(piece_of[away]).tolist():
@@ -365,6 +368,9 @@ def _nearest(blocks, pieces, hosts, k, slack, sides, codes, box):
             requests[g][int(b)] = {
                 "index": tack.array(pairs[:, 1].copy(), tack.i64, device=blocks.device(g)),
                 "shift": tack.array(pairs[:, 0].copy(), tack.i64, device=blocks.device(g))}
+    if box is not None and any(blocks.world._allgather(too_far)):
+        raise ValueError("an owned point's k nearest reach half the periodic box: "
+                         "take fewer, or a bigger box")
     wanted = blocks.exchange(requests)
     return {g: {asker: (message["index"].numpy(), message["shift"].numpy())
                 for asker, message in wanted[g].items()} for g in blocks.local}

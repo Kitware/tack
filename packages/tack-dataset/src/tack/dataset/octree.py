@@ -322,6 +322,8 @@ class OctreeDataSet:
             self.level = tack.array(self._level.astype(np.int32), tack.i32)
             self.key = tack.array(self._key, tack.u64)
             self.marks = tack.array(marks, tack.u8)
+        # The tree is its structure, which the host copies above mirror: sealed.
+        arrays._seal((self.tree, self.level, self.key))
         self.fields = {}
         for name, values in (fields or {}).items():
             self.fields[name] = _reordered(values, order, device, len(order), name)

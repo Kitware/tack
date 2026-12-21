@@ -1093,7 +1093,7 @@ def amr_ghost_cells(amr, layers, fields):
     """``ghost_cells`` of an ``AMRDataSet``: each box grown by ``layers`` cells within
     its level's domain, its ghosts filled from its siblings or the coarser level."""
     grown = _grow(amr, layers, fields)
-    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden)
+    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden, grown.fills)
     # Only curvilinear boxes' positions need their hidden points, on the host.
     hidden_points = _hidden_by_box(grown.groups, grown.hidden, "points") if grown.need else {}
     d = amr.dimension
@@ -1132,7 +1132,7 @@ def amr_ghost_box_set(amr, layers, fields):
     grown = _grow(amr, layers, fields)
     if grown.need or len(grown.groups.blocks.local) > 1:
         raise NotImplementedError("a grown box set takes image boxes on one device a rank")
-    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden)
+    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden, grown.fills)
     if not grown.boxes:
         return box_set(amr, fields)                 # a rank without boxes: empty, its schema
     d = amr.dimension
@@ -1471,7 +1471,7 @@ _DUPLICATE = {"cells": Ghosts.DUPLICATECELL, "points": Ghosts.DUPLICATEPOINT}
 _HIDDEN = {"cells": Ghosts.HIDDENCELL, "points": Ghosts.HIDDENPOINT}
 
 
-def _grown_ghosts(amr, groups, extents, hidden):
+def _grown_ghosts(amr, groups, extents, hidden, fills):
     """Each local box's grown marks, ``{place: Ghosts}``, made on its group's device:
     each kind of mark one array a group, its boxes' views of it in the group's
     order, as the constructor lays them out. One launch a kind places the boxes'
@@ -1480,10 +1480,11 @@ def _grown_ghosts(amr, groups, extents, hidden):
     constructor's pairs and rows (`_box_pairs.pairs`, `amr._mark`; on a box's own
     entries they are set already, so setting them again changes nothing); the
     hidden bits where the fills found no source (``hidden[g]``, `_ghost_parts`'
-    places in the group's arrays, which are laid out as the marks are). Only the
-    box lists are on the host."""
+    places in the group's arrays, which are laid out as the marks are), and where
+    a source is hidden (`_hidden_sources`, through ``fills``). Only the box lists
+    are on the host."""
     d = amr.dimension
-    out = {}
+    out, wholes, any_hidden = {}, {}, {"cells": False, "points": False}
     for g in groups.blocks.local:
         members = groups.members[g]
         if not members:
@@ -1525,13 +1526,50 @@ def _grown_ghosts(amr, groups, extents, hidden):
                         found = _box_pairs.pairs(grown[here], boxes, d, closed)
                         # ``lower`` is false: _part_rows reads no global ids.
                         _mark(whole, bit, found, d, closed, False, level_starts, level_starts)
+                if len(whole) and not any_hidden[kind]:
+                    # The boxes' own hidden entries: only they are sources.
+                    found = tack.zeros((1,), tack.i32)
+                    _any_bit(whole, int(_HIDDEN[kind]), found)
+                    any_hidden[kind] = bool(found[0])
                 at = hidden[g][c]
                 if at.shape[0]:
                     _set_bits(at, _HIDDEN[kind], whole)
                 views[kind] = whole._row_views(starts)
+                wholes.setdefault(g, {})[kind] = whole
         for n, i in enumerate(members):
             out[i] = Ghosts._assembled(views["cells"][n], views["points"][n])
+    for kind in ("cells", "points"):
+        if any(amr.world._allgather(any_hidden[kind])):
+            _hidden_sources(groups, fills[kind], kind, wholes)
     return out
+
+
+def _hidden_sources(groups, fill, kind, wholes):
+    """Marks hidden each entry of ``kind`` the fill gives a hidden source, in the
+    groups' marks (``wholes[g][kind]``, in place): a ghost copied from a sibling's or
+    the coarser level's hidden cell (a ghost point: from any hidden point it is
+    interpolated from), so a ghost's mark says what its value is, as a box's own
+    marks do. The marks' hidden bits are filled as values are, as 0 or 1 by weight;
+    collective, as the fill is."""
+    bit = int(_HIDDEN[kind])
+    values, flags = [None] * len(groups.local), {}
+    for g in groups.blocks.local:
+        members = groups.members[g]
+        n = groups.size(g, kind)
+        with groups.blocks.device(g):
+            m = fill.boxes[g]["m"]
+            buffer = arrays._with_room(tack.zeros((n + m,), tack.f32), m)
+            if members and n:
+                _bit_flags(wholes[g][kind], bit, buffer)
+                for i, view in zip(members, buffer._row_views(
+                        np.append(groups.starts(g, kind), n))):
+                    values[i] = view
+            flags[g] = buffer
+    fill.run(values)
+    for g in groups.blocks.local:
+        if groups.members[g] and groups.size(g, kind):
+            with groups.blocks.device(g):
+                _flagged_bits(flags[g], bit, wholes[g][kind])
 
 
 def _joined_marks(given, sources):
@@ -1587,6 +1625,26 @@ def _grown_own_marks(rows, count, row_starts, starts, table, sources, own, bit, 
 def _set_bits(at, bit, marks):
     for i in range(at.shape[0]):
         marks[at[i]] = marks[at[i]] | bit
+
+
+@tack.kernel
+def _any_bit(marks, bit, found):
+    for i in range(marks.shape[0]):
+        if (tack.i32(marks[i]) & bit) != 0 and found[0] == 0:
+            tack.atomic_max(found, 0, 1)
+
+
+@tack.kernel
+def _bit_flags(marks, bit, flags):
+    for i in range(marks.shape[0]):
+        flags[i] = 1.0 if (tack.i32(marks[i]) & bit) != 0 else 0.0
+
+
+@tack.kernel
+def _flagged_bits(flags, bit, marks):
+    for i in range(marks.shape[0]):
+        if flags[i] > 0.0:
+            marks[i] = marks[i] | bit
 
 
 def _extrapolated(grid, hidden, dims):

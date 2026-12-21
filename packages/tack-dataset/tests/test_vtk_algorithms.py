@@ -529,11 +529,131 @@ def test_set_input_array_to_process_chooses_the_field():
     assert threshold(_two_of_one_name()).number_of_cells == 0
 
 
+def test_a_field_chosen_by_set_input_array_to_process_names_the_new_one():
+    """A filter whose new field takes the field's name takes the chosen one's."""
+    centers = ta.ValuesAtCenters()
+    centers.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS,
+                                   "RTData")
+    out = centers(_wavelet()())
+    assert "RTData" in out.cell_data.keys()
+
+
 def test_a_name_both_kinds_have_is_refused_unless_told_which():
     threshold = ta.Threshold(field="p", lower=0.0, upper=200.0)
     threshold.SetInputDataObject(0, _two_of_one_name())
     threshold.Update()
     assert threshold.error is not None
+
+
+class _Doubled(ta.TackAlgorithm):
+    """A filter of its own ``compute``: its chosen field doubled, as ``doubled``."""
+
+    OUTPUT = None
+    FIELDS = ("field",)
+    field = ta.Parameter(None, "the field to double")
+
+    def compute(self, data):
+        import copy
+
+        f = self.input_field(data)
+        if f is None:
+            return data
+        doubled = tack.empty_like(f.values)
+        _double(f.values, doubled)
+        out = copy.copy(data)
+        out.fields = {**data.fields, "doubled": td.Field(f.space, doubled, f.unit)}
+        return out
+
+
+@tack.kernel
+def _double(values, out):
+    for i in range(values.shape[0]):
+        out[i] = 2.0 * values[i]
+
+
+def test_a_filters_own_compute_reads_the_chosen_field():
+    grid = _two_of_one_name()
+    doubled = _Doubled()
+    doubled.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, "p")
+    out = doubled(grid)
+    np.testing.assert_allclose(np.asarray(out.point_data["doubled"]),
+                               2 * np.asarray(grid.point_data["p"]), rtol=1e-6)
+    doubled.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, "p")
+    out = doubled(grid)
+    np.testing.assert_allclose(np.asarray(out.cell_data["doubled"]), 2e6)
+    # A parameter set wins over the input arrays.
+    doubled.field = ("p", "points")
+    out = doubled(grid)
+    np.testing.assert_allclose(np.asarray(out.point_data["doubled"]),
+                               2 * np.asarray(grid.point_data["p"]), rtol=1e-6)
+
+
+def test_input_field_leaves_the_input_as_it_was_and_is_none_unchosen():
+    doubled = _Doubled()
+    out = doubled(_wavelet()())                  # nothing chosen: the input as it was
+    assert doubled.error is None and "doubled" not in out.point_data.keys()
+    doubled.field = "RTData"
+    source = _wavelet()                          # held: a port does not own its producer
+    doubled.SetInputConnection(source.GetOutputPort())
+    doubled.Update()
+    kept = doubled._dataset(doubled.GetInputDataObject(0, 0), doubled.device)
+    assert "doubled" not in kept.fields          # a new dataset, the kept one unchanged
+    with pytest.raises(ValueError, match="FIELDS"):
+        doubled.input_field(kept, "other")
+
+
+def test_input_field_names_both_kinds_unless_told_which():
+    doubled = _Doubled(field="p")
+    doubled.SetInputDataObject(0, _two_of_one_name())
+    doubled.Update()
+    assert isinstance(doubled.error, KeyError) and "2 fields" in str(doubled.error)
+
+
+def test_input_field_resolves_each_selection_on_the_current_piece():
+    class TwoFields(_Doubled):
+        FIELDS = ("field", "other")
+        other = ta.Parameter(None, "the second field")
+
+    data = ta._as_dataset(_two_of_one_name())
+    alg = TwoFields()
+    alg.SetInputArrayToProcess(1, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS, "p")
+    assert alg.input_field(data) is None
+    assert alg.input_field(data, "other") is data.fields["p", td.Constant]
+
+    class PointField:
+        def on(self, piece):
+            return piece.fields["p", td.H1]
+
+    alg.other = PointField()
+    assert alg.input_field(data, "other") is data.fields["p", td.H1]
+    alg.other = data.fields["p", td.Constant]
+    assert alg.input_field(data, "other") is alg.other
+    with pytest.raises(ValueError, match="another topology"):
+        alg.input_field(ta._as_dataset(_two_of_one_name()), "other")
+    alg.other = 17
+    with pytest.raises(TypeError, match="field argument"):
+        alg.input_field(data, "other")
+
+
+def test_input_field_uses_vtk_associations_for_cached_values():
+    data = ta._as_dataset(_two_of_one_name())
+    point = td.Field(td.Values(data, "points"), data.fields["p", td.H1].values)
+    cell = td.Field(td.Values(data, "cells"), data.fields["p", td.Constant].values)
+    data.fields["point_values"] = point
+    data.fields["cell_values"] = cell
+    alg = _Doubled()
+    for name, expected in (("p", data.fields["p", td.H1]), ("point_values", point),
+                           ("cell_values", cell)):
+        alg.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS_THEN_CELLS,
+                                   name)
+        assert alg.input_field(data) is expected
+    alg.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_NONE, "cell_values")
+    with pytest.raises(ValueError, match="point or cell"):
+        alg.input_field(data)
+    alg.SetInputArrayToProcess(0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS,
+                               vtk.vtkDataSetAttributes.SCALARS)
+    with pytest.raises(ValueError, match="by name"):
+        alg.input_field(data)
 
 
 # ── VTK's implicit functions ────────────────────────────────────────
@@ -549,6 +669,11 @@ def _boolean(operation):
 @pytest.mark.parametrize("vtk_function, tack_function", [
     (lambda: vtk.vtkPlane(origin=(1, 0, 0), normal=(1, 2, 0)),
      lambda: td.Plane((1, 0, 0), (1, 2, 0))),
+    # The offset is along the normal as given, not the unit one, as VTK moves it.
+    (lambda: vtk.vtkPlane(origin=(1, 0, 0), normal=(2, 0, 0), offset=1.5),
+     lambda: td.Plane((4, 0, 0), (1, 0, 0))),
+    (lambda: vtk.vtkPlane(origin=(1, 0, 0), normal=(0.3, -0.9, 0.2), axis_aligned=True),
+     lambda: td.Plane((1, 0, 0), (0, 1, 0))),
     (lambda: vtk.vtkSphere(center=(1, 0, 0), radius=5.0), lambda: td.Sphere((1, 0, 0), 5.0)),
     (lambda: vtk.vtkCylinder(center=(0, 1, 0), axis=(0, 0, 1), radius=4.0),
      lambda: td.Cylinder((0, 1, 0), (0, 0, 1), 4.0)),
@@ -2161,3 +2286,12 @@ def test_trees_with_empty_entries_reach_filters_over_pieces():
     empty = vtk.vtkPartitionedDataSet()
     alone = ta.GenerateGlobalIds()
     assert isinstance(alone(empty), vtk.vtkPartitionedDataSet) and alone.error is None
+
+
+def test_implicit_parameters_say_they_take_vtks_implicit_functions():
+    """``accepts``, for an application that edits a parameter: a type, then its
+    properties."""
+    for wrapper, name in ((ta.Clip, "by"), (ta.Isovolume, "by"), (ta.Slice, "function"),
+                          (ta.ExtractGeometry, "function"), (ta.ImplicitValues, "function")):
+        assert getattr(wrapper, name).accepts == "vtkImplicitFunction", (wrapper, name)
+    assert ta.Clip.value.accepts is None

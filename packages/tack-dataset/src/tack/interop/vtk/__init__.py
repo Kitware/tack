@@ -1319,7 +1319,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     polyhedral : str, optional
         ``None`` (default) reads polyhedra and polygons beside the shapes in
         one ``UnstructuredTopology``; ``"all"`` reads a grid of polyhedra as a
-        ``PolyhedralTopology``, every cell a polyhedron of its faces, and a
+        ``PolyhedralTopology``, every cell a polyhedron of its faces (read as
+        the default does, then ``tack.dataset.as_polyhedra``), and a
         grid of polygons as a ``PolygonalTopology``, its triangles and quads
         polygons too; ``"split"`` (deprecated since 0.8, removed in 0.9) gives
         a ``PartitionedDataSet``: its shaped cells one piece, its polyhedra
@@ -2141,7 +2142,25 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
 
             return _lagrange.to_dataset(grid, present, dtype or tack.f64, id_dtype, shift,
                                         _units_label, float_fields)
-    if isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present:
+    whole = isinstance(grid, vtkUnstructuredGrid) and polyhedral and 7 not in present
+    if whole:
+        from tack.dataset.shapes import _BY_ID
+
+        shaped = not (present - set(_BY_ID) - {42})
+    if whole and shaped:
+        # Read as VTK holds the cells, the shapes beside the polyhedra, then every
+        # cell a polyhedron (as_polyhedra): the shapes' faces from their tables, on
+        # the device, and only the polyhedra's matched by point set, where matching
+        # every face on the host was most of the time (#312).
+        from tack.dataset.algorithms.as_polyhedra import as_polyhedra
+
+        data = _vtk_to_dataset(grid, **{**options, "polyhedral": None}, placement=placement,
+                               _device=device, world=world, _stage=_stage)
+        return as_polyhedra(data)
+    if whole:
+        # A cell Tack has no shape for (VTK's pentagonal and hexagonal prisms): every
+        # cell's faces from VTK's face tables, matched by point set on the host, as
+        # before #312.
         topology = _polyhedral_topology(grid, orient=orient, id_dtype=id_dtype)
         geometry, geometry_dtype = _points_geometry(grid, shift, dtype, False)
     elif isinstance(grid, vtkUnstructuredGrid):
@@ -3100,13 +3119,30 @@ def _device_vtk_array(values, n_components=None, name=None):
     """A VTK array over ``values``' device memory (``_stored_on_device``): the VTK
     array ``values`` was shared from where there is one (of that name, if one is
     asked), else ``array_to_vtk`` -- of a copy, if ``values`` is read-only, which
-    a VTK array cannot be."""
+    a VTK array cannot be. A topology's own ids, read-only because they were handed
+    over to it (a filter's output's), are shared as before: VTK reads a mesh's ids
+    and never writes them, and a copy would cost the mesh's ids on the device (#323).
+    An owner's read-only view (``Array.read_only``) is still copied."""
+    from tack import arrays as tack_arrays
+    from tack.lang.array import HANDED_OVER_REMEDY
+
     source = getattr(values, "_vtk_source", None)
     if source is not None and (name is None or source.GetName() == name):
         return source
     if not values._writable:
-        values = values.copy()
+        handed = (getattr(values, "_why_read_only", None) == HANDED_OVER_REMEDY
+                  and not tack_arrays._root(values).sealed)
+        values = _for_vtk(values) if handed else values.copy()
     return array_to_vtk(values, n_components=n_components, name=name)
+
+
+def _for_vtk(values):
+    """``values``' memory as an array that exports it writable, for VTK alone."""
+    out = object.__new__(type(values))
+    out.__dict__.update((k, v) for k, v in vars(values).items()
+                        if k not in ("_sig", "_on_arrays", "_why_read_only"))
+    out._writable = True
+    return out
 
 
 def _set_values(attributes, name, values):

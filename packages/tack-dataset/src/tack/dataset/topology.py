@@ -25,11 +25,14 @@ Every id a topology stores or derives has its ``id_dtype`` (``tack.dataset.ids``
 """
 
 import math
+import threading
+import warnings
 
 import numpy as np
 
 import tack
 from tack import arrays
+from tack._deprecation import _outside_tack
 from tack.algorithms.scan import exclusive_scan
 from tack.algorithms.sort import argsort
 from tack.arrays import Cast, ConstantArray, CountingArray, _Implicit, _metadata, size_of
@@ -55,7 +58,8 @@ from tack.dataset.views import (
     _StructuredLines,
     _StructuredQuads,
 )
-from tack.lang.array import Array
+from tack.lang.array import HANDED_OVER_REMEDY as _HANDED_OVER
+from tack.lang.array import READ_ONLY_VIEW_REMEDY, Array
 from tack.runtime.dispatch import as_device, backend_of, get_backend, on_inputs_device, same_device
 
 __all__ = ["Edges", "Faces", "StructuredTopology", "UnstructuredTopology"]
@@ -277,14 +281,14 @@ def polyhedral_corners(topology):
     its group's part of `corner_layout`, by its position in the group: ``(offsets,
     total)``, ``offsets`` CSR (one more than the group's cells) in ``id_dtype``.
     Derived on first use and kept."""
-    if topology._polyhedral_corners is None:
+    if topology._current()._polyhedral_corners is None:
         group = next(g for g in topology.groups() if not g.shape.REFERENCE)
         offsets = tack.empty((group.count + 1,), topology.id_dtype)
         counts = tack.empty((group.count,), topology.id_dtype)
         if group.count:
             _point_counts(group.view(), counts)
         total = exclusive_scan(counts, offsets, group.count, close=True)
-        topology._polyhedral_corners = (offsets, int(total))
+        topology._polyhedral_corners = (_sealed(offsets), int(total))
     return topology._polyhedral_corners
 
 
@@ -310,6 +314,66 @@ class _OnItsArrays:
     @property
     def _device(self):
         return same_device(type(self).__name__, vars(self).values())
+
+
+# ── Structure read-only once built (#323, docs/design/plans/mutation-rules.md) ──
+
+class _Fixed:
+    """A topology's structural attribute (its ids, counts, dimensions): read-only, so
+    that nothing derived from it goes stale by its being reassigned (the
+    mutation-rules plan's D3). Stored as ``_<name>``; a topology reassigning
+    one is a new topology."""
+
+    def __init__(self, doc):
+        self.__doc__ = doc
+
+    def __set_name__(self, owner, name):
+        self.name = name
+        self.slot = "_" + name
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        try:
+            return obj.__dict__[self.slot]
+        except KeyError:
+            raise AttributeError(f"{type(obj).__name__} has no {self.name}") from None
+
+    def __set__(self, obj, value):
+        raise AttributeError(
+            f"a topology's {self.name} cannot be reassigned: what it derived (faces, edges, "
+            "links, spaces) follows it. Make a new topology, or write the arrays it was "
+            "given in place through the writable original (see Array.read_only)")
+
+
+def _sealed(value, keep=()):
+    """``value`` with the storage of every array in it sealed (`tack.arrays._seal`),
+    but for storage one of ``keep``'s arrays owns (a topology's given arrays, which
+    derived views such as a group's rows share): a topology's derived structure,
+    read-only once built. Arrays, implicit arrays, tuples, lists, and what holds
+    them (cell groups, faces, edges); a topology or a dataset within is not entered.
+    An array that cannot write is left alone too: a given array handed over, or a
+    view of one (a group's rows), whose storage the caller may own."""
+    arrays._seal([a for a in arrays._stored(_arrays_in(value, set())) if a._writable],
+                 keep=keep)
+    return value
+
+
+def _arrays_in(value, seen):
+    """The arrays and implicit arrays in ``value`` (`_sealed`)."""
+    if isinstance(value, (Array, _Implicit)):
+        return [value]
+    if id(value) in seen:
+        return []
+    seen.add(id(value))
+    if isinstance(value, (list, tuple)):
+        return [a for v in value for a in _arrays_in(v, seen)]
+    if isinstance(value, dict):
+        return [a for v in value.values() for a in _arrays_in(v, seen)]
+    if isinstance(value, (DomainGroup, _OnItsArrays)):
+        return [a for v in vars(value).values() if not isinstance(v, _Topology)
+                for a in _arrays_in(v, seen)]
+    return []
 
 
 @tack.kernel
@@ -426,6 +490,11 @@ def lines_only(topology):
     return isinstance(topology, _Topology) and topology.dimension == 1
 
 
+#: Held while a topology derives its structure again (`_Topology._current`): rare,
+#: so one for every topology.
+_REBUILDING = threading.RLock()
+
+
 class _Topology:
     """What both kinds share: the derived faces and edges, made once and kept.
 
@@ -437,6 +506,8 @@ class _Topology:
     _faces = None
     _edges = None
     _point_links = None
+    _groups = None
+    _cell_points = None
     #: Where a mixed topology's polyhedra have their corners (`polyhedral_corners`).
     _polyhedral_corners = None
     #: Whether polyhedra stand beside shaped cells (`UnstructuredTopology`'s).
@@ -467,6 +538,120 @@ class _Topology:
 
     #: The arrays it is built from, which say its device.
     _STORED = ()
+
+    num_cells = _Fixed("The number of cells.")
+    num_points = _Fixed("The number of points.")
+    id_dtype = _Fixed("The type of every id it stores or derives, ``tack.i32`` or ``tack.i64``.")
+
+    #: How many times it has derived its structure again, the arrays it was given
+    #: having been written (`_current`); a space laid out by its derived structure
+    #: records it, and refuses to be used once it has moved.
+    _structure = 0
+    #: The storage of the arrays it was given that may still be written -- by an
+    #: owner who kept the writable original (``Array.read_only``) -- with the write
+    #: count each had when its structure was derived (`_settle`, `_current`).
+    _watched = ()
+    #: The implicit arrays among them (a ``CountingArray`` connectivity) with their
+    #: numbers' token when its structure was derived (`tack.arrays._revision`): an
+    #: implicit array's numbers can be set, which changes its values with no write.
+    _implicit = ()
+    #: What it keeps when it derives its structure again: what its constructor set.
+    _own = frozenset()
+
+    def _settle(self, given):
+        """End a constructor: the arrays the caller gave (``given``) that it keeps are
+        handed over -- read-only to whoever holds them (`tack.arrays._hand_over`) --
+        what it converted or made is sealed, and the storage that may still be
+        written (the given arrays') is watched (`_current`)."""
+        stored = [self.__dict__.get("_" + name) for name in self._STORED]
+        kept = {id(arrays._root(a)) for a in arrays._stored(stored)}
+        handed = [a for a in arrays._stored(given) if id(arrays._root(a)) in kept]
+        copied = [a for a in arrays._stored(given) if id(arrays._root(a)) not in kept
+                  and getattr(a, "_why_read_only", None) == READ_ONLY_VIEW_REMEDY]
+        if copied:
+            # A read-only view says its owner keeps the array to write: converted, the
+            # topology holds a copy, and the owner's writes would not reach it.
+            warnings.warn(
+                f"{len(copied)} read-only views given to {type(self).__name__} were "
+                f"converted ({', '.join(sorted({str(a.dtype) for a in copied}))} to "
+                f"{self.id_dtype}): it keeps copies, and writes to the arrays they view "
+                f"will not reach it; give ids of {self.id_dtype}, or id_dtype= theirs",
+                RuntimeWarning, stacklevel=_outside_tack())
+        arrays._hand_over(handed, _HANDED_OVER)
+        arrays._seal(stored, keep=handed)
+        self._watch()
+        self._own = frozenset(k for k, v in self.__dict__.items() if v is not None)
+
+    def _watch(self):
+        given = [self.__dict__.get("_" + name) for name in self._STORED]
+        roots = {}
+        for array in arrays._stored(given):
+            root = arrays._root(array)
+            if not root.sealed:
+                roots[id(root)] = root
+        self._watched = tuple((root, root.version) for root in roots.values())
+        implicit = tuple(v for v in given if isinstance(v, arrays._Implicit))
+        self._implicit = (implicit, arrays._revision(implicit)) if implicit else ()
+
+    def _stale(self):
+        for root, version in self._watched:
+            if root.version != version:
+                return True
+        return bool(self._implicit) and arrays._revision(self._implicit[0]) != self._implicit[1]
+
+    def _current(self):
+        """Itself, its derived structure dropped if the arrays it was given have been
+        written since it was derived: an owner writing a mesh in place between steps
+        (it gave ``connectivity.read_only()`` and kept ``connectivity``). Everything
+        derived (faces, edges, links, groups, locators, the boundary) is derived
+        again on demand, its ids checked as at construction (in debug mode), and
+        spaces laid out by the old structure are refused (`Space._current`). Every
+        entry point to derived structure calls it first: one check for the
+        topology, not one per cache."""
+        if self._stale():
+            # One thread rebuilds; another finding it stale too waits, and finds it
+            # current. Writes concurrent with reads are the owner's to order.
+            with _REBUILDING:
+                if self._stale():
+                    self._rebuild()
+        return self
+
+    def _rebuild(self):
+        if _checks_ids():
+            _refuse(f"{type(self).__name__} rebuilt", self._id_problems())
+        own = self._own | {"_own", "_watched", "_implicit", "_structure"}
+        spaces = self.__dict__.get("_spaces")
+        # The names first, at once: another thread may be adding a derived array.
+        for name in tuple(self.__dict__):
+            if name not in own:
+                self.__dict__.pop(name, None)
+        if spaces:
+            # Spaces on points and cells do not follow the derived structure: they
+            # stay the topology's, the same objects, but what they made from it
+            # (addressing by its groups, tables) is let go; the others are made again.
+            kept = {}
+            for key, ref in spaces.items():
+                space = ref()
+                if space is not None and not space._follows_structure:
+                    space._forget()
+                    kept[key] = ref
+            self._spaces = kept
+        # Current again before the hook runs, so that nothing it asks for (a space)
+        # finds the topology stale and rebuilds it again.
+        self._structure += 1
+        self._watch()
+        self._rebuilt()
+
+    def _rebuilt(self):
+        """What a topology derives in its constructor, derived again (`_rebuild`)."""
+
+    def _derived(self, value):
+        """``value``, derived structure it keeps, sealed but where it shares the
+        storage of the arrays it was given (`_sealed`)."""
+        return _sealed(value, keep=[self.__dict__.get("_" + name) for name in self._STORED])
+
+    def _id_problems(self):
+        return []
 
     def validate(self):
         """Check the arrays it is built from, on their device, reading back a few
@@ -511,7 +696,7 @@ class _Topology:
         entries)``, CSR by point in ``id_dtype``, ``entries`` indexing the (cell,
         corner) layout of ``corner_layout`` in increasing order. Bucketed by point,
         as VTK builds its cell links, rather than sorted."""
-        if self._point_links is None:
+        if self._current()._point_links is None:
             start_of, total = corner_layout(self)
             groups = [g for g in self.groups() if g.count]
             connectivity = getattr(self, "connectivity", None)
@@ -523,7 +708,7 @@ class _Topology:
             else:
                 keys = corner_keys(self, start_of, total)
             order, offsets = bucket_order(keys, self.num_points, self.id_dtype)
-            self._point_links = (offsets, order)
+            self._point_links = self._derived((offsets, order))
         return self._point_links
 
     @property
@@ -536,21 +721,21 @@ class _Topology:
         """The faces (``Faces``): codimension 1 of the cells of the highest
         dimension -- polygons of a 3D mesh, edges of a 2D one. Derived on first
         use and kept."""
-        if self._faces is None:
+        if self._current()._faces is None:
             if lines_only(self):
                 # Lines declare no faces (a line's would be its end points),
                 # and deriving none made a line mesh's boundary empty.
                 raise NotImplementedError(
                     "the faces of a mesh of lines (a 1D grid's, say) are not derived: "
                     "their faces would be points. A PolylineTopology's are its chains' ends")
-            self._faces = Faces._derive(self)
+            self._faces = self._derived(Faces._derive(self))
         return self._faces
 
     @on_inputs_device
     def edges(self):
         """The edges of every cell (``Edges``), derived on first use and kept."""
-        if self._edges is None:
-            self._edges = Edges._derive(self)
+        if self._current()._edges is None:
+            self._edges = self._derived(Edges._derive(self))
         return self._edges
 
     def groups(self):
@@ -647,6 +832,20 @@ class UnstructuredTopology(_Topology):
     _POLYHEDRAL = ("face_offsets", "face_points", "cell_face_offsets", "cell_faces",
                    "cell_face_sides")
 
+    types = _Fixed("Each cell's VTK type, ``u8``.")
+    offsets = _Fixed("Where each cell's point ids start in ``connectivity``, and one more "
+                     "entry.")
+    connectivity = _Fixed("The cells' point ids.")
+    face_offsets = _Fixed("Where each polyhedral face's (or polygon edge's) points start "
+                          "in ``face_points``, and one more entry.")
+    face_points = _Fixed("The polyhedral faces' (or polygon edges') points.")
+    cell_face_offsets = _Fixed("Where each cell's faces start in ``cell_faces``, and one "
+                               "more entry.")
+    cell_faces = _Fixed("Each polyhedron's (or polygon's) faces (edges).")
+    cell_face_sides = _Fixed("Per ``cell_faces`` entry, 0 where the face is wound out of "
+                             "the cell and 1 where into it.")
+    num_polyhedral_faces = _Fixed("The number of polyhedral faces (or polygon edges).")
+
     @property
     def mixed(self):
         """Tells whether polyhedra or polygons stand beside the shapes.
@@ -671,8 +870,8 @@ class UnstructuredTopology(_Topology):
     @on_inputs_device
     def __init__(self, types, offsets, connectivity, num_points=None, id_dtype=None,
                  polyhedra=None):
-        self.types = _as_field(types, tack.u8)
-        self.num_cells = size_of(self.types)
+        self._types = _as_field(types, tack.u8)
+        self._num_cells = size_of(self.types)
         offsets, connectivity = (v if isinstance(v, _Implicit) else ids.host_or_field(v)
                                  for v in (offsets, connectivity))
         if size_of(offsets) != self.num_cells + 1:
@@ -682,7 +881,7 @@ class UnstructuredTopology(_Topology):
             used = (connectivity.numpy() if isinstance(connectivity, (Array, _Implicit))
                     else connectivity)
             num_points = int(used.max()) + 1 if used.size else 0
-        self.num_points = int(num_points)
+        self._num_points = int(num_points)
         extent = max(self.num_points, size_of(connectivity), 12 * self.num_cells)
         faces = None
         if polyhedra is not None:
@@ -698,14 +897,14 @@ class UnstructuredTopology(_Topology):
                                     for v in (offsets, connectivity)):
             id_dtype = tack.i64
         given = [v for v in (offsets, connectivity, *(faces or ())) if isinstance(v, Array)]
-        self.id_dtype = ids.choose(id_dtype, extent, given=given)
-        self.offsets = _ids_of(offsets, self.id_dtype)
-        self.connectivity = _ids_of(connectivity, self.id_dtype)
+        self._id_dtype = ids.choose(id_dtype, extent, given=given)
+        self._offsets = _ids_of(offsets, self.id_dtype)
+        self._connectivity = _ids_of(connectivity, self.id_dtype)
         if faces is not None:
-            (self.face_offsets, self.face_points, self.cell_face_offsets,
-             self.cell_faces) = (_ids_of(v, self.id_dtype) for v in faces)
-            self.cell_face_sides = _as_field(polyhedra[4], tack.u8)
-            self.num_polyhedral_faces = size_of(self.face_offsets) - 1
+            (self._face_offsets, self._face_points, self._cell_face_offsets,
+             self._cell_faces) = (_ids_of(v, self.id_dtype) for v in faces)
+            self._cell_face_sides = _as_field(polyhedra[4], tack.u8)
+            self._num_polyhedral_faces = size_of(self.face_offsets) - 1
             if size_of(self.cell_face_offsets) != self.num_cells + 1:
                 raise ValueError(f"cell_face_offsets needs an entry per cell and one more, "
                                  f"{self.num_cells + 1}, not {size_of(self.cell_face_offsets)}")
@@ -718,6 +917,8 @@ class UnstructuredTopology(_Topology):
         self._groups = None
         if _checks_ids():
             _refuse("unstructured topology", self._id_problems())
+        self._settle((types, offsets, connectivity, *(faces or ()),
+                      *(polyhedra[4:] if polyhedra is not None else ())))
 
     def _id_problems(self):
         found = _csr_problems(self.offsets, self.connectivity, self.num_points, "offsets",
@@ -811,19 +1012,19 @@ class UnstructuredTopology(_Topology):
             ``(offsets, point_ids)``, CSR in ``id_dtype``, as a polyhedral or
             polyline topology gives them.
         """
-        if self._cell_points is None:
+        if self._current()._cell_points is None:
             from tack.dataset.polyhedra import _counting, _derive_cell_points
 
             # Each cell as its one "face": its run of the connectivity.
             identity = tack.empty((self.num_cells + 1,), self.id_dtype)
             _counting(identity)
-            self._cell_points = _derive_cell_points(self, identity, identity, self.offsets,
-                                                    self.connectivity)
+            self._cell_points = self._derived(_derive_cell_points(
+                self, identity, identity, self.offsets, self.connectivity))
         return self._cell_points
 
     @on_inputs_device
     def groups(self):
-        if self._groups is not None:
+        if self._current()._groups is not None:
             return self._groups
         n = self.num_cells
         groups = []
@@ -846,7 +1047,7 @@ class UnstructuredTopology(_Topology):
         if bad[0]:
             raise ValueError(f"{bad[0]} cells have a point count that does not "
                              "match their type")
-        self._groups = groups
+        self._groups = self._derived(groups)
         return groups
 
     def _known(self, present):
@@ -898,9 +1099,10 @@ class UnstructuredTopology(_Topology):
                              "polygons: neighbouring polygons wound opposite ways")
         face_offsets = tack.empty((count + 1,), idt)
         _every_other(face_offsets)
-        (self.face_offsets, self.face_points, self.cell_face_offsets, self.cell_faces,
-         self.cell_face_sides) = face_offsets, face_points, starts, cell_faces, cell_face_sides
-        self.num_polyhedral_faces = count
+        (self._face_offsets, self._face_points, self._cell_face_offsets, self._cell_faces,
+         self._cell_face_sides) = self._derived(
+            (face_offsets, face_points, starts, cell_faces, cell_face_sides))
+        self._num_polyhedral_faces = count
         self.has_polygons = True
 
     def _gathered(self, t, order, start, count, bad):
@@ -975,6 +1177,9 @@ class StructuredTopology(_Topology):
     _KINDS = {1: (_StructuredLines, shapes.Line), 2: (_StructuredQuads, shapes.Quad),
               3: (_StructuredHexahedra, shapes.Hexahedron)}
 
+    point_dims = _Fixed("The number of points along each axis.")
+    offset = _Fixed("The grid index of its first point in a larger grid, one per axis.")
+
     def __init__(self, point_dims, id_dtype=None, device=None, offset=None):
         point_dims = tuple(int(d) for d in point_dims)
         if not 1 <= len(point_dims) <= 3 or min(point_dims) < 2:
@@ -983,11 +1188,11 @@ class StructuredTopology(_Topology):
         if len(offset) != len(point_dims):
             raise ValueError(f"offset needs one index per axis ({len(point_dims)}), not "
                              f"{offset}")
-        self.point_dims = point_dims
-        self.offset = offset
-        self.num_cells = math.prod(d - 1 for d in point_dims)
-        self.num_points = math.prod(point_dims)
-        self.id_dtype = ids.choose(id_dtype, max(self.num_points, 12 * self.num_cells))
+        self._point_dims = point_dims
+        self._offset = offset
+        self._num_cells = math.prod(d - 1 for d in point_dims)
+        self._num_points = math.prod(point_dims)
+        self._id_dtype = ids.choose(id_dtype, max(self.num_points, 12 * self.num_cells))
         kind, shape = self._KINDS[len(point_dims)]
         dims = point_dims + (1,) * (3 - len(point_dims))
         # One group, kept: derived incidence is laid out per group.
@@ -1004,14 +1209,15 @@ class StructuredTopology(_Topology):
         for them, ``backend`` a backend. For the thousands of boxes of an AMR
         hierarchy (``test_assembled_datasets_are_constructed_ones``)."""
         out = cls.__new__(cls)
-        out.point_dims = point_dims
-        out.offset = offset
+        fields = out.__dict__
+        fields["_point_dims"] = point_dims
+        fields["_offset"] = offset
         dims = point_dims + (1,) * (3 - len(point_dims))
         nx, ny, nz = dims
         cells = (nx - 1) * max(ny - 1, 1) * max(nz - 1, 1)
-        out.num_cells = cells
-        out.num_points = nx * ny * nz
-        out.id_dtype = id_dtype
+        fields["_num_cells"] = cells
+        fields["_num_points"] = nx * ny * nz
+        fields["_id_dtype"] = id_dtype
         kind, shape = cls._KINDS[len(point_dims)]
         out._groups = [DomainGroup(kind, shape, (*dims, cells), cells, 0)]
         out._found_device = backend
@@ -2367,7 +2573,7 @@ class Faces(_OnItsArrays):
                                           (topology.face_offsets, topology.face_points,
                                            face_ids, self.sides, count), count, 0))
         if subset is None:
-            self._groups = groups
+            self._groups = _sealed(groups)
         return groups
 
     @on_inputs_device
@@ -2384,7 +2590,7 @@ class Faces(_OnItsArrays):
             boundary = tack.empty((count,), self.id_dtype)
             if count:
                 _compact_ids(flags, slots, boundary)
-            self._boundary = boundary
+            self._boundary = _sealed(boundary)
         return self._boundary
 
 

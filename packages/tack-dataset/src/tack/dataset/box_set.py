@@ -35,7 +35,7 @@ import tack
 from tack import arrays
 from tack.arrays import _Implicit, _metadata
 from tack.dataset import ids, shapes
-from tack.dataset.topology import _Topology
+from tack.dataset.topology import _Fixed, _sealed, _Topology
 from tack.dataset.views import DomainGroup
 
 __all__ = ["FILTERS", "BoxSetTopology", "box_set"]
@@ -44,12 +44,14 @@ __all__ = ["FILTERS", "BoxSetTopology", "box_set"]
 #: hierarchy-aware ones, its own way; each on the list with a test that it gives what
 #: it gives box by box (D5). Any other filter refuses a hierarchy by name.
 FILTERS = ("advect", "average_down", "cell_centers", "cell_geometry", "cell_quality",
-           "clip", "contour", "cross", "dot", "entropy", "extract_cells",
-           "extract_geometry", "extract_points", "extract_surface", "finite_differences",
-           "flow_quantities", "ghost_cells", "gradients", "implicit_values", "integrate",
-           "isovolume", "log_values", "magnitude", "mask", "mask_points",
-           "point_elevation", "probe", "project", "slice", "slice_plane", "statistics",
-           "streamlines", "subdivide", "tetrahedralize", "threshold", "update_ghosts",
+           "clip", "connected_components", "contour", "cross", "divergence", "dot",
+           "entropy", "extract_cells", "extract_geometry", "extract_points",
+           "extract_surface", "face_centers", "face_geometry", "finite_differences",
+           "flow_quantities", "ghost_cells", "gradients", "implicit_values",
+           "integrate", "isovolume", "log_values", "magnitude", "mask", "mask_points",
+           "net_flux", "perot", "point_elevation", "probe", "project", "slice",
+           "slice_plane", "statistics", "streamlines", "subdivide", "tetrahedralize",
+           "threshold", "update_ghosts", "upwind_flux",
            "values_at_centers", "voxelize")
 
 
@@ -435,27 +437,33 @@ class BoxSetTopology(_Topology):
     reference_cells = True
     _STORED = ("cell_start", "point_start")
 
+    box_cells = _Fixed("Each box's cells along each axis, ``(n, 3)``.")
+    cell_start = _Fixed("Each box's first cell id.")
+    point_start = _Fixed("Each box's first point id.")
+
     def __init__(self, cells, dimension, device):
-        cells = np.asarray(cells, np.int64).reshape(-1, 3)
+        # Its own copy, read-only: the boxes' dimensions are the structure the starts
+        # and groups were made from, which neither the caller nor a reader may change.
+        cells = np.array(cells, np.int64).reshape(-1, 3)
+        cells.setflags(write=False)
         if dimension not in (2, 3):
             raise ValueError(f"a box set's boxes have 2 or 3 dimensions, not {dimension}")
         self._dimension = int(dimension)
         live = np.arange(3) < dimension
         counts = np.prod(cells, axis=1)
         points = np.prod(np.where(live, cells + 1, 1), axis=1)
-        #: Each box's cells along each axis.
-        self.box_cells = cells
-        self.num_cells = int(counts.sum())
-        self.num_points = int(points.sum())
-        self.id_dtype = ids.choose(None, max(self.num_points, 12 * self.num_cells, 1))
+        self._box_cells = cells
+        self._num_cells = int(counts.sum())
+        self._num_points = int(points.sum())
+        self._id_dtype = ids.choose(None, max(self.num_points, 12 * self.num_cells, 1))
         npt = self.id_dtype.numpy_dtype
         kind = _BoxSetHexahedra if dimension == 3 else _BoxSetQuads
         shape = shapes.Hexahedron if dimension == 3 else shapes.Quad
         with device:
-            self.cell_start = tack.array(np.concatenate([[0], np.cumsum(counts)[:-1]])
-                                         .astype(npt), self.id_dtype)
-            self.point_start = tack.array(np.concatenate([[0], np.cumsum(points)[:-1]])
+            self._cell_start = tack.array(np.concatenate([[0], np.cumsum(counts)[:-1]])
                                           .astype(npt), self.id_dtype)
+            self._point_start = tack.array(np.concatenate([[0], np.cumsum(points)[:-1]])
+                                           .astype(npt), self.id_dtype)
             by_shape = {}
             for b, box in enumerate(map(tuple, cells)):
                 by_shape.setdefault(box, []).append(b)
@@ -468,6 +476,8 @@ class BoxSetTopology(_Topology):
                     kind, shape, (int(cx), int(cy), int(cz), boxes, self.cell_start,
                                   self.point_start, count), count, start))
                 start += count
+        # Its arrays are its own, made here: sealed, the structure of the boxes.
+        _sealed((self._cell_start, self._point_start, self._groups))
         self._found_device = getattr(device, "_backend", device)
 
     @property
@@ -495,6 +505,23 @@ class BoxSetTopology(_Topology):
 
     def groups(self):
         return self._groups
+
+    def faces(self):
+        """Gives its faces, numbered by index: each box's own (``_box_faces``).
+
+        Returns
+        -------
+        BoxSetFaces
+            The faces' count, each box's first face, and the tables of any mesh's
+            faces (``rows``, ``kinds``, ``sides``, ``groups()``, ``boundary()``),
+            implicit arrays computed from a face's number; a cell's faces come from
+            its index, and their normals, areas and centres from its box's image.
+        """
+        if self._faces is None:
+            from tack.dataset._box_faces import BoxSetFaces
+
+            self._faces = BoxSetFaces(self)
+        return self._faces
 
 
 def _image_rows(boxes, dimension):
@@ -613,6 +640,9 @@ def _parts(amr, level=None):
         # get_box_ijk takes indices in this layout. A DataSet can pair the same
         # point array with another topology of equal size and different boxes.
         positions._box_cells = topology.box_cells
+        # Axis-normal fluxes and cuboid Perot averages assume positive live spacings.
+        if np.all(rows[:, 3:3 + amr.dimension] > 0):
+            positions._positive_spacing = arrays._revision(positions.spacing)
     kept[level] = (topology, positions, frame, dtype, device, schema)
     return kept[level]
 

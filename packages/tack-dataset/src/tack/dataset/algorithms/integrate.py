@@ -58,20 +58,29 @@ def _element(m, dimension):
     return out
 
 
-@tack.kernel
-def _cell_measures(cells, points, weights, measures, centroids):
-    # Each cell's measure and centroid: the quadrature's weights times the measure
-    # element, and the positions those weigh.
-    for c in cells:
-        e = cells.entity_id(c)
-        m = weights[0] * 0.0
-        x = cells.position(c, points[0]) * 0.0
-        for q in range(weights.shape[0]):
-            d = weights[q] * _element(cells.geometry_jacobian(c, points[q]), cells.DIMENSION)
+@tack.device_class
+class _Quadrature:
+    """A cell's measure and centroid through its own map, by the rule ``points``,
+    ``weights``: the weights times the measure element, and the positions those
+    weigh (a curved geometry's ``cell_geometry``, ``cell_measures``)."""
+
+    def __init__(self, points, weights):
+        self.points = points
+        self.weights = weights
+
+    @tack.func
+    def geometry(self, cells, c):
+        m = self.weights[0] * 0.0
+        x = cells.position(c, self.points[0]) * 0.0
+        for q in range(self.weights.shape[0]):
+            d = self.weights[q] * _element(cells.geometry_jacobian(c, self.points[q]),
+                                           cells.DIMENSION)
             m += d
-            x += d * cells.position(c, points[q])
-        measures[e] = m
-        centroids[e] = x / m if m > 0.0 else cells.position(c, cells.parametric_center())
+            x += d * cells.position(c, self.points[q])
+        centroid = cells.position(c, cells.parametric_center())
+        if m > 0.0:
+            centroid = x / m
+        return m, centroid
 
 
 @tack.func
@@ -764,17 +773,24 @@ def cell_measures(data, n=None):
     """``(measures, centroids)`` of every cell with a reference element, by quadrature
     (``n`` points an axis, by default enough for the geometry): the curved cells'
     ``cell_geometry``."""
+    from tack.dataset.algorithms.cell_geometry import _measured
+
     vec = tack.vec(3, data.dtype)
     measures = tack.empty((data.num_cells,), data.dtype)
     centroids = tack.empty((data.num_cells,), vec)
-    given = n
-    n = _points_per_axis(data, 0) if n is None else n
     for group in data.launch_groups("cells", []):
         if group.count:
-            m = n if given is not None else _per_axis(group.shape, n)
-            _cell_measures(data.domain_view("cells", group), *_tables(data, group.shape, m),
-                           measures, centroids)
+            _measured(data.domain_view("cells", group), _quadrature_of(data, group, n),
+                      measures, centroids)
     return measures, centroids
+
+
+def _quadrature_of(data, group, n=None):
+    """``_Quadrature`` for ``group``'s cells: ``n`` points an axis, by default enough
+    for the geometry (at least ``_QUAD_POINTS`` on a quad)."""
+    if n is None:
+        n = _per_axis(group.shape, _points_per_axis(data, 0))
+    return _Quadrature(*_tables(data, group.shape, n))
 
 
 def _group_integrals(data, field, group, order, out):

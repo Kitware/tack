@@ -43,10 +43,6 @@ class Pair:
     vtk_values: Callable = None       # VTK output -> host array
     tack_values: Callable = None      # Tack result -> host array
     others: dict = field(default_factory=dict)    # other VTK implementations
-    # The Tack result is kept with the mesh (``mesh_kept``: ``cell_geometry``), so a
-    # warm run on the same dataset would read it back: warm runs get a new dataset
-    # on the same topology, which keeps what the topology derived but not this.
-    kept_with_mesh: bool = False
 
 
 def _center(mesh):
@@ -238,8 +234,7 @@ PAIRS = [
          point_fields=("p",), output="surface"),
     Pair("cell volume",
          vtk=_cell_size, vtk_values=_cell_array("Volume"),
-         tack=lambda d, m: _tack()[1].cell_geometry(d)[0], tack_values=_host,
-         kept_with_mesh=True),
+         tack=lambda d, m: _tack()[1].cell_geometry(d)[0], tack_values=_host),
     # VTK's vtkPointDataToCellData takes the mean of a cell's points; Tack's
     # ``project`` into Constant is the integral average by default (since 0.7), a
     # quadrature over each cell: ``average="nodes"`` is the mean, like for like.

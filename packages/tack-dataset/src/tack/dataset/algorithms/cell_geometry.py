@@ -44,12 +44,20 @@ def _divergence_geometry(cells, c):
     return six / 6.0, centroid
 
 
-@tack.kernel
-def _cell_geometry(cells, volumes, centroids):
-    for c in cells:
-        volume, centroid = _divergence_geometry(cells, c)
-        volumes[cells.entity_id(c)] = volume
-        centroids[cells.entity_id(c)] = centroid
+# ── How each group's cells are measured ─────────────────────────────
+#
+# One device class a way of measuring, ``geometry(cells, c)`` giving a cell's
+# ``(measure, centroid)``: ``_measured`` writes both for ``cell_geometry``, and
+# ``integrate`` computes the measure where it sums it (``_group_geometry``
+# chooses one for a group), so the two take the same bits.
+
+@tack.device_class
+class _ByFaces:
+    """A 3D cell's volume by the divergence theorem over its faces."""
+
+    @tack.func
+    def geometry(self, cells, c):
+        return _divergence_geometry(cells, c)
 
 
 @tack.func
@@ -82,9 +90,12 @@ def _signed_twice_area(a, b, unit):
     return twice if cross.dot(unit) >= 0.0 else -twice
 
 
-@tack.kernel
-def _polygon_geometry(cells, areas, centroids):
-    for c in cells:
+@tack.device_class
+class _Fan:
+    """A polygon's area: the fan of triangles from its points' mean."""
+
+    @tack.func
+    def geometry(self, cells, c):
         # The fan of triangles from its points' mean, as Tack interpolates and
         # locates in a polygon: each triangle's own area, signed by the polygon's
         # normal (Newell's, over its edges walked its way), so a non-planar polygon
@@ -108,58 +119,68 @@ def _polygon_geometry(cells, areas, centroids):
             t = _signed_twice_area(a, b, unit)
             twice += t
             weighted += t * (a + b)
-        areas[cells.entity_id(c)] = 0.5 * twice
+        # With no area to weight by: the mean of its points.
+        centroid = origin + xc
         if twice != 0.0:
-            centroids[cells.entity_id(c)] = origin + xc + weighted / (3.0 * twice)
-        else:
-            # No area to weight by: the mean of its points.
-            centroids[cells.entity_id(c)] = origin + xc
+            centroid = origin + xc + weighted / (3.0 * twice)
+        return 0.5 * twice, centroid
 
 
 #: A 2D shape's corners in order round it.
 _ROUND = {shapes.Triangle: (0, 1, 2), shapes.Quad: (0, 1, 2, 3), shapes.Pixel: (0, 1, 3, 2)}
 
 
-@tack.kernel
-def _corner_polygon_geometry(cells, order, areas, centroids):
-    # As _polygon_geometry, round the shape's corners: a triangle, quad or pixel
-    # among cells of a higher dimension, whose views have no sides of it.
-    for c in cells:
-        size = order.shape[0]
-        origin = cells.corner_position(c, order[0])
+@tack.device_class
+class _Round:
+    """As ``_Fan``, round the shape's corners in ``order``: a triangle, quad or pixel
+    among cells of a higher dimension, whose views have no sides of it."""
+
+    def __init__(self, order):
+        self.order = order
+
+    @tack.func
+    def geometry(self, cells, c):
+        size = self.order.shape[0]
+        origin = cells.corner_position(c, self.order[0])
         n = tack.vec3(0.0, 0.0, 0.0)
         for k in range(size):
-            n += (cells.corner_position(c, order[k]) - origin).cross(
-                cells.corner_position(c, order[k + 1 if k + 1 < size else 0]) - origin)
+            n += (cells.corner_position(c, self.order[k]) - origin).cross(
+                cells.corner_position(c, self.order[k + 1 if k + 1 < size else 0]) - origin)
         length = n.norm()
         unit = n / length if length > 0.0 else n
         xc = tack.vec3(0.0, 0.0, 0.0)
         for k in range(size):
-            xc += cells.corner_position(c, order[k]) - origin
+            xc += cells.corner_position(c, self.order[k]) - origin
         xc = xc / size
         twice = 0.0
         weighted = tack.vec3(0.0, 0.0, 0.0)
         for k in range(size):
-            a = cells.corner_position(c, order[k]) - origin - xc
-            b = cells.corner_position(c, order[k + 1 if k + 1 < size else 0]) - origin - xc
+            a = cells.corner_position(c, self.order[k]) - origin - xc
+            b = cells.corner_position(c, self.order[k + 1 if k + 1 < size else 0]) - origin - xc
             t = _signed_twice_area(a, b, unit)
             twice += t
             weighted += t * (a + b)
-        areas[cells.entity_id(c)] = 0.5 * twice
+        centroid = origin + xc
         if twice != 0.0:
-            centroids[cells.entity_id(c)] = origin + xc + weighted / (3.0 * twice)
-        else:
-            centroids[cells.entity_id(c)] = origin + xc
+            centroid = origin + xc + weighted / (3.0 * twice)
+        return 0.5 * twice, centroid
 
 
-@tack.kernel
-def _quad_geometry(cells, points, weights, areas, centroids):
-    # A quad is its bilinear patch: the area element |Xu x Xv| summed at Gauss
-    # points (a square root, exact in no rule, but within rounding of the patch's
-    # area at four points an axis unless the quad is twisted far out of plane),
-    # signed by the quad's Newell normal, so a planar quad that is not convex
-    # measures its own area. Positions from its first corner.
-    for c in cells:
+@tack.device_class
+class _Patch:
+    """A quad's area: its bilinear patch's, by the Gauss rule ``points``, ``weights``."""
+
+    def __init__(self, points, weights):
+        self.points = points
+        self.weights = weights
+
+    @tack.func
+    def geometry(self, cells, c):
+        # The area element |Xu x Xv| summed at Gauss points (a square root, exact
+        # in no rule, but within rounding of the patch's area at four points an
+        # axis unless the quad is twisted far out of plane), signed by the quad's
+        # Newell normal, so a planar quad that is not convex measures its own
+        # area. Positions from its first corner.
         origin = cells.corner_position(c, 0)
         b = cells.corner_position(c, 1) - origin
         e = cells.corner_position(c, 2) - origin
@@ -167,27 +188,29 @@ def _quad_geometry(cells, points, weights, areas, centroids):
         n = e.cross(d - b)
         length = n.norm()
         unit = n / length if length > 0.0 else n
-        area = weights[0] * 0.0
+        area = self.weights[0] * 0.0
         weighted = b * 0.0
-        for q in range(weights.shape[0]):
-            u = points[q][0]
-            v = points[q][1]
+        for q in range(self.weights.shape[0]):
+            u = self.points[q][0]
+            v = self.points[q][1]
             xu = (1.0 - v) * b + v * (e - d)
             xv = (1.0 - u) * d + u * (e - b)
-            t = weights[q] * _signed_twice_area(xu, xv, unit)
+            t = self.weights[q] * _signed_twice_area(xu, xv, unit)
             area += t
             weighted += t * (u * (1.0 - v) * b + u * v * e + (1.0 - u) * v * d)
-        areas[cells.entity_id(c)] = area
+        # No area to weight by: the mean of its corners.
+        centroid = origin + 0.25 * (b + e + d)
         if area != 0.0:
-            centroids[cells.entity_id(c)] = origin + weighted / area
-        else:
-            # No area to weight by: the mean of its corners.
-            centroids[cells.entity_id(c)] = origin + 0.25 * (b + e + d)
+            centroid = origin + weighted / area
+        return area, centroid
 
 
-@tack.kernel
-def _line_geometry(cells, lengths, centroids):
-    for c in cells:
+@tack.device_class
+class _Chain:
+    """A polyline's length: its segments'."""
+
+    @tack.func
+    def geometry(self, cells, c):
         # Each segment's length, and its midpoint weighted by it, from the chain's
         # first point.
         origin = cells.point_position(cells.line_point_id(c, 0))
@@ -201,22 +224,22 @@ def _line_geometry(cells, lengths, centroids):
             total += length
             weighted += length * (a + b)
             points += b
-        lengths[cells.entity_id(c)] = total
+        # No length to weight by: the mean of its points.
+        centroid = origin + points / cells.line_num_points(c)
         if total != 0.0:
-            centroids[cells.entity_id(c)] = origin + weighted / (2.0 * total)
-        else:
-            # No length to weight by: the mean of its points.
-            centroids[cells.entity_id(c)] = origin + points / cells.line_num_points(c)
+            centroid = origin + weighted / (2.0 * total)
+        return total, centroid
 
 
-@tack.kernel
-def _corner_geometry(cells, lengths, centroids):
-    # A line's length and midpoint; a vertex's point, measuring nothing.
-    for c in cells:
+@tack.device_class
+class _Ends:
+    """A line's length and midpoint; a vertex's point, measuring nothing."""
+
+    @tack.func
+    def geometry(self, cells, c):
         a = cells.corner_position(c, 0)
         b = cells.corner_position(c, cells.NUM_POINTS - 1)
-        lengths[cells.entity_id(c)] = (b - a).norm()
-        centroids[cells.entity_id(c)] = 0.5 * (a + b)
+        return (b - a).norm(), 0.5 * (a + b)
 
 
 class CellGeometry(NamedTuple):
@@ -275,18 +298,16 @@ def cell_geometry(data, level=None):
 
     Notes
     -----
-    The fields are kept with the mesh (``mesh_kept``): computed once a mesh,
-    and again when its geometry changes. A quad's area by Gauss points is
+    The fields are computed afresh by each call, not kept with the mesh: a
+    filter that needs cells' measures computes them where it uses them
+    (``integrate``). A quad's area by Gauss points is
     within rounding unless it is twisted far out of plane. Measuring a
     non-planar polygon by its projection measured a contour's wrinkled free
     surface 1% small; VTK measures a quad so.
     """
     from tack.dataset.box_set import over_box_set
 
-    data = over_box_set(data, [], level)
-    from tack.dataset.algorithms._common import mesh_kept
-
-    return mesh_kept(data, "cell_geometry", lambda: _cell_geometry_of(data))
+    return _cell_geometry_of(over_box_set(data, [], level))
 
 
 @tack.func
@@ -303,28 +324,65 @@ def _box_volume(extent):
     return (x * z) * y
 
 
-@tack.kernel
-def _hexahedron_geometry(cells, volumes, centroids):
-    # The product of a box's extents and the midpoint of its opposite corners
-    # also give the measure and centroid when an extent is zero.
-    for c in cells:
-        e = cells.entity_id(c)
+@tack.device_class
+class _Box:
+    """A hexahedron: a box along the axes by the product of its extents, any
+    other by its faces (``_ByFaces``)."""
+
+    @tack.func
+    def geometry(self, cells, c):
+        # The product of a box's extents and the midpoint of its opposite corners
+        # also give the measure and centroid when an extent is zero.
         low = cells.corner_position(c, 0)
         high = cells.corner_position(c, 6)
         if axis_box(cells, c):
-            volumes[e] = _box_volume(high - low)
-            centroids[e] = low * 0.5 + high * 0.5
-        else:
-            v, centroid = _divergence_geometry(cells, c)
-            volumes[e] = v
-            centroids[e] = centroid
+            return _box_volume(high - low), low * 0.5 + high * 0.5
+        return _divergence_geometry(cells, c)
+
+
+@tack.kernel
+def _measured(cells, how, volumes, centroids):
+    # Each cell's measure and centroid, as ``how`` gives them.
+    for c in cells:
+        volume, centroid = how.geometry(cells, c)
+        volumes[cells.entity_id(c)] = volume
+        centroids[cells.entity_id(c)] = centroid
+
+
+def curved(data):
+    """Whether ``data``'s cells are measured through their own maps, by quadrature
+    (``integrate.cell_measures``): a curved geometry, ``H1`` above order 1 or a
+    tensor ``L2``, on cells with reference elements."""
+    space = data.geometry.space
+    return getattr(data.topology, "reference_cells", True) and (
+        (isinstance(space, H1) and space.order > 1) or (isinstance(space, L2) and space.tensor))
+
+
+def _group_geometry(data, group):
+    """How ``group``'s cells are measured (a device class with ``geometry(cells,
+    c)``, giving ``(measure, centroid)``), on a geometry that is not ``curved``:
+    boxes along the axes as boxes (AMR-Wind's box set: 3.0 s to 0.04), other solids
+    by their faces, quads as bilinear patches, other polygons as fans."""
+    shape = group.shape
+    if shape is shapes.Hexahedron:
+        return _Box()
+    if shape.DIMENSION == 3:
+        return _ByFaces()
+    if shape is shapes.Quad:
+        from tack.dataset.algorithms.integrate import _QUAD_POINTS, _tables
+
+        return _Patch(*_tables(data, shapes.Quad, _QUAD_POINTS))
+    if shape.DIMENSION < data.topology.dimension and shape in _ROUND:
+        return _Round(_table(("round", shape), _ROUND[shape]))
+    if shape.DIMENSION == 2:
+        return _Fan()
+    if shape is shapes.PolyLine:
+        return _Chain()
+    return _Ends()
 
 
 def _cell_geometry_of(data):
-    space = data.geometry.space
-    if getattr(data.topology, "reference_cells", True) and (
-            (isinstance(space, H1) and space.order > 1)
-            or (isinstance(space, L2) and space.tensor)):
+    if curved(data):
         from tack.dataset.algorithms.integrate import cell_measures
 
         volumes, centroids = cell_measures(data)
@@ -334,27 +392,8 @@ def _cell_geometry_of(data):
     volumes = tack.empty((n,), data.dtype)
     centroids = _vectors(n, data.dtype)
     for group in data.launch_groups("cells", []):
-        if group.count and group.shape is shapes.Hexahedron:
-            # Boxes along the axes measured as boxes, wherever they are held
-            # (AMR-Wind's box set: 3.0 s to 0.04).
-            _hexahedron_geometry(data.domain_view("cells", group), volumes, centroids)
-        elif group.count and group.shape.DIMENSION == 3:
-            _cell_geometry(data.domain_view("cells", group), volumes, centroids)
-        elif group.count and group.shape is shapes.Quad:
-            from tack.dataset.algorithms.integrate import _QUAD_POINTS, _tables
-
-            _quad_geometry(data.domain_view("cells", group),
-                           *_tables(data, shapes.Quad, _QUAD_POINTS), volumes, centroids)
-        elif group.count and group.shape.DIMENSION < data.topology.dimension and \
-                group.shape in _ROUND:
-            _corner_polygon_geometry(data.domain_view("cells", group),
-                                     _table(("round", group.shape), _ROUND[group.shape]),
-                                     volumes, centroids)
-        elif group.count and group.shape.DIMENSION == 2:
-            _polygon_geometry(data.domain_view("cells", group), volumes, centroids)
-        elif group.count and group.shape is shapes.PolyLine:
-            _line_geometry(data.domain_view("cells", group), volumes, centroids)
-        elif group.count:
-            _corner_geometry(data.domain_view("cells", group), volumes, centroids)
+        if group.count:
+            _measured(data.domain_view("cells", group), _group_geometry(data, group), volumes,
+                      centroids)
     return CellGeometry(Field(Values(data, "cells"), volumes, _measure_unit(data)),
                         Field(Values(data, "cells"), centroids, data.unit))

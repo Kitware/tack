@@ -194,6 +194,32 @@ def test_the_search_kept_is_counted_and_released():
         np.testing.assert_array_equal(again[s], first[s])
 
 
+def test_the_halo_comes_whole_where_it_fits():
+    """Over ranks the halo is exchanged whole where its sends and the halo fit the
+    room there is (a budget less what is live, else three quarters of the free
+    memory) or the room is unknown, and in rounds of at least ``_SEND_BYTES``
+    otherwise."""
+    from tack.dataset.algorithms import _amr_advection as A
+
+    cpu = tack.device("cpu")
+    mib = 1 << 20
+    try:
+        tack.set_memory_budget(None, cpu)
+        free = tack.memory_info(cpu).device_free
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 1 or (
+            free is not None and 512 * mib > 0.75 * free)
+        live = tack.memory_info(cpu).live
+        tack.set_memory_budget(live + 1024 * mib, cpu)
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 1
+        # 256 MiB of halo leave 128 MiB, a round's sends and arrivals 64 MiB each.
+        tack.set_memory_budget(live + 384 * mib, cpu)
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 4
+        tack.set_memory_budget(live, cpu)
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 256 * mib // A._SEND_BYTES
+    finally:
+        tack.set_memory_budget(None, cpu)
+
+
 def test_what_advection_through_a_hierarchy_refuses():
     amr = _hierarchy("cells")
     with pytest.raises(ValueError, match="no locator"):

@@ -102,10 +102,11 @@ def check_shifted_refinement(comm):
 
 
 def check_kept_and_released(comm):
-    """What advection keeps on the hierarchy over ranks (the boxes' search and the
-    halo's layout) is counted by ``tack.memory_info``, the halo's values are not kept,
-    and ``release_search`` frees it; released on one rank alone, the next call makes
-    it again on every rank, with the same paths."""
+    """What advection keeps on the hierarchy over ranks (the boxes' search, the
+    halo's layout and, for values Tack wrote, the halo's values) is counted by
+    ``tack.memory_info`` and freed by ``release_search``; a second call reuses the
+    halo kept, allocating nothing kept again; released on one rank alone, the next
+    call makes it again on every rank, with the same paths."""
     import gc
 
     world = tc.World(comm)
@@ -126,11 +127,16 @@ def check_kept_and_released(comm):
     first = paths()
     gc.collect()
     kept = tack.memory_info().live - live
-    mesh = amr._advection_layout[1].mesh
-    held = sum(a.nbytes for a in (mesh.cell_start, mesh.slot_start))
-    del mesh
-    assert kept >= held > 0, (kept, held)
-    assert not [k for k in vars(amr) if "values" in k], vars(amr).keys()
+    layout = amr._advection_layout[1]
+    held = sum(a.nbytes for a in (layout.mesh.cell_start, layout.mesh.slot_start))
+    # The halo's values and marks (f64 3-vectors and a byte a cell), kept.
+    halo = layout.halo_cells * (1 + 3 * 8)
+    del layout
+    assert kept >= held + halo and held > 0, (kept, held, halo)
+    assert "v" in amr._advection_values
+    assert paths() == first
+    gc.collect()
+    assert tack.memory_info().live - live == kept
     if comm.rank == 0:
         amr.release_search()
     assert paths() == first
@@ -161,11 +167,14 @@ def main():
     # Each box its own arrays (read through tables), the halo sent in rounds of a
     # few bytes.
     cases += [(on, deal, "rounds") for on, deal in (("points", "wide"), ("cells", "cards"))]
-    default = A._SEND_BYTES
+    default, room = A._SEND_BYTES, A._room
     for on, deal, far in cases:
         options = (case.FAR_STEPS[far][1] if far in case.FAR_STEPS
                    else {"apart": True} if far else {})
+        # Rounds where the halo does not fit the room (none left, as under a spent
+        # budget, without spilling a GPU's arrays), of a few bytes each.
         A._SEND_BYTES = 64 if far == "rounds" else default
+        A._room = (lambda device: 0) if far == "rounds" else room
         stretches, ends = case.amr_across(tc.World(comm), on, deal, **options)
         gathered = comm.gather((stretches, ends), root=0)
         if comm.rank == 0:

@@ -347,10 +347,11 @@ class AMRDataSet:
 
         The first of those calls finds cells through every level's lattice and keeps
         that search on the hierarchy for the calls after it; over MPI ranks,
-        ``advect`` and ``streamlines`` also keep every rank's boxes' tables and the
-        layout of their halo. They are sized by the boxes (a few MB for AMR-Wind's
-        15,598), and ``tack.memory_info`` counts them. The next such call makes
-        them again. Over ranks, a rank may release them alone.
+        ``advect`` and ``streamlines`` also keep every rank's boxes' tables, the
+        layout of their halo (a few MB for AMR-Wind's 15,598 boxes) and, while the
+        velocity is unchanged, the halo's values received for it (no larger than
+        the data). ``tack.memory_info`` counts them. The next such call makes them
+        again. Over ranks, a rank may release them alone.
 
         Returns
         -------
@@ -358,7 +359,7 @@ class AMRDataSet:
             This hierarchy.
         """
         for name in ("_lattice_search", "_advection_boxes", "_advection_layout",
-                     "_advection_speeds"):
+                     "_advection_speeds", "_advection_values"):
             self.__dict__.pop(name, None)
         return self
 

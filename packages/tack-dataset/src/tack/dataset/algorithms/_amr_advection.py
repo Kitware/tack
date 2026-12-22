@@ -23,10 +23,10 @@ each point the finest leaf's, as VTK's ``vtkAMRInterpolatedVelocityField`` takes
 finest box's.
 
 Over MPI ranks (``across_ranks``) each rank advects through its own boxes and a halo
-of the others' parts within a step's reach, received each call (in rounds, at most
-about ``_SEND_BYTES`` staged to send a round) and let go after it; what only the
-boxes decide (their search and the halo's layout, a part each) is kept on the
-hierarchy until ``AMRDataSet.release_search``."""
+of the others' parts within a step's reach, received whole where it fits the room
+there is, else in rounds (``_rounds``), and kept while the values are unchanged;
+what only the boxes decide (their search and the halo's layout, a part each) is
+kept on the hierarchy too, until ``AMRDataSet.release_search``."""
 
 import numpy as np
 
@@ -271,10 +271,39 @@ def hierarchy_mesh(amr, field, locator=None):
 #: The least a rank's halo reaches beyond its leaves, in cells of each leaf's level.
 _HALO = 1
 
-#: About the most bytes a rank stages to send in one round of the halo's exchange
-#: (its marks and values): a larger halo goes in rounds, each sending a slice of what
-#: each rank sends each other (``_AcrossRanks._values``).
+#: The least a rank stages to send in a round of the halo's exchange, when its sends
+#: and the halo do not fit the room there is (``_rounds``) and go in rounds, each a
+#: slice of what each rank sends each other (``_AcrossRanks._values``).
 _SEND_BYTES = 64 << 20
+
+#: The part of the device's free memory the exchange may take when it has no budget
+#: (``_batches._FREE_SHARE``, #748).
+_FREE_SHARE = 0.75
+
+
+def _room(device):
+    """The bytes the halo's exchange may use on ``device``: the budget less what is
+    live where one is set (``tack.set_memory_budget``), else ``_FREE_SHARE`` of the
+    device's free memory, else None (unknown). ``_batches.room`` once #748 merges."""
+    info = tack.memory_info(device)
+    if info.budget is not None:
+        return max(info.budget - info.live, 0)
+    if info.device_free is not None:
+        return int(info.device_free * _FREE_SHARE)
+    return None
+
+
+def _rounds(sending, halo, device):
+    """This rank's rounds for the halo's exchange: one where its sends and the halo
+    (``sending`` and ``halo`` bytes) fit the room (``_room``) or the room is unknown
+    (the companion plan's D1, rule 6: whole when it fits); else as many as keep a
+    round's sends, and the slice it receives beside the halo, within what the halo
+    leaves, each sending at least ``_SEND_BYTES``."""
+    room = _room(device)
+    if room is None or sending + halo <= room or not sending:
+        return 1
+    per = max((room - halo) // 2, _SEND_BYTES)
+    return -(-sending // per)
 
 
 def _widths(spacings, reach, dimension, limits):
@@ -835,8 +864,8 @@ class _AcrossRanks:
     Kept on the hierarchy between calls, as search structures (D1 of the AMR memory
     plan, counted by ``tack.memory_info``, freed by ``release_search``): the boxes'
     search (``_Boxes``) and the layout of the last reach (``_Layout``), and each
-    field's fastest speed while its values are unchanged. The halo's values are
-    received each call and let go after it."""
+    field's fastest speed and the halo received for it while its values are
+    unchanged (written by Tack, on every rank)."""
 
     def __init__(self, amr, field):
         self.amr = amr
@@ -892,12 +921,16 @@ class _AcrossRanks:
                 own = _velocities(boxes, field, dtype)
                 speeds[field] = (token, _fastest(_end_to_end(own)) if own else 0.0)
         layout = amr.__dict__.get("_advection_layout")
+        kept = amr.__dict__.get("_advection_values", {}).get(field)
         # One gather: each rank's fastest speed and what it keeps (release_search
         # drops it on one rank alone, and making it is collective: every rank makes it
-        # again where any lacks it).
+        # again where any lacks it), whether its values were written outside Tack,
+        # and the widths of the halo it keeps for values unchanged since.
         told = world._allgather((speeds[field][1] if unit == "time" else 0.0,
                                  every_box is not None,
-                                 None if layout is None else layout[0]))
+                                 None if layout is None else layout[0], outside,
+                                 kept[0][1] if kept is not None and kept[0][0] == token
+                                 else None))
         if not all(t[1] for t in told):
             # The boxes never change once a hierarchy is made: their tables are made on
             # the first call, as one process keeps its search (_amr_probe._search).
@@ -911,14 +944,24 @@ class _AcrossRanks:
         widths = _widths(every_box.spacings, reach + every_box.padding,
                          amr.dimension, every_box.limits)
         # The layout of the last widths alone (a field's): another step or speed makes
-        # it again rather than keeping every one. The halo's values are received each
-        # call and dropped after it (D1: only search structures are kept).
+        # it again rather than keeping every one.
         if not all(t[1] and t[2] == tuple(widths) for t in told):
             amr._advection_layout = (tuple(widths), _Layout(amr, every_box, boxes, dtype,
                                                             device, widths))
         layout = amr._advection_layout[1]
-        mesh, velocity, joined_marks = self._values(layout, boxes, field, kind, dtype,
-                                                    device, own)
+        # The halo received for values Tack wrote is kept, with the layout, until any
+        # rank's change (a cache no larger than the data, reused call after call;
+        # counted by tack.memory_info, freed by release_search). Written outside Tack,
+        # no revision tells, and none is kept.
+        values = amr.__dict__.setdefault("_advection_values", {})
+        if all(t[1] and t[4] == tuple(widths) for t in told):
+            mesh, velocity, joined_marks = values[field][1]
+        else:
+            values.pop(field, None)
+            mesh, velocity, joined_marks = self._values(layout, boxes, field, kind, dtype,
+                                                        device, own)
+            if not any(t[3] for t in told):
+                values[field] = ((token, tuple(widths)), (mesh, velocity, joined_marks))
         owner_on = layout.owner_on
 
         def owners(x):
@@ -946,10 +989,11 @@ class _AcrossRanks:
     def _values(self, layout, boxes, field, kind, dtype, device, values):
         """The mesh with the rank's marks, the velocity by cell id and the marks
         (collective: the halo's are received). This rank's boxes' are read in place.
-        The halo comes in rounds: each rank sends each other a slice of what it sends
-        in a round, so what it stages to send is at most about ``_SEND_BYTES`` a round.
-        In one round each source's marks and values are read as they arrive; in more,
-        each slice is put into one array of the halo's marks and one of its values."""
+        The halo comes whole where it fits the room there is, else in rounds
+        (``_rounds``): each rank sends each other a slice of what it sends in a
+        round. In one round each source's marks and values are read as they arrive;
+        in more, each slice is put into one array of the halo's marks and one of its
+        values."""
         from tack import communication as tc
 
         world = self.amr.world
@@ -969,7 +1013,8 @@ class _AcrossRanks:
         size = (width or 1) * scalar.numpy_dtype.itemsize if values else 0
         sending = sum(s.cells + size * (s.points if points else s.cells)
                       for s in layout.sends.values())
-        rounds = max(world._allgather(-(-sending // _SEND_BYTES)))
+        halo = layout.halo_cells + size * (layout.halo_points if points else layout.halo_cells)
+        rounds = max(world._allgather(_rounds(sending, halo, device)))
         halo_marks = halo_values = None
         if rounds > 1:
             halo_n = layout.halo_points if points else layout.halo_cells

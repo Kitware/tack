@@ -87,12 +87,17 @@ A call is more than that launch:
 
 1. **The derivative kernel**, one launch. Points add into copies of the sums, to
    keep few writes to one place at once: 4096 copies of each parameter's, fewer
-   when they would take more than 8 MiB together, or when there are fewer points.
+   when they would take more than 8 MiB together, or when there are fewer points,
+   and always at least one.
 2. **The reduction**, on the device (`segment_reduce`), to one number a parameter.
-3. **The readback** of those numbers, which is where the call waits.
+   It needs its own offsets and scratch, and reads back a small count to choose
+   its path for long segments.
+3. **The readback** of the result, one number a parameter, which is where the call
+   waits.
 
-So the workspace is 8 MiB at most and the transfer is one number a parameter: for
-1,000 parameters in double precision, 1048 copies and 8 KB. Each name in `fields`
+So the copies of the sums take 8 MiB at most wherever one copy of each parameter's
+fits in it, and the result read back is one number a parameter: for 1,000
+parameters in double precision, 1048 copies and 8 KB. Each name in `fields`
 adds an output of one value a point, which stays on the device.
 
 ## D4. Corners and zeros

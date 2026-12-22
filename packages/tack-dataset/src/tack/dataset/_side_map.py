@@ -201,10 +201,13 @@ class _SideMap:
         # shape, so the copies of a row a kernel reads point by point are one.
         p0 = self.connectivity[base + self.corners[4 * k]]
         p1 = self.connectivity[base + self.corners[4 * k + 1]]
+        # A missing corner is -1 by arithmetic, not a choice, which the compiler
+        # would make a branch about the load, once a copy.
         q2 = self.connectivity[base + max(self.corners[4 * k + 2], 0)]
         q3 = self.connectivity[base + max(self.corners[4 * k + 3], 0)]
-        return _walked(n, p0, p1, q2 if n >= 3 else q2 - q2 + _NO_POINT,
-                       q3 if n == 4 else q3 - q3 + _NO_POINT), n
+        has2 = tack.i32(n >= 3)
+        has3 = tack.i32(n == 4)
+        return _walked(n, p0, p1, q2 * has2 + (has2 - 1), q3 * has3 + (has3 - 1)), n
 
     @tack.func
     def kind(self, v):

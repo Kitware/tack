@@ -24,8 +24,9 @@ the grid (in 3D a full row's points before the last have three faces each, its l
 one), so a face's plane, row and point are two divisions and one by a constant. The
 decoding has no branches, so the copies a kernel inlines (a face's four points, read
 one at a time) are one computation. A cell's faces and edges come from its (i, j, k)
-(``views._GridFaceIncidence``, ``views._GridEdgeIncidence``, which ``domain_view``
-gives a structured group's cells), and a point's cells from its (i, j, k)
+(``views._GridFaceIncidence``, ``views._GridEdgeIncidence``, which a structured
+group's cell views and field views read, ``dataset._grid_incidence``), with the
+view's own sizes and no table, and a point's cells from its (i, j, k)
 (``reduce_links``), with no entry decoded. Nothing is stored per face, edge, cell or
 point; a grid's few tables (a cell's local faces' axes and corners, read from the
 shapes) are a handful of i32s."""
@@ -99,26 +100,19 @@ class _Grid:
 
     @tack.func
     def face_id(self, i, j, k, axis):
-        """The face at point ``(i, j, k)`` normal to ``axis``: the faces at earlier
-        points (``_before``'s counts), then those before it at its own point."""
-        nx = tack.i64(self.nx)
-        ny = tack.i64(self.ny)
+        """The face at point ``(i, j, k)`` normal to ``axis``, in closed form (``face``'s
+        inverse): the faces of the planes and rows of points before it, then of the
+        points before it in its row, then those before it at its own point."""
         cx = tack.i64(self.cx)
         cy = tack.i64(self.cy)
         cz = tack.i64(self.cz)
-        f = 0 * i
-        if self.SOLID == 1:
-            # At a point: its z-normal face, then its y-normal, then its x-normal.
-            z_here = 1 if i < cx and j < cy else 0
-            y_here = 1 if i < cx and k < cz else 0
-            f = (_before(i, j, k, nx, ny, nx, cy, cz) + _before(i, j, k, nx, ny, cx, ny, cz)
-                 + _before(i, j, k, nx, ny, cx, cy, cz + 1)
-                 + (z_here + y_here if axis == 0 else (z_here if axis == 1 else 0)))
-        else:
-            # The edge along x (y-normal), then the edge along y.
-            f = (_before(i, j, k, nx, ny, cx, ny, 1) + _before(i, j, k, nx, ny, nx, cy, 1)
-                 + ((1 if i < cx else 0) if axis == 0 else 0))
-        return f
+        row = 3 * cx + 1                           # a row's faces, j < cy and k < cz
+        plane = cy * row + cx                      # a plane's, k < cz
+        # A full row's points have their z, y and x faces, its last its x face alone;
+        # the last row of a plane has y faces alone, the last plane z faces.
+        return (k * plane + j * row + 3 * i + ((2 - axis) if i < cx else 0 * i)
+                if k < cz and j < cy else
+                (k * plane + cy * row + i if k < cz else cz * plane + j * cx + i))
 
     @tack.func
     def face(self, f):
@@ -129,50 +123,37 @@ class _Grid:
         cy = tack.i64(self.cy)
         cz = tack.i64(self.cz)
         g = tack.i64(f)
-        i = 0 * g
-        j = 0 * g
-        k = 0 * g
-        axis = 0 * g
-        if self.SOLID == 1:
-            row = 3 * cx + 1                       # a row's faces, j < cy and k < cz
-            k = min(g // (cy * row + cx), cz)      # a plane's, k < cz; the last, cy * cx
-            r = g - k * (cy * row + cx)
-            inner = k < cz
-            # The last plane's rows are its z faces alone, cx a row.
-            j = min(r // (row if inner else cx), cy)
-            q = r - j * (row if inner else cx)
-            full = inner and j < cy
-            # A full row's points have three faces each (z, y, x), its last one, x;
-            # the last row of a plane has y faces alone, the last plane z faces.
-            i = q // 3 if full else q              # by a constant: no division
-            t = q - 3 * i if full else 0 * q
-            axis = (2 - t) if full and i < cx else (0 * g if full else (1 + 0 * g if inner
-                                                                         else 2 + 0 * g))
-        else:
-            row = 2 * cx + 1                       # a row's edges, j < cy
-            j = min(g // row, cy)
-            q = g - j * row
-            full = j < cy
-            # A full row's points have two edges (along x, y), its last one; the
-            # last row edges along x alone.
-            i = q >> 1 if full else q
-            t = q - 2 * i if full else 0 * q
-            axis = (1 - t) if full and i < cx else (0 * g if full else 1 + 0 * g)
+        row = 3 * cx + 1                           # a row's faces, j < cy and k < cz
+        k = min(g // (cy * row + cx), cz)          # a plane's, k < cz; the last, cy * cx
+        r = g - k * (cy * row + cx)
+        inner = k < cz
+        # The last plane's rows are its z faces alone, cx a row.
+        j = min(r // (row if inner else cx), cy)
+        q = r - j * (row if inner else cx)
+        full = inner and j < cy
+        # A full row's points have three faces each (z, y, x), its last one, x; the
+        # last row of a plane has y faces alone, the last plane z faces.
+        i = q // 3 if full else q                  # by a constant: no division
+        t = q - 3 * i if full else 0 * q
+        axis = (2 - t) if full and i < cx else (0 * g if full else (1 + 0 * g if inner
+                                                                     else 2 + 0 * g))
         return i, j, k, axis
 
     @tack.func
     def edge_id(self, i, j, k, axis):
-        """The edge from point ``(i, j, k)`` along ``axis``."""
+        """The edge from point ``(i, j, k)`` along ``axis``, in closed form (``edge``'s
+        inverse): the edges of the planes, rows and points before it, then those
+        before it at its own point (along x, y, z, those the point has)."""
         nx = tack.i64(self.nx)
-        ny = tack.i64(self.ny)
         cx = tack.i64(self.cx)
         cy = tack.i64(self.cy)
         cz = tack.i64(self.cz)
-        x_here = 1 if i < cx else 0
-        return (_before(i, j, k, nx, ny, cx, ny, cz + 1) + _before(i, j, k, nx, ny, nx, cy, cz + 1)
-                + _before(i, j, k, nx, ny, nx, ny, cz)
-                + (x_here if axis == 1 else (x_here + (1 if j < cy else 0) if axis == 2
-                                             else 0)))
+        x = 1 if i < cx else 0
+        y = 1 if j < cy else 0
+        z = 1 if k < cz else 0
+        plane = cy * (cx + 2 * nx) + cx + nx       # a plane's edges, k < cz
+        return (k * plane + j * (cx + nx * (1 + z)) + i * (1 + y + z)
+                + (x if axis == 1 else (x + y if axis == 2 else 0)))
 
     @tack.func
     def edge(self, e):
@@ -222,22 +203,39 @@ class _Grid:
 
 @tack.device_class
 class _Grid2(_Grid):
-    """``_Grid`` of quads, whose faces are edges."""
+    """``_Grid`` of quads, whose faces are edges: their own ``face_id`` and ``face``,
+    so a kernel inlines one grid's numbering, not both under a constant test."""
 
     SOLID = 0
+
+    @tack.func
+    def face_id(self, i, j, k, axis):
+        cx = tack.i64(self.cx)
+        cy = tack.i64(self.cy)
+        row = 2 * cx + 1                           # a row's edges, j < cy
+        # A full row's points have the edge along x (y-normal), then the edge along
+        # y, its last the edge along y alone; the last row edges along x.
+        return j * row + 2 * i + ((1 - axis) if i < cx else 0 * i) if j < cy else cy * row + i
+
+    @tack.func
+    def face(self, f):
+        cx = tack.i64(self.cx)
+        cy = tack.i64(self.cy)
+        g = tack.i64(f)
+        row = 2 * cx + 1                           # a row's edges, j < cy
+        j = min(g // row, cy)
+        q = g - j * row
+        full = j < cy
+        # A full row's points have two edges (along x, y), its last one; the last
+        # row edges along x alone.
+        i = q >> 1 if full else q
+        t = q - 2 * i if full else 0 * q
+        axis = (1 - t) if full and i < cx else (0 * g if full else 1 + 0 * g)
+        return i, j, 0 * g, axis
 
 
 def _grid(topology):
     return (_Grid if len(topology.point_dims) == 3 else _Grid2)(topology)
-
-
-@tack.func
-def _before(i, j, k, nx, ny, a, b, c):
-    """How many points before (i, j, k), x fastest, have their own i < a, j < b and
-    k < c: ``topology._before``, the entities of one kind at earlier points."""
-    across = min(nx, a)
-    return (min(k, c) * across * min(ny, b) + (min(j, b) * across if k < c else 0)
-            + (min(i, a) if k < c and j < b else 0))
 
 
 # ── Faces ───────────────────────────────────────────────────────────
@@ -249,8 +247,12 @@ def _face_tables(shape):
     """A structured cell's local faces, from the shape's tables and the general
     derivation's orientations (``topology._structured_face_tables``): per local face
     its axis, whether it is the cell's high face on it, the orientation its cell has
-    as the face's side 1 and its corners (4 a face, an edge's 2 then -1, -1); and per
-    (axis, high) the local face, ``2 * axis + high``."""
+    as the face's side 1 and its corners (4 a face, an edge's 2 then -1, -1); per
+    (axis, high) the local face, ``2 * axis + high``; and per (axis, side 0 below)
+    the face's row from its smallest point, ``4 (2 axis + below) + m``: side 0's
+    corner ``m`` less the face's smallest point, ``dx + 2 dy + 4 dz`` (-1 for none),
+    where ``below`` is 1 if side 0 is the cell below the face, 0 on the grid's lower
+    boundary, where it is the cell above."""
     if shape not in _FACE_TABLES:
         from tack.dataset.topology import (
             _HEXAHEDRON_FACE_CORNERS,
@@ -269,8 +271,17 @@ def _face_tables(shape):
         local = [0] * 6
         for lf in range(shape.NUM_FACES):
             local[2 * int(axis[lf]) + int(high[lf])] = lf
+        rows = []
+        for a in range(3):
+            for below in range(2):
+                lf = local[2 * a + below]
+                for m in range(4):
+                    c = corners[4 * lf + m]
+                    step = [(c ^ (c >> 1)) & 1, (c >> 1) & 1, c >> 2]
+                    step[a] -= below            # side 0's cell is below the face
+                    rows.append(-1 if c < 0 else step[0] + 2 * step[1] + 4 * step[2])
         _FACE_TABLES[shape] = (axis, high, turned, np.array(corners, np.int32),
-                               np.array(local, np.int32))
+                               np.array(local, np.int32), np.array(rows, np.int32))
     return _FACE_TABLES[shape]
 
 
@@ -285,8 +296,8 @@ class _FaceIndex:
         self._backend = topology._device
         tables = _face_tables(group.shape)
         with topology.device:
-            (self.axis, self.high, self.turned, self.corners,
-             self.local) = (tack.array(t, tack.i32) for t in tables)
+            (self.axis, self.high, self.turned, self.corners, self.local,
+             self.rows) = (tack.array(t, tack.i32) for t in tables)
 
     @tack.func
     def faces_a_cell(self):
@@ -304,14 +315,20 @@ class _FaceIndex:
     @tack.func
     def slot_of(self, i, j, k, lf):
         """0 if cell ``(i, j, k)`` is its local face ``lf``'s side 0 (the cell below
-        the face, or its one cell), else 1."""
-        return 1 if self.high[lf] == 0 and self.grid.along(i, j, k, self.axis[lf]) > 0 else 0
+        the face, or its one cell), else 1: its low face, but not on the boundary."""
+        a = self.axis[lf]
+        return (1 if self.high[lf] == 0 and (i if a == 0 else (j if a == 1 else k)) > 0
+                else 0)
 
     @tack.func
     def orientation_of(self, i, j, k, lf):
         """``Faces.side_orientation`` of the cell's local face: 0 on side 0, the
-        shape's on side 1."""
-        return self.turned[lf] if self.slot_of(i, j, k, lf) == 1 else 0 * self.turned[lf]
+        shape's on side 1 (``slot_of``, written out: a kernel inlines it at every
+        face it reads)."""
+        a = self.axis[lf]
+        turned = self.turned[lf]
+        return (turned if self.high[lf] == 0 and (i if a == 0 else (j if a == 1 else k)) > 0
+                else 0 * turned)
 
     @tack.func
     def entry(self, s):
@@ -389,10 +406,51 @@ class _FaceRows(_Computed):
         return p if c >= 0 else -1 + 0 * p
 
     @tack.func
+    def face(self, f):
+        """Row ``f``'s face: ``f`` itself (``_SubsetFaceRows``, a subset's)."""
+        return f
+
+    @tack.func
     def get(self, f):
-        i, j, k, lf = self.at.side_zero(f)
+        i, j, k, lf = self.at.side_zero(self.face(f))
         return [self.corner(i, j, k, lf, 0), self.corner(i, j, k, lf, 1),
                 self.corner(i, j, k, lf, 2), self.corner(i, j, k, lf, 3)]
+
+    @tack.func
+    def point(self, f, m):
+        """``get(f)[m]`` alone, from the face's smallest point (``_face_tables``' rows):
+        a face view reads its points one at a time (``views._GridFaces``), and
+        computing the others to select one made a kernel's every read of a point
+        four."""
+        i, j, k, a = self.at.grid.face(self.face(f))
+        below = 1 if (i if a == 0 else (j if a == 1 else k)) > 0 else 0
+        o = self.at.rows[4 * (2 * a + below) + m]
+        p = self.at.grid.point_id(i + (o & 1), j + ((o >> 1) & 1), k + (o >> 2))
+        return p if o >= 0 else -1 + 0 * p
+
+    @tack.func
+    def point_ijk(self, f, m):
+        """``point(f, m)``'s (i, j, k), for storage read by (i, j, k)
+        (``views._StructuredPointAddress``); ``m`` one of the face's points."""
+        i, j, k, a = self.at.grid.face(self.face(f))
+        below = 1 if (i if a == 0 else (j if a == 1 else k)) > 0 else 0
+        o = self.at.rows[4 * (2 * a + below) + m]
+        return [i + (o & 1), j + ((o >> 1) & 1), k + (o >> 2)]
+
+
+@tack.device_class
+class _SubsetFaceRows(_FaceRows):
+    """``_FaceRows`` of the faces ``ids``, in their order: ``Permutation(ids, rows)``,
+    with ``point`` (``StructuredFaces.groups``)."""
+
+    def __init__(self, at, ids, dtype):
+        self.at = at
+        self.ids = ids
+        _metadata(self, len(ids), 4, dtype)
+
+    @tack.func
+    def face(self, f):
+        return tack.i64(self.ids[f])
 
 
 @tack.device_class
@@ -568,15 +626,18 @@ class StructuredFaces:
             rows, sides = self.rows, self.sides
         else:
             face_ids = ids.as_ids(subset, self.id_dtype)
-            rows, sides = Permutation(face_ids, self.rows), Permutation(face_ids, self.sides)
+            rows = _SubsetFaceRows(self.face_grid, face_ids, self.id_dtype)
+            sides = Permutation(face_ids, self.sides)
         count = len(face_ids)
-        # One group a face shape, as the derived faces' (the others empty).
+        # One group a face shape, as the derived faces' (the others empty), whose
+        # view computes a face's points one at a time (views._GridFaces).
         none = tack.empty((0,), self.id_dtype)
-        groups = [views.DomainGroup(views._Faces, shape, (rows, face_ids, sides, count)
-                                    if shape is self._shape else
+        groups = [views.DomainGroup(views._GridFaces, shape, (rows, face_ids, sides, count),
+                                    count, 0)
+                  if shape is self._shape else
+                  views.DomainGroup(views._Faces, shape,
                                     (Permutation(none, self.rows), none,
-                                     Permutation(none, self.sides), 0),
-                                    count if shape is self._shape else 0, 0)
+                                     Permutation(none, self.sides), 0), 0, 0)
                   for shape in (shapes.Line, shapes.Triangle, shapes.Quad)]
         if subset is None:
             self._groups = groups
@@ -674,10 +735,43 @@ class _EdgeRows(_Computed):
         _metadata(self, count, 2, dtype)
 
     @tack.func
+    def edge(self, e):
+        """Row ``e``'s edge: ``e`` itself (``_SubsetEdgeRows``, a subset's)."""
+        return e
+
+    @tack.func
     def get(self, e):
-        i, j, k, axis = self.grid.edge(e)
+        i, j, k, axis = self.grid.edge(self.edge(e))
         p = self.grid.point_id(i, j, k)
         return [p, p + self.grid.stride(axis)]
+
+    @tack.func
+    def point(self, e, m):
+        """``get(e)[m]`` alone (``views._GridEdges``)."""
+        i, j, k, axis = self.grid.edge(self.edge(e))
+        p = self.grid.point_id(i, j, k)
+        return p if m == 0 else p + self.grid.stride(axis)
+
+    @tack.func
+    def point_ijk(self, e, m):
+        """``point(e, m)``'s (i, j, k) (``views._StructuredPointAddress``)."""
+        i, j, k, axis = self.grid.edge(self.edge(e))
+        return [i + (m if axis == 0 else 0), j + (m if axis == 1 else 0),
+                k + (m if axis == 2 else 0)]
+
+
+@tack.device_class
+class _SubsetEdgeRows(_EdgeRows):
+    """``_EdgeRows`` of the edges ``ids``, in their order (``StructuredEdges.groups``)."""
+
+    def __init__(self, grid, ids, dtype):
+        self.grid = grid
+        self.ids = ids
+        _metadata(self, len(ids), 2, dtype)
+
+    @tack.func
+    def edge(self, e):
+        return tack.i64(self.ids[e])
 
 
 class StructuredEdges:
@@ -705,9 +799,17 @@ class StructuredEdges:
 
     @on_inputs_device
     def groups(self, subset=None):
-        from tack.dataset.topology import edge_groups
-
-        return edge_groups(self, subset)
+        """``topology.edge_groups``: the edges (or those in ``subset``, a field of edge
+        ids) as one ``Line`` group, whose view computes an edge's points one at a
+        time (``views._GridEdges``)."""
+        if subset is None:
+            edge_ids = CountingArray(self.num_edges, dtype=self.id_dtype)
+            rows = self.rows
+        else:
+            edge_ids = ids.as_ids(subset, self.id_dtype)
+            rows = _SubsetEdgeRows(self.edge_grid.grid, edge_ids, self.id_dtype)
+        n = len(edge_ids)
+        return [views.DomainGroup(views._GridEdges, shapes.Line, (rows, edge_ids, n), n, 0)]
 
 
 # ── Point links and cells' points ───────────────────────────────────

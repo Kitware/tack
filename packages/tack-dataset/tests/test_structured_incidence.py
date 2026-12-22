@@ -164,7 +164,8 @@ def _incidence(cells, faces, edges):
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_cell_views_compute_their_faces_and_edges(dims, mode):
     """A structured cell view's incidence is computed from its (i, j, k)
-    (``views._GridFaceIncidence``, ``_GridEdgeIncidence``): the derived tables'."""
+    (``views._GridFaceIncidence``, ``_GridEdgeIncidence``), and a field view's alike
+    (``dataset._grid_incidence``): the derived tables'."""
     from tack.dataset import views
 
     data = _image(dims)
@@ -183,6 +184,36 @@ def test_cell_views_compute_their_faces_and_edges(dims, mode):
     derived = Edges._derive_sorted(StructuredTopology(dims))
     np.testing.assert_array_equal(edges.numpy(), np.stack([_host(derived.side_edge),
                                                            _host(derived.side_sign)], 1))
+    # A field whose values are on edges and faces reads them as the cells do.
+    view = td.Field(td.H1(data, order=3), tack.zeros((td.H1(data, order=3).size,),
+                                                     _real())).view(group)
+    assert isinstance(view, views._GridFaceIncidence) == (len(dims) == 3)
+    assert isinstance(view, views._GridEdgeIncidence)
+    assert not hasattr(view, "side_face") and not hasattr(view, "side_edge")
+    if len(dims) == 3:
+        _incidence(view, faces, edges)
+        np.testing.assert_array_equal(faces.numpy(), expected)
+
+
+@tack.func
+def _cubic(x):
+    return tack.cos(3.0 * x[0]) * x[1] + x[2] * x[2] * x[0]
+
+
+@pytest.mark.parametrize("kind, dims", [("image", (4, 3)), ("curvilinear", (4, 3, 3))])
+def test_high_order_fields_give_what_the_derived_tables_gave(kind, dims):
+    """An H1 field of order 3, whose values on edges and faces its node views and
+    field views find from the grid's indices (``views._GridFaces``, ``_GridEdges``,
+    ``_GridHexFaces``, ...), interpolates and evaluates as over the tables."""
+    import tack.expr as fx
+
+    now, before = _pair(kind, dims)
+    for data in (now, before):
+        data.fields["q"] = td.interpolate(data, _cubic, td.H1(data, order=3))
+    _same(now.fields["q"].values, before.fields["q"].values, "q")
+    _same(fx.evaluate("q * q", now, at=td.L2(now, order=4, layout="blocks")).values,
+          fx.evaluate("q * q", before, at=td.L2(before, order=4, layout="blocks")).values,
+          "q * q")
 
 
 # ── The filters that read them ──────────────────────────────────────

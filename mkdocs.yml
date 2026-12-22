@@ -278,6 +278,7 @@ nav:
           - AMR box sets over per-box arrays: design/plans/box-set-tables.md
           - Octrees: design/plans/octrees.md
           - Derivatives by parameters: design/plans/expression-parameters.md
+          - AMR filters' working memory: design/plans/amr-filters-memory.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

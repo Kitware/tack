@@ -86,7 +86,7 @@ def extract_cells(data, cells, fields=None, level=None, level_field=False):
             raise TypeError("cell ids must be integers")
         cells = values
     chosen = ids.as_ids(cells, data.id_dtype)
-    keep = tack.zeros((data.num_cells,), tack.i32)
+    keep = tack.zeros((data.num_cells,), tack.u8)
     if chosen.shape[0]:
         ids.check_bounds(chosen, data.num_cells, "cell")
         _flag_ids(chosen, keep)

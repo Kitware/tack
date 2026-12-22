@@ -18,10 +18,13 @@ variables:
 
 # The GPU jobs run on the default branch and on branches that change code
 # (what GitHub's `code` group is, tools/ci_changes.py); a docs-only change skips
-# them. Scheduled pipelines are the sync's alone.
+# them. Scheduled pipelines are the sync's alone. Only gitlab.spack.io has the
+# runners: elsewhere (a mirror, a fork) the jobs would stay pending forever.
 .common:
   stage: test
   rules:
+    - if: '$CI_SERVER_HOST != "gitlab.spack.io"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
@@ -90,8 +93,8 @@ test:frank-rocm-7.2:
   extends: [.rocm]
   allow_failure: true
   variables:
-    ROCM: "7.2"
-    HIP_PYTHON: "7.2.0.*"
+    ROCM: "7.2.4"
+    HIP_PYTHON: "7.2.2.*"
 
 # NVIDIA GPU (CUDA), on the two architectures CUDA 13 supports that most users
 # have: an A100 (sm_80, driver R580, CUDA 13.0) and an H100 (sm_90). An image
@@ -133,13 +136,14 @@ test:frank-level-zero:
     BACKEND: level_zero
     EXTRA: ""
   before_script:
-    - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git
+    - apt-get update && apt-get install -y --no-install-recommends
         intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc clinfo
+    - dpkg-query -W intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc
     - clinfo -l
     - ls /dev/dri
 
 include:
-  - component: $CI_SERVER_FQDN/dav-sdk/gh-gl-sync/github-sync@~latest
+  - component: $CI_SERVER_FQDN/dav-sdk/gh-gl-sync/github-sync@v1.1.0
     inputs:
       github_project: Kitware/tack
       gitlab_repo: git@ssh.gitlab.spack.io:tac/tac.git

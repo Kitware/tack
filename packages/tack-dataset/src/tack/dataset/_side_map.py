@@ -19,10 +19,13 @@ the faces, stored, and everything else about a face computed from it.
   from its side 0's cell, as that cell walks the face (``topology._face_row``: outward,
   a collapsed face as the polygon of its distinct corners); ``kinds`` from the face's
   shape in that cell (a quadrilateral's row may be a collapsed triangle's); ``sides``
-  from the two half-sides; a half-side's ``side_slot`` by whether it is its face's
-  first; ``side_orientation`` 0 for side 0 (``_COLLAPSED_SIDE`` where its face is
-  collapsed), and for side 1 where its cell's walk starts in side 0's row and which
-  way it goes (``topology._orientation``).
+  from the two half-sides.
+- **Made once, a byte a half-side** (``side_info``, read by ``side_slot`` and
+  ``side_orientation``): its slot, whether it is its face's first, and its
+  orientation, 0 for side 0 (``_COLLAPSED_SIDE`` where its face is collapsed), and
+  for side 1 where its cell's walk starts in side 0's row and which way it goes
+  (``topology._orientation``). Side 1's needs side 0's row, another cell's: computed
+  on every read of a cell's faces, it made traces (and so jump) twice as slow.
 
 **Polyhedra** keep what they store: their faces' points are the topology's
 ``face_points``, under their own ids (the first ``polyhedral`` face ids), and a

@@ -81,14 +81,16 @@ def test_writing_a_given_array_is_refused_with_the_remedy(backend):
 def test_derived_structure_is_sealed(backend):
     topology = _tets(tack.array(FIRST))
     faces = topology.faces()
-    derived = [faces.rows, faces.sides, faces.boundary(), *topology.point_links(),
+    # The faces' stored side map (their rows and sides are computed from it).
+    derived = [faces.side_face, faces.half_sides, faces.side_info, faces.boundary(),
+               *topology.point_links(),
                *topology.cell_points(), topology.edges().rows,
                topology.groups()[0].args[1]]               # the group's cell ids
     for array in derived:
         with pytest.raises((RuntimeError, ValueError), match="sealed"):
             _zero(array._scalar_view())
     # A copy writes; an export is read-only.
-    copy = faces.rows.copy()
+    copy = faces.half_sides.copy()
     copy.fill(0)
     assert not np.from_dlpack(faces.boundary()).flags.writeable
 

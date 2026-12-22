@@ -2230,11 +2230,12 @@ class Faces(_OnItsArrays):
     A mesh's faces are a side map, as VTK's ``vtkUnstructuredGridSideMap``
     (``_side_map``; ``docs/design/plans/filters-memory.md``, D3b): a (cell,
     local face) pair is a *half-side*, its id its place in the group layout,
-    and what is stored is ``side_face`` and each face's two half-sides,
-    ``half_sides`` (the first side 0, -1 for none); ``rows``, ``kinds``,
-    ``sides``, ``side_slot`` and ``side_orientation`` are implicit arrays
-    (``tack.arrays``) computed from them, the cells' points and their shapes'
-    face tables. A mixed topology's polyhedral faces keep their sides stored
+    and what is stored is ``side_face``, each face's two half-sides,
+    ``half_sides`` (the first side 0, -1 for none), and each half-side's slot
+    and orientation, a byte (``side_info``); ``rows``, ``kinds``, ``sides``,
+    ``side_slot`` and ``side_orientation`` are implicit arrays (``tack.arrays``)
+    computed from them, the cells' points and their shapes' face tables. A
+    mixed topology's polyhedral faces keep their sides stored
     (``polyhedral_sides``). A structured grid's faces are explicit arrays.
 
     A cell face that names a corner twice in a row (a collapsed hexahedron's
@@ -2259,8 +2260,9 @@ class Faces(_OnItsArrays):
     def _mapped(cls, topology, cell_groups, starts, side_face, side_slot, count,
                 polyhedral_sides=None):
         """The faces as a side map (``_side_map``), from each half-side's face and
-        slot (``side_slot``, dropped here): each face's half-sides gathered, the
-        tables made implicit arrays over them, and the sides checked -- every side
+        slot (``side_slot``, overwritten here by the half-side's byte): each face's
+        half-sides gathered, the tables made implicit arrays over them, and the
+        sides checked -- every side
         1 goes round side 0's row; on a mixed topology, every shaped cell beside a
         polyhedral face takes its free side the way that side goes, and no face is
         wound into its only cell."""
@@ -2283,7 +2285,6 @@ class Faces(_OnItsArrays):
                                              polyhedral_sides, half_sides, problems)
             if nfp:
                 _wound_into_only_cell(polyhedral_sides, problems)
-        del side_slot
         self = cls()
         self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
         self.id_dtype = idt
@@ -2301,7 +2302,8 @@ class Faces(_OnItsArrays):
         self.sides = _side_map.FaceSides(at, count, idt)
         # A half-side's slot and orientation, a byte: the orientation needs side 0's
         # row, another cell's, which a cell's every face read would find again.
-        self.side_info = tack.empty((shaped,), _BYTE)
+        # Written over the slots, which the map no longer reads (its half-sides say).
+        self.side_info = side_slot
         if shaped:
             _side_map.side_info(at, self.side_info, problems)
         self.side_slot = _side_map.SideSlots(self.side_info)

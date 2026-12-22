@@ -264,9 +264,8 @@ class Derivative:
             v = self.emit(f"{fn}({c[0]}, {c[1]})", S)
             if g[0] is None and g[1] is None:
                 return v, S, None
-            m = self.emit(f"tack.select({c[0]} {'<=' if fn == 'min' else '>='} {c[1]}, 1.0, 0.0)", S)
-            return v, S, self.sum([f"{m} * {g[0]}" if g[0] else None,
-                                   f"(1.0 - {m}) * {g[1]}" if g[1] else None], S)
+            pick = f"{c[0]} {'<=' if fn == 'min' else '>='} {c[1]}"
+            return v, S, self.d(f"tack.select({pick}, {g[0] or ZERO_V}, {g[1] or ZERO_V})")
         if fn == "mod":
             check(S, S)
             q = self.emit(f"{c[0]} / {c[1]}", S)
@@ -315,11 +314,8 @@ class Derivative:
             if all(x is None for x in g):
                 return v, S, None
             # The derivative of whichever of lo, x and hi the value is.
-            top = self.emit(f"tack.select(max({c[1]}, {c[0]}) >= {c[2]}, 1.0, 0.0)", S)
-            above = self.emit(f"(1.0 - {top}) * tack.select({c[1]} > {c[0]}, 1.0, 0.0)", S)
-            return v, S, self.sum([f"(1.0 - {top} - {above}) * {g[0]}" if g[0] else None,
-                                   f"{above} * {g[1]}" if g[1] else None,
-                                   f"{top} * {g[2]}" if g[2] else None], S)
+            inside = f"tack.select({c[1]} > {c[0]}, {g[1] or ZERO_V}, {g[0] or ZERO_V})"
+            return v, S, self.d(f"tack.select(max({c[1]}, {c[0]}) >= {c[2]}, {g[2] or ZERO_V}, {inside})")
         if fn == "not":
             check(S)
             return self.emit(f"tack.select({c[0]} == 0.0, 1.0, 0.0)", S), S, None
@@ -366,8 +362,9 @@ class Derivative:
 
     def power(self, a, da, b, db):
         v = self.emit(f"{a} ** {b}", S)
-        return v, S, self.sum([f"{b} * {a} ** ({b} - 1.0) * {da}" if da else None,
-                               f"{v} * log({a}) * {db}" if db else None], S)
+        # 0, not 0 times infinity, where the exponent or the value is 0.
+        return v, S, self.sum([f"tack.select({b} == 0.0, 0.0, {b} * {a} ** ({b} - 1.0)) * {da}" if da else None,
+                               f"tack.select({v} == 0.0, 0.0, {v} * log({a})) * {db}" if db else None], S)
 
     def infix(self, tok, left):
         _, op, pos = tok
@@ -454,9 +451,8 @@ class Derivative:
         v = self.emit(f"tack.select({c[0]} != 0.0, {a[0]}, {b[0]})", t)
         if a[2] is None and b[2] is None:
             return v, t, None
-        m = self.emit(f"tack.select({c[0]} != 0.0, 1.0, 0.0)", S)
-        return v, t, self.sum([f"{m} * {a[2]}" if a[2] else None,
-                               f"(1.0 - {m}) * {b[2]}" if b[2] else None], t)
+        # The branch taken gives the derivative; the other's may be NaN, as sqrt(-a)'s is where a > 0.
+        return v, t, self.d(f"tack.select({c[0]} != 0.0, {a[2] or _zero(t)}, {b[2] or _zero(t)})")
 
 
 def compile_argument(parent, fn, pos):

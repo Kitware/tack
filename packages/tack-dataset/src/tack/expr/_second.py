@@ -14,6 +14,7 @@ from . import parser as P
 
 S, V = P.S, P.V
 ZV = "tack.vec3(0.0, 0.0, 0.0)"
+ZM = "(0.0 * tack.identity(3))"
 
 
 class Vec:
@@ -78,10 +79,10 @@ class Second:
         return self.chain(v, b, f"-{v} * {v}", f"2.0 * {v} * {v} * {v}")
 
     def blend(self, m, a, b):
-        """select with a 0/1 mask: m a + (1 - m) b."""
-        v = self.e(f"{m} * {a[0]} + (1.0 - {m}) * {b[0]}")
-        g = self.total([f"{m} * {a[1]}" if a[1] else None, f"(1.0 - {m}) * {b[1]}" if b[1] else None])
-        H = self.total([f"{m} * {a[2]}" if a[2] else None, f"(1.0 - {m}) * {b[2]}" if b[2] else None])
+        """a where the 0/1 mask m is 1, else b, with the derivatives of the one taken."""
+        v = self.e(f"tack.select({m} != 0.0, {a[0]}, {b[0]})")
+        g = self.e(f"tack.select({m} != 0.0, {a[1] or ZV}, {b[1] or ZV})") if (a[1] or b[1]) else None
+        H = self.e(f"tack.select({m} != 0.0, {a[2] or ZM}, {b[2] or ZM})") if (a[2] or b[2]) else None
         return (v, g, H)
 
     def vec(self, comps):
@@ -358,7 +359,8 @@ class Second:
         if self.constant(b):
             e = b[0]
             v = self.e(f"{a[0]} ** {e}")
-            return self.chain(v, a, f"{e} * {a[0]} ** ({e} - 1.0)", f"{e} * ({e} - 1.0) * {a[0]} ** ({e} - 2.0)")
+            return self.chain(v, a, f"tack.select({e} == 0.0, 0.0, {e} * {a[0]} ** ({e} - 1.0))",
+                              f"tack.select({e} * ({e} - 1.0) == 0.0, 0.0, {e} * ({e} - 1.0) * {a[0]} ** ({e} - 2.0))")
         la = self.chain(self.e(f"log({a[0]})"), a, f"1.0 / {a[0]}", f"-1.0 / ({a[0]} * {a[0]})")
         x = self.mul(b, la)
         v = self.e(f"exp({x[0]})")

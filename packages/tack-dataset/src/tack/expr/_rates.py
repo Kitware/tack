@@ -102,7 +102,7 @@ class Mixed(Second):
         return (value, g, mixed, moves)
 
     def blend(self, m, a, b):
-        moves = self.total([f"{m} * {a[3]}" if a[3] else None, f"(1.0 - {m}) * {b[3]}" if b[3] else None])
+        moves = self.e(f"tack.select({m} != 0.0, {a[3] or ZERO_V}, {b[3] or ZERO_V})") if (a[3] or b[3]) else None
         return (*super().blend(m, a, b), moves)
 
     def name(self, val, pos):

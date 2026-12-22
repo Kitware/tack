@@ -253,3 +253,60 @@ def test_grad_of_a_parameter_without_rates():
     points, data = _points()
     got = fx.compile_many({"v": "grad(a * coordsX^2)[0]"}, data, at="points", parameters={"a": 2.0})
     np.testing.assert_allclose(got(data)["v"].values.numpy(), 4 * points[:, 0], atol=1e-12)
+
+
+BRANCHES = {
+    "a > 0 ? sqrt(a) : sqrt(-a)": lambda a, x: np.full(len(x), 0.5 / np.sqrt(a)),
+    "if(a > 0, sqrt(a), sqrt(-a))": lambda a, x: np.full(len(x), 0.5 / np.sqrt(a)),
+    "coordsX > 0 ? sqrt(a * coordsX) : sqrt(-a * coordsX)": lambda a, x: 0.5 * np.sqrt(np.abs(x) / a),
+    "mag(a > 0 ? {sqrt(a), 0, 0} : {sqrt(-a), 0, 0})": lambda a, x: np.full(len(x), 0.5 / np.sqrt(a)),
+    "grad(a > 0 ? sqrt(a) * coordsX : sqrt(-a) * coordsX)[0]": lambda a, x: np.full(len(x), 0.5 / np.sqrt(a)),
+}
+
+
+@pytest.mark.parametrize("text", BRANCHES)
+def test_the_branch_not_taken_has_no_say(text):
+    """Where the other branch is NaN, as sqrt(-a) is for a > 0, each mode gives the branch taken's derivative."""
+    points, data = _points(8)
+    want = BRANCHES[text](1.0, points[:, 0])
+    rates = fx.compile_many({"v": text}, data, at="points", parameters={"a": 1.0}, rates=True)(data, rates=[{"a": 1}])
+    np.testing.assert_allclose(rates["rate(v)"].values.numpy()[:, 0], want, rtol=1e-12)
+    weights = np.random.default_rng(6).normal(size=8)
+    back, _ = fx.compile_vjp({"v": text}, data, {"a": 1.0})(data, {"v": weights})
+    np.testing.assert_allclose(back["a"], weights @ want, rtol=1e-12)
+
+
+POWERS = {"a^0": 0.0, "pow(a, 0)": 0.0, "a^0 + 2 * a": 2.0, "(a * coordsX)^0": 0.0, "a^1": 1.0,
+          "grad(a^0 * coordsX)[0]": 0.0, "grad(a^1 * coordsX)[0]": 1.0}
+
+
+@pytest.mark.parametrize("text", POWERS)
+def test_a_zero_exponent_at_zero(text):
+    """a^0 is 1 everywhere, so its derivative is 0, at a = 0 too."""
+    _, data = _points(8)
+    rates = fx.compile_many({"v": text}, data, at="points", parameters={"a": 0.0}, rates=True)(data, rates=[{"a": 1}])
+    np.testing.assert_array_equal(rates["rate(v)"].values.numpy()[:, 0], np.full(8, POWERS[text]))
+    assert fx.compile_vjp({"v": text}, data, {"a": 0.0})(data, {"v": np.ones(8)})[0] == {"a": 8 * POWERS[text]}
+
+
+def test_back_refuses_what_compile_many_refuses():
+    _, data = _points(8)
+    data.fields["p"] = td.Field(td.H1(data), tack.array(np.ones(8)), "Pa")
+    data.fields["temp"] = td.Field(td.H1(data), tack.array(np.ones(8)), "K")
+    with pytest.raises(NotImplementedError, match="units"):
+        fx.compile_many({"v": "a * (p + temp)"}, data, at="points", parameters={"a": 1.0}, rates=True)
+    with pytest.raises(NotImplementedError, match="units"):
+        fx.compile_vjp({"v": "a * (p + temp)"}, data, {"a": 1.0})
+
+
+def test_back_names_each_field_once_and_only_fields():
+    _, data = _points(8)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(np.ones(8)))
+    data.fields["w"] = td.Field(td.H1(data), tack.array(np.ones(8)))
+    _, by_field = fx.compile_vjp({"v": "a * u"}, data, {"a": 2.0}, fields=["u", "w"])(data, {"v": np.ones(8)})
+    np.testing.assert_array_equal(by_field["u"].values.numpy(), np.full(8, 2.0))
+    np.testing.assert_array_equal(by_field["w"].values.numpy(), np.zeros(8))  # read nowhere: a real zero
+    with pytest.raises(ValueError, match="once"):
+        fx.compile_vjp({"v": "a * u"}, data, {"a": 2.0}, fields=["u", "u"])
+    with pytest.raises(ValueError, match="no field named 'nope'"):
+        fx.compile_vjp({"v": "a * u"}, data, {"a": 2.0}, fields=["nope"])

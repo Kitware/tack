@@ -81,7 +81,7 @@ class Tape(Second):
         return self.node(self.e(f"atan2({y[0]}, {x[0]})"), [(y[1], per(x[0], r)), (x[1], per(f"-{y[0]}", r))])
 
     def blend(self, m, a, b):
-        return self.node(self.e(f"{m} * {a[0]} + (1.0 - {m}) * {b[0]}"), [(a[1], m), (b[1], f"(1.0 - {m})")])
+        return self.node(self.e(f"tack.select({m} != 0.0, {a[0]}, {b[0]})"), [(a[1], m), (b[1], f"(1.0 - {m})")])
 
     # --- what is read -------------------------------------------------------
 
@@ -132,8 +132,18 @@ class Tape(Second):
                 continue
             lines.append(f"r{n} = {' + '.join(given[n])}")
             for to, partial in self.nodes[n]:
-                given.setdefault(to, []).append(f"r{n}" if partial == "1.0" else f"r{n} * ({partial})")
+                # A zero adjoint stays zero whatever the partial: a branch not taken may have NaN ones.
+                given.setdefault(to, []).append(f"r{n}" if partial == "1.0" else f"r{n} * ({partial})" if _number(partial)
+                                                else f"tack.select(r{n} == 0.0, 0.0, r{n} * ({partial}))")
         return lines, {leaf: f"r{n}" for leaf, n in self.leaves.items() if n in given}
+
+
+def _number(code):
+    try:
+        float(code)
+    except ValueError:
+        return False
+    return True
 
 
 class Slope(Second):
@@ -179,8 +189,10 @@ class Slope(Second):
         return (*self.tape.chain(value, a[:2], d1, d2), self.each(self.times(slope, a[2])) if slope else None)
 
     def blend(self, m, a, b):
-        return (*self.tape.blend(m, a[:2], b[:2]),
-                self.each(self.times((m, None), a[2]), self.times((self.e(f"1.0 - {m}"), None), b[2])))
+        if a[2] is None and b[2] is None:
+            return (*self.tape.blend(m, a[:2], b[:2]), None)
+        comp = lambda g, k: g[k] if g is not None and g[k] is not None else ("0.0", None)
+        return (*self.tape.blend(m, a[:2], b[:2]), [self.tape.blend(m, comp(a[2], k), comp(b[2], k)) for k in range(3)])
 
     def name(self, val, pos):
         if val in self.p.texts:
@@ -268,6 +280,14 @@ def compile_vjp(expressions, data, parameters, outputs=None, fields=()):
     if unknown := [n for n in outputs if n not in expressions] or not outputs:
         raise ValueError(f"outputs names expressions to sum, not {unknown if unknown is not True else outputs!r}")
     fields, parameters = tuple(fields), dict(parameters or {})
+    if len(set(fields)) != len(fields):
+        raise ValueError(f"fields names each field once, not {list(fields)!r}")
+    stored = dict(data.fields.entries())
+    if unknown := [f for f in fields if f not in stored]:
+        raise ValueError(f"no field named {unknown[0]!r} to take the derivative with respect to")
+    from ._front import needs_front
+    if any(needs_front(expressions[n], None, None, data) for n in names):
+        raise NotImplementedError("compile_vjp is for expressions without units, complex values or a field dictionary")
     c = P._Compiler(expressions[names[0]], data, "pointloop", False, None)
     c.parameters = {n: k for k, n in enumerate(parameters)}
     tape = Tape(c, fields=fields)

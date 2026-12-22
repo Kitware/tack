@@ -185,3 +185,64 @@ def test_its_memory_is_its_outputs():
     del out
     gc.collect()
     assert tack.memory_info().live == live
+
+
+def _joined_by_hand(pieces):
+    """``pieces`` end to end in NumPy, as ``box_set.appended`` joined them: positions
+    rebased to the first's origin, each piece's ids after the points before it, the
+    fields and marks one after another."""
+    first = pieces[0]
+    pieces = [first] + [p.rebased(first.origin) for p in pieces[1:]]
+    base = np.cumsum([0] + [p.num_points for p in pieces])[:-1]
+    out = {"x": np.concatenate([_host(p.geometry.values) for p in pieces]),
+           "conn": np.concatenate([_host(p.topology.connectivity).astype(np.int64) + b
+                                   for p, b in zip(pieces, base, strict=True)])}
+    for name in first.fields:
+        out[name] = np.concatenate([_host(p.fields[name].values) for p in pieces])
+    for kind in ("cells", "points"):
+        if first.ghosts is not None and getattr(first.ghosts, kind) is not None:
+            out[kind] = np.concatenate([_host(getattr(p.ghosts, kind)) for p in pieces])
+    return out
+
+
+def _host(values):
+    return np.asarray(arrays.to_host(arrays.materialize(values)))
+
+
+@pytest.mark.parametrize("level", [1, 2])
+@pytest.mark.parametrize("d", [2, 3])
+def test_a_hierarchy_is_joined_box_by_box(d, level):
+    """``subdivide`` of a hierarchy sizes its output first and writes each box's into
+    it as the box is cut: the same bits as cutting every box and joining them, and
+    no more memory than the output and a box's."""
+    from test_box_set import hierarchy
+
+    amr = hierarchy(d)
+    pieces = [td.subdivide(box, level) for _, box in amr]
+    expected = _joined_by_hand(pieces)
+    largest = max(sum(v.nbytes for v in (p.geometry.values, p.topology.connectivity,
+                                         *(f.values for f in p.fields.values())))
+                  for p in pieces)
+    del pieces
+    td.subdivide(amr, level, level_field=True)
+    gc.collect()
+    tack.sync()
+    live = tack.memory_info().live
+    tack.reset_peak_memory()
+    out = td.subdivide(amr, level, level_field=True)
+    tack.sync()
+    peak = tack.memory_info().peak - live
+    held = tack.memory_info().live - live
+    got = {"x": _host(out.geometry.values),
+           "conn": _host(out.topology.connectivity).astype(np.int64)}
+    got.update({name: _host(f.values) for name, f in out.fields.items() if name != "level"})
+    for kind in ("cells", "points"):
+        if out.ghosts is not None and getattr(out.ghosts, kind) is not None:
+            got[kind] = _host(getattr(out.ghosts, kind))
+    assert got.keys() == expected.keys()
+    for key, values in expected.items():
+        np.testing.assert_array_equal(got[key].view(np.uint8), values.view(np.uint8),
+                                      err_msg=key)
+    levels = np.concatenate([np.full(box.num_cells * level ** d, lv) for lv, box in amr])
+    np.testing.assert_array_equal(out.fields["level"].values.numpy(), levels)
+    assert peak <= held + 2 * largest + (1 << 16), (peak, held, largest)

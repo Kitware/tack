@@ -1140,65 +1140,132 @@ def _shifted(rows, base, out, at):
         out[at + t] = rows[t] + base
 
 
+@tack.kernel
+def _placed(values, out, at):
+    for t in range(values.shape[0]):
+        out[at + t] = values[t]
+
+
 def appended(pieces):
     """Unstructured datasets of one cell shape end to end as one: their points, cells
     and the fields every piece has, numbered piece after piece; no point merged. The
     pieces' positions are taken relative to the first's origin (each rebased to it),
     and their marks are joined where any piece has them (none where a piece has
     none: owned)."""
-    from tack.dataset.dataset import DataSet, Field
-    from tack.dataset.ghosts import Ghosts
-    from tack.dataset.spaces import H1, Constant, Values
-    from tack.dataset.topology import UnstructuredTopology, uniform_cells
-
     given = list(pieces)
-    pieces = [p for p in given if p.num_cells]
-    if not pieces:
-        return given[0] if given else None          # empty, but a dataset
-    first = pieces[0]
-    # One frame: a piece made of a box keeps the box's origin, which may be another's.
-    pieces = [first] + [p.rebased(first.origin) for p in pieces[1:]]
-    shape = int(first.topology.groups()[0].shape.ID)
-    per_cell = int(first.topology.groups()[0].shape.NUM_POINTS)
-    if any(len(p.topology.groups()) != 1 or int(p.topology.groups()[0].shape.ID) != shape
-           for p in pieces):
-        # Its connectivity is sized cells times one shape's points: cells of other
-        # shapes (a clip's) would be written past its end.
-        raise ValueError("appended joins datasets of one cell shape")
-    num_points = sum(p.num_points for p in pieces)
-    num_cells = sum(p.num_cells for p in pieces)
-    idt = ids.choose(None, max(num_points, per_cell * num_cells))
-    with first.device:
-        rows = tack.empty((num_cells * per_cell,), idt)
-        at, base = 0, 0
-        for p in pieces:
-            connectivity = arrays.materialize(p.topology.connectivity)
-            _shifted(connectivity, base, rows, at)
-            at += int(connectivity.shape[0])
-            base += p.num_points
-        types, offsets = uniform_cells(shape, num_cells, idt)
-        topology = UnstructuredTopology(types, offsets, rows, num_points=num_points)
-        positions = tack.concat([arrays.materialize(p.geometry.values) for p in pieces])
-        out = DataSet(topology, positions, dtype=first.dtype, **first._frame())
-        for name, field in first.fields.items():
-            if not all(name in p.fields for p in pieces):
-                continue
-            values = tack.concat([arrays.materialize(p.fields[name].values) for p in pieces])
-            if isinstance(field.space, Values):
-                space = Values(out, field.space.on)
-            else:
-                space = Constant(out) if isinstance(field.space, Constant) else H1(out)
-            out.fields[name] = Field(space, values, field.unit)
-        marks = {}
-        for kind, count in (("cells", lambda p: p.num_cells), ("points", lambda p: p.num_points)):
-            parts = [None if p.ghosts is None else getattr(p.ghosts, kind) for p in pieces]
-            if any(part is not None for part in parts):
-                marks[kind] = tack.concat([
-                    arrays.materialize(part) if part is not None
-                    else tack.zeros((count(p),), tack.u8) for p, part in zip(pieces, parts)])
-        if marks:
-            out.ghosts = Ghosts(cells=marks.get("cells"), points=marks.get("points"))
-    return out
+    out = Appending(sum(p.num_points for p in given if p.num_cells),
+                    sum(p.num_cells for p in given))
+    for piece in given:
+        out.add(piece)
+    return out.finish()
+
+
+class Appending:
+    """``appended``'s dataset, written a piece at a time into arrays sized once by the
+    pieces' totals, ``num_points`` (of the pieces with cells) and ``num_cells``, known
+    beforehand. A caller that makes its pieces one at a time (``subdivide`` of a
+    hierarchy, box after box) then holds the output and one piece, not every piece
+    and then their join (twice the output). ``add`` each piece in order, then
+    ``finish``."""
+
+    def __init__(self, num_points, num_cells):
+        self.num_points = int(num_points)
+        self.num_cells = int(num_cells)
+        self.given = None           # the first piece: the result if none has cells
+        self.device = None          # the first piece with cells sets the layout
+        self.marks = {}
+        self.at = self.base = self.cell_at = 0
+
+    def add(self, piece):
+        """Writes ``piece`` after the pieces before it."""
+        if self.given is None and self.num_cells == 0:
+            self.given = piece
+        if not piece.num_cells:
+            return
+        groups = piece.topology.groups()
+        if self.device is None:
+            self._start(piece)
+        else:
+            piece = piece.rebased(self.frame["origin"])
+        if len(groups) != 1 or int(groups[0].shape.ID) != self.shape:
+            # Its connectivity is sized cells times one shape's points: cells of other
+            # shapes (a clip's) would be written past its end.
+            raise ValueError("appended joins datasets of one cell shape")
+        if (self.base + piece.num_points > self.num_points
+                or self.cell_at + piece.num_cells > self.num_cells):
+            raise ValueError("appended's pieces hold more than the totals given")
+        with self.device:
+            connectivity = arrays.materialize(piece.topology.connectivity)
+            _shifted(connectivity, self.base, self.rows, self.at)
+            _placed(arrays.materialize(piece.geometry.values), self.positions, self.base)
+            for name in list(self.fields):
+                if name not in piece.fields:
+                    del self.fields[name]           # not every piece has it
+                    continue
+                _placed(arrays.materialize(piece.fields[name].values), self.fields[name][0],
+                        self.cell_at if self.fields[name][1] else self.base)
+            for kind, at, count in (("cells", self.cell_at, self.num_cells),
+                                    ("points", self.base, self.num_points)):
+                part = None if piece.ghosts is None else getattr(piece.ghosts, kind)
+                if part is not None:
+                    if kind not in self.marks:      # none before: owned
+                        self.marks[kind] = tack.zeros((count,), tack.u8)
+                    _placed(arrays.materialize(part), self.marks[kind], at)
+        self.at += int(connectivity.shape[0])
+        self.base += piece.num_points
+        self.cell_at += piece.num_cells
+
+    def _start(self, first):
+        from tack.dataset.spaces import Constant, Values
+
+        self.device = first.device
+        self.dtype = first.dtype
+        self.frame = first._frame()
+        group = first.topology.groups()[0]
+        self.shape = int(group.shape.ID)
+        per_cell = int(group.shape.NUM_POINTS)
+        self.idt = ids.choose(None, max(self.num_points, per_cell * self.num_cells))
+        with first.device:
+            self.rows = tack.empty((self.num_cells * per_cell,), self.idt)
+            self.positions = tack.empty((self.num_points,),
+                                        arrays.element_type(first.geometry.values))
+            self.fields = {}
+            for name, field in first.fields.items():
+                on_cells = isinstance(field.space, Constant) or (
+                    isinstance(field.space, Values) and field.space.on == "cells")
+                self.fields[name] = (tack.empty(
+                    (self.num_cells if on_cells else self.num_points,),
+                    arrays.element_type(field.values)), on_cells,
+                    "constant" if isinstance(field.space, Constant) else
+                    field.space.on if isinstance(field.space, Values) else None, field.unit)
+
+    def finish(self):
+        """The joined dataset (the first piece given if none has cells; None if no
+        piece was given)."""
+        from tack.dataset.dataset import DataSet, Field
+        from tack.dataset.ghosts import Ghosts
+        from tack.dataset.spaces import H1, Constant, Values
+        from tack.dataset.topology import UnstructuredTopology, uniform_cells
+
+        if self.device is None:
+            return self.given
+        if (self.base, self.cell_at) != (self.num_points, self.num_cells):
+            raise ValueError("appended's pieces hold less than the totals given")
+        with self.device:
+            types, offsets = uniform_cells(self.shape, self.num_cells, self.idt)
+            topology = UnstructuredTopology(types, offsets, self.rows,
+                                            num_points=self.num_points)
+            out = DataSet(topology, self.positions, dtype=self.dtype, **self.frame)
+            for name, (values, _, on, unit) in self.fields.items():
+                # Values on its entities, a constant a cell, or H1 (no piece's space
+                # held, which would hold the piece).
+                space = H1(out) if on is None else Constant(out) if on == "constant" \
+                    else Values(out, on)
+                out.fields[name] = Field(space, values, unit)
+            if self.marks:
+                out.ghosts = Ghosts(cells=self.marks.get("cells"),
+                                    points=self.marks.get("points"))
+        return out
 
 
 def by_groups(algorithm, data, *args, fields=None, keep=None, stack=None, copied=(),

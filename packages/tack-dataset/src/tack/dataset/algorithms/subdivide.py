@@ -1768,14 +1768,31 @@ def split_by_range(data, field, lower, upper, subdivision, tolerance, fields, cu
     return PartitionedDataSet([_keep_cells(data, whole, fields), part])
 
 
+def _subdivided_size(box, level, keys):
+    """``(points, cells)`` of ``subdivide(box, level, keys)`` for an image box: a cell
+    makes level^d sub-cells, and every node of the lattice's ``H1`` space is a point
+    (every point of an image is some cell's)."""
+    if not box.num_cells:
+        return 0, 0
+    if level is None:
+        level = default_level(box, *(box.fields[name] for name in selected(box, keys)))
+    level = max(int(level), 1)          # subdivide refuses the rest
+    points = box.num_points if level == 1 else \
+        H1(box, order=level, basis="equispaced").size
+    return points, box.num_cells * level ** box.topology.dimension
+
+
 def _subdivided_hierarchy(amr, level, fields, level_field):
     """``subdivide`` of each of the hierarchy's boxes, joined box after box
     (``box_set.appended``: one frame, the boxes' marks), each new cell's level a cell
     field ``level`` on request; one dataset a rank, a rank without boxes an empty one
-    made as the others' are (``box_set.like_others``). The boxes are cut inside
-    ``partitioned.agree``, which also gathers each rank's layout: an error on one rank
-    (a field another rank's boxes have) is raised on every rank, none left waiting."""
-    from tack.dataset.box_set import appended, field_keys, layout_of, like_others
+    made as the others' are (``box_set.like_others``). The joined dataset is sized
+    first (``_subdivided_size``) and each box's written into it as it is made
+    (``box_set.Appending``), so no more than one box's is held beside it. The boxes
+    are cut inside ``partitioned.agree``, which also gathers each rank's layout: an
+    error on one rank (a field another rank's boxes have) is raised on every rank,
+    none left waiting."""
+    from tack.dataset.box_set import Appending, field_keys, layout_of, like_others
     from tack.dataset.dataset import Field
     from tack.dataset.partitioned import PartitionedDataSet, agree
     from tack.dataset.spaces import Constant
@@ -1787,14 +1804,16 @@ def _subdivided_hierarchy(amr, level, fields, level_field):
         if level_field and any("level" in box.fields for _, box in amr):
             raise ValueError("level_field adds a cell field 'level', which the boxes have "
                              "already: rename theirs, or leave level_field off")
-        pieces = []
+        sizes = [_subdivided_size(box, level, keys) for _, box in amr]
+        out = Appending(sum(s[0] for s in sizes), sum(s[1] for s in sizes))
         for box_level, box in amr:
             piece = subdivide(box, level, keys)
             if level_field:
                 piece.fields["level"] = Field(Constant(piece), tack.full(
                     (piece.num_cells,), box_level, tack.i32, device=piece.device))
-            pieces.append(piece)
-        made["out"] = appended(pieces)
+            out.add(piece)
+            del piece
+        made["out"] = out.finish()
         return layout_of(made["out"])
 
     layouts = agree(amr.world, cut)

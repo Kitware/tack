@@ -2248,9 +2248,9 @@ class Faces(_OnItsArrays):
     (``_side_map``; ``docs/design/plans/filters-memory.md``, D3b): a (cell,
     local face) pair is a *half-side*, its id its place in the group layout,
     and what is stored is ``side_face``, each face's two half-sides,
-    ``half_sides`` (the first side 0, -1 for none), and each half-side's slot
-    and orientation, a byte (``side_info``); ``rows``, ``kinds``, ``sides``,
-    ``side_slot`` and ``side_orientation`` are implicit arrays (``tack.arrays``)
+    ``half_sides`` (the first side 0, -1 for none), each half-side's slot
+    and orientation, a byte (``side_info``), and each face's ``kinds``, a byte;
+    ``rows``, ``sides``, ``side_slot`` and ``side_orientation`` are implicit arrays (``tack.arrays``)
     computed from them, the cells' points and their shapes' face tables. A
     mixed topology's polyhedral faces keep their sides stored
     (``polyhedral_sides``). A structured grid's faces are explicit arrays.
@@ -2315,7 +2315,9 @@ class Faces(_OnItsArrays):
         at = _side_map.side_map(topology, half_sides, nfp, polyhedral_sides)
         self._map = at
         self.rows = _side_map.FaceRows(at, count, idt)
-        self.kinds = _side_map.FaceKinds(at, count)
+        # Each face's shape, a byte, stored: groups() and every kernel over the faces
+        # by shape read it, and computed it is a walk of side 0's face a read.
+        self.kinds = arrays.materialize(_side_map.FaceKinds(at, count))
         self.sides = _side_map.FaceSides(at, count, idt)
         # A (cell, local face)'s slot and orientation, a byte: the orientation needs
         # side 0's row, another cell's, which a cell's every face read would find

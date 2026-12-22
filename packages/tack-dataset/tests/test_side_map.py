@@ -144,7 +144,7 @@ _TABLES = ("rows", "kinds", "sides", "side_face", "side_slot", "side_orientation
 def test_the_computed_tables_are_the_explicit_ones(backend, debug, mesh, id_dtype):
     """The side map's tables, computed, are the explicit tables, element for element
     and of their types; what it stores is each half-side's face and each face's
-    half-sides."""
+    half-sides, and each face's kind, a byte."""
     t = _with_ids(_MESHES[mesh](), id_dtype).topology
     faces = t.faces()
     reference = _explicit(t)
@@ -154,7 +154,7 @@ def test_the_computed_tables_are_the_explicit_ones(backend, debug, mesh, id_dtyp
         assert _element(ours) == theirs.dtype, name
         np.testing.assert_array_equal(arrays.to_host(ours), theirs.numpy(), err_msg=name)
     stored = [n for n, v in vars(faces).items() if isinstance(v, tack.Array)]
-    assert sorted(stored) == sorted(["side_face", "half_sides", "side_info"]
+    assert sorted(stored) == sorted(["side_face", "half_sides", "side_info", "kinds"]
                                     + (["polyhedral_sides"] if t.mixed else []))
     # Each face's half-sides, side 0 first: a shaped cell's (cell, local face) as
     # cell * 8 + local face; -1 for none, or for a polyhedron's.
@@ -296,21 +296,24 @@ def _live():
 
 def test_the_faces_keep_the_mapping_alone_until_released(backend):
     """What the faces keep is the mapping -- a face id and a byte (slot and
-    orientation) a half-side, two half-sides a face -- and one call frees it."""
+    orientation) a half-side, two half-sides and a byte (its kind) a face -- and
+    one call frees it."""
     t = _tetrahedra().topology
     t.groups()
     before = _live()
     faces = t.faces()
     assert t.faces() is faces
     w = t.id_dtype.numpy_dtype.itemsize
-    kept = faces.side_face.nbytes + faces.side_info.nbytes + faces.half_sides.nbytes
-    assert kept == (w + 1) * faces.side_face.size + 2 * w * faces.num_faces
+    kept = (faces.side_face.nbytes + faces.side_info.nbytes + faces.half_sides.nbytes
+            + faces.kinds.nbytes)
+    assert kept == (w + 1) * faces.side_face.size + (2 * w + 1) * faces.num_faces
     at = faces._map                                   # and the shapes' face tables, 2 KB
     tables = at.counts.nbytes + at.kinds.nbytes + at.corners.nbytes
     assert tables < 4096
     assert _live() - before == kept + tables
-    for name in ("rows", "kinds", "sides"):
+    for name in ("rows", "sides"):
         assert isinstance(getattr(faces, name), _side_map._Computed)
+    assert isinstance(faces.kinds, tack.Array)
     for name in ("side_slot", "side_orientation"):
         assert isinstance(getattr(faces, name), _side_map._Info)
     del faces, at

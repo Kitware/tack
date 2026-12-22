@@ -19,9 +19,12 @@ the faces, stored, and everything else about a face computed from it.
   half-side the representative).
 - **Computed** (``tack.arrays`` implicit arrays over a ``_SideMap``): a face's ``rows``
   from its side 0's cell, as that cell walks the face (``topology._walked``: outward,
-  a collapsed face as the polygon of its distinct corners); ``kinds`` from the face's
-  shape in that cell (a quadrilateral's row may be a collapsed triangle's); ``sides``
-  from the two half-sides.
+  a collapsed face as the polygon of its distinct corners); ``sides`` from the two
+  half-sides.
+- **Made once, a byte a face:** ``kinds``, the face's shape in its side 0's cell (a
+  quadrilateral's row may be a collapsed triangle's), computed by ``FaceKinds`` and
+  stored: ``Faces.groups()`` and every kernel over the faces by shape read it, and
+  computed it walked side 0's face again on each read.
 - **Made once, a byte a (cell, local face)** (``side_info``, read by ``side_slot`` and
   ``side_orientation``): its slot, whether it is its face's first, and its
   orientation, 0 for side 0 (``_COLLAPSED_SIDE`` where its face is collapsed), and

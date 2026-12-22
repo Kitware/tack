@@ -197,7 +197,7 @@ def test_faces_and_edges_are_kept_until_released_and_links_never(backend):
     before = _live()
     faces = t.faces()
     assert t.faces() is faces
-    kept = _bytes(faces.side_face, faces.side_info, faces.half_sides,     # D3b
+    kept = _bytes(faces.side_face, faces.side_info, faces.half_sides, faces.kinds,  # D3b
                   faces._map.counts, faces._map.kinds, faces._map.corners)
     assert _live() - before == kept
     edges = t.edges()

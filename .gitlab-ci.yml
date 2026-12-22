@@ -18,13 +18,10 @@ variables:
 
 # The GPU jobs run on the default branch and on branches that change code
 # (what GitHub's `code` group is, tools/ci_changes.py); a docs-only change skips
-# them. Scheduled pipelines are the sync's alone. Only gitlab.spack.io has the
-# runners: elsewhere (a mirror, a fork) the jobs would stay pending forever.
+# them. Scheduled pipelines are the sync's alone.
 .common:
   stage: test
   rules:
-    - if: '$CI_SERVER_HOST != "gitlab.spack.io"'
-      when: never
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

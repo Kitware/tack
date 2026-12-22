@@ -143,9 +143,9 @@ include:
   - component: $CI_SERVER_FQDN/dav-sdk/gh-gl-sync/github-sync@~latest
     inputs:
       github_project: Kitware/tack
-      gitlab_repo: git@ssh.gitlab.spack.io:tac/tac.git
+      gitlab_repo: git@ssh.gitlab.spack.io:tack/tack.git
       gitlab_host: https://gitlab.spack.io/
-      gitlab_project: tac/tac
+      gitlab_project: tack/tack
       status_context: "Frank CI (GPU)"
       sync_draft_prs: true
       environment: spackio

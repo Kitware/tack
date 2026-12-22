@@ -244,7 +244,7 @@ in place of 4.5, and a cheaper build. Tack's face fields and VTK's side data wou
 then share one scheme, so exchanging them is a mapping of half-side ids, or none
 where the numbering is authored.
 
-### D3c. Faces as twins, if the prototype pays (proposed after D3b)
+### D3c. Faces as twins: measured, not adopted
 
 **After D3b (#755):** the faces keep 2.0 GB on the M6, more than the mesh's 1.35 GB
 of geometry. 0.84 GB is `side_face` (a face id per half-side, 210M) and 0.84 GB
@@ -276,10 +276,40 @@ and 0.83 s against 0.48 before D3b), `jump`, `net_flux` and `boundary_faces`; a
 cell's faces (`side_face`) go through a rank. The build changes too (twins from the
 matching, then the bits, a scan).
 
-*Decision:* prototype on D3b's branch and measure on the M6 (kept, build peak and
-time, the five face filters warm, with both select forms) before adopting it. Adopt
-if the filters that read faces by id stay within about 1.2 times D3b's times; else
-record the numbers here and keep D3b.
+*Decided (2026-12-22): measured, not adopted; D3b stays.* The prototype is on the fork's
+branch `study/faces-twins-720`, shaped cells only. Each form was checked face for face
+against D3b through the permutation (rows, kinds, sides, slots, orientations, and every
+face filter's output), bit for bit. Measured on the M6, warm:
+
+| | D3b | Twins, sampled select | Twins, searched select | Twins, 2-byte select table |
+|---|---|---|---|---|
+| Faces kept | 2.00 GB | 1.21 GB | 1.21 GB | 1.42 GB |
+| Build | 3.49 s | 4.05 s | 4.04 s | 4.01 s |
+| `face_geometry` | 0.71 s | 2.94 s | 3.20 s | 0.76 s |
+| `face_centers` | 0.84 s | 9.58 s | 9.93 s | 0.87 s |
+| `boundary_faces` | 0.12 s | 0.48 s | 0.57 s | 0.12 s |
+| `jump` | 2.98 s | 2.89 s | 2.85 s | 2.75 s |
+| `net_flux` | 0.09 s | 0.16 s | 0.14 s | 0.15-0.18 s |
+
+- **The plan's two select forms** save the most and are 3 to 13 times slower than D3b.
+  A kernel reads a face's points one by one, and each read runs a select. A select
+  built from loops is not merged by the compiler, so `face_centers` ran about ten a
+  face.
+- **A select in straight code** fixes that: every 256th face's half-side, plus a 2-byte
+  distance a face (the M6's largest is 2,725, so a byte does not hold it). The filters
+  are then within 1.07 times D3b's, except `net_flux`, at 1.6 to 1.9 times. But the
+  table costs 0.21 GB, so it saves 0.58 GB, not 0.8.
+- **Numbering:** every form numbers faces in their cells' order. 48 existing tests
+  assume today's numbering, and face fields would come out in another order than
+  before.
+
+For 0.58 GB (under a third of the faces, and much less of a finite-volume dataset with
+several face fields), a numbering change and a slower `net_flux` do not pay, so D3b
+stays. Kept for whoever comes back to this: a half-side's rank in one load (a u64 per
+32 half-sides, holding the bits and the side-0 count before them); a side-1
+half-side's entry holding its face id, not its twin; a half-side's cell read with no
+branch on its group (every group's view read, one kept by arithmetic), which took
+`face_centers` from 1.39 to 0.87 s.
 
 ### D4. A mixed mesh's cells read in place by shape
 
@@ -444,7 +474,7 @@ and its peak stays under the budget.
 4. D5, point gradients.
 5. D3, a mesh's derived topology, with D10's batch helper if its keys still need it.
    D3b, faces as a side map, after it.
-   D3c, faces as twins, prototyped and measured after D3b; adopted only if it pays.
+   D3c, faces as twins: prototyped and measured, not adopted (D3b stays).
 6. D7, the locator.
 7. D8, derived geometry: corner weights not stored; measures kept.
 8. D9.

@@ -56,25 +56,58 @@ def _triangles(nx=7, ny=6):
     return td.DataSet(topology, tack.array(pts.astype(np.float32), tack.vec3(tack.f32)))
 
 
-def _meshes():
-    cube = td.uniform_grid((7, 6, 5), spacing=(0.3, 0.25, 0.2))
-    hexes = _jittered(_hexes((5, 4, 4)), tack.f64)
-    clipped = td.clip(_jittered(cube), td.Plane((0.9, 0.6, 0.4), (1.0, 0.7, 0.4)))
-    return {
-        "tetrahedra": _jittered(td.tetrahedralize(cube)),
-        "tetrahedra f64": _jittered(td.tetrahedralize(cube), tack.f64),
-        "curvilinear": _jittered(cube),
-        "image": cube,
-        "mixed shapes": td.DataSet(clipped.topology, clipped.geometry.values),
-        "polyhedra": _jittered(td.as_polyhedra(td.tetrahedralize(
-            td.uniform_grid((4, 4, 3), spacing=(0.3, 0.25, 0.2))))),
-        "polyhedra beside shapes": _as_mixed(hexes, list(range(0, hexes.num_cells, 3))),
-        "triangles": _triangles(),
-        "polygons": td.as_polygons(td.uniform_grid((6, 5))),
-    }
+def _real():
+    """f64 where the default device has it, else f32 (Metal)."""
+    return tack.f64 if tack.get_default_device()._backend.supports_f64 else tack.f32
 
 
-_NAMES = list(_meshes())
+def _f64():
+    """f64, the test skipped where the default device has none (Metal)."""
+    if not tack.get_default_device()._backend.supports_f64:
+        pytest.skip("the device has no f64")
+    return tack.f64
+
+
+def _hexes_beside_polyhedra():
+    """``_hexes`` jittered, a third of its cells polyhedra. ``_hexes`` gives f64
+    points, which a device without f64 cannot hold: it is made on the CPU and its
+    topology made again on the default device, its points in ``_real()``."""
+    with tack.device("cpu"):
+        base = _hexes((5, 4, 4))
+    t = base.topology
+    shaped = td.DataSet(td.UnstructuredTopology(t.types.numpy(), t.offsets.numpy(),
+                                                t.connectivity.numpy(),
+                                                num_points=t.num_points),
+                        tack.array(base.positions(), tack.vec3(_real())))
+    hexes = _jittered(shaped, _real())
+    return _as_mixed(hexes, list(range(0, hexes.num_cells, 3)))
+
+
+def _cube():
+    return td.uniform_grid((7, 6, 5), spacing=(0.3, 0.25, 0.2))
+
+
+def _clipped():
+    clipped = td.clip(_jittered(_cube()), td.Plane((0.9, 0.6, 0.4), (1.0, 0.7, 0.4)))
+    return td.DataSet(clipped.topology, clipped.geometry.values)
+
+
+#: Each mesh, made when a test asks for it (not at collection, on a device the
+#: test has not chosen).
+_MESHES = {
+    "tetrahedra": lambda: _jittered(td.tetrahedralize(_cube())),
+    "tetrahedra f64": lambda: _jittered(td.tetrahedralize(_cube()), _f64()),
+    "curvilinear": lambda: _jittered(_cube()),
+    "image": _cube,
+    "mixed shapes": _clipped,
+    "polyhedra": lambda: _jittered(td.as_polyhedra(td.tetrahedralize(
+        td.uniform_grid((4, 4, 3), spacing=(0.3, 0.25, 0.2))))),
+    "polyhedra beside shapes": _hexes_beside_polyhedra,
+    "triangles": _triangles,
+    "polygons": lambda: td.as_polygons(td.uniform_grid((6, 5))),
+}
+
+_NAMES = list(_MESHES)
 
 
 def _points(data, n=600, seed=5):
@@ -161,7 +194,7 @@ def _sorted_entries(locator):
 @pytest.mark.parametrize("levels", [2, 1])
 @pytest.mark.parametrize("name", _NAMES)
 def test_each_leaf_holds_the_cells_the_sort_gave_it_in_increasing_id(backend, name, levels):
-    data = _meshes()[name]
+    data = _MESHES[name]()
     locator = CellLocator(data, levels=levels)
     offsets, cells = (a.numpy() for a in locator.cell_bins())
     keys, expected = _sorted_entries(locator)
@@ -203,7 +236,7 @@ def _finds(data, points, levels, hidden):
 @pytest.mark.parametrize("masked", [False, True])
 @pytest.mark.parametrize("name", _NAMES)
 def test_boxes_from_the_points_find_what_kept_boxes_do(backend, name, masked, monkeypatch):
-    data = _meshes()[name]
+    data = _MESHES[name]()
     points = _points(data)
     hidden = None
     if masked:

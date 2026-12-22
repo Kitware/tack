@@ -156,12 +156,16 @@ def test_the_computed_tables_are_the_explicit_ones(backend, debug, mesh, id_dtyp
     stored = [n for n, v in vars(faces).items() if isinstance(v, tack.Array)]
     assert sorted(stored) == sorted(["side_face", "half_sides", "side_info"]
                                     + (["polyhedral_sides"] if t.mixed else []))
-    # Each face's half-sides are those whose face it is, side 0 first.
-    half = faces.half_sides.numpy()
-    side_face, slots = faces.side_face.numpy(), arrays.to_host(faces.side_slot)
-    for h, (f, s) in enumerate(zip(side_face, slots)):
-        assert half[f][s] == h
-    assert ((half[:, 1] < 0) | (half[:, 0] < half[:, 1]) | (half[:, 0] < 0)).all()
+    # Each face's half-sides, side 0 first: a shaped cell's (cell, local face) as
+    # cell * 8 + local face; -1 for none, or for a polyhedron's.
+    half = faces.half_sides.numpy().astype(np.int64)
+    sides = reference.sides.numpy().astype(np.int64)
+    types = t.types.numpy()
+    for slot in (0, 1):
+        cell, local = sides[:, 2 * slot], sides[:, 2 * slot + 1]
+        shaped = (cell >= 0) & (types[np.maximum(cell, 0)] != shapes.POLYHEDRON)
+        shaped &= types[np.maximum(cell, 0)] != shapes.POLYGON
+        np.testing.assert_array_equal(half[:, slot], np.where(shaped, cell * 8 + local, -1))
 
 
 def test_the_crowded_mesh_takes_the_sort():
@@ -301,12 +305,15 @@ def test_the_faces_keep_the_mapping_alone_until_released(backend):
     w = t.id_dtype.numpy_dtype.itemsize
     kept = faces.side_face.nbytes + faces.side_info.nbytes + faces.half_sides.nbytes
     assert kept == (w + 1) * faces.side_face.size + 2 * w * faces.num_faces
-    assert _live() - before == kept
+    at = faces._map                                   # and the shapes' face tables, 2 KB
+    tables = at.counts.nbytes + at.kinds.nbytes + at.corners.nbytes
+    assert tables < 4096
+    assert _live() - before == kept + tables
     for name in ("rows", "kinds", "sides"):
         assert isinstance(getattr(faces, name), _side_map._Computed)
     for name in ("side_slot", "side_orientation"):
         assert isinstance(getattr(faces, name), _side_map._Info)
-    del faces
+    del faces, at
     assert t.release_faces() is t
     assert _live() == before
 

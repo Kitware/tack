@@ -1487,11 +1487,18 @@ def _face_row(cells, c, f):
     p1 = cells.point_id(c, cells.face_corner(f, 1))
     p2 = cells.point_id(c, cells.face_corner(f, 2)) if n >= 3 else _NO_POINT
     p3 = cells.point_id(c, cells.face_corner(f, 3)) if n == 4 else _NO_POINT
+    return _walked(n, p0, p1, p2, p3)
+
+
+@tack.func
+def _walked(n, p0, p1, p2, p3):
+    # The row of a face of n points walked p0, p1, p2, p3 (_NO_POINT past n): a
+    # quadrilateral with any two neighbours equal, the last and the first included,
+    # takes the slow branch (_without_repeats). A triangle's or a line's row is its
+    # walk whatever its points (_without_repeats gives a triangle with a repeat back
+    # as it was: fewer than three points), so neither branches.
     row = [p0, p1, p2, p3]
-    # Any two neighbours equal, the last and the first included, take the slow
-    # branch; a line has nothing to repeat.
-    last = p3 if n == 4 else p2
-    if n >= 3 and (p0 == p1 or p1 == p2 or p2 == p3 or last == p0):
+    if n == 4 and (p0 == p1 or p1 == p2 or p2 == p3 or p3 == p0):
         row = _without_repeats(row)
     return row
 
@@ -1732,17 +1739,6 @@ def _assign_faces(starts, records, first, side_face, side_slot, too_many, nbucke
             e = records[i][3]
             side_face[e] = face
             side_slot[e] = slot
-
-
-@tack.kernel
-def _half_sides_of(side_face, side_slot, half_sides):
-    # Each face's half-sides from theirs: the half-side in slot 0, then slot 1. A
-    # face of one side keeps -1 in slot 1; a slot past 1 (refused) or a shaped
-    # cell waiting for a polyhedral face's free side (_MATCHED) is not written.
-    for e in range(side_face.shape[0]):
-        s = side_slot[e]
-        if s == 0 or s == 1:
-            half_sides[side_face[e]][s] = e
 
 
 @tack.kernel
@@ -2075,6 +2071,9 @@ def _polyhedral_sides_in(topology):
 # under their lowest point, each bucket sorted by key and entry, and the runs
 # read along the records rather than through a permutation.
 
+#: A half-side's id is its cell's shifted by this, plus its local face (_side_map).
+_SIDE_BITS = tack.constant(3)
+
 #: A shaped entry's side_slot while it waits for the free side of the polyhedral
 #: face it matched (_side_of_polyhedral_face).
 _MATCHED = tack.constant(2)
@@ -2186,7 +2185,7 @@ def _side_of_polyhedral_face(cells, start, side_face, side_slot, face_offsets, f
                 slot = 0 if polyhedral_sides[face][0] < 0 else 1
                 polyhedral_sides[face][2 * slot] = cells.entity_id(c)
                 polyhedral_sides[face][2 * slot + 1] = f
-                half_sides[face][slot] = e
+                half_sides[face][slot] = (cells.entity_id(c) << _SIDE_BITS) + f
                 o = _orientation(_face_row(cells, c, f),
                                  _stored_row(face_offsets, face_points, face),
                                  cells.face_num_points(f))
@@ -2262,27 +2261,28 @@ class Faces(_OnItsArrays):
         """The faces as a side map (``_side_map``), from each half-side's face and
         slot (``side_slot``, overwritten here by the half-side's byte): each face's
         half-sides gathered, the tables made implicit arrays over them, and the
-        sides checked -- every side
-        1 goes round side 0's row; on a mixed topology, every shaped cell beside a
-        polyhedral face takes its free side the way that side goes, and no face is
-        wound into its only cell."""
+        sides checked -- every side 1 goes round side 0's row; on a mixed topology,
+        every shaped cell beside a polyhedral face takes its free side the way that
+        side goes, and no face is wound into its only cell."""
         from tack.dataset import _side_map
 
         idt = topology.id_dtype
         shaped = size_of(side_face)
         nfp = topology.num_polyhedral_faces if polyhedral_sides is not None else 0
-        half_sides = tack.empty((count,), tack.vec(2, ids.at_least(idt, shaped)))
+        groups = [(g, int(s)) for g, s in zip(cell_groups, starts[:-1]) if g.count]
+        # A half-side's id, its cell's shifted by _SIDE_BITS and its local face.
+        wide = ids.at_least(idt, (topology.num_cells + 1) << int(_SIDE_BITS))
+        half_sides = tack.empty((count,), tack.vec(2, wide))
         if count:
             half_sides.fill(-1)
-        if shaped:
-            _half_sides_of(side_face, side_slot, half_sides)
+        for group, start in groups:
+            _side_map.half_sides_of(group.view(), start, side_face, side_slot, half_sides)
         problems = tack.zeros((5,), tack.i32)
         if polyhedral_sides is not None:
-            for group, start in zip(cell_groups, starts[:-1]):
-                if group.count:
-                    _side_of_polyhedral_face(group.view(), int(start), side_face, side_slot,
-                                             topology.face_offsets, topology.face_points,
-                                             polyhedral_sides, half_sides, problems)
+            for group, start in groups:
+                _side_of_polyhedral_face(group.view(), start, side_face, side_slot,
+                                         topology.face_offsets, topology.face_points,
+                                         polyhedral_sides, half_sides, problems)
             if nfp:
                 _wound_into_only_cell(polyhedral_sides, problems)
         self = cls()
@@ -2294,18 +2294,17 @@ class Faces(_OnItsArrays):
         if polyhedral_sides is not None:
             self.topology = topology
             self.polyhedral_sides = polyhedral_sides
-        at = _side_map.side_map(topology, cell_groups, self.group_starts, side_face,
-                                half_sides, nfp, polyhedral_sides)
+        at = _side_map.side_map(topology, half_sides, nfp, polyhedral_sides)
         self._map = at
         self.rows = _side_map.FaceRows(at, count, idt)
         self.kinds = _side_map.FaceKinds(at, count)
         self.sides = _side_map.FaceSides(at, count, idt)
-        # A half-side's slot and orientation, a byte: the orientation needs side 0's
-        # row, another cell's, which a cell's every face read would find again.
-        # Written over the slots, which the map no longer reads (its half-sides say).
+        # A (cell, local face)'s slot and orientation, a byte: the orientation needs
+        # side 0's row, another cell's, which a cell's every face read would find
+        # again. Written over the slots, which nothing reads now (half_sides say).
         self.side_info = side_slot
-        if shaped:
-            _side_map.side_info(at, self.side_info, problems)
+        for group, start in groups:
+            _side_map.side_info(group.view(), start, at, side_face, side_slot, problems)
         self.side_slot = _side_map.SideSlots(self.side_info)
         self.side_orientation = _side_map.SideOrientations(self.side_info)
         if problems[0] or problems[2]:
@@ -2608,6 +2607,9 @@ class Faces(_OnItsArrays):
             ids_in = None
             n = self.num_faces
             kinds = self.kinds
+            if isinstance(kinds, _Implicit):
+                # Computed (a side map's): once, a byte a face, for the two passes.
+                kinds = arrays.materialize(kinds)
         chunk = _KIND_CHUNK
         nchunks = max(-(-n // chunk), 1)
         chunk_counts = tack.zeros((4 * nchunks,), idt)

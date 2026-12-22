@@ -5,22 +5,24 @@
 (``docs/design/plans/filters-memory.md``, D3b): the mapping between the cells' sides and
 the faces, stored, and everything else about a face computed from it.
 
-- **A half-side** is a (cell, local face) pair, addressed by arithmetic in the
-  topology's group layout: group ``g``'s cell ``c`` (its index in the group) and local
-  face ``f`` are half-side ``group_starts[g] + c * NUM_FACES + f``, as VTK's are
-  ``CellSideOffsets[cell] + localSide``. Tack's groups need no offset a cell: a
-  group's cells are all of one shape, so a half-side's group is found among a few
-  ranges, its cell and face by one division by a constant, and its cell's points and
-  id are the group's view's (``point_id``, ``entity_id``), which the topology keeps.
-- **Stored:** ``side_face``, each half-side's face (VTK's ``HalfSideToSide``), and
-  ``half_sides``, each face's two half-sides, the first its side 0, -1 where the face
-  has no such side (VTK's inverse, its first half-side the representative).
+- **A half-side** is a (cell, local face) pair. Its id is ``cell * 8 + local face``:
+  VTK's ``CellSideOffsets[cell] + localSide`` at a fixed stride, more than any shape's
+  faces, so no offset a cell is stored. Its cell's points are the topology's own
+  (``types``, ``offsets``, ``connectivity``) and its face's corners its type's
+  (``_face_tables``), so a half-side is read with no branch on its cell's shape: on
+  the M6 wing's tetrahedra and wedges, finding a half-side's group among the groups'
+  ranges (the per-(cell, local face) layout, its first form) mispredicted a branch a
+  face, and ``face_centers`` took 2.6 times as long as on stored rows.
+- **Stored:** ``side_face``, each (cell, local face)'s face in the topology's group
+  layout (VTK's ``HalfSideToSide``), and ``half_sides``, each face's two half-sides,
+  the first its side 0, -1 where the face has no such side (VTK's inverse, its first
+  half-side the representative).
 - **Computed** (``tack.arrays`` implicit arrays over a ``_SideMap``): a face's ``rows``
-  from its side 0's cell, as that cell walks the face (``topology._face_row``: outward,
+  from its side 0's cell, as that cell walks the face (``topology._walked``: outward,
   a collapsed face as the polygon of its distinct corners); ``kinds`` from the face's
   shape in that cell (a quadrilateral's row may be a collapsed triangle's); ``sides``
   from the two half-sides.
-- **Made once, a byte a half-side** (``side_info``, read by ``side_slot`` and
+- **Made once, a byte a (cell, local face)** (``side_info``, read by ``side_slot`` and
   ``side_orientation``): its slot, whether it is its face's first, and its
   orientation, 0 for side 0 (``_COLLAPSED_SIDE`` where its face is collapsed), and
   for side 1 where its cell's walk starts in side 0's row and which way it goes
@@ -30,71 +32,83 @@ the faces, stored, and everything else about a face computed from it.
 **Polyhedra** keep what they store: their faces' points are the topology's
 ``face_points``, under their own ids (the first ``polyhedral`` face ids), and a
 polyhedral face's sides ``[cell0, local0, cell1, local1]`` are stored
-(``polyhedral_sides``), since a polyhedron's (cell, local face) is a position in the
-topology's ``cell_faces``, not a half-side of the group layout. A shaped cell beside a
-polyhedral face is a half-side of it as well, in ``half_sides``, at the side it takes.
+(``polyhedral_sides``), since a polyhedron's faces are a list of its own
+(``cell_faces``), not a shape's. A shaped cell beside a polyhedral face is a half-side
+of it as well, in ``half_sides``, at the side it takes.
 
 The numbering, rows, sides, slots and orientations are the explicit tables' as the
 derivations made them (``test_side_map.py``)."""
+
+import numpy as np
 
 import tack
 from tack.arrays import _Implicit, _metadata, size_of
 from tack.dataset import shapes
 from tack.dataset.topology import (
     _NO_POINT,
+    _SIDE_BITS,
     _face_row,
     _orientation,
     _row_kind,
     _row_points,
     _stored_row,
+    _walked,
 )
 from tack.dataset.views import _COLLAPSED_SIDE
 
 __all__ = []
 
-#: The shapes whose groups a half-side can be in, in the order of a map's views
-#: (``by_id._SHAPES``'): the solids, then the 2D cells, whose faces are edges.
+#: A half-side's id is its cell's shifted by this, plus its local face: bits for
+#: more than any shape's six faces.
+SIDE_BITS = _SIDE_BITS
+
+#: The shapes whose faces a half-side can be, by VTK type: ``_face_tables`` holds
+#: ``_FACES`` entries a type, up to ``_TYPES`` types.
 _SHAPES = (shapes.Tetra, shapes.Hexahedron, shapes.Wedge, shapes.Pyramid, shapes.Voxel,
            shapes.Triangle, shapes.Quad, shapes.Pixel)
-_NAMES = ("tetra", "hexa", "wedge", "pyramid", "voxel", "triangle", "quad", "pixel")
+_FACES = tack.constant(6)
+_TYPES = 1 + max(int(s.ID) for s in _SHAPES)
 
 
-# ── A half-side in a group's view ───────────────────────────────────
+# ── The shapes' faces, by type ──────────────────────────────────────
 
-@tack.func
-def _in_group(view, start, h):
-    """Half-side ``h`` of the group from ``start``: its cell's index in the group and
-    its local face."""
-    c = (h - start) // view.NUM_FACES
-    return c, h - start - c * view.NUM_FACES
-
-
-@tack.func
-def _walk(view, start, h):
-    """Half-side ``h``'s face as its cell walks it (``_face_row``), and the number of
-    corners of the cell's own face, more than the row's where the face collapses."""
-    c, f = _in_group(view, start, h)
-    return _face_row(view, c, f), view.face_num_points(f)
+@tack.kernel
+def _shape_faces(cells, at, counts, kinds, corners):
+    # One cell's faces' corner counts, shapes and corners, at ``at`` (its type's).
+    for c in cells:
+        for f in range(cells.NUM_FACES):
+            n = cells.face_num_points(f)
+            counts[at + f] = n
+            kinds[at + f] = cells.face_shape(f)
+            for k in range(4):
+                corners[4 * (at + f) + k] = cells.face_corner(f, k) if k < n else -1
 
 
-@tack.func
-def _owner(view, start, h):
-    """Half-side ``h``'s cell id and local face."""
-    c, f = _in_group(view, start, h)
-    return view.entity_id(c), f
+_TABLES = []
 
 
-@tack.func
-def _kind(view, start, h):
-    """The shape of half-side ``h``'s face: its cell's face's, but where a
-    quadrilateral names a corner twice, the triangle it is (``_row_kind``). A triangle
-    or a line keeps its shape whatever its points."""
-    c, f = _in_group(view, start, h)
-    shape = view.face_shape(f)
-    kind = shape
-    if shape == shapes.QUAD:
-        kind = _row_kind(_face_row(view, c, f))
-    return kind
+def _face_tables():
+    """``(counts, kinds, corners)``, host arrays: per VTK type ``t`` and local face
+    ``f`` (entry ``t * _FACES + f``) its number of corners, its shape and its corners
+    (four an entry, -1 past its count), read from the shapes themselves on the CPU, so
+    the two cannot disagree; 0s for a type that is no shape."""
+    if not _TABLES:
+        from tack.dataset.views import DomainGroup, _Cells
+
+        counts = np.zeros(_TYPES * _FACES, np.int32)
+        kinds = np.zeros(_TYPES * _FACES, np.int32)
+        corners = np.full(4 * _TYPES * _FACES, -1, np.int32)
+        with tack.device("cpu"):
+            c = tack.zeros((_TYPES * _FACES,), tack.i32)
+            k = tack.zeros((_TYPES * _FACES,), tack.i32)
+            p = tack.full((4 * _TYPES * _FACES,), -1, tack.i32)
+            for shape in _SHAPES:
+                rows = tack.zeros((1, shape.NUM_POINTS), tack.i32)
+                group = DomainGroup(_Cells, shape, (rows, tack.zeros((1,), tack.i32), 1), 1, 0)
+                _shape_faces(group.view(), int(shape.ID) * _FACES, c, k, p)
+            counts[:], kinds[:], corners[:] = c.numpy(), k.numpy(), p.numpy()
+        _TABLES.extend((counts, kinds, corners))
+    return tuple(_TABLES)
 
 
 # ── What a map stores of polyhedral faces ───────────────────────────
@@ -160,87 +174,49 @@ class _Ids64:
 # ── The map ─────────────────────────────────────────────────────────
 
 class _SideMap:
-    """The faces' stored mapping and the groups' views a half-side is read through
-    (the module's docstring). One view a shape of ``_SHAPES`` (``tetra``, ``hexa``,
-    ...), with its half-sides ``[start_<name>, end_<name>)``; a shape the mesh lacks
-    holds the first present one's view and an empty range, and its code is compiled
-    in only where ``PRESENT``, a class constant, has its bit. ``ids`` casts to the
-    topology's ``id_dtype``."""
-
-    PRESENT = 0
+    """The faces' stored half-sides (``half_sides``) and what a half-side is read
+    through: the topology's ``types``, ``offsets`` and ``connectivity``, and the
+    shapes' face tables by type (``counts``, ``kinds``, ``corners``,
+    ``_face_tables``). ``ids`` casts to the topology's ``id_dtype``."""
 
     @property
     def _device(self):
-        return self.side_face._device
+        return self.half_sides._device
 
     @tack.func
-    def walk(self, h):
-        """Half-side ``h``'s face as its cell walks it, and the corners of the cell's
-        face (``_walk``); -1s and 0 for no half-side."""
-        row = [_NO_POINT, _NO_POINT, _NO_POINT, _NO_POINT]
-        n = 0
-        if (self.PRESENT & 1) != 0 and h >= self.start_tetra and h < self.end_tetra:
-            row, n = _walk(self.tetra, self.start_tetra, h)
-        elif (self.PRESENT & 2) != 0 and h >= self.start_hexa and h < self.end_hexa:
-            row, n = _walk(self.hexa, self.start_hexa, h)
-        elif (self.PRESENT & 4) != 0 and h >= self.start_wedge and h < self.end_wedge:
-            row, n = _walk(self.wedge, self.start_wedge, h)
-        elif (self.PRESENT & 8) != 0 and h >= self.start_pyramid and h < self.end_pyramid:
-            row, n = _walk(self.pyramid, self.start_pyramid, h)
-        elif (self.PRESENT & 16) != 0 and h >= self.start_voxel and h < self.end_voxel:
-            row, n = _walk(self.voxel, self.start_voxel, h)
-        elif (self.PRESENT & 32) != 0 and h >= self.start_triangle and h < self.end_triangle:
-            row, n = _walk(self.triangle, self.start_triangle, h)
-        elif (self.PRESENT & 64) != 0 and h >= self.start_quad and h < self.end_quad:
-            row, n = _walk(self.quad, self.start_quad, h)
-        elif (self.PRESENT & 128) != 0 and h >= self.start_pixel and h < self.end_pixel:
-            row, n = _walk(self.pixel, self.start_pixel, h)
-        return row, n
+    def entry(self, v):
+        """Half-side ``v``'s cell, and its face's entry in the face tables."""
+        e = v >> SIDE_BITS
+        return e, tack.i32(self.types[e]) * _FACES + tack.i32(v - (e << SIDE_BITS))
 
     @tack.func
-    def owner(self, h):
-        """Half-side ``h``'s cell id and local face; -1, -1 for no half-side."""
-        cell = _NO_POINT
-        f = _NO_POINT
-        if (self.PRESENT & 1) != 0 and h >= self.start_tetra and h < self.end_tetra:
-            cell, f = _owner(self.tetra, self.start_tetra, h)
-        elif (self.PRESENT & 2) != 0 and h >= self.start_hexa and h < self.end_hexa:
-            cell, f = _owner(self.hexa, self.start_hexa, h)
-        elif (self.PRESENT & 4) != 0 and h >= self.start_wedge and h < self.end_wedge:
-            cell, f = _owner(self.wedge, self.start_wedge, h)
-        elif (self.PRESENT & 8) != 0 and h >= self.start_pyramid and h < self.end_pyramid:
-            cell, f = _owner(self.pyramid, self.start_pyramid, h)
-        elif (self.PRESENT & 16) != 0 and h >= self.start_voxel and h < self.end_voxel:
-            cell, f = _owner(self.voxel, self.start_voxel, h)
-        elif (self.PRESENT & 32) != 0 and h >= self.start_triangle and h < self.end_triangle:
-            cell, f = _owner(self.triangle, self.start_triangle, h)
-        elif (self.PRESENT & 64) != 0 and h >= self.start_quad and h < self.end_quad:
-            cell, f = _owner(self.quad, self.start_quad, h)
-        elif (self.PRESENT & 128) != 0 and h >= self.start_pixel and h < self.end_pixel:
-            cell, f = _owner(self.pixel, self.start_pixel, h)
-        return cell, f
+    def walk(self, v):
+        """Half-side ``v``'s face as its cell walks it (``topology._face_row``), and
+        the corners of the cell's face, more than the row's where it collapses."""
+        e, k = self.entry(v)
+        n = self.counts[k]
+        base = self.offsets[e]
+        # Every corner read, the third and fourth of a face that has none at the
+        # cell's first point (whose -1 is chosen after): no branch on the face's
+        # shape, so the copies of a row a kernel reads point by point are one.
+        p0 = self.connectivity[base + self.corners[4 * k]]
+        p1 = self.connectivity[base + self.corners[4 * k + 1]]
+        q2 = self.connectivity[base + max(self.corners[4 * k + 2], 0)]
+        q3 = self.connectivity[base + max(self.corners[4 * k + 3], 0)]
+        return _walked(n, p0, p1, q2 if n >= 3 else q2 - q2 + _NO_POINT,
+                       q3 if n == 4 else q3 - q3 + _NO_POINT), n
 
     @tack.func
-    def kind(self, h):
-        """The shape of half-side ``h``'s face (``_kind``)."""
-        k = 0
-        if (self.PRESENT & 1) != 0 and h >= self.start_tetra and h < self.end_tetra:
-            k = _kind(self.tetra, self.start_tetra, h)
-        elif (self.PRESENT & 2) != 0 and h >= self.start_hexa and h < self.end_hexa:
-            k = _kind(self.hexa, self.start_hexa, h)
-        elif (self.PRESENT & 4) != 0 and h >= self.start_wedge and h < self.end_wedge:
-            k = _kind(self.wedge, self.start_wedge, h)
-        elif (self.PRESENT & 8) != 0 and h >= self.start_pyramid and h < self.end_pyramid:
-            k = _kind(self.pyramid, self.start_pyramid, h)
-        elif (self.PRESENT & 16) != 0 and h >= self.start_voxel and h < self.end_voxel:
-            k = _kind(self.voxel, self.start_voxel, h)
-        elif (self.PRESENT & 32) != 0 and h >= self.start_triangle and h < self.end_triangle:
-            k = _kind(self.triangle, self.start_triangle, h)
-        elif (self.PRESENT & 64) != 0 and h >= self.start_quad and h < self.end_quad:
-            k = _kind(self.quad, self.start_quad, h)
-        elif (self.PRESENT & 128) != 0 and h >= self.start_pixel and h < self.end_pixel:
-            k = _kind(self.pixel, self.start_pixel, h)
-        return k
+    def kind(self, v):
+        """The shape of half-side ``v``'s face: its cell's face's, but where a
+        quadrilateral names a corner twice, the triangle it is (``_row_kind``). A
+        triangle or a line keeps its shape whatever its points."""
+        e, k = self.entry(v)
+        kind = self.kinds[k]
+        if kind == shapes.QUAD:
+            row, n = self.walk(v)
+            kind = _row_kind(row)
+        return kind
 
     # ── Per face ──
 
@@ -272,36 +248,26 @@ class _SideMap:
             sides = self.stored_sides(f)
         else:
             pair = self.half_sides[f]
-            c0, f0 = self.owner(pair[0])
-            c1, f1 = self.owner(pair[1])
-            sides = [c0, f0, c1, f1]
+            v0 = pair[0]
+            v1 = pair[1]
+            c1 = v1 >> SIDE_BITS
+            sides = [v0 >> SIDE_BITS, v0 - ((v0 >> SIDE_BITS) << SIDE_BITS),
+                     c1 if v1 >= 0 else v1, v1 - (c1 << SIDE_BITS) if v1 >= 0 else v1]
         return sides
 
-    # ── Per half-side ──
+    # ── Per (cell, local face) ──
 
     @tack.func
-    def slot(self, h):
-        """0 if half-side ``h`` is its face's side 0, else 1."""
-        return 0 if self.half_sides[self.side_face[h]][0] == h else 1
-
-    @tack.func
-    def orientation(self, h):
-        """``Faces.side_orientation`` of half-side ``h``: 0 on side 0 of a face of
+    def orientation(self, face, slot, mine, n):
+        """``Faces.side_orientation`` of a cell's face on ``face``, at ``slot``, that
+        it walks ``mine`` with ``n`` corners of its own: 0 on side 0 of a face of
         shaped cells (``_COLLAPSED_SIDE`` where the cell's face collapses), else where
         the cell's walk starts in the face's row and which way it goes
         (``_orientation``); -1 where it goes round neither way."""
-        mine, n = self.walk(h)
-        return self.orientation_from(h, mine, n)
-
-    @tack.func
-    def orientation_from(self, h, mine, n):
-        """``orientation(h)`` given the half-side's own walk of its face, ``mine``, and
-        its cell's face's corners, ``n``: what a cell's view has at hand."""
-        face = self.side_face[h]
         o = 0
         if self.stored(face) == 1:
             o = _orientation(mine, self.stored_row(face), n)
-        elif self.half_sides[face][0] == h:
+        elif slot == 0:
             o = _COLLAPSED_SIDE if n > _row_points(mine) else 0
         else:
             first, m = self.walk(self.half_sides[face][0])
@@ -312,63 +278,36 @@ class _SideMap:
 _MAPS = {}
 
 
-def map_class(present, mixed, wide):
-    """The ``_SideMap`` class of a mesh with the shapes of ``present`` (bits in
-    ``_SHAPES``' order), polyhedral faces or not (``mixed``), and i64 ids or i32."""
-    key = (present, mixed, wide)
+def map_class(mixed, wide):
+    """The ``_SideMap`` class of a topology with polyhedral faces or not
+    (``mixed``), and i64 ids or i32."""
+    key = (mixed, wide)
     if key not in _MAPS:
         bases = (_SideMap, _StoredFaces if mixed else _NoStoredFaces,
                  _Ids64 if wide else _Ids32)
-        _MAPS[key] = tack.device_class(type(f"_SideMap{present}{'M' if mixed else ''}"
-                                            f"{64 if wide else 32}", bases,
-                                            {"PRESENT": present}))
+        _MAPS[key] = tack.device_class(type(f"_SideMap{'M' if mixed else ''}"
+                                            f"{64 if wide else 32}", bases, {}))
     return _MAPS[key]
 
 
-def side_map(topology, cell_groups, group_starts, side_face, half_sides, polyhedral=0,
-             polyhedral_sides=None):
-    """The ``_SideMap`` of these faces: the groups' views (``cell_groups``, at
-    ``group_starts``), the stored ``side_face`` and ``half_sides``, and for a mixed
-    topology its first ``polyhedral`` faces' points and stored sides."""
-    present = 0
-    found = {}
-    for group in cell_groups:
-        if group.count:
-            i = _SHAPES.index(group.shape)
-            present |= 1 << i
-            found[i] = group
+def side_map(topology, half_sides, polyhedral=0, polyhedral_sides=None):
+    """The ``_SideMap`` of these faces: their stored ``half_sides``, the topology's
+    cells, and for a mixed topology its first ``polyhedral`` faces' points and stored
+    sides."""
     mixed = polyhedral_sides is not None
-    at = map_class(present, mixed, topology.id_dtype == tack.i64)()
-    first = next(iter(found.values()), None)
-    for i, name in enumerate(_NAMES):
-        group = found.get(i, first)
-        if group is None:
-            # No half-side at all (a mesh of polyhedra): no view is read, but the
-            # attributes are a shape's view; an empty group of tetrahedra.
-            group = _empty_group(topology)
-        setattr(at, name, group.view())
-        start = group_starts[group] if i in found else 0
-        setattr(at, "start_" + name, start)
-        setattr(at, "end_" + name, start + group.count * group.shape.NUM_FACES
-                if i in found else 0)
-    at.side_face = side_face
+    at = map_class(mixed, topology.id_dtype == tack.i64)()
     at.half_sides = half_sides
+    at.types = topology.types
+    at.offsets = topology.offsets
+    at.connectivity = topology.connectivity
+    with topology.device:
+        at.counts, at.kinds, at.corners = (tack.array(t, tack.i32) for t in _face_tables())
     if mixed:
         at.polyhedral = polyhedral
         at.face_offsets = topology.face_offsets
         at.face_points = topology.face_points
         at.polyhedral_sides = polyhedral_sides
     return at
-
-
-def _empty_group(topology):
-    """A group of no tetrahedra, on the topology's device."""
-    from tack.dataset.views import DomainGroup, _Cells
-
-    with topology.device:
-        rows = tack.empty((0, shapes.Tetra.NUM_POINTS), topology.id_dtype)
-        cell_ids = tack.empty((0,), topology.id_dtype)
-    return DomainGroup(_Cells, shapes.Tetra, (rows, cell_ids, 0), 0, 0)
 
 
 # ── The computed tables ─────────────────────────────────────────────
@@ -419,13 +358,13 @@ class FaceSides(_Computed):
         return [self.at.ids(s[0]), self.at.ids(s[1]), self.at.ids(s[2]), self.at.ids(s[3])]
 
 
-#: Where a half-side's slot is in its byte (``side_info``): above its orientation,
-#: which takes four bits (``2 * r + reflected``, ``_COLLAPSED_SIDE`` more).
+#: Where a (cell, local face)'s slot is in its byte (``side_info``): above its
+#: orientation, which takes four bits (``2 * r + reflected``, ``_COLLAPSED_SIDE`` more).
 _SLOT_SHIFT = tack.constant(4)
 
 
 class _Info(_Implicit):
-    """A half-side table read from its byte, ``side_info``."""
+    """A per-(cell, local face) table read from its byte, ``side_info``."""
 
     def __init__(self, info):
         self.info = info
@@ -434,7 +373,7 @@ class _Info(_Implicit):
 
 @tack.device_class
 class SideSlots(_Info):
-    """Each half-side's side of its face, 0 or 1, ``i8``: ``Faces.side_slot``."""
+    """Each (cell, local face)'s side of its face, 0 or 1, ``i8``: ``Faces.side_slot``."""
 
     @tack.func
     def get(self, h):
@@ -443,7 +382,8 @@ class SideSlots(_Info):
 
 @tack.device_class
 class SideOrientations(_Info):
-    """Each half-side's orientation on its face, ``i8``: ``Faces.side_orientation``."""
+    """Each (cell, local face)'s orientation on its face, ``i8``:
+    ``Faces.side_orientation``."""
 
     @tack.func
     def get(self, h):
@@ -453,14 +393,34 @@ class SideOrientations(_Info):
 # ── Made once, as the map is built ──────────────────────────────────
 
 @tack.kernel
-def side_info(at, info, bad):
-    # Each half-side's byte: its orientation, its slot above it (_SLOT_SHIFT). bad[0]:
-    # a side of a face of shaped cells that goes round side 0's row neither way (a
-    # shaped cell beside a polyhedral face is checked as it takes its side).
-    for h in range(len(info)):
-        o = at.orientation(h)
-        if o < 0:
-            if at.stored(at.side_face[h]) == 0:
-                tack.atomic_add(bad, 0, 1)
-            o = 0
-        info[h] = o | (at.slot(h) << _SLOT_SHIFT)
+def half_sides_of(cells, start, side_face, side_slot, half_sides):
+    # Each face's half-sides from its cells' entries: the one in slot 0, then slot
+    # 1. A face of one side keeps -1 in slot 1; a slot past 1 (refused) or a shaped
+    # cell waiting for a polyhedral face's free side (_MATCHED) is not written.
+    for c in cells:
+        first = start + cells.index(c) * cells.NUM_FACES
+        e = cells.entity_id(c)
+        for f in range(cells.NUM_FACES):
+            s = side_slot[first + f]
+            if s == 0 or s == 1:
+                half_sides[side_face[first + f]][s] = (e << SIDE_BITS) + f
+
+
+@tack.kernel
+def side_info(cells, start, at, side_face, info, bad):
+    # Each (cell, local face)'s byte: its orientation, its slot above it
+    # (_SLOT_SHIFT). bad[0]: a side of a face of shaped cells that goes round side
+    # 0's row neither way (a shaped cell beside a polyhedral face is checked as it
+    # takes its side).
+    for c in cells:
+        first = start + cells.index(c) * cells.NUM_FACES
+        e = cells.entity_id(c)
+        for f in range(cells.NUM_FACES):
+            face = side_face[first + f]
+            slot = 0 if at.half_sides[face][0] == (e << SIDE_BITS) + f else 1
+            o = at.orientation(face, slot, _face_row(cells, c, f), cells.face_num_points(f))
+            if o < 0:
+                if at.stored(face) == 0:
+                    tack.atomic_add(bad, 0, 1)
+                o = 0
+            info[first + f] = o | (slot << _SLOT_SHIFT)

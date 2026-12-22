@@ -51,9 +51,12 @@ def _tets(connectivity, id_dtype=None):
 
 
 def _structure(topology):
-    """What a topology derives, on the host: faces, boundary, point links, cell points."""
+    """What a topology derives, on the host: faces, boundary, point links, cell points.
+    The faces are what they store, their side map: their rows and sides are computed
+    from it and the cells' points as they are read."""
     faces = topology.faces()
-    return ([faces.rows.numpy(), faces.sides.numpy(), faces.boundary().numpy()]
+    return ([faces.side_face.numpy(), faces.half_sides.numpy(), faces.side_info.numpy(),
+             faces.boundary().numpy()]
             + [a.numpy() for a in topology.point_links()]
             + [a.numpy() for a in topology.cell_points()])
 

@@ -55,33 +55,73 @@ def _sum(values):
     return float(np.sum(parts.numpy(), dtype=np.float64))
 
 
-@tack.kernel
-def _central_powers(values, mean, p2, p3, p4):
-    for i in range(p2.shape[0]):
-        d = values[i] - mean
-        d2 = d * d
-        p2[i] = d2
-        p3[i] = d2 * d
-        p4[i] = d2 * d2
+#: What ``_term`` computes of a value: its weight times it, its weight squared, or
+#: (``_POWERS``) its central power 2, 3 or 4, times its weight with weights.
+_WX, _W2 = 0, 1
+_POWERS = (2, 3, 4)
 
 
-@tack.kernel
-def _weighted(values, weights, wx, w2):
-    for i in range(wx.shape[0]):
+@tack.func
+def _term(values, weights, weighted, mean, what, i):
+    # The expressions statistics stored an array of each of, each product rounded as
+    # it was, so the sums of them are the same bits.
+    x = values[i]
+    out = x - x
+    if what == 0:
+        out = weights[i] * x
+    elif what == 1:
         w = weights[i]
-        wx[i] = w * values[i]
-        w2[i] = w * w
+        out = w * w
+    else:
+        d = x - mean
+        d2 = d * d
+        if weighted == 1:
+            wd2 = weights[i] * d2
+            out = wd2 if what == 2 else (wd2 * d if what == 3 else wd2 * d2)
+        else:
+            out = d2 if what == 2 else (d2 * d if what == 3 else d2 * d2)
+    return out
 
 
 @tack.kernel
-def _weighted_powers(values, weights, mean, p2, p3, p4):
-    for i in range(p2.shape[0]):
-        w = weights[i]
-        d = values[i] - mean
-        d2 = d * d
-        p2[i] = w * d2
-        p3[i] = w * d2 * d
-        p4[i] = w * d2 * d2
+def _terms(values, weights, weighted, mean, what, out):
+    for i in range(out.shape[0]):
+        out[i] = _term(values, weights, weighted, mean, what, i)
+
+
+@tack.kernel
+def _term_partial_sums(values, weights, weighted, mean, what, n, chunk, out):
+    # _partial_sums of _term's values, each added as it is computed.
+    for c in range(out.shape[0]):
+        s = 0.0
+        carry = 0.0
+        for k in range(c * chunk, min(n, c * chunk + chunk)):
+            v = _term(values, weights, weighted, mean, what, k)
+            y = v - carry
+            t = s + y
+            carry = (t - s) - y
+            s = t
+        out[c] = s
+
+
+def _term_sum(values, weights, mean, what, scratch):
+    """``_sum`` of ``_term``'s values over ``values`` (``weights`` one per value, or
+    None), the same bits as summing an array of them: on a GPU's f32 values added as
+    they are computed (``_partial_sums``' chunks), else written into ``scratch`` (an
+    array of ``values``' size and type, reused for every term) and summed. Returns
+    ``scratch``, made if None, for the next term."""
+    weighted = 0 if weights is None else 1
+    if weights is None:
+        weights = values
+    n = size_of(values)
+    if values.device.type != "cpu" and values.dtype == tack.f32:
+        parts = tack.empty((-(-n // _SUM_CHUNK),), values.dtype, device=values.device)
+        _term_partial_sums(values, weights, weighted, mean, what, n, _SUM_CHUNK, parts)
+        return float(np.sum(parts.numpy(), dtype=np.float64)), scratch
+    if scratch is None:
+        scratch = tack.empty((n,), values.dtype, device=values.device)
+    _terms(values, weights, weighted, mean, what, scratch)
+    return _sum(scratch), scratch
 
 
 class Statistics(NamedTuple):
@@ -286,11 +326,13 @@ def _array_moments(source, weights=None):
     total = _sum(values) if values is source else float(
         np.sum(source.numpy(), dtype=np.float64))
     mean = total / n
-    # The powers of differences from a mean are fractions, whatever the values are.
-    p2, p3, p4 = (tack.empty((n,), values.dtype) for _ in range(3))
-    _central_powers(values, mean, p2, p3, p4)
-    return _Moments(n, float(n), float(n), source.min(), source.max(), total, mean,
-                    _sum(p2), _sum(p3), _sum(p4))
+    # The powers of differences from a mean are fractions, whatever the values are:
+    # each summed in turn, through one array of them at most (_term_sum).
+    sums, scratch = [], None
+    for power in _POWERS:
+        moment, scratch = _term_sum(values, None, mean, power, scratch)
+        sums.append(moment)
+    return _Moments(n, float(n), float(n), source.min(), source.max(), total, mean, *sums)
 
 
 def _weighted_moments(source, weights, n):
@@ -298,17 +340,18 @@ def _weighted_moments(source, weights, n):
 
     values = _converted(source, _floating_dtype(source))
     weights = _converted(arrays.materialize(weights), values.dtype)
-    wx, w2 = tack.empty((n,), values.dtype), tack.empty((n,), values.dtype)
-    _weighted(values, weights, wx, w2)
     total_weight = _sum(weights)
     if not total_weight > 0:
         raise ValueError("statistics with weights needs a positive sum of weights")
-    total = _sum(wx)
+    total, scratch = _term_sum(values, weights, 0.0, _WX, None)
+    squares, scratch = _term_sum(values, weights, 0.0, _W2, scratch)
     mean = total / total_weight
-    p2, p3, p4 = (tack.empty((n,), values.dtype) for _ in range(3))
-    _weighted_powers(values, weights, mean, p2, p3, p4)
-    return _Moments(n, total_weight, _sum(w2), source.min(), source.max(), total, mean,
-                    _sum(p2), _sum(p3), _sum(p4))
+    sums = []
+    for power in _POWERS:
+        moment, scratch = _term_sum(values, weights, mean, power, scratch)
+        sums.append(moment)
+    return _Moments(n, total_weight, squares, source.min(), source.max(), total, mean,
+                    *sums)
 
 
 def _merged(a, b):

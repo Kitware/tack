@@ -3,9 +3,11 @@
 
 """Filters whose output is the size of their input need little beside it.
 ``tetrahedralize`` counts pieces that repeat a point by batches and checks none on a
-structured grid."""
+structured grid; ``statistics`` adds each power of the values without an array of
+each (one, reused, where its sums are NumPy's)."""
 
 import gc
+import importlib
 
 import numpy as np
 import pytest
@@ -78,3 +80,80 @@ def test_a_structured_grid_is_split_beside_its_tetrahedra():
     peak, held = _peak(lambda: td.tetrahedralize(data))
     assert 0 <= held - 5 * n * 4 * 4 < 4096           # the tetrahedra's ids
     assert peak <= held + 5 * n * 4 + n * 4 + (1 << 16), (peak, held)
+
+
+def _field(n=200_000, seed=0):
+    data = td.uniform_grid((n, 1, 1), dtype=tack.f32)
+    rng = np.random.default_rng(seed)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(rng.normal(3, 2, n).astype(np.float32)))
+    data.fields["w"] = td.Field(td.H1(data), tack.array(rng.random(n).astype(np.float32)))
+    return data
+
+
+def _reference(values, weights=None):
+    """The moments as statistics summed them: an array of each power, NumPy's sum."""
+    n = len(values)
+    if weights is None:
+        total = float(values.sum())
+        mean = np.float32(total / n)
+        d = values - mean
+        d2 = d * d
+        return total, mean, [float(p.sum()) for p in (d2, d2 * d, d2 * d2)]
+    wx, w2 = weights * values, weights * weights
+    total_weight, total = float(weights.sum()), float(wx.sum())
+    mean = np.float32(total / total_weight)
+    d = values - mean
+    d2 = d * d
+    wd2 = weights * d2
+    return total, mean, [float(p.sum()) for p in (wd2, wd2 * d, wd2 * d2)], float(w2.sum())
+
+
+def test_statistics_sums_the_same_bits_with_one_array(backend):
+    """The moments' sums are the same bits as summing an array of each power: on the
+    CPU through one array reused for every power, on a GPU added as each is computed;
+    the CPU's are NumPy's sums of the arrays."""
+    data = _field()
+    s = td.statistics(data, "u")
+    w = td.statistics(data, "u", weights="w")
+    assert s.n == w.n == data.num_points
+    if tack.get_default_device().type == "cpu":
+        u = data.fields["u"].values.numpy()
+        weights = data.fields["w"].values.numpy()
+        total, _, (m2, m3, m4) = _reference(u)
+        assert (s.sum, s.m2, s.m3, s.m4) == (total, m2, m3, m4)
+        total, _, (m2, m3, m4), _ = _reference(u, weights)
+        assert (w.sum, w.m2, w.m3, w.m4) == (total, m2, m3, m4)
+
+
+def test_statistics_keeps_at_most_one_copy_of_the_field():
+    """statistics of a scalar field holds one array of the field's size at most (three,
+    one a power, and two more with weights, before)."""
+    data = _field()
+    n = data.num_points
+    peak, _ = _peak(lambda: td.statistics(data, "u"))
+    assert peak <= 4 * n + (1 << 16), peak
+    peak, _ = _peak(lambda: td.statistics(data, "u", weights="w"))
+    assert peak <= 4 * n + (1 << 16), peak
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_terms_added_as_they_are_computed_are_the_arrays_sums(weighted):
+    """A GPU's path, run here: each chunk's compensated sum of the terms as they are
+    computed is the same bits as the chunk's sum of an array of them."""
+    st = importlib.import_module("tack.dataset.algorithms.statistics")
+
+    data = _field(10_000)
+    values = data.fields["u"].values
+    weights = data.fields["w"].values if weighted else values
+    n = values.shape[0]
+    chunks = -(-n // st._SUM_CHUNK)
+    for what in (st._WX, st._W2, *st._POWERS) if weighted else st._POWERS:
+        fused = tack.empty((chunks,), tack.f32)
+        st._term_partial_sums(values, weights, int(weighted), 3.25, what, n, st._SUM_CHUNK,
+                              fused)
+        terms = tack.empty((n,), tack.f32)
+        st._terms(values, weights, int(weighted), 3.25, what, terms)
+        stored = tack.empty((chunks,), tack.f32)
+        st._partial_sums(terms, n, st._SUM_CHUNK, stored)
+        np.testing.assert_array_equal(fused.numpy().view(np.uint32),
+                                      stored.numpy().view(np.uint32))

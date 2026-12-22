@@ -82,9 +82,10 @@ class _Fill:
             part = parts[g]
             n = groups.size(g, kind)
             count = int(part.groups.shape[0])
+            idt = part.places.dtype            # i32 where every place fits (`_ghost_parts`)
             with blocks.device(g):
-                entries = tack.empty((count,), tack.i64)
-                remote = tack.empty((count,), tack.i64)
+                entries = tack.empty((count,), idt)
+                remote = tack.empty((count,), idt)
                 if count:
                     _local_entries(part.groups, part.places, g, entries, remote)
                 held = exclusive_scan(remote, remote, count)
@@ -103,7 +104,7 @@ class _Fill:
                     keys = np.stack([packed // stride, packed % stride], axis=1)
                     _put(at, tack.array(n + slot.reshape(-1).astype(np.int64), tack.i64),
                          entries)
-                picks = tack.empty((part.rows,), tack.i64)
+                picks = tack.empty((part.rows,), idt)
                 if part.rows:
                     _heaviest(part.offsets, part.numerators, entries, picks)
             receives[g] = {int(source): (keys[keys[:, 0] == source, 1],
@@ -809,7 +810,8 @@ class _Part:
     """A group's rows of a fill, on the group's device: ``targets`` (places in the
     group's arrays), CSR ``offsets`` into the sources, each a source ``groups``
     and ``places`` (that group's arrays') with weight ``numerators / den``,
-    integers, so no device needs f64 to hold them."""
+    integers, so no device needs f64 to hold them; all of one integer type, i32
+    where they fit (``ghost_cells``') or i64."""
 
     def __init__(self, targets, offsets, groups, places, numerators, den):
         self.targets, self.offsets = targets, offsets
@@ -818,9 +820,9 @@ class _Part:
         self.rows = int(targets.shape[0])
 
     @classmethod
-    def empty(cls):
-        none = tack.zeros((0,), tack.i64)
-        return cls(none, tack.zeros((1,), tack.i64), none, none, none, 1)
+    def empty(cls, idt=tack.i64):
+        none = tack.zeros((0,), idt)
+        return cls(none, tack.zeros((1,), idt), none, none, none, 1)
 
 
 @tack.kernel
@@ -847,13 +849,11 @@ def _one_source_rows(targets, groups, places, kept, gone, rows, sources, at, hid
 
 
 @tack.kernel
-def _counted_flags(counts, kept, gone, sizes):
-    # A target with sources (kept), with none (gone: hidden), or none (-1); and
-    # its number of sources, to scan into their starts.
+def _counted_flags(counts, kept, gone):
+    # A target with sources (kept), with none (gone: hidden), or none (-1).
     for e in range(counts.shape[0]):
         kept[e] = 1 if counts[e] > 0 else 0
         gone[e] = 1 if counts[e] == 0 else 0
-        sizes[e] = max(counts[e], 0)
 
 
 @tack.kernel
@@ -866,42 +866,43 @@ def _counted_rows(counts, targets, starts, kept, gone, rows, offsets, hidden):
             hidden[gone[e]] = targets[e]
 
 
-def _one_source(targets, groups, places):
+def _one_source(targets, groups, places, idt=tack.i64):
     """The rows of targets with one source each (``targets`` -1 where an entry is
     none, ``groups`` -1 where nothing holds it), compacted on the current device:
-    a ``_Part`` of weights 1, and the targets nothing holds."""
+    a ``_Part`` of weights 1, and the targets nothing holds, of integer type
+    ``idt``."""
     n = int(targets.shape[0])
     if not n:
-        return _Part.empty(), tack.zeros((0,), tack.i64)
-    kept = tack.empty((n,), tack.i64)
-    gone = tack.empty((n,), tack.i64)
+        return _Part.empty(idt), tack.zeros((0,), idt)
+    kept = tack.empty((n,), idt)
+    gone = tack.empty((n,), idt)
     _one_source_flags(targets, groups, kept, gone)
     rows = exclusive_scan(kept, kept, n)
     lost = exclusive_scan(gone, gone, n)
-    out = [tack.empty((rows,), tack.i64) for _ in range(3)]
-    hidden = tack.empty((lost,), tack.i64)
+    out = [tack.empty((rows,), idt) for _ in range(3)]
+    hidden = tack.empty((lost,), idt)
     _one_source_rows(targets, groups, places, kept, gone, *out, hidden)
-    return _Part(out[0], tack.arange(rows + 1, dtype=tack.i64), out[1], out[2],
-                 tack.full((rows,), 1, tack.i64), 1), hidden
+    del kept, gone
+    return _Part(out[0], tack.arange(rows + 1, dtype=idt), out[1], out[2],
+                 tack.full((rows,), 1, idt), 1), hidden
 
 
-def _counted(counts, targets, starts, m, sources):
+def _counted(counts, targets, starts, m, sources, idt=tack.i64):
     """The rows of targets with ``counts`` sources each (-1 not a target, 0 hidden),
     their sources at ``starts`` (``m`` in all) of ``sources`` (``(groups, places,
     numerators, den)``), compacted on the current device: a ``_Part``, and the
-    targets nothing holds."""
+    targets nothing holds, of integer type ``idt``."""
     n = int(counts.shape[0])
     if not n:
-        return _Part.empty(), tack.zeros((0,), tack.i64)
-    kept = tack.empty((n,), tack.i64)
-    gone = tack.empty((n,), tack.i64)
-    sizes = tack.empty((n,), tack.i64)
-    _counted_flags(counts, kept, gone, sizes)
+        return _Part.empty(idt), tack.zeros((0,), idt)
+    kept = tack.empty((n,), idt)
+    gone = tack.empty((n,), idt)
+    _counted_flags(counts, kept, gone)
     rows = exclusive_scan(kept, kept, n)
     lost = exclusive_scan(gone, gone, n)
-    targets_out = tack.empty((rows,), tack.i64)
-    offsets = tack.full((rows + 1,), m, tack.i64)
-    hidden = tack.empty((lost,), tack.i64)
+    targets_out = tack.empty((rows,), idt)
+    offsets = tack.full((rows + 1,), m, idt)
+    hidden = tack.empty((lost,), idt)
     _counted_rows(counts, targets, starts, kept, gone, targets_out, offsets, hidden)
     groups, places, numerators, den = sources
     return _Part(targets_out, offsets, groups[:m] if m else groups[:0],
@@ -915,6 +916,25 @@ def _clamped(counts, sizes):
         sizes[e] = max(counts[e], 0)
 
 
+def _index_type(amr, groups, extents):
+    """i32 where every place in any group's grown arrays (of every rank: the gathered
+    starts), and in this rank's groups' arrays with the sources they may stage after
+    them (a cell's one, a point's up to eight, of its boxes' grown entries), fits
+    one; else i64."""
+    d = amr.dimension
+    most = 0
+    for level in range(amr.num_levels):
+        ext = np.asarray(extents[level], np.int64).reshape(-1, 2, 3)
+        if not len(ext):
+            continue
+        span = ext[:, 1, :d] - ext[:, 0, :d]
+        most = max(most, int((groups.cell_base[level] + np.prod(span, axis=1)).max()),
+                   int((groups.point_base[level] + np.prod(span + 1, axis=1)).max()))
+    mine = [extents[level][k] for level, k in groups.local]
+    entries = sum(int(np.prod(e[1, :d] - e[0, :d] + 1)) for e in mine)
+    return tack.i32 if most + 9 * entries < 2**31 - 1 else tack.i64
+
+
 def _ghost_parts(amr, groups, extents):
     """Every group's ghost-cell and ghost-point fills' parts (``_Part``s) and its
     hidden cells and points (places in its arrays), on the group's device: each
@@ -922,9 +942,13 @@ def _ghost_parts(amr, groups, extents):
     thread a row of the shells)
     into views of arrays for the whole group, then compacted there. Nothing is
     read back but totals: reading the sources back, assembling them in NumPy and
-    uploading them again was 4.2 s of AMR-Wind's five levels."""
+    uploading them again was 4.2 s of AMR-Wind's five levels. Every place, count
+    and offset is an i32 where every group's arrays, with the sources a group
+    stages after them, are indexed by one (`_index_type`), else an i64: the
+    bookkeeping was 1.2 times the output on AMR-Wind in i64."""
     blocks, d = groups.blocks, amr.dimension
     cell_parts, point_parts, hidden = {}, {}, {}
+    idt = _index_type(amr, groups, extents)
     for g in blocks.local:
         device = blocks.device(g)
         table = _tables(amr, groups, extents, g)
@@ -943,12 +967,12 @@ def _ghost_parts(amr, groups, extents):
         ncells = sum(int(r[2].sum()) for r in runs)
         npoints = sum(int(r[3].sum()) for r in runs)
         with device:
-            targets = tack.empty((ncells,), tack.i64)
-            sources = tack.empty((ncells,), tack.i64)
-            places = tack.empty((ncells,), tack.i64)
-            counts = tack.empty((npoints,), tack.i64)
-            point_targets = tack.full((npoints,), -1, tack.i64)
-            one = tack.zeros((1,), tack.i64)
+            targets = tack.empty((ncells,), idt)
+            sources = tack.empty((ncells,), idt)
+            places = tack.empty((ncells,), idt)
+            counts = tack.empty((npoints,), tack.i32)       # at most 8, or -1
+            point_targets = tack.full((npoints,), -1, idt)
+            one = tack.zeros((1,), idt)
             launches = []
             a = b = 0
             for (level, ids, cell_sizes, point_sizes), level_den in zip(runs, dens):
@@ -976,12 +1000,13 @@ def _ghost_parts(amr, groups, extents):
                 launches.append((level, same, coarse, r, level_den, ids_d, row_starts, len(ids),
                                  rows, entries, b, k))
                 b += k
-            cell_parts[g], hidden_cells = _one_source(targets, sources, places)
-            starts = tack.empty((max(npoints, 1),), tack.i64)
+            cell_parts[g], hidden_cells = _one_source(targets, sources, places, idt)
+            del targets, sources, places
+            starts = tack.empty((max(npoints, 1),), idt)
             if npoints:
                 _clamped(counts, starts)
             m = exclusive_scan(starts, starts, npoints)
-            point_sources = [tack.empty((max(m, 1),), tack.i64) for _ in range(3)]
+            point_sources = [tack.empty((max(m, 1),), idt) for _ in range(3)]
             for (level, same, coarse, r, level_den, ids_d, row_starts, nb, rows, entries, b,
                  k) in launches:
                 if k:
@@ -991,7 +1016,8 @@ def _ghost_parts(amr, groups, extents):
                                      starts[b:b + k], counts[b:b + k],
                                      point_targets[b:b + k], *point_sources)
             point_parts[g], hidden_points = _counted(counts, point_targets, starts, m,
-                                                     (*point_sources, den))
+                                                     (*point_sources, den), idt)
+            del counts, point_targets, starts
         hidden[g] = (hidden_cells, hidden_points)
     return cell_parts, point_parts, hidden
 

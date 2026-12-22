@@ -945,10 +945,11 @@ class _AcrossRanks:
 
     def _values(self, layout, boxes, field, kind, dtype, device, values):
         """The mesh with the rank's marks, the velocity by cell id and the marks
-        (collective: the halo's are received). This rank's boxes' are read in place;
-        the halo is received into one array of its marks and one of its values, in
-        rounds: each rank sends each other a slice of what it sends in a round, so
-        what it stages to send is at most about ``_SEND_BYTES`` a round."""
+        (collective: the halo's are received). This rank's boxes' are read in place.
+        The halo comes in rounds: each rank sends each other a slice of what it sends
+        in a round, so what it stages to send is at most about ``_SEND_BYTES`` a round.
+        In one round each source's marks and values are read as they arrive; in more,
+        each slice is put into one array of the halo's marks and one of its values."""
         from tack import communication as tc
 
         world = self.amr.world
@@ -965,13 +966,18 @@ class _AcrossRanks:
                 width = arrays.width_of(values[0])
                 scalar = arrays.dtype_of(values[0])
                 element = tack.vec(width, scalar) if width else scalar
-            halo_n = layout.halo_points if points else layout.halo_cells
-            halo_marks = tack.empty((layout.halo_cells,), tack.u8) if layout.halo_cells else None
-            halo_values = tack.empty((halo_n,), element) if halo_n else None
         size = (width or 1) * scalar.numpy_dtype.itemsize if values else 0
         sending = sum(s.cells + size * (s.points if points else s.cells)
                       for s in layout.sends.values())
         rounds = max(world._allgather(-(-sending // _SEND_BYTES)))
+        halo_marks = halo_values = None
+        if rounds > 1:
+            halo_n = layout.halo_points if points else layout.halo_cells
+            with device:
+                if layout.halo_cells:
+                    halo_marks = tack.empty((layout.halo_cells,), tack.u8)
+                if halo_n:
+                    halo_values = tack.empty((halo_n,), element)
         blocks = tc.Blocks([device], world)
         for t in range(rounds):
             outgoing = {me: {}}
@@ -992,6 +998,13 @@ class _AcrossRanks:
             with device:
                 for source, (c0, c, p0, p) in layout.halo_from.items():
                     message = received.get(source, {})
+                    if rounds == 1:                 # the source's whole part, as it is
+                        if c:
+                            _as_halo(message["marks"])
+                            marks.append(message["marks"])
+                        if values and (p if points else c):
+                            values.append(message["values"])
+                        continue
                     v0, n = (p0, p) if points else (c0, c)
                     if "marks" in message:
                         _put(message["marks"], halo_marks, c0 + c * t // rounds)

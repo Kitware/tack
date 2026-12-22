@@ -29,6 +29,16 @@ from tack.dataset.topology import Edges, Faces, corner_keys, corner_layout
 pytestmark = pytest.mark.quick
 
 
+def _topology_of(make, *args):
+    """``make(*args)``'s topology, its arrays on the default device. The helpers
+    give f64 points, which a device without f64 (Metal) cannot hold, and the
+    derivations read no points: the mesh is made on the CPU and its topology made
+    again where the tests run (``_with_ids``)."""
+    with tack.device("cpu"):
+        t = make(*args).topology
+    return _with_ids(t, t.id_dtype)
+
+
 def _tetrahedra():
     """Tetrahedra of a grid, their point ids shuffled, so that buckets sort."""
     data = td.tetrahedralize(td.uniform_grid((6, 5, 4)))
@@ -40,7 +50,7 @@ def _tetrahedra():
 
 def _collapsed():
     """Hexahedra, every third collapsed to a wedge by repeating two corners."""
-    t = _hexes((5, 4, 3)).topology
+    t = _topology_of(_hexes, (5, 4, 3))
     conn = t.connectivity.numpy().reshape(-1, 8).copy()
     conn[::3, 3] = conn[::3, 2]
     conn[::3, 7] = conn[::3, 6]
@@ -70,11 +80,11 @@ def _polygons():
 
 _MESHES = {
     "tetrahedra": _tetrahedra,
-    "hexahedra": lambda: _hexes((6, 5, 4)).topology,
+    "hexahedra": lambda: _topology_of(_hexes, (6, 5, 4)),
     "mixed shapes": lambda: _two_hexes_and_a_pyramid().topology,
-    "polyhedra": lambda: _mixed(_hexes().topology, [0, 3, 5]),
-    "all polyhedra": lambda: _mixed(_hexes().topology, list(range(12))),
-    "polygon faces": lambda: _pentagonal_prisms().topology,
+    "polyhedra": lambda: _mixed(_topology_of(_hexes), [0, 3, 5]),
+    "all polyhedra": lambda: _mixed(_topology_of(_hexes), list(range(12))),
+    "polygon faces": lambda: _topology_of(_pentagonal_prisms),
     "collapsed": _collapsed,
     "polygons": _polygons,
     "crowded": lambda: _star_of_tetrahedra(300).topology,
@@ -245,8 +255,7 @@ def test_edges_in_batches_are_the_edges_whole(backend, monkeypatch, mesh):
     w = t.id_dtype.numpy_dtype.itemsize
     record = 2 * w
     for parts in (2, 5):
-        gc.collect()
-        live = tack.memory_info().live
+        live = _live()
         tack.set_memory_budget(live + record * entries // parts)
         try:
             assert _batches.batch_count(entries, record) >= parts

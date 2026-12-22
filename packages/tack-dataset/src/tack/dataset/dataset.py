@@ -1461,6 +1461,15 @@ class DataSet:
                 # A box set's faces, numbered by index: a cell's from its index.
                 mixins.extend((faces.incidence_mixin, views._FaceWalk))
                 attributes.update(face_start=faces.face_start)
+            elif (faces is not None and group.root in getattr(faces, "group_starts", {})
+                    and getattr(faces, "_map", None) is not None):
+                # A mesh's faces as a side map: a cell's side and orientation from
+                # the map and the cell's own walk of each face.
+                from tack.dataset._side_map import SideMapIncidence
+
+                mixins.extend((SideMapIncidence, views._FaceWalk))
+                attributes.update(side_face=faces.side_face, face_map=faces._map,
+                                  face_start=faces.group_starts[group.root])
             elif faces is not None and group.root in getattr(faces, "group_starts", {}):
                 mixins.extend((views._FaceIncidence, views._FaceWalk))
                 attributes.update(side_face=faces.side_face, side_slot=faces.side_slot,

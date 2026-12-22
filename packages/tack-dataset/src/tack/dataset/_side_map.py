@@ -45,7 +45,7 @@ from tack.dataset.topology import (
     _row_points,
     _stored_row,
 )
-from tack.dataset.views import _COLLAPSED_SIDE
+from tack.dataset.views import _COLLAPSED_SIDE, _FaceIncidence
 
 __all__ = []
 
@@ -287,8 +287,14 @@ class _SideMap:
         shaped cells (``_COLLAPSED_SIDE`` where the cell's face collapses), else where
         the cell's walk starts in the face's row and which way it goes
         (``_orientation``); -1 where it goes round neither way."""
-        face = self.side_face[h]
         mine, n = self.walk(h)
+        return self.orientation_from(h, mine, n)
+
+    @tack.func
+    def orientation_from(self, h, mine, n):
+        """``orientation(h)`` given the half-side's own walk of its face, ``mine``, and
+        its cell's face's corners, ``n``: what a cell's view has at hand."""
+        face = self.side_face[h]
         o = 0
         if self.stored(face) == 1:
             o = _orientation(mine, self.stored_row(face), n)
@@ -432,6 +438,25 @@ class SideOrientations(_Computed):
     @tack.func
     def get(self, h):
         return tack.i8(max(self.at.orientation(h), 0))
+
+
+# ── A cell's faces, through the map ──────────────────────────────────
+
+class SideMapIncidence(_FaceIncidence):
+    """``views._FaceIncidence`` of a mesh whose faces are a side map (``face_map``):
+    a cell's side and orientation on each of its faces from the map, its own walk of
+    the face read from the cell itself rather than found again from the half-side."""
+
+    @tack.func
+    def face_side(self, c, f):
+        return tack.i8(self.face_map.slot(self.face_start + self.index(c) * self.NUM_FACES
+                                          + f))
+
+    @tack.func
+    def face_orientation(self, c, f):
+        h = self.face_start + self.index(c) * self.NUM_FACES + f
+        return tack.i8(max(self.face_map.orientation_from(h, _face_row(self, c, f),
+                                                          self.face_num_points(f)), 0))
 
 
 # ── Checks made once, as the map is built ───────────────────────────

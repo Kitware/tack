@@ -21,6 +21,7 @@ from mpi4py import MPI
 import tack
 import tack.dataset as td
 from tack import communication as tc
+from tack.dataset.algorithms import _amr_advection as A
 from tack.lang.types import set_default_float
 
 
@@ -100,6 +101,48 @@ def check_shifted_refinement(comm):
     assert got == expected, (got, expected)
 
 
+def check_kept_and_released(comm):
+    """What advection keeps on the hierarchy over ranks (the boxes' search and the
+    halo's layout) is counted by ``tack.memory_info``, the halo's values are not kept,
+    and ``release_search`` frees it; released on one rank alone, the next call makes
+    it again on every rank, with the same paths."""
+    import gc
+
+    world = tc.World(comm)
+    levels = []
+    for level, h in zip(case.SPEC, case.SPACING):
+        boxes = [b for lo, cells in level for b in case._cut(lo, cells)]
+        chosen = np.array_split(np.arange(len(boxes)), comm.size)[comm.rank]
+        levels.append([case._with_velocity(case.image(*boxes[i], h), "cells") for i in chosen])
+    amr = case.amr_of(levels, [2, 2], world=world)
+    seeds = np.array_split(case.SEEDS, comm.size)[comm.rank]
+
+    def paths():
+        lines = td.streamlines(amr, "v", seeds, case.STEP, 20)
+        return [p.geometry.values.numpy().tolist() for p in lines]
+
+    gc.collect()
+    live = tack.memory_info().live
+    first = paths()
+    gc.collect()
+    kept = tack.memory_info().live - live
+    mesh = amr._advection_layout[1].mesh
+    held = sum(a.nbytes for a in (mesh.cell_start, mesh.slot_start))
+    del mesh
+    assert kept >= held > 0, (kept, held)
+    assert not [k for k in vars(amr) if "values" in k], vars(amr).keys()
+    if comm.rank == 0:
+        amr.release_search()
+    assert paths() == first
+    amr.release_search()
+    gc.collect()
+    assert tack.memory_info().live == live, (tack.memory_info().live, live)
+    assert paths() == first
+    kept = comm.gather(kept, root=0)
+    if comm.rank == 0:
+        print(f"ok: kept {kept} bytes a rank, then released", flush=True)
+
+
 def main():
     comm = MPI.COMM_WORLD
     device = tack.device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
@@ -109,13 +152,20 @@ def main():
     check_planar(comm)
     check_rk45(comm)
     check_shifted_refinement(comm)
+    check_kept_and_released(comm)
     cases = [(on, deal, None) for on in ("points", "cells")
              for deal in ("blocks", "cards", "idle", "wide")]
     # Steps past a one-cell halo: RK45's default max_step, and steps backward.
     cases += [(on, case.FAR_STEPS[far][0], far) for on in ("points", "cells")
               for far in case.FAR_STEPS]
+    # Each box its own arrays (read through tables), the halo sent in rounds of a
+    # few bytes.
+    cases += [(on, deal, "rounds") for on, deal in (("points", "wide"), ("cells", "cards"))]
+    default = A._SEND_BYTES
     for on, deal, far in cases:
-        options = case.FAR_STEPS[far][1] if far else {}
+        options = (case.FAR_STEPS[far][1] if far in case.FAR_STEPS
+                   else {"apart": True} if far else {})
+        A._SEND_BYTES = 64 if far == "rounds" else default
         stretches, ends = case.amr_across(tc.World(comm), on, deal, **options)
         gathered = comm.gather((stretches, ends), root=0)
         if comm.rank == 0:

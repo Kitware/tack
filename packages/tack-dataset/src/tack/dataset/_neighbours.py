@@ -51,9 +51,10 @@ class Neighbours:
     bit = 0
 
     def __init__(self, table, slot, n_own, own, vs, vo, own_marks, halo, hs, ho, halo_marks,
-                 ratio, dens, points, integer):
+                 ratio, dens, points, integer, near_start, near):
         self.table = table
         self.slot = slot
+        self.near_start, self.near = near_start, near
         self.n_own = int(n_own)
         self.own, self.vs, self.vo = own, int(vs), int(vo)
         self.own_marks = own_marks
@@ -64,6 +65,38 @@ class Neighbours:
         self.integer = int(integer)
         self.bit = int(Ghosts.HIDDENPOINT if points else Ghosts.HIDDENCELL)
         self.d = int(table.d)
+
+    @tack.func
+    def sibling(self, b, q0, q1, q2, closed, below):
+        """The lowest box of ``b``'s level other than ``b`` and below ``below`` that
+        holds index ``q`` (closed with ``closed``), or -1: ``BoxTable.find``'s answer,
+        from the siblings meeting the region of ``b``'s grown extent ``q`` is in (one
+        of 27: below, within or above ``b`` along each axis), which are few, in
+        increasing order (`_regions`)."""
+        r = 0 * q0
+        for a in range(self.d):
+            q = q0 if a == 0 else (q1 if a == 1 else q2)
+            lo = self.table.lo[3 * b + a]
+            hi = self.table.hi[3 * b + a]
+            side = 1
+            if q < lo:
+                side = 0
+            elif q > hi or (closed == 0 and q == hi):
+                side = 2
+            r += side * (1 if a == 0 else (3 if a == 1 else 9))
+        if self.d < 3:
+            r += 9
+        if self.d < 2:
+            r += 3
+        found = 0 * q0 - 1
+        m = self.near_start[27 * b + r]
+        end = self.near_start[27 * b + r + 1]
+        while m < end and found < 0:
+            j = self.near[m]
+            if j != b and j < below and self.table.holds(j, q0, q1, q2, closed) == 1:
+                found = j
+            m += 1
+        return found
 
     @tack.func
     def entry(self, b, q0, q1, q2):
@@ -96,17 +129,6 @@ class Neighbours:
         return 1 if (m & self.bit) != 0 else 0
 
     @tack.func
-    def read(self, b, q0, q1, q2):
-        """``(value, hidden)`` at index ``q`` of box ``b``'s level, as ``b`` grown to
-        it would hold it (the module's rules): its own entry, a sibling's, or the
-        coarser level's; hidden (1) where nothing holds it, or its source is."""
-        if self.points == 1:
-            v, h = self.point(b, q0, q1, q2)
-        else:
-            v, h = self.cell(b, q0, q1, q2)
-        return v, h
-
-    @tack.func
     def cell(self, b, q0, q1, q2):
         """``read`` of a cell field: the box's own cell, else the lowest sibling's
         holding it, else the coarse cell's holding it (``_ghost_cells_of``'s)."""
@@ -115,7 +137,7 @@ class Neighbours:
         if self.table.holds(b, q0, q1, q2, 0) == 1:
             g = self.entry(b, q0, q1, q2)
         else:
-            s = self.table.find(level, q0, q1, q2, 0, b, self.table.count)
+            s = self.sibling(b, q0, q1, q2, 0, self.table.count)
             if s >= 0:
                 g = self.entry(s, q0, q1, q2)
             elif level > 0:
@@ -142,7 +164,7 @@ class Neighbours:
         h = 1
         if self.table.holds(b, q0, q1, q2, 1) == 1:
             g = self.entry(b, q0, q1, q2)
-            s = self.table.find(level, q0, q1, q2, 1, b, b)
+            s = self.sibling(b, q0, q1, q2, 1, b)
             v = self.value(g)
             h = self.hidden(g)
             if s >= 0:
@@ -150,7 +172,7 @@ class Neighbours:
                 v = self.value(k)
                 h = h | self.hidden(k)
         else:
-            s = self.table.find(level, q0, q1, q2, 1, b, self.table.count)
+            s = self.sibling(b, q0, q1, q2, 1, self.table.count)
             if s >= 0:
                 g = self.entry(s, q0, q1, q2)
                 v = self.value(g)
@@ -219,18 +241,41 @@ class Neighbours:
                         owner = self.table.find(lc, k0, k1, k2, 1, -1, big)
                     g = self.entry(owner, k0, k1, k2)
                     h = h | self.hidden(g)
+                    v = self.value(g)
                     if self.integer == 1:
                         if first == 1 or w > best:
-                            total = self.value(g)
+                            total = v
                             best = w
                     else:
                         weight = w / self.dens[lc]
                         if first == 1:
-                            total = self.value(g) * weight
+                            total = v * weight
                         else:
-                            total += self.value(g) * weight
+                            total += v * weight
                     first = 0
         return total, h
+
+
+@tack.device_class
+class _CellNeighbours(Neighbours):
+    """``Neighbours`` of a cell field."""
+
+    @tack.func
+    def read(self, b, q0, q1, q2):
+        """``(value, hidden)`` at index ``q`` of box ``b``'s level, as ``b`` grown to
+        it would hold it (the module's rules): its own entry, a sibling's, or the
+        coarser level's; hidden (1) where nothing holds it, or its source is."""
+        return self.cell(b, q0, q1, q2)
+
+
+@tack.device_class
+class _PointNeighbours(Neighbours):
+    """``Neighbours`` of a point field."""
+
+    @tack.func
+    def read(self, b, q0, q1, q2):
+        """``_CellNeighbours.read`` of a point field."""
+        return self.point(b, q0, q1, q2)
 
 
 def _clipped(amr, layers):
@@ -308,23 +353,80 @@ def _reaches(amr, extents, points, device):
     return cat(first), cat(second), open_
 
 
+def _regions(amr, extents, first, second, mine, points):
+    """Each of this rank's boxes' siblings by region of its grown extent, for
+    ``Neighbours.sibling``: region ``r`` of box ``g`` (global ids; 27 a box, below,
+    within or above the box along each axis, x fastest; within along the axes a
+    hierarchy lacks) holds ``near[near_start[27 g + r]:near_start[27 g + r + 1]]``,
+    in increasing order, the siblings meeting it (``first``, ``second``: the pairs of
+    a box and a sibling meeting its grown extent, `_reaches`')."""
+    d = amr.dimension
+    every = np.concatenate([np.asarray(b, np.int64).reshape(-1, 2, 3) for b in amr._boxes])
+    grown = np.concatenate(extents)
+    level = np.concatenate([np.full(len(b), k, np.int64) for k, b in enumerate(amr._boxes)])
+    keep = np.isin(first, mine) & (level[first] == level[second])
+    a, b = first[keep], second[keep]
+    lo, hi, elo, ehi = every[a, 0], every[a, 1], grown[a, 0], grown[a, 1]
+    blo, bhi = every[b, 0], every[b, 1]
+    close = 1 if points else 0
+    # Along each axis, whether the sibling meets the strip below the box, the box's
+    # span and the strip above (points: q < lo, lo <= q <= hi, q > hi; cells: q <
+    # lo, lo <= q < hi, q >= hi), on the integer indices of the grown extent.
+    sides = np.zeros((len(a), 3, 3), bool)
+    for x in range(3):
+        if x >= d:
+            sides[:, x, 1] = True
+            continue
+        top = bhi[:, x] + close - 1                     # the sibling's last index
+        sides[:, x, 0] = (blo[:, x] <= lo[:, x] - 1) & (top >= elo[:, x])
+        sides[:, x, 1] = (blo[:, x] <= hi[:, x] + close - 1) & (top >= lo[:, x])
+        last = ehi[:, x] + close - 1                     # the grown extent's last
+        sides[:, x, 2] = (blo[:, x] <= last) & (top >= hi[:, x] + close)
+    region = (sides[:, 0, :, None, None] & sides[:, 1, None, :, None]
+              & sides[:, 2, None, None, :])             # (pair, x, y, z)
+    pair, rx, ry, rz = np.nonzero(region)
+    keys = 27 * a[pair] + rx + 3 * ry + 9 * rz
+    order = np.lexsort((b[pair], keys))
+    near = b[pair][order]
+    counts = np.bincount(keys, minlength=27 * len(every))
+    near_start = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    # Each box's faces a lower sibling meets (closed), a bit a face (2 a for the lower
+    # one along axis a, 2 a + 1 the upper): only on those may a lower sibling hold
+    # one of its own points, which is then that sibling's.
+    faces = np.zeros(len(every), np.int64)
+    lower = b < a
+    for x in range(d):
+        across = np.ones(len(a), bool)
+        for y in range(d):
+            if y != x:
+                across &= (blo[:, y] <= hi[:, y]) & (bhi[:, y] >= lo[:, y])
+        for side, at in ((0, lo[:, x]), (1, hi[:, x])):
+            meets = lower & across & (blo[:, x] <= at) & (bhi[:, x] >= at)
+            np.bitwise_or.at(faces, a[meets], 1 << (2 * x + side))
+    return near_start, near.astype(np.int64), faces
+
+
 class Reading:
     """What `neighbours` found for a field of a hierarchy's box set: a reader of each
     component (`reader`), and for each of this rank's boxes (the box set's order)
-    its global id (``gid``), its grown extent (``extent``, ``(n, 2, 3)``) and whether
-    a ghost of it may have no source (``open``); and whether any rank's boxes hide an
-    entry of the kind (``any_hidden``)."""
+    its global id (``gid``), its grown extent (``extent``, ``(n, 2, 3)``), whether
+    a ghost of it may have no source (``open``) and the faces on which a lower sibling
+    may hold its points (``faces``, a bit a face, `_regions`'); and whether any rank's
+    boxes hide an entry of the kind (``any_hidden``)."""
 
     def __init__(self, **parts):
         self.__dict__.update(parts)
 
     def reader(self, own, vs, vo, component):
-        """The ``Neighbours`` of the field's ``component``: this rank's values
+        """The ``Neighbours`` of the field's ``component`` (whose ``read`` gives
+        ``(value, hidden)`` at an index of a box's level): this rank's values
         ``own[g * vs + vo]`` (the box set's), its halo's that component."""
         with self.device:
-            return Neighbours(self.table, self.slot, self.n_own, own, vs, vo, self.marks,
+            kind = _PointNeighbours if self.points else _CellNeighbours
+            return kind(self.table, self.slot, self.n_own, own, vs, vo, self.marks,
                               self.halo, self.width, component, self.halo_marks, self.ratio,
-                              self.dens, self.points, self.integer)
+                              self.dens, self.points, self.integer, self.near_start,
+                              self.near)
 
 
 def neighbours(amr, data, name, marks, kind, layers):
@@ -347,6 +449,7 @@ def neighbours(amr, data, name, marks, kind, layers):
     owner, mine = _owners(amr)
     extents = _clipped(amr, layers)
     first, second, open_ = _reaches(amr, extents, points, device)
+    near_start, near, faces = _regions(amr, extents, first, second, mine, points)
     values = _field(data, name).values
     scalar = arrays.dtype_of(values)
     width = arrays.width_of(values) or 1
@@ -411,13 +514,16 @@ def neighbours(amr, data, name, marks, kind, layers):
     with device:
         return Reading(
             device=device, table=box_table(amr, device), slot=tack.array(slot, tack.i64),
+            near_start=tack.array(near_start.astype(np.int32), tack.i32),
+            near=tack.array((near if len(near) else np.zeros(1, np.int64)).astype(np.int32),
+                            tack.i32),
             n_own=n_own, marks=marks, halo=halo_values, width=width, halo_marks=halo_marks,
             ratio=tack.array(ratio.reshape(-1), tack.i64),
             dens=tack.array(dens.astype(weight.numpy_dtype), weight), points=points,
             integer=integer, gid=gids,
             extent=(np.concatenate(extents)[gids] if len(gids)
                     else np.zeros((0, 2, 3), np.int64)),
-            open=open_[gids], any_hidden=any_hidden, scalar=scalar)
+            open=open_[gids], faces=faces[gids], any_hidden=any_hidden, scalar=scalar)
 
 
 def components(values):

@@ -127,14 +127,18 @@ def _reach(grid, b, p, axis, i, n, cap):
     left = min(i, cap)
     right = min(n - 1 - i, cap)
     if grid.any_hidden(b) != 0:
-        seen = 0
-        while seen < left and grid.hidden(b, p - (seen + 1) * axis) == 0:
-            seen += 1
-        left = seen
-        seen = 0
-        while seen < right and grid.hidden(b, p + (seen + 1) * axis) == 0:
-            seen += 1
-        right = seen
+        # Each side in turn, one read of the marks (a hierarchy's reads its
+        # neighbours: one copy of that code, not two).
+        for side in range(2):
+            most = left if side == 0 else right
+            step = 2 * side - 1
+            seen = 0
+            while seen < most and grid.hidden(b, p + (step * (seen + 1)) * axis) == 0:
+                seen += 1
+            if side == 0:
+                left = seen
+            else:
+                right = seen
     return left, right
 
 
@@ -379,7 +383,8 @@ class _InPlace:
     point's; three a box: ``own`` its entries along each axis, ``grown`` its grown
     grid's, ``offset`` its own first entry's place in that grid, ``lo`` that grid's
     first index in its level. ``gid`` its global id, ``masked`` whether its grid may
-    hide an entry. Positions: a point's from the grown boxes' images
+    hide an entry, ``faces`` the faces a lower sibling meets (a bit a face, 2 a the
+    lower along axis a), on which its points may be that sibling's. Positions: a point's from the grown boxes' images
     (``positions``, a ``_BoxSetPoints``), a cell centre's components from
     ``centres`` (box ``b``'s along each axis from ``cstart[b]``: the centre of its
     grown cell ``(i, i, i)``), so each is what ``cell_centers`` gives the grown
@@ -389,8 +394,9 @@ class _InPlace:
     points = 0
 
     def __init__(self, reader, starts, first, shift, own, grown, offset, lo, gid, masked,
-                 positions, centres, cstart, cast, d, points):
+                 faces, positions, centres, cstart, cast, d, points):
         self.reader = reader
+        self.faces = faces
         self.starts, self.first, self.shift = starts, first, int(shift)
         self.own, self.grown, self.offset, self.lo = own, grown, offset, lo
         self.gid, self.masked = gid, masked
@@ -427,13 +433,20 @@ class _InPlace:
         g = 0 * i - 1
         if i >= 0 and i < nx and j >= 0 and j < ny and k >= 0 and k < nz:
             inside = 1
-            if self.points == 1:
-                if i == 0 or i == nx - 1:
-                    inside = 0
-                if self.d > 1 and (j == 0 or j == ny - 1):
-                    inside = 0
-                if self.d > 2 and (k == 0 or k == nz - 1):
-                    inside = 0
+            if self.points == 1 and (i == 0 or i == nx - 1
+                                     or (self.d > 1 and (j == 0 or j == ny - 1))
+                                     or (self.d > 2 and (k == 0 or k == nz - 1))):
+                # A point on the box's surface is a lower sibling's where one holds it,
+                # which only one meeting every face the point is on can: it is the
+                # box's own where some such face meets none.
+                inside = 0
+                faces = self.faces[b]
+                for a in range(self.d):
+                    at = i if a == 0 else (j if a == 1 else k)
+                    last = nx if a == 0 else (ny if a == 1 else nz)
+                    if ((at == 0 and (faces >> (2 * a)) & 1 == 0)
+                            or (at == last - 1 and (faces >> (2 * a + 1)) & 1 == 0)):
+                        inside = 1
             if inside == 1:
                 g = self.starts[b] + i + nx * (j + ny * k)
         return g
@@ -463,15 +476,26 @@ class _InPlace:
                                     self.lo[3 * b + 1] + q[1], self.lo[3 * b + 2] + q[2])
         return self.cast(v)
 
+
+
+@tack.device_class
+class _InPlacePoints(_InPlace):
+    """``_InPlace`` of a point field."""
+
     @tack.func
     def position(self, b, q):
-        if self.points == 1:
-            x = self.positions.get_box_ijk(b, q)
-        else:
-            at = self.cstart[b]
-            x = [self.centres[at + q[0]][0], self.centres[at + q[1]][1],
-                 self.centres[at + q[2]][2]]
-        return x
+        return self.positions.get_box_ijk(b, q)
+
+
+@tack.device_class
+class _InPlaceCells(_InPlace):
+    """``_InPlace`` of a cell field."""
+
+    @tack.func
+    def position(self, b, q):
+        at = self.cstart[b]
+        return [self.centres[at + q[0]][0], self.centres[at + q[1]][1],
+                self.centres[at + q[2]][2]]
 
 
 @tack.kernel
@@ -607,8 +631,9 @@ def _hierarchy_reading(amr, own, name, kind, layers, dtype):
     with device:
         common = (i64(starts), i64(_buckets(starts, shift)), shift, i64(own_dims),
                   i64(grown_dims), i64(offset), i64(ext[:, 0]), i64(reading.gid), i64(masked),
-                  positions, centres, cstart, cast, d, points)
-        return [_InPlace(reading.reader(values, vs, vo, comp), *common)
+                  i64(reading.faces), positions, centres, cstart, cast, d, points)
+        view = _InPlacePoints if points else _InPlaceCells
+        return [view(reading.reader(values, vs, vo, comp), *common)
                 for comp, (values, vs, vo) in enumerate(components(field.values))], width
 
 

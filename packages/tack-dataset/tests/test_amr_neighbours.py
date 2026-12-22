@@ -190,7 +190,8 @@ def test_finite_differences_of_many_boxes_cost_their_output(name):
     """No grown box set: past the first call (the box set, the box table), the peak of
     ``finite_differences`` is its output and small tables a box, not a ghost layer's
     copy of the field and its bookkeeping (2.9 GB a rank on AMR-Wind, for a 550 MB
-    result)."""
+    result). The tables (each box's siblings by region of its grown extent, its
+    images, its places) are a kilobyte or so a box."""
     amr = _many_boxes()
     td.finite_differences(amr, name)                     # the box set and table, kept
     live = tack.memory_info().live
@@ -199,4 +200,4 @@ def test_finite_differences_of_many_boxes_cost_their_output(name):
     peak = tack.memory_info().peak - live
     output = out.values.nbytes
     nboxes = sum(len(level) for level in amr.levels)
-    assert peak <= output + 512 * nboxes + 64 * 1024, (peak, output, nboxes)
+    assert peak <= output + 2048 * nboxes + 64 * 1024, (peak, output, nboxes)

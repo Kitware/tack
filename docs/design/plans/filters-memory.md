@@ -349,15 +349,20 @@ their sort). It stays on the topology, as D1's exception allows.
   during the search, which is slower but stores nothing per cell;
 - one call frees it, and `tack.memory_info` counts it.
 
-### D8. Derived geometry not kept
+### D8. Derived geometry: measures kept, corner weights not stored
 
 **Today:** `cell_geometry` and `integrate` leave the cells' measures on the geometry
 (`_mesh_kept`): 519 MB on the image, 1,867 MB on the M6. A structured grid's cell
 measures are its spacing's product, or arithmetic on its corners.
 
-*Recommended:*
-- measures computed in the kernels that use them, as the AMR plan's D7 does;
-- nothing kept.
+*Decided (2026-12-22): measures and centroids stay kept.* A first implementation kept
+nothing and computed measures in every call. Repeat calls then paid for them each time:
+a cell integral on the M6 went from 0.057 to 0.68 s, and `cell_geometry`'s other
+callers (`divergence`, `perot`, `statistics`' volume weights, `project`, the VTK
+interop, the expression parser) 0.66 s more each. They are fields the size of the
+problem, 16 bytes a cell, used across calls and across the time steps of a fixed mesh,
+so `cell_geometry` keeps them with the mesh as before. What `integrate` stops storing
+is the corner weights below.
 
 **`integrate`'s point weights** are a separate whole-input cost, which stays after
 measures and point links are computed. `_point_weights` allocates one weight for every
@@ -441,5 +446,5 @@ and its peak stays under the budget.
    D3b, faces as a side map, after it.
    D3c, faces as twins, prototyped and measured after D3b; adopted only if it pays.
 6. D7, the locator.
-7. D8, derived geometry.
+7. D8, derived geometry: corner weights not stored; measures kept.
 8. D9.

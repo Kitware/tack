@@ -139,8 +139,8 @@ topology until `release_faces()`/`release_edges()`; point links are derived for
 each call and not kept (the filters' memory plan, D3). A mesh's faces are kept as
 a side map, as VTK's `vtkUnstructuredGridSideMap` keeps them (D3b): a (cell, local
 face) is a *half-side*, its id `cell * 8 + local face`, and what is stored is each
-half-side's face, slot and orientation (a byte), and each face's two half-sides; a
-face's points, kind and cells are computed from them and the cells.
+half-side's face, slot and orientation (a byte), each face's two half-sides and its
+kind (a byte); a face's points and cells are computed from them and the cells.
 Structured topology implies all of it arithmetically.
 
 **Orientation** is stored where MFEM stores it: an edge's direction is

@@ -3212,6 +3212,7 @@ class Edges(_OnItsArrays):
             _bucket_edge_counts(bucket_starts, records, counts, lo, hi, base)
             if len(ranges) > 1:
                 records = None
+                _batches.done(len(ranges))
         first = counts if idt == tack.i32 else tack.empty((np_,), idt)
         count = exclusive_scan(counts, first, np_)
         self = cls()
@@ -3229,6 +3230,7 @@ class Edges(_OnItsArrays):
             _assign_edges(bucket_starts, records, first, self.rows, side_edge,
                           face_edge if polyhedral else side_edge, shaped, lo, hi, base)
             records = None
+            _batches.done(len(ranges))
         self.side_edge, self.side_sign = side_edge, signs
         if polyhedral:
             self.face_edge, self.face_edge_sign = face_edge, face_signs

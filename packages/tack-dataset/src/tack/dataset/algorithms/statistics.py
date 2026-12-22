@@ -399,7 +399,7 @@ def _amr_statistics(amr, field, weights):
 
 def _level_groups(amr):
     """``[(device, boxes)]``: this rank's boxes of each level on each device, the
-    levels in order, what `_level_values` reduces as one array each."""
+    levels in order, what `_level_arrays` joins into one array each."""
     from tack.dataset.amr import _by_device
 
     groups = []
@@ -442,12 +442,6 @@ def _level_arrays(boxes, given, d):
     marks = arrays._joined([getattr(b.ghosts, kind) for b in boxes])
     skipped = Ghosts.SKIPPED_CELLS if kind == "cells" else Ghosts.SKIPPED_POINTS
     return values, marks, skipped, w
-
-
-def _level_values(boxes, given, d):
-    """The owned values and weights of a level, used by entropy."""
-    joined = _level_arrays(boxes, given, d)
-    return None if joined is None else _owned_arrays(*joined, boxes[0].id_dtype)
 
 
 def _owned_arrays(values, marks, skipped, w, id_dtype):

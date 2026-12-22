@@ -30,6 +30,29 @@ from tack.dataset.topology import Faces, _walked
 pytestmark = pytest.mark.quick
 
 
+def _real():
+    """f64 where the default device has it, else f32 (Metal)."""
+    return tack.f64 if tack.get_default_device()._backend.supports_f64 else tack.f32
+
+
+def _made(make, *args):
+    """``make(*args)`` on the default device, its points in ``_real()``. The meshes
+    of ``test_mixed_cells`` have f64 points, which a device without f64 (Metal)
+    cannot hold: they are made on the CPU, and made again here."""
+    with tack.device("cpu"):
+        data = make(*args)
+    t = data.topology
+    polyhedra = None
+    if t.has_polyhedra:
+        polyhedra = tuple(a.numpy() for a in (t.face_offsets, t.face_points,
+                                               t.cell_face_offsets, t.cell_faces,
+                                               t.cell_face_sides))
+    topology = td.UnstructuredTopology(t.types.numpy(), t.offsets.numpy(),
+                                       t.connectivity.numpy(), num_points=t.num_points,
+                                       id_dtype=t.id_dtype, polyhedra=polyhedra)
+    return td.DataSet(topology, tack.array(np.asarray(data.positions()), tack.vec3(_real())))
+
+
 def _tetrahedra():
     """Tetrahedra of a grid, their point ids shuffled, so that buckets sort."""
     data = td.tetrahedralize(td.uniform_grid((6, 5, 4)))
@@ -45,7 +68,7 @@ def _tetrahedra():
 def _collapsed():
     """Hexahedra, every third collapsed to a wedge by repeating two corners: its
     faces collapse to triangles, and one to an edge (degenerate)."""
-    data = _hexes((5, 4, 3))
+    data = _made(_hexes, (5, 4, 3))
     t = data.topology
     conn = t.connectivity.numpy().reshape(-1, 8).copy()
     conn[::3, 3] = conn[::3, 2]
@@ -77,17 +100,17 @@ def _surface(polygons):
 
 
 def _with_polyhedra(chosen):
-    data = _hexes()
+    data = _made(_hexes)
     return td.DataSet(_mixed(data.topology, chosen), np.asarray(data.positions()))
 
 
 _MESHES = {
     "tetrahedra": _tetrahedra,
-    "hexahedra": lambda: _hexes((6, 5, 4)),
+    "hexahedra": lambda: _made(_hexes, (6, 5, 4)),
     "mixed shapes": _two_hexes_and_a_pyramid,
     "polyhedra": lambda: _with_polyhedra([0, 3, 5]),
     "all polyhedra": lambda: _with_polyhedra(list(range(12))),
-    "polygon faces": _pentagonal_prisms,
+    "polygon faces": lambda: _made(_pentagonal_prisms),
     "collapsed": _collapsed,
     "triangles and quads": lambda: _surface(False),
     "polygons": lambda: _surface(True),
@@ -336,7 +359,7 @@ def test_the_peak_is_the_records(backend, peak_memory):
 def test_a_cell_side_that_goes_round_neither_way_is_refused():
     """A cell whose face has the points of its neighbour's in another cycle is
     refused, as the explicit derivation refused it."""
-    data = _hexes((3, 2, 2))
+    data = _made(_hexes, (3, 2, 2))
     conn = data.topology.connectivity.numpy().reshape(-1, 8).copy()
     # The second hexahedron's face against the first (its corners 0, 4, 7, 3) walked
     # from its first point to the diagonal one: corners 4 and 7 swapped.

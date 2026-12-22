@@ -249,6 +249,22 @@ class _Faces:
         return self.sides[f][2 * k + 1]
 
 
+class _GridFaces(_Faces):
+    """A structured grid's faces (``_structured_incidence.StructuredFaces``), whose
+    rows are computed from a face's number: a point alone (``_FaceRows.point``),
+    not the whole row to select it from."""
+
+    @tack.func
+    def point_id(self, f, j):
+        return self.rows.point(f, j)
+
+    @tack.func
+    def point_index(self, f, j):
+        """Point ``j``'s (i, j, k), which storage on the grid reads directly
+        (``point_address``)."""
+        return self.rows.point_ijk(f, j)
+
+
 class _CellsById:
     """Cells that are their ids, with no rows to gather: a polyhedral, polygonal or
     polyline topology's. A subgroup selects their ids (``_selected``, the view
@@ -1055,6 +1071,20 @@ class _Edges:
         return self.ids[e]
 
 
+class _GridEdges(_Edges):
+    """A structured grid's edges (``_structured_incidence.StructuredEdges``): a point
+    computed alone (``_EdgeRows.point``)."""
+
+    @tack.func
+    def point_id(self, e, j):
+        return self.rows.point(e, j)
+
+    @tack.func
+    def point_index(self, e, j):
+        """Point ``j``'s (i, j, k) (``_GridFaces.point_index``)."""
+        return self.rows.point_ijk(e, j)
+
+
 # ── Quadratic DOFs ──────────────────────────────────────────────────
 
 
@@ -1565,26 +1595,109 @@ class _FaceIncidence:
 
 
 class _GridFaceIncidence(_FaceIncidence):
-    """A structured grid's cell's faces, computed from its index ``c = (i, j, k)``
-    through ``face_grid`` (``_structured_incidence._FaceIndex``), with no division:
-    the tables ``side_face``/``side_slot``/``side_orientation`` compute the same
-    from an entry's number, dividing it back into its cell."""
-
-    @tack.func
-    def face_id(self, c, f):
-        p = self.point_index(c, 0)
-        return self.face_grid.face_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]), f)
+    """A structured grid's cell's faces, computed from its index ``c`` (``i, j, k``)
+    with the cell view's own sizes, no table read and no division: the tables
+    ``side_face``/``side_slot``/``side_orientation`` (``_structured_incidence``)
+    compute the same from an entry's number, dividing it back into its cell. The
+    numbering is ``_structured_incidence._Grid.face_id``'s, written out for a cell's
+    faces, which a kernel inlines at every face it reads (``_GridHexFaces``,
+    ``_GridQuadFaces``)."""
 
     @tack.func
     def face_side(self, c, f):
-        p = self.point_index(c, 0)
-        return self.face_grid.slot_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]), f)
+        """1 on the cell's low faces but those on the grid's boundary, else 0."""
+        a = self._face_axis(f)
+        along = tack.i64(c[0]) if a == 0 else (tack.i64(c[1]) if a == 1 else self._cell_k(c))
+        return 1 if self._face_high(f) == 0 and along > 0 else 0
 
     @tack.func
     def face_orientation(self, c, f):
-        p = self.point_index(c, 0)
-        return self.face_grid.orientation_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]),
-                                             f)
+        """The shape's orientation of its low faces as their side 1 (a hexahedron's
+        1, a quad's 3), on side 1; 0 on side 0."""
+        return self._side_one_orientation() * self.face_side(c, f)
+
+
+class _GridHexFaces(_GridFaceIncidence):
+    """``_GridFaceIncidence`` of a hexahedron, VTK's order: face ``f`` normal to axis
+    ``f >> 1``, its high side if ``f & 1``. At a point of a row of points the grid's
+    faces are its z-, y- and x-normal ones; a row has ``3 cx + 1`` (its last point an
+    x face alone), a plane ``cy`` rows and its last row's ``cx`` y faces, the last
+    plane ``cx`` z faces a row."""
+
+    @tack.func
+    def _face_axis(self, f):
+        return f >> 1
+
+    @tack.func
+    def _face_high(self, f):
+        return f & 1
+
+    @tack.func
+    def _cell_k(self, c):
+        return tack.i64(c[2])
+
+    @tack.func
+    def _side_one_orientation(self):
+        return 1
+
+    @tack.func
+    def face_id(self, c, f):
+        # The face at the cell's low point, or for a high face at the next point
+        # along its axis, normal to the axis: _structured_incidence._Grid.face_id.
+        a = f >> 1
+        up = f & 1
+        i = tack.i64(c[0]) + (up if a == 0 else 0)
+        j = tack.i64(c[1]) + (up if a == 1 else 0)
+        k = tack.i64(c[2]) + (up if a == 2 else 0)
+        cx = tack.i64(self.cx)
+        cy = tack.i64(self.cy)
+        cz = tack.i64(self.cz)
+        row = 3 * cx + 1
+        plane = cy * row + cx
+        return (k * plane + j * row + 3 * i + ((2 - a) if i < cx else 0)
+                if k < cz and j < cy else
+                (k * plane + cy * row + i if k < cz else cz * plane + j * cx + i))
+
+
+class _GridQuadFaces(_GridFaceIncidence):
+    """``_GridFaceIncidence`` of a quad, whose faces are its edges, VTK's order: edges
+    0 and 2 along x (y-normal), 1 and 3 along y, 1 and 2 on the high sides. A point of
+    a row has its edge along x, then its edge along y; a row has ``2 cx + 1`` (its last
+    point an edge along y alone), the last row ``cx`` edges along x."""
+
+    @tack.func
+    def _face_axis(self, f):
+        return 1 - (f & 1)
+
+    @tack.func
+    def _face_high(self, f):
+        return ((f + 1) >> 1) & 1
+
+    @tack.func
+    def _cell_k(self, c):
+        return 0 * tack.i64(c[0])
+
+    @tack.func
+    def _side_one_orientation(self):
+        return 3
+
+    @tack.func
+    def face_id(self, c, f):
+        return _grid_quad_side(c, f, self.cx, self.cy)
+
+
+@tack.func
+def _grid_quad_side(c, f, cx, cy):
+    """Quad ``c``'s side ``f`` (VTK's order: along x from its low corner, along y from
+    its high x, along x from its high y, along y from its low corner) in a grid of
+    ``cx`` by ``cy`` quads: the number of the grid's edges, by low point, then along x
+    and y (``_GridQuadFaces``, ``_structured_incidence._Grid2.face_id``)."""
+    a = 1 - (f & 1)                                # the axis of its normal
+    up = ((f + 1) >> 1) & 1
+    i = tack.i64(c[0]) + (up if a == 0 else 0)
+    j = tack.i64(c[1]) + (up if a == 1 else 0)
+    row = 2 * tack.i64(cx) + 1
+    return j * row + 2 * i + ((1 - a) if i < cx else 0) if j < cy else tack.i64(cy) * row + i
 
 
 class _FaceWalk:
@@ -1627,18 +1740,58 @@ class _EdgeIncidence:
         return self.side_sign[self.edge_start + self.index(c) * self.NUM_EDGES + e]
 
 
+#: A hexahedron's edges (VTK's order): each one's low corner less the cell's,
+#: ``dx + 2 dy + 4 dz``, and its axis.
+_HEX_EDGE_LOW = tack.constant((0, 1, 2, 0, 4, 5, 6, 4, 0, 1, 2, 3), tack.i32)
+_HEX_EDGE_AXIS = tack.constant((0, 1, 0, 1, 0, 1, 0, 1, 2, 2, 2, 2), tack.i32)
+
+
 class _GridEdgeIncidence(_EdgeIncidence):
-    """A structured grid's cell's edges, computed from its index ``c = (i, j, k)``
-    through ``edge_grid`` (``_structured_incidence._EdgeIndex``)."""
+    """A structured grid's cell's edges, computed from its index ``c`` (``i, j, k``)
+    with the cell view's own sizes, no table read and no division, numbered as
+    ``_structured_incidence._Grid.edge_id`` numbers them: by low point, then along
+    x, y, z (``_GridHexEdges``, ``_GridQuadEdges``)."""
+
+
+class _GridHexEdges(_GridEdgeIncidence):
+    """``_GridEdgeIncidence`` of a hexahedron, VTK's order: edges 0-7 along x and y
+    round the bottom and top faces, 8-11 along z, each from its low point."""
 
     @tack.func
     def edge_id(self, c, e):
-        p = self.point_index(c, 0)
-        return self.edge_grid.edge_of(tack.i64(p[0]), tack.i64(p[1]), tack.i64(p[2]), e)
+        # The edge's low point and axis.
+        o = _HEX_EDGE_LOW[e]
+        i = tack.i64(c[0]) + (o & 1)
+        j = tack.i64(c[1]) + ((o >> 1) & 1)
+        k = tack.i64(c[2]) + (o >> 2)
+        axis = _HEX_EDGE_AXIS[e]
+        nx = tack.i64(self.nx)
+        cx = tack.i64(self.cx)
+        cy = tack.i64(self.cy)
+        cz = tack.i64(self.cz)
+        x = 1 if i < cx else 0
+        y = 1 if j < cy else 0
+        z = 1 if k < cz else 0
+        plane = cy * (cx + 2 * nx) + cx + nx       # a plane's edges, k < cz
+        return (k * plane + j * (cx + nx * (1 + z)) + i * (1 + y + z)
+                + (x if axis == 1 else (x + y if axis == 2 else 0)))
 
     @tack.func
     def edge_sign(self, c, e):
-        return self.edge_grid.sign[e]
+        return 1
+
+
+class _GridQuadEdges(_GridEdgeIncidence):
+    """``_GridEdgeIncidence`` of a quad: in 2D its faces, numbered alike
+    (``_grid_quad_side``); edges 2 and 3 run from high to low."""
+
+    @tack.func
+    def edge_id(self, c, e):
+        return _grid_quad_side(c, e, self.cx, self.cy)
+
+    @tack.func
+    def edge_sign(self, c, e):
+        return 1 - 2 * (e >> 1)
 
 
 # ── Storage: what get(k) reads ──────────────────────────────────────
@@ -1732,7 +1885,8 @@ class _PointAddress:
 
 
 class _StructuredPointAddress:
-    """For a structured grid's cells: the storage reads the corner's (i, j, k) directly."""
+    """For a structured grid's cells, faces and edges: the storage reads the point's
+    (i, j, k) directly."""
 
     @tack.func
     def point_value(self, c, j):
@@ -1776,7 +1930,8 @@ def point_address(kind, storage, ijk=True):
         return _BoxTablePointAddress
     if hasattr(kind, "point_box") and hasattr(storage, "get_box_ijk"):
         return _BoxPointAddress
-    if ijk and issubclass(kind, _StructuredCells) and hasattr(storage, "get_ijk"):
+    if (ijk and issubclass(kind, (_StructuredCells, _GridFaces, _GridEdges))
+            and hasattr(storage, "get_ijk")):
         return _StructuredPointAddress
     return _PointAddress
 

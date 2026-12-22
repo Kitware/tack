@@ -328,7 +328,33 @@ def _space_parts(field, group, space_mixin=None, corners_only=False):
     for name, value in layout.items():
         # The geometry's L2 offsets sit beside the domain view's own names.
         attributes["point_offsets" if space_mixin and name == "offsets" else name] = value
+    if not space_mixin:
+        _grid_incidence(group, space.topology, mixins, attributes)
     return mixins, attributes
+
+
+def _grid_incidence(group, topology, mixins, attributes):
+    """A structured grid's cells find their faces and edges from their (i, j, k) and
+    the view's own sizes (``views._GridHexFaces``, ``_GridQuadFaces``,
+    ``_GridHexEdges``, ``_GridQuadEdges``) rather than through the per-(cell, local
+    face or edge) tables, which on a grid are computed too, each entry divided back
+    into its cell (``_structured_incidence``): in place of the table mixins in
+    ``mixins``, and of their tables in ``attributes``. A domain view's and a field
+    view's alike, so a high-order or vector-space field reads its faces and edges as
+    the cells do, with nothing more to pass a kernel."""
+    if not issubclass(group.kind, (views._StructuredQuads, views._StructuredHexahedra)):
+        return
+    solid = issubclass(group.kind, views._StructuredHexahedra)
+    if views._FaceIncidence in mixins and hasattr(topology.faces(), "face_grid"):
+        mixins[mixins.index(views._FaceIncidence)] = (views._GridHexFaces if solid
+                                                      else views._GridQuadFaces)
+        for name in ("side_face", "side_slot", "side_orientation", "face_start"):
+            attributes.pop(name, None)
+    if views._EdgeIncidence in mixins and hasattr(topology.edges(), "edge_grid"):
+        mixins[mixins.index(views._EdgeIncidence)] = (views._GridHexEdges if solid
+                                                      else views._GridQuadEdges)
+        for name in ("side_edge", "side_sign", "edge_start"):
+            attributes.pop(name, None)
 
 
 def _derivative_mixins(field, group, mixins, attributes):
@@ -1462,16 +1488,10 @@ class DataSet:
                 mixins.extend((faces.incidence_mixin, views._FaceWalk))
                 attributes.update(face_start=faces.face_start)
             elif faces is not None and group.root in getattr(faces, "group_starts", {}):
-                # A structured grid's cells compute their faces from (i, j, k).
-                by_index = (hasattr(faces, "face_grid") and views._FaceIncidence not in mixins
-                            and issubclass(group.kind, views._StructuredCells))
-                mixins.extend((views._GridFaceIncidence if by_index else views._FaceIncidence,
-                               views._FaceWalk))
+                mixins.extend((views._FaceIncidence, views._FaceWalk))
                 attributes.update(side_face=faces.side_face, side_slot=faces.side_slot,
                                   side_orientation=faces.side_orientation,
                                   face_start=faces.group_starts[group.root])
-                if by_index:
-                    attributes.update(face_grid=faces.face_grid)
             elif group.shape.NUM_FACES and not issubclass(group.kind, (views._CellsById,
                                                                        views._PolylineCells)):
                 # A shape's faces walk from its tables alone, with no derived
@@ -1479,13 +1499,10 @@ class DataSet:
                 mixins.append(views._FaceWalk)
             edges = self.topology.edges() if "edges" in wanted else None
             if edges is not None and group.shape.NUM_EDGES:
-                by_index = (hasattr(edges, "edge_grid") and views._EdgeIncidence not in mixins
-                            and issubclass(group.kind, views._StructuredCells))
-                mixins.append(views._GridEdgeIncidence if by_index else views._EdgeIncidence)
+                mixins.append(views._EdgeIncidence)
                 attributes.update(side_edge=edges.side_edge, side_sign=edges.side_sign,
                                   edge_start=edges.group_starts[group.root])
-                if by_index:
-                    attributes.update(edge_grid=edges.edge_grid)
+            _grid_incidence(group, self.topology, mixins, attributes)
         # A key that shapes the kernel -- a size bucket's cap -- brings its mixin.
         for key, value in group.keys.items():
             if hasattr(key, "domain_mixin"):

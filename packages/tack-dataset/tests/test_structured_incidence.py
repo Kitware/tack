@@ -40,6 +40,13 @@ def mode(request):
     tack.set_debug(was)
 
 
+#: Each id type in plain mode, and i32 in debug mode: the bounds checks read the
+#: tables as plain mode does, whatever their type (``mode``, indirectly).
+TYPES_AND_MODES = pytest.mark.parametrize(
+    "id_dtype, mode", [(tack.i32, "plain"), (tack.i64, "plain"), (tack.i32, "debug")],
+    indirect=["mode"], ids=["i32-plain", "i64-plain", "i32-debug"])
+
+
 def _host(values):
     return values if isinstance(values, np.ndarray) else np.asarray(arrays.to_host(values))
 
@@ -61,7 +68,7 @@ def _derived_links(topology):
 
 # ── The tables ──────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64])
+@TYPES_AND_MODES
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_faces_are_the_general_derivations(dims, id_dtype, mode):
     computed = StructuredTopology(dims, id_dtype=id_dtype).faces()
@@ -96,7 +103,7 @@ def test_face_groups_read_the_tables_through_their_ids(dims, mode):
         _same(some.args[k], shaped.args[k], f"subset's {k}")
 
 
-@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64])
+@TYPES_AND_MODES
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_edges_are_the_general_derivations(dims, id_dtype, mode):
     computed = StructuredTopology(dims, id_dtype=id_dtype).edges()
@@ -110,7 +117,7 @@ def test_edges_are_the_general_derivations(dims, id_dtype, mode):
     _same(computed.groups(subset)[0].args[0], derived.groups(subset)[0].args[0], "subset rows")
 
 
-@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64])
+@TYPES_AND_MODES
 @pytest.mark.parametrize("dims", [(2,), (5,), *DIMS_2D, *DIMS_3D])
 def test_point_links_are_the_general_derivations(dims, id_dtype, mode):
     offsets, entries = StructuredTopology(dims, id_dtype=id_dtype).point_links()
@@ -164,7 +171,8 @@ def _incidence(cells, faces, edges):
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_cell_views_compute_their_faces_and_edges(dims, mode):
     """A structured cell view's incidence is computed from its (i, j, k)
-    (``views._GridFaceIncidence``, ``_GridEdgeIncidence``): the derived tables'."""
+    (``views._GridFaceIncidence``, ``_GridEdgeIncidence``), and a field view's alike
+    (``dataset._grid_incidence``): the derived tables'."""
     from tack.dataset import views
 
     data = _image(dims)
@@ -183,6 +191,36 @@ def test_cell_views_compute_their_faces_and_edges(dims, mode):
     derived = Edges._derive_sorted(StructuredTopology(dims))
     np.testing.assert_array_equal(edges.numpy(), np.stack([_host(derived.side_edge),
                                                            _host(derived.side_sign)], 1))
+    # A field whose values are on edges and faces reads them as the cells do.
+    view = td.Field(td.H1(data, order=3), tack.zeros((td.H1(data, order=3).size,),
+                                                     _real())).view(group)
+    assert isinstance(view, views._GridFaceIncidence) == (len(dims) == 3)
+    assert isinstance(view, views._GridEdgeIncidence)
+    assert not hasattr(view, "side_face") and not hasattr(view, "side_edge")
+    if len(dims) == 3:
+        _incidence(view, faces, edges)
+        np.testing.assert_array_equal(faces.numpy(), expected)
+
+
+@tack.func
+def _cubic(x):
+    return tack.cos(3.0 * x[0]) * x[1] + x[2] * x[2] * x[0]
+
+
+@pytest.mark.parametrize("kind, dims", [("image", (4, 3)), ("curvilinear", (4, 3, 3))])
+def test_high_order_fields_give_what_the_derived_tables_gave(kind, dims):
+    """An H1 field of order 3, whose values on edges and faces its node views and
+    field views find from the grid's indices (``views._GridFaces``, ``_GridEdges``,
+    ``_GridHexFaces``, ...), interpolates and evaluates as over the tables."""
+    import tack.expr as fx
+
+    now, before = _pair(kind, dims)
+    for data in (now, before):
+        data.fields["q"] = td.interpolate(data, _cubic, td.H1(data, order=3))
+    _same(now.fields["q"].values, before.fields["q"].values, "q")
+    _same(fx.evaluate("q * q", now, at=td.L2(now, order=4, layout="blocks")).values,
+          fx.evaluate("q * q", before, at=td.L2(before, order=4, layout="blocks")).values,
+          "q * q")
 
 
 # ── The filters that read them ──────────────────────────────────────
@@ -255,8 +293,15 @@ def _same_dataset(a, b):
 GRIDS = [("image", (4, 3)), ("image", (3, 4, 5)), ("curvilinear", (5, 4)),
          ("curvilinear", (4, 3, 5)), ("image", (2, 2, 3))]
 
+#: Every grid in plain mode, and a curvilinear 2D one and an image 3D one in debug
+#: mode (``mode``, indirectly): the bounds checks of each kernel, of both geometries,
+#: with no grid compiled twice for them.
+GRIDS_AND_MODES = pytest.mark.parametrize(
+    "kind, dims, mode", [(*grid, "plain") for grid in GRIDS]
+    + [("curvilinear", (5, 4), "debug"), ("image", (3, 4, 5), "debug")], indirect=["mode"])
 
-@pytest.mark.parametrize("kind, dims", GRIDS)
+
+@GRIDS_AND_MODES
 def test_face_filters_give_what_the_derived_faces_gave(kind, dims, mode):
     now, before = _pair(kind, dims)
     _same(td.boundary_faces(now).ids, td.boundary_faces(before).ids, "boundary_faces")
@@ -273,7 +318,7 @@ def test_face_filters_give_what_the_derived_faces_gave(kind, dims, mode):
         _same_dataset(td.as_polyhedra(now), td.as_polyhedra(before))
 
 
-@pytest.mark.parametrize("kind, dims", GRIDS)
+@GRIDS_AND_MODES
 def test_edge_and_link_filters_give_what_the_derived_ones_gave(kind, dims, mode):
     now, before = _pair(kind, dims)
     _same(_values(td.edge_lengths(now)), _values(td.edge_lengths(before)), "edge_lengths")
@@ -300,7 +345,7 @@ def _corners(dims):
                      for s in steps], 1)
 
 
-@pytest.mark.parametrize("kind, dims", GRIDS)
+@GRIDS_AND_MODES
 def test_connected_components_are_the_unstructured_meshs(kind, dims, mode):
     data = _with_fields(_image(dims) if kind == "image" else _curvilinear(dims))
     corners = _corners(dims)

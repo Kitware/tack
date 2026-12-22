@@ -386,19 +386,32 @@ def _write_flagged(flags, at, out, n, nchunks):
                 slot += 1
 
 
-def _flagged(flags, n, idt):
-    """``(ids, at, count)``: the indices below ``n`` whose flag is 1, in order
-    (``idt``), and where each chunk of ``_CHUNK`` indices' start among them, closed
-    with the count: what ``_rank`` searches by."""
+def _count_flags(flags, n, idt):
+    """``(at, count)``: where each chunk of ``_CHUNK`` indices below ``n`` starts
+    among those whose flag is 1, closed with their count. Only a count a chunk is
+    stored."""
     nchunks = -(-n // int(_CHUNK))
     at = tack.empty((nchunks + 1,), idt)
     if nchunks:
         _count_flagged(flags, at, n, nchunks)
-    count = int(exclusive_scan(at, at, nchunks, close=True))
+    return at, int(exclusive_scan(at, at, nchunks, close=True))
+
+
+def _write_flags(flags, n, at, count, idt):
+    """The ``count`` indices below ``n`` whose flag is 1, in order (``idt``), each
+    chunk's written from its start in ``at`` (`_count_flags`)."""
     out = tack.empty((count,), idt)
     if count:
-        _write_flagged(flags, at, out, n, nchunks)
-    return out, at, count
+        _write_flagged(flags, at, out, n, -(-n // int(_CHUNK)))
+    return out
+
+
+def _flagged(flags, n, idt):
+    """``(ids, at, count)``: the indices below ``n`` whose flag is 1, in order
+    (``idt``), and where each chunk of ``_CHUNK`` indices' start among them, closed
+    with the count: what ``_rank`` searches by."""
+    at, count = _count_flags(flags, n, idt)
+    return _write_flags(flags, n, at, count, idt), at, count
 
 
 @tack.func

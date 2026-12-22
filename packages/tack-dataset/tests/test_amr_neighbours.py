@@ -34,16 +34,28 @@ _SPECS = {
 }
 
 
+def _has_f64():
+    return tack.get_default_device()._backend.supports_f64
+
+
+def _skip_without_f64(name):
+    """Skip a test of an f64 field where the default device has no f64 (Metal)."""
+    if name.endswith("64") and not _has_f64():
+        pytest.skip("the device has no f64")
+
+
 def _fields(box, hide):
-    """``box`` with an f64 point field ``p64``, an f64 cell field ``c64``, an integer
-    cell field ``ci`` and a vector point field ``v``; with ``hide``, some cells and
-    points hidden by position, so every box holding one marks it alike."""
+    """``box`` with an f64 point field ``p64`` and an f64 cell field ``c64`` (where
+    the default device has f64), an integer cell field ``ci`` and a vector point
+    field ``v``; with ``hide``, some cells and points hidden by position, so every
+    box holding one marks it alike."""
     x = box.positions()
-    box.fields["p64"] = td.Field(td.H1(box), tack.array(np.sin(x[:, 0]) * x[:, 1] ** 2
-                                                         + x[:, 2], tack.f64))
     c = td.cell_centers(box).values.numpy().reshape(-1, 3)
-    box.fields["c64"] = td.Field(td.Constant(box), tack.array(np.cos(c[:, 1]) * c[:, 0]
-                                                              + c[:, 2] ** 3, tack.f64))
+    if _has_f64():
+        box.fields["p64"] = td.Field(td.H1(box), tack.array(np.sin(x[:, 0]) * x[:, 1] ** 2
+                                                             + x[:, 2], tack.f64))
+        box.fields["c64"] = td.Field(td.Constant(box), tack.array(np.cos(c[:, 1]) * c[:, 0]
+                                                                  + c[:, 2] ** 3, tack.f64))
     box.fields["ci"] = td.Field(td.Constant(box), tack.array(
         (np.floor(c[:, 0] * 7 + c[:, 1] * 3) % 11).astype(np.int32)))
     v = np.stack([-x[:, 1], x[:, 0], 0.5 * x[:, 0] + 0.25], axis=1).astype(np.float32)
@@ -105,6 +117,7 @@ def test_the_reader_gives_what_ghost_cells_fills(case, name, layers):
     reader's value is the grown box set's (``amr.box_set(layers=n)``, which
     ``ghost_cells`` fills) where that is not hidden, its hidden mark is the grown
     set's, and its position the grown set's point or cell centre, bit for bit."""
+    _skip_without_f64(name)
     amr = _hierarchy(case)
     own = amr.box_set([name])
     grown = amr.box_set([name], layers=layers)
@@ -142,6 +155,7 @@ def test_finite_differences_are_the_grown_boxes(case, name, order, derivative):
     """``finite_differences`` of hierarchies with hidden cells and points, ratio 4, f64
     and integer fields: each box's own points (cells) as the box grown by
     ``ghost_cells`` gives them, bit for bit (``test_box_set``'s test, on more)."""
+    _skip_without_f64(name)
     amr = _hierarchy(case)
     d = amr.dimension
     ours = td.finite_differences(amr, name, order=order, derivative=derivative)

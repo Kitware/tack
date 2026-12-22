@@ -451,3 +451,204 @@ def test_values_left_out_add_nothing_even_when_not_finite():
     assert out.measure == pytest.approx(1.0)
     assert out.values["c"] == pytest.approx(1.0)
     assert out.values["u"] == pytest.approx(2.0)
+
+
+# ── Weights by batches: the stored weights' bits ────────────────────
+
+def _integrate_module():
+    """``tack.dataset.algorithms.integrate`` the module, which the package's function of
+    the same name hides."""
+    import importlib
+
+    return importlib.import_module("tack.dataset.algorithms.integrate")
+
+
+def _stored(data, names):
+    """What ``integrate`` gave while it stored its weights: the measure, and each named
+    field's sum, from every cell's measure (``cell_geometry``, masked) and every
+    corner's weight (``_stored_point_weights``), summed by ``_weighted_sum``."""
+    module = _integrate_module()
+
+    mask = module._owned_mask(data)
+    measures = module._top_cells(data, tack.arrays.materialize(
+        td.cell_geometry(data).measure.values))
+    m = measures.numpy()
+    masked = tack.array(np.where(mask.numpy() != 0, m, 0).astype(m.dtype))
+    points = module._stored_point_weights(data, mask)
+    out = {"measure": float(module._weighted_sum(measures, mask))}
+    for name in names:
+        field = data.fields[name]
+        on_points = isinstance(field.space, td.H1)
+        out[name] = module._weighted_sum(field.values, points if on_points else masked)
+    return out
+
+
+def _bits(value):
+    return np.atleast_1d(np.asarray(value, np.float64)).view(np.uint64)
+
+
+def _with_fields(data, seed=0):
+    rng = np.random.default_rng(seed)
+    x = data.positions()
+    dtype = data.dtype.numpy_dtype
+    data.fields["p"] = td.Field(td.H1(data), tack.array((np.sin(3 * x[:, 0]) + x[:, 1] * x[:, 2])
+                                                        .astype(dtype)))
+    data.fields["v"] = td.Field(td.H1(data), tack.array(
+        np.c_[x[:, 0], np.cos(x[:, 1]), x[:, 2] ** 2].astype(dtype), tack.vec3(data.dtype)))
+    data.fields["w"] = td.Field(td.H1(data), tack.array(rng.normal(size=data.num_points)))
+    data.fields["c"] = td.Field(td.Constant(data), tack.array(
+        rng.normal(size=data.num_cells).astype(dtype)))
+    return data
+
+
+def _hidden(data, every, mark=td.Ghosts.HIDDENCELL):
+    marks = np.zeros(data.num_cells, np.uint8)
+    marks[::every] = mark
+    data.ghosts = td.Ghosts(cells=tack.array(marks, tack.u8), points=None)
+    return data
+
+
+def _moved(data, amount, seed=1):
+    x = data.positions()
+    x = x + amount * np.random.default_rng(seed).uniform(-1, 1, x.shape)
+    return td.DataSet(data.topology, tack.array(x.astype(data.dtype.numpy_dtype),
+                                                tack.vec3(data.dtype)))
+
+
+def _every_shape(dtype):
+    """Hexahedra, wedges, tetrahedra and pyramids of a moved grid, with triangles,
+    lines and quads among them (cells of lower dimension, which weigh nothing)."""
+    grid = td.uniform_grid((6, 5, 4), spacing=(0.5, 0.4, 0.3), dtype=tack.f64)
+    hexes = td.extract_cells(grid, np.arange(grid.num_cells)).topology.connectivity.numpy()
+    types, conn = [], []
+    for i, h in enumerate(hexes.reshape(-1, 8)):
+        k = i % 5
+        if k == 1:
+            types += [shapes.WEDGE] * 2
+            conn += [[h[0], h[1], h[3], h[4], h[5], h[7]], [h[1], h[2], h[3], h[5], h[6], h[7]]]
+        elif k == 2:
+            types += [shapes.TETRA] * 5
+            conn += [[h[0], h[1], h[3], h[4]], [h[1], h[2], h[3], h[6]],
+                     [h[1], h[4], h[5], h[6]], [h[3], h[4], h[6], h[7]],
+                     [h[1], h[3], h[4], h[6]]]
+        elif k == 3:
+            types += [shapes.PYRAMID, shapes.TRIANGLE]
+            conn += [[h[0], h[1], h[2], h[3], h[6]], [h[0], h[1], h[2]]]
+        else:
+            types += [shapes.HEXAHEDRON, shapes.LINE, shapes.QUAD]
+            conn += [list(h), [h[0], h[6]], [h[0], h[1], h[2], h[3]]]
+    offsets = np.concatenate([[0], np.cumsum([len(c) for c in conn])]).astype(np.int32)
+    topology = td.UnstructuredTopology(tack.array(np.array(types, np.uint8)),
+                                       tack.array(offsets),
+                                       tack.array(np.concatenate(conn).astype(np.int32)),
+                                       num_points=grid.num_points)
+    return _moved(td.DataSet(topology, grid.positions(), dtype=dtype), 0.03)
+
+
+def _pole(n=300):
+    """``2 n`` tetrahedra round an axis: its two ends have more than 256 links, which
+    segment_reduce sums by chunks."""
+    turn = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    x = np.vstack([[0, 0, 0], [0, 0, 1], np.c_[np.cos(turn), np.sin(turn), np.zeros(n)],
+                   [[0, 0, -1]]])
+    conn = []
+    for i in range(n):
+        a, b = 2 + i, 2 + (i + 1) % n
+        conn += [[0, a, b, 1], [0, b, a, n + 2]]
+    types, offsets = uniform_cells(int(shapes.TETRA), len(conn), tack.i32)
+    topology = td.UnstructuredTopology(types, offsets,
+                                       tack.array(np.array(conn, np.int32).ravel()),
+                                       num_points=len(x))
+    return td.DataSet(topology, tack.array(x, tack.vec3(tack.f64)))
+
+
+_BATCHED = {
+    "image f32, hidden cells": lambda: _hidden(td.uniform_grid(
+        (13, 9, 7), spacing=(0.1, 0.37, 0.013), origin=(1.3, -2.1, 0.7), dtype=tack.f32), 3),
+    "curvilinear f64": lambda: _hidden(_moved(td.uniform_grid((11, 9, 6), dtype=tack.f64),
+                                              0.1), 4, td.Ghosts.DUPLICATECELL),
+    "2D image": lambda: td.uniform_grid((21, 13), spacing=(0.3, 0.11), dtype=tack.f32),
+    "line": lambda: td.uniform_grid((97,), spacing=(0.3,), dtype=tack.f64),
+    "tetrahedra f32": lambda: _hidden(_moved(td.tetrahedralize(td.uniform_grid(
+        (8, 7, 6), spacing=(0.3, 0.2, 0.1), dtype=tack.f32)), 0.01), 7),
+    "every shape f32": lambda: _hidden(_every_shape(tack.f32), 6),
+    "every shape f64": lambda: _every_shape(tack.f64),
+    "a pole": _pole,
+}
+
+
+@pytest.mark.parametrize("corners", [64, 1])
+@pytest.mark.parametrize("case", list(_BATCHED))
+def test_weights_by_batches_are_the_stored_ones_bit_for_bit(case, corners, monkeypatch):
+    """The measures and point weights made a batch at a time where the sums read them
+    give the bits of every cell's measure and every corner's weight stored: on
+    images and moved structured grids (their points' cells by index, the corners of
+    a batch's cells stored), meshes of every shape with lower-dimensional cells among
+    them (each point's weight summed on over stretches of cells), a pole of more
+    than 256 links (summed by segment_reduce's chunks, each corner computed where it
+    is read), and hidden cells; in chunks of 64 and batches of 100, so that every
+    case takes several and chunks span batches, with stretches of cells of 64 and 1
+    batches' corners (on a grid, a layer of points a batch)."""
+    module = _integrate_module()
+
+    monkeypatch.setattr(module, "_CHUNK", 64)
+    monkeypatch.setattr(module, "_BATCH", 100)
+    monkeypatch.setattr(module, "_GRID_CORNERS", corners)
+    data = _with_fields(_BATCHED[case]())
+    names = ["p", "v", "w", "c"]
+    expected = _stored(data, names)
+    for got in (td.integrate(data, names), td.integrate(data, names)):
+        np.testing.assert_array_equal(_bits(got.measure), _bits(expected["measure"]))
+        for name in names:
+            np.testing.assert_array_equal(_bits(got.values[name]), _bits(expected[name]),
+                                          err_msg=name)
+
+
+@pytest.mark.parametrize("batch", [64, 1 << 20])
+def test_a_hierarchy_by_batches_is_its_box_sets_stored_measures(batch, monkeypatch):
+    """A hierarchy's box set has a group a box shape, whose ids interleave: each
+    batch's cells of a group are found by ``_bounds``, and the sums are the stored
+    measures' bits."""
+    from test_box_set import hierarchy
+
+    module = _integrate_module()
+
+    monkeypatch.setattr(module, "_CHUNK", 32)
+    monkeypatch.setattr(module, "_BATCH", batch)
+    amr = hierarchy(3)
+    data = amr.box_set()
+    assert len([g for g in data.topology.groups() if g.count]) > 1
+    names = [name for name, field in data.fields.items()
+             if isinstance(field.space, td.Constant)]
+    assert names
+    expected = _stored(data, names)
+    got = td.integrate(amr, names)
+    np.testing.assert_array_equal(_bits(got.measure), _bits(expected["measure"]))
+    for name in names:
+        np.testing.assert_array_equal(_bits(got.values[name]), _bits(expected[name]))
+
+
+def test_integrate_keeps_nothing_and_its_peak_is_a_batch(monkeypatch):
+    """Nothing whole-input-sized: no measures kept with the geometry, no point links
+    derived for an image, and a peak of a batch's weights, the corners of a batch's
+    cells and the chunk sums, not every cell's measure or corner's weight (plan
+    ``filters-memory.md`` D8)."""
+    module = _integrate_module()
+
+    monkeypatch.setattr(module, "_BATCH", module._CHUNK)
+    data = _with_fields(td.uniform_grid((48, 48, 48), dtype=tack.f32))
+    names = ["p", "v", "c"]
+    td.integrate(data, names)                       # compiled, constant tables made
+    tack.sync()
+    live = tack.memory_info().live
+    tack.reset_peak_memory()
+    td.integrate(data, names)
+    tack.sync()
+    peak = tack.memory_info().peak - live
+    batch = 4 * module._BATCH
+    chunk_sums = 8 * 3 * (data.num_points // module._CHUNK + 1)
+    assert peak <= batch * (1 + 2 * module._GRID_CORNERS) + 3 * chunk_sums + 4096, peak
+    assert peak < 4 * data.num_cells                # every cell's measure, in f32
+    assert tack.memory_info().live == live
+    assert data.topology._current()._point_links is None
+    assert "_mesh_kept" not in data.geometry.__dict__

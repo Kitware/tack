@@ -1,0 +1,187 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""``subdivide``'s lattice points numbered by their keys (``_ByKey``): where every cell
+holding a point gives it the same bits, the keys used are flagged and scanned, with
+nothing stored per (cell, node) entry and nothing sorted. The refined datasets --
+points, cells, every field and ghost mark -- are the same bits as the sort of every
+entry's key gives (``subdivide._BY_KEY`` off), on every family, level and geometry,
+and through the filters that refine (threshold, clip, isovolume and an inexact
+contour of high-order fields). The memory a subdivision needs is its output's."""
+
+import gc
+
+import numpy as np
+import pytest
+from test_exact_crossings import _mesh as _crossing_mesh
+from test_ghost_cells_high_order import _pieces as _ghost_pieces
+from test_high_order import _cubic, _hexahedron_and_wedges, _hexes, _identity, _rotated
+from test_pyramid_order2 import _mesh as _pyramid_mesh
+
+import tack
+import tack.dataset as td
+from tack import arrays
+from tack.dataset.algorithms import subdivide as sd
+
+pytestmark = pytest.mark.quick
+
+
+def _bits(values):
+    a = np.ascontiguousarray(arrays.to_host(arrays.materialize(values)))
+    return a.view(np.uint8)
+
+
+def _same(a, b):
+    """Datasets ``a`` and ``b`` the same bits: points, cells, fields, marks."""
+    assert (a.num_points, a.num_cells) == (b.num_points, b.num_cells)
+    np.testing.assert_array_equal(_bits(a.geometry.values), _bits(b.geometry.values))
+    for name in ("types", "offsets", "connectivity"):
+        np.testing.assert_array_equal(_bits(getattr(a.topology, name)),
+                                      _bits(getattr(b.topology, name)))
+    assert list(a.fields) == list(b.fields)
+    for name in a.fields:
+        assert type(a.fields[name].space) is type(b.fields[name].space)
+        np.testing.assert_array_equal(_bits(a.fields[name].values),
+                                      _bits(b.fields[name].values), err_msg=name)
+    assert (a.ghosts is None) == (b.ghosts is None)
+    if a.ghosts is not None:
+        for kind in ("cells", "points"):
+            x, y = getattr(a.ghosts, kind), getattr(b.ghosts, kind)
+            assert (x is None) == (y is None)
+            if x is not None:
+                np.testing.assert_array_equal(_bits(x), _bits(y), err_msg=kind)
+
+
+def _both(make):
+    """``make()`` by key, and by the sort of every entry's key."""
+    out = make()
+    sd._BY_KEY = False
+    try:
+        sorted_ = make()
+    finally:
+        sd._BY_KEY = True
+    return out, sorted_
+
+
+def _pieces(out):
+    return list(out) if isinstance(out, td.PartitionedDataSet) else [out]
+
+
+def _check(make):
+    out, sorted_ = _both(make)
+    for a, b in zip(_pieces(out), _pieces(sorted_), strict=True):
+        _same(a, b)
+    return out
+
+
+def _image(two=False):
+    n = (6, 5) if two else (6, 5, 4)
+    data = td.uniform_grid(n, spacing=(0.3,) * len(n), dtype=tack.f32)
+    x = data.positions()
+    w = (np.sin(3 * x[:, 0]) * np.cos(2 * x[:, 1]) + x[:, 2]).astype(np.float32)
+    data.fields["w"] = td.Field(td.H1(data), tack.array(w))
+    data.fields["v"] = td.Field(td.H1(data), tack.array(x.astype(np.float32), tack.vec3(tack.f32)))
+    data.fields["c"] = td.Field(td.Values(data, "cells"),
+                                tack.array(np.arange(data.num_cells, dtype=np.float32)))
+    return data
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+@pytest.mark.parametrize("two", [False, True])
+def test_images(level, two):
+    _check(lambda: td.subdivide(_image(two), level))
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_hexahedra_turned_every_way(f64_backend, level):
+    data = _rotated(_hexes(), seed=2)
+    data.fields["u"] = td.interpolate(data, _cubic, td.H1(data, order=3))
+    data.fields["c"] = td.Field(td.Constant(data),
+                                tack.array(np.arange(data.num_cells, dtype=np.float64)))
+    _check(lambda: td.subdivide(data, level))
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+@pytest.mark.parametrize("curved", [False, True])
+@pytest.mark.parametrize("cells", ["hexahedra", "tetrahedra", "wedges", "quads", "triangles"])
+def test_every_family_and_geometry(f64_backend, cells, curved, level):
+    data = _crossing_mesh(cells, order=3, curved=curved)
+    _check(lambda: td.subdivide(data, level))
+
+
+@pytest.mark.parametrize("level", [1, 2])
+@pytest.mark.parametrize("kind", ["pyramids", "mixed", "conforming"])
+def test_pyramids_and_mixed_meshes(f64_backend, kind, level):
+    data = _pyramid_mesh(kind)
+    data.fields["u"] = td.interpolate(data, _cubic, td.H1(data, order=2))
+    _check(lambda: td.subdivide(data, level))
+
+
+@pytest.mark.parametrize("level", [2, 3])
+def test_hexahedra_beside_wedges(f64_backend, level):
+    data = _hexahedron_and_wedges()
+    data.fields["u"] = td.interpolate(data, _cubic, td.H1(data, order=level))
+    _check(lambda: td.subdivide(data, level))
+
+
+def test_an_l2_field_and_an_l2_geometry_take_their_own_ways(f64_backend):
+    """An ``L2`` field's shared points are its evaluating cell's (the sort's); an
+    ``L2`` geometry's points each entry's own."""
+    data = _crossing_mesh("hexahedra", order=2, curved=False)
+    data.fields["d"] = td.interpolate(data, _cubic, td.L2(data, order=2))
+    _check(lambda: td.subdivide(data, 2))
+    data = _crossing_mesh("tetrahedra", order=2, curved=False)
+    data.geometry = td.interpolate(data, _identity, td.L2(data, order=1),
+                                   dtype=tack.vec3(tack.f64))
+    _check(lambda: td.subdivide(data, 2))
+
+
+@pytest.mark.parametrize("level", [1, 2])
+@pytest.mark.parametrize("cells", ["hexahedra", "tetrahedra"])
+def test_pieces_with_ghosts(f64_backend, cells, level):
+    """Pieces of a curved mesh grown by a layer of ghosts: the lattice points' marks
+    (a corner its point's, a point on an edge or face its first corner's by
+    position, one inside a cell the cell's), as the sort gives them."""
+    pieces = _ghost_pieces(cells)
+    for piece in pieces:
+        for name in ("w", "p"):                 # L2: the sort's alone
+            piece.fields.pop(name)
+    grown = td.ghost_cells(pieces)
+    assert all(p.ghosts is not None and p.ghosts.points is not None for p in grown)
+    _check(lambda: td.PartitionedDataSet([td.subdivide(p, level) for p in grown]))
+
+
+@pytest.mark.parametrize("cells", ["hexahedra", "tetrahedra"])
+def test_filters_that_refine(f64_backend, cells):
+    """threshold, clip and isovolume of a high-order field cut the cells that hold
+    its range's ends (the part beside the whole cells, its seam marked), and an
+    inexact contour the cells that may hold the value."""
+    data = _crossing_mesh(cells, order=3, curved=True)
+    u = data.fields["u"].values.numpy()
+    lo, hi = float(np.quantile(u, 0.3)), float(np.quantile(u, 0.7))
+    _check(lambda: td.threshold(data, "u", lo, hi, subdivision=2))
+    _check(lambda: td.clip(data, "u", lo, subdivision=2, exact=False))
+    _check(lambda: td.isovolume(data, "u", lo, hi, subdivision=2, exact=False))
+    _check(lambda: td.contour(data, "u", lo, subdivision=2, exact=False))
+
+
+def test_its_memory_is_its_outputs():
+    """Subdividing every cell of an image at level 1 stores nothing per (cell, node)
+    entry: its peak is its output, each sub-cell's parent and a byte and an i32 a
+    point. The sort of every entry's key needed about five times its output."""
+    data = td.uniform_grid((40, 40, 40), dtype=tack.f32)
+    data.fields["w"] = td.Field(td.H1(data), tack.array(
+        np.arange(data.num_points, dtype=np.float32)))
+    td.subdivide(data)
+    gc.collect()
+    tack.sync()
+    live = tack.memory_info().live
+    tack.reset_peak_memory()
+    out = td.subdivide(data)
+    tack.sync()
+    peak = tack.memory_info().peak - live
+    held = tack.memory_info().live - live
+    assert peak <= held + 5 * data.num_points + 4 * data.num_cells + (1 << 16), (peak, held)
+    del out
+    gc.collect()
+    assert tack.memory_info().live == live

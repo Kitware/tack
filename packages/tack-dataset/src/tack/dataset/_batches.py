@@ -19,7 +19,8 @@ for every such filter.
 
 ``batch_count`` gives the number of batches; ``bucket_ranges`` cuts a counting
 sort's buckets (``offsets``, one more than the buckets) into that many ranges of
-about equal entries, never splitting a bucket.
+about equal entries, never splitting a bucket; ``done`` ends a batch, so that what
+it dropped is free before the next one allocates.
 """
 
 import itertools
@@ -117,3 +118,24 @@ def bucket_ranges(offsets, nbuckets, batches):
         if hi > lo:
             ranges.append((lo, hi, int(offsets[lo]), int(offsets[hi])))
     return ranges
+
+
+def done(batches, device=None):
+    """Ends one of ``batches`` batches: waits for the device when there are more
+    than one, so the arrays the batch dropped are freed before the next batch
+    allocates its own.
+
+    A backend that queues launches keeps the arrays a queued launch uses until it
+    completes (Metal holds them with its command buffer), so without the wait
+    every batch's working arrays would be held at once, as the whole's are. One
+    batch waits for nothing.
+
+    Parameters
+    ----------
+    batches : int
+        The batches the work is in.
+    device : tack.Device or str, optional
+        The device the work runs on; the default device if None.
+    """
+    if batches > 1:
+        (tack.get_default_device() if device is None else tack.device(device)).synchronize()

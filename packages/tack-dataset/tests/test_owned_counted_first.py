@@ -239,6 +239,8 @@ def _datasets(dtype):
 def test_points_inside_are_those_of_the_stored_values(dtype, function, inside):
     """The function evaluated where its flag is read keeps the points its stored
     values kept: the same points, positions and fields, bit for bit."""
+    if dtype is tack.f64 and not tack.get_default_device()._backend.supports_f64:
+        pytest.skip("the device has no f64")              # Metal
     for what, data, center in _datasets(dtype):
         f = _FUNCTIONS[function](center)
         flags = _inside(data if what != "hierarchy" else data.box_set(), f, inside)

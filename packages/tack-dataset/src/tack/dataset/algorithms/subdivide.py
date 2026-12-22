@@ -32,7 +32,7 @@ import tack
 from tack import arrays
 from tack.algorithms.scan import exclusive_scan
 from tack.algorithms.sort import argsort
-from tack.arrays import ConstantArray, CountingArray, size_of
+from tack.arrays import ConstantArray, size_of
 from tack.dataset import bases, ids, shapes, views
 from tack.dataset.carry import selected
 from tack.dataset.dataset import Field
@@ -216,6 +216,16 @@ class _Entries:
     @tack.func
     def mine(self, slot, n):
         return self.first[slot * self.per_cell + n]
+
+
+@tack.device_class
+class _EverySlot:
+    """``slot_of`` and ``chosen`` when every cell is refined: cell ``e`` is slot ``e``,
+    an i64 as the stored maps' (a slot times the sub-cells' entries may pass 2^31)."""
+
+    @tack.func
+    def __getitem__(self, k):
+        return tack.i64(k)
 
 
 @tack.kernel
@@ -1093,7 +1103,7 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
     if flags is None:
         # Every cell, each its own slot: nothing stored a cell.
         count = n
-        slot_of = chosen = CountingArray(n, dtype=tack.i64)
+        slot_of = chosen = _EverySlot()
     else:
         slots = tack.empty((n,), tack.i64)
         count = exclusive_scan(flags, slots, n) if n else 0

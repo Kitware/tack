@@ -10,6 +10,7 @@ and through the filters that refine (threshold, clip, isovolume and an inexact
 contour of high-order fields). The memory a subdivision needs is its output's."""
 
 import gc
+import importlib
 
 import numpy as np
 import pytest
@@ -21,9 +22,11 @@ from test_pyramid_order2 import _mesh as _pyramid_mesh
 import tack
 import tack.dataset as td
 from tack import arrays
-from tack.dataset.algorithms import subdivide as sd
 
 pytestmark = pytest.mark.quick
+
+# The module, which the package's function of its name hides.
+sd = importlib.import_module("tack.dataset.algorithms.subdivide")
 
 
 def _bits(values):

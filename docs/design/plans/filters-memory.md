@@ -244,6 +244,43 @@ in place of 4.5, and a cheaper build. Tack's face fields and VTK's side data wou
 then share one scheme, so exchanging them is a mapping of half-side ids, or none
 where the numbering is authored.
 
+### D3c. Faces as twins, if the prototype pays (proposed after D3b)
+
+**After D3b (#755):** the faces keep 2.0 GB on the M6, more than the mesh's 1.35 GB
+of geometry. 0.84 GB is `side_face` (a face id per half-side, 210M) and 0.84 GB
+`half_sides` (two half-sides per face, 105M): the same relation stored both ways.
+The rest is two bytes: `side_info` (0.21 GB) and `kinds` (0.11 GB).
+
+*Proposed:* store one direction only, a **twin** per half-side: the half-side across
+its face, -1 on the boundary (a mesh's half-edge "twin", here per cell face). 0.84
+GB on the M6.
+- **A face** is its side 0's half-side, the lower id of the two (one direction: no
+  search to find side 1, it is the twin).
+- **Dense face ids** for face fields: a face's id is the rank of its side 0 among the
+  half-sides that are side 0 (a bit per half-side, 26 MB on the M6, and a count every
+  256 bits, 3 MB). A half-side's face (`side_face`) is the rank of its own id or its
+  twin's. A face's half-sides (`half_sides`) are a select on the bits: a search over
+  the counts, then within 256 bits (or a sample of every 256th face's half-side, 1.6
+  MB, and a scan).
+- **Kept:** the twins, the bits and counts, `side_info` (orientation needs side 0's
+  row, which another cell holds) and `kinds`: about 1.2 GB.
+- **Numbering changes:** faces are numbered in the order of their side 0's cells,
+  not today's. Face fields keep their meaning (a face's value is the same), but their
+  order differs from main's, so bit-for-bit checks compare through the permutation,
+  and anything that persisted face ids (none known) would need it.
+- **Polyhedra** keep `face_points` and `polyhedral_sides` as in D3b.
+
+*Costs to measure first:* every read of a face by id (its `rows`, its `sides`) goes
+through a select instead of an array read: `face_geometry` and `face_centers` (0.70
+and 0.83 s against 0.48 before D3b), `jump`, `net_flux` and `boundary_faces`; a
+cell's faces (`side_face`) go through a rank. The build changes too (twins from the
+matching, then the bits, a scan).
+
+*Decision:* prototype on D3b's branch and measure on the M6 (kept, build peak and
+time, the five face filters warm, with both select forms) before adopting it. Adopt
+if the filters that read faces by id stay within about 1.2 times D3b's times; else
+record the numbers here and keep D3b.
+
 ### D4. A mixed mesh's cells read in place by shape
 
 **Today:** most filters on the M6 first sort its cells by shape (`argsort`, 750 MB).
@@ -402,6 +439,7 @@ and its peak stays under the budget.
 4. D5, point gradients.
 5. D3, a mesh's derived topology, with D10's batch helper if its keys still need it.
    D3b, faces as a side map, after it.
+   D3c, faces as twins, prototyped and measured after D3b; adopted only if it pays.
 6. D7, the locator.
 7. D8, derived geometry.
 8. D9.

@@ -40,6 +40,13 @@ def mode(request):
     tack.set_debug(was)
 
 
+#: Each id type in plain mode, and i32 in debug mode: the bounds checks read the
+#: tables as plain mode does, whatever their type (``mode``, indirectly).
+TYPES_AND_MODES = pytest.mark.parametrize(
+    "id_dtype, mode", [(tack.i32, "plain"), (tack.i64, "plain"), (tack.i32, "debug")],
+    indirect=["mode"], ids=["i32-plain", "i64-plain", "i32-debug"])
+
+
 def _host(values):
     return values if isinstance(values, np.ndarray) else np.asarray(arrays.to_host(values))
 
@@ -61,7 +68,7 @@ def _derived_links(topology):
 
 # ── The tables ──────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64])
+@TYPES_AND_MODES
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_faces_are_the_general_derivations(dims, id_dtype, mode):
     computed = StructuredTopology(dims, id_dtype=id_dtype).faces()
@@ -96,7 +103,7 @@ def test_face_groups_read_the_tables_through_their_ids(dims, mode):
         _same(some.args[k], shaped.args[k], f"subset's {k}")
 
 
-@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64])
+@TYPES_AND_MODES
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_edges_are_the_general_derivations(dims, id_dtype, mode):
     computed = StructuredTopology(dims, id_dtype=id_dtype).edges()
@@ -110,7 +117,7 @@ def test_edges_are_the_general_derivations(dims, id_dtype, mode):
     _same(computed.groups(subset)[0].args[0], derived.groups(subset)[0].args[0], "subset rows")
 
 
-@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64])
+@TYPES_AND_MODES
 @pytest.mark.parametrize("dims", [(2,), (5,), *DIMS_2D, *DIMS_3D])
 def test_point_links_are_the_general_derivations(dims, id_dtype, mode):
     offsets, entries = StructuredTopology(dims, id_dtype=id_dtype).point_links()
@@ -286,8 +293,15 @@ def _same_dataset(a, b):
 GRIDS = [("image", (4, 3)), ("image", (3, 4, 5)), ("curvilinear", (5, 4)),
          ("curvilinear", (4, 3, 5)), ("image", (2, 2, 3))]
 
+#: Every grid in plain mode, and a curvilinear 2D one and an image 3D one in debug
+#: mode (``mode``, indirectly): the bounds checks of each kernel, of both geometries,
+#: with no grid compiled twice for them.
+GRIDS_AND_MODES = pytest.mark.parametrize(
+    "kind, dims, mode", [(*grid, "plain") for grid in GRIDS]
+    + [("curvilinear", (5, 4), "debug"), ("image", (3, 4, 5), "debug")], indirect=["mode"])
 
-@pytest.mark.parametrize("kind, dims", GRIDS)
+
+@GRIDS_AND_MODES
 def test_face_filters_give_what_the_derived_faces_gave(kind, dims, mode):
     now, before = _pair(kind, dims)
     _same(td.boundary_faces(now).ids, td.boundary_faces(before).ids, "boundary_faces")
@@ -304,7 +318,7 @@ def test_face_filters_give_what_the_derived_faces_gave(kind, dims, mode):
         _same_dataset(td.as_polyhedra(now), td.as_polyhedra(before))
 
 
-@pytest.mark.parametrize("kind, dims", GRIDS)
+@GRIDS_AND_MODES
 def test_edge_and_link_filters_give_what_the_derived_ones_gave(kind, dims, mode):
     now, before = _pair(kind, dims)
     _same(_values(td.edge_lengths(now)), _values(td.edge_lengths(before)), "edge_lengths")
@@ -331,7 +345,7 @@ def _corners(dims):
                      for s in steps], 1)
 
 
-@pytest.mark.parametrize("kind, dims", GRIDS)
+@GRIDS_AND_MODES
 def test_connected_components_are_the_unstructured_meshs(kind, dims, mode):
     data = _with_fields(_image(dims) if kind == "image" else _curvilinear(dims))
     corners = _corners(dims)

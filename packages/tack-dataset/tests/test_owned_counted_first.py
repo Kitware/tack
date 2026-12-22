@@ -8,7 +8,7 @@
 - ``entropy`` reads a level's (or a piece's) values where they are, the marks
   beside them: its extrema and histogram skip what is not owned, and weighted bins
   read the values through the owned ids;
-- ``extract_points`` evaluates the function where its flag is read.
+- ``extract_points`` evaluates the function where its flag is read, a byte a point.
 
 Each gives what taking the owned values (or storing the function's values) gave,
 bit for bit, and holds little more than its output."""
@@ -242,7 +242,7 @@ def test_points_inside_are_those_of_the_stored_values(dtype, function, inside):
     for what, data, center in _datasets(dtype):
         f = _FUNCTIONS[function](center)
         flags = _inside(data if what != "hierarchy" else data.box_set(), f, inside)
-        assert not isinstance(flags, tack.Array), what
+        assert flags.dtype == tack.u8, what
         ours = _select_points(data, _inside, (f, inside), None, None, False)
         stored = _select_points(data, _stored_flags, (f, inside), None, None, False)
         assert ours.num_points == stored.num_points, (what, function)
@@ -295,8 +295,8 @@ def test_entropy_holds_a_count_a_chunk_not_ids_an_entry(monkeypatch):
 
 
 def test_extract_points_holds_about_its_output():
-    """A few points of a grid of 226,981: the call's peak is its output and a count a
-    chunk; no value or flag a point."""
+    """A few points of a grid of 226,981: the call's peak is its output, a byte a
+    point and a count a chunk; no value a point."""
     data = td.uniform_grid((61, 61, 61), dtype=tack.f32)
     sphere = td.Sphere((30.0, 30.0, 30.0), 3.0)
     out = td.extract_points(data, sphere)
@@ -305,7 +305,7 @@ def test_extract_points_holds_about_its_output():
     del out
     peak = _peak(lambda: td.extract_points(data, sphere))
     chunks = -(-data.num_points // 256)
-    assert peak <= 8 * chunks + 32 * kept + 64 * 1024, peak
+    assert peak <= data.num_points + 8 * chunks + 32 * kept + 64 * 1024, peak
 
 
 @pytest.mark.parametrize("d", [2, 3])

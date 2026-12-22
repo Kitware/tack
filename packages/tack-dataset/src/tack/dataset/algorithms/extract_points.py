@@ -64,8 +64,11 @@ def extract_points(data, function, inside=True, fields=None, level=None,
 
 
 def _inside(data, function, inside):
-    """A flag a point, 1 for those kept: the function evaluated where the flag is read
-    (`_InsideF32`, `_InsideF64`), with no value or flag stored a point."""
+    """A flag a point, 1 for those kept, a byte each: the function evaluated at each
+    point by one launch (`_InsideF32`, `_InsideF64`), with no value stored a point.
+    The flags are then read twice, to count the kept points by chunks and to write
+    them: reading them as bytes is quicker than evaluating the function twice (an
+    image of 8M points: 10 ms against 19, and 11 for the values stored)."""
     from tack.dataset.implicit import _matched, relative_to
 
     if not isinstance(data.geometry.space, H1):
@@ -77,14 +80,25 @@ def _inside(data, function, inside):
         return _stored_flags(data, function, inside)
     # As implicit_values evaluates it: relative to the data's origin, at its precision.
     function = _matched(relative_to(function, data.origin), dtype, data.device)
-    return kind(positions, function, inside, data.num_points, dtype, data.device)
+    flags = tack.empty((data.num_points,), tack.u8)
+    if data.num_points:
+        _store_flags(kind(positions, function, inside, data.num_points, dtype, data.device),
+                     flags)
+    return flags
+
+
+@tack.kernel
+def _store_flags(flags, out):
+    for i in range(out.shape[0]):
+        out[i] = tack.u8(flags[i])
 
 
 @tack.device_class
 class _Inside(_Implicit):
     """1 at a point at or below zero (``inside``), or else above it or NaN: the
     function's value at the point, rounded to the positions' type as
-    ``implicit_values`` stores it, compared as ``_point_flags`` compares it."""
+    ``implicit_values`` stores it, compared as ``_point_flags`` compares it. An
+    implicit array, computed where it is read."""
 
     def __init__(self, positions, function, inside, n, dtype, device):
         self.positions = positions

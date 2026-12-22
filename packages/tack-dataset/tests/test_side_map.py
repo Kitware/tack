@@ -25,7 +25,7 @@ import tack.dataset as td
 from tack import arrays
 from tack.dataset import _side_map, shapes
 from tack.dataset.algorithms.traces import traces
-from tack.dataset.topology import Faces
+from tack.dataset.topology import Faces, _walked
 
 pytestmark = pytest.mark.quick
 
@@ -357,3 +357,41 @@ def test_released_faces_come_back_the_same(backend, mesh):
         np.testing.assert_array_equal(arrays.to_host(getattr(again, name)), first[name])
     assert {int(k) for k in np.unique(arrays.to_host(again.kinds))} <= {
         int(shapes.LINE), int(shapes.TRIANGLE), int(shapes.QUAD), int(shapes.POLYGON)}
+
+
+@tack.kernel
+def _walks(rows, n, out):
+    for i in range(len(rows)):
+        r = rows[i]
+        out[i] = _walked(n, r[0], r[1], r[2], r[3])
+
+
+def _without_repeats(row):
+    """``topology._without_repeats``, in Python: the points that differ from the one
+    before them, cyclically; the walk itself where fewer than three are left."""
+    out = [row[0]]
+    for p in row[1:]:
+        if p != -1 and p != out[-1]:
+            out.append(p)
+    if len(out) > 1 and out[-1] == out[0]:
+        out.pop()
+    return list(row) if len(out) < 3 else out + [-1] * (4 - len(out))
+
+
+@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64], ids=["i32", "i64"])
+def test_a_walk_compacts_without_branches_as_it_did(backend, id_dtype):
+    """``_walked``, which compacts a face's walk with no branch, is ``_face_row``'s
+    compaction as it was for every pattern of repeats: a quadrilateral's walk
+    compacted where two neighbours are equal, a triangle's and a line's as they are."""
+    import itertools
+
+    for n in (2, 3, 4):
+        rows = [tuple(t) + (-1,) * (4 - n) for t in itertools.product(range(4), repeat=n)]
+        expected = [_without_repeats(r) if n == 4 and any(
+            r[i] == r[(i + 1) % 4] for i in range(4)) else list(r) for r in rows]
+        if n == 3:
+            # A triangle with a repeat has fewer than three points: as it was.
+            assert all(_without_repeats(r) == list(r) for r in rows if len(set(r[:3])) < 3)
+        out = tack.empty((len(rows),), tack.vec(4, id_dtype))
+        _walks(tack.array(np.array(rows), tack.vec(4, id_dtype)), n, out)
+        np.testing.assert_array_equal(out.numpy(), expected)

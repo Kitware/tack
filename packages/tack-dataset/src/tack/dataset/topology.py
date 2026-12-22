@@ -1492,15 +1492,33 @@ def _face_row(cells, c, f):
 
 @tack.func
 def _walked(n, p0, p1, p2, p3):
-    # The row of a face of n points walked p0, p1, p2, p3 (_NO_POINT past n): a
-    # quadrilateral with any two neighbours equal, the last and the first included,
-    # takes the slow branch (_without_repeats). A triangle's or a line's row is its
+    # The row of a face of n points walked p0, p1, p2, p3 (_NO_POINT past n):
+    # _without_repeats of a quadrilateral with any two neighbours equal, the last and
+    # the first included; else the walk itself. A triangle's or a line's row is its
     # walk whatever its points (_without_repeats gives a triangle with a repeat back
-    # as it was: fewer than three points), so neither branches.
-    row = [p0, p1, p2, p3]
-    if n == 4 and (p0 == p1 or p1 == p2 or p2 == p3 or p3 == p0):
-        row = _without_repeats(row)
-    return row
+    # as it was: fewer than three points). Without a branch, so that the copies a
+    # kernel inlines of a face's row, read point by point, are one computation: the
+    # points kept (each that differs from the one before it), the first, second and
+    # third of them after p0, the last dropped where it is p0 again, and the walk
+    # kept where fewer than three are left (test_side_map.py checks every pattern of
+    # repeats against _without_repeats).
+    k1 = tack.i32(p1 != p0)
+    k2 = tack.i32(p2 != p1)
+    k3 = tack.i32(p3 != p2)
+    o1 = p1 if k1 == 1 else (p2 if k2 == 1 else (p3 if k3 == 1 else p3 - p3 + _NO_POINT))
+    o2 = p2 if (k1 & k2) == 1 else (p3 if (k1 ^ k2) & k3 == 1 else p3 - p3 + _NO_POINT)
+    o3 = p3 if (k1 & k2 & k3) == 1 else p3 - p3 + _NO_POINT
+    m = 1 + k1 + k2 + k3
+    last = p3 if k3 == 1 else (p2 if k2 == 1 else (p1 if k1 == 1 else p0))
+    drop = tack.i32(m > 1) & tack.i32(last == p0)
+    collapse = (tack.i32(n == 4) & ((1 - (k1 & k2 & k3)) | tack.i32(p3 == p0))
+                & tack.i32(m - drop >= 3))
+    none = p3 - p3 + _NO_POINT
+    c1 = none if drop == 1 and m == 2 else o1
+    c2 = none if drop == 1 and m == 3 else o2
+    c3 = none if drop == 1 and m == 4 else o3
+    return [p0, c1 if collapse == 1 else p1, c2 if collapse == 1 else p2,
+            c3 if collapse == 1 else p3]
 
 
 @tack.func

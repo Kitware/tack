@@ -713,12 +713,13 @@ def _level_moments(boxes, given, d):
 
 def _volumes(boxes, d):
     """Each cell's measure, the boxes' cells end to end: an image box's cells all
-    the product of its spacing (one value a box, spread by `segment_broadcast`),
-    any other box's from its corners (`cell_geometry`)."""
+    the product of its spacing (one value a box, read at each of its cells through
+    the box set's table of buckets, `box_set._BoxValues`, none stored a cell), any
+    other box's from its corners (`cell_geometry`)."""
     from tack import arrays
-    from tack.algorithms.segmented import segment_broadcast
     from tack.arrays import UniformCoordinates
     from tack.dataset.algorithms.cell_geometry import cell_geometry
+    from tack.dataset.box_set import _BoxValues, _bucket_shift, _buckets
 
     if not all(isinstance(b.geometry.values, UniformCoordinates) for b in boxes):
         return arrays._joined([arrays.materialize(cell_geometry(b).measure.values)
@@ -728,8 +729,10 @@ def _volumes(boxes, d):
     counts = np.array([b.num_cells for b in boxes], np.int64)
     offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
     dtype = boxes[0].dtype
-    return segment_broadcast(tack.array(measures.astype(dtype.numpy_dtype), dtype),
-                             tack.array(offsets, tack.i64), int(offsets[-1]))
+    shift = _bucket_shift(offsets)
+    return _BoxValues(tack.array(offsets, tack.i64),
+                      tack.array(measures.astype(dtype.numpy_dtype), dtype),
+                      tack.array(_buckets(offsets, shift), tack.i64), shift, dtype)
 
 
 def _summary(moments):

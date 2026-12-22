@@ -306,3 +306,20 @@ def test_extract_points_holds_about_its_output():
     peak = _peak(lambda: td.extract_points(data, sphere))
     chunks = -(-data.num_points // 256)
     assert peak <= 8 * chunks + 32 * kept + 64 * 1024, peak
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_image_boxes_volumes_are_one_value_a_box(d):
+    """``weights="volume"`` of image boxes: each box's measure read at its cells, none
+    stored a cell, the values a cell of each box's spacing gave."""
+    from test_box_set import hierarchy
+
+    from tack.dataset.algorithms.statistics import _volumes
+
+    boxes = [box for _, box in hierarchy(d)]
+    volumes = _volumes(boxes, d)
+    assert not isinstance(volumes, tack.Array)
+    expected = np.concatenate([np.full(b.num_cells, np.prod(
+        np.asarray(b.geometry.values._spacing, np.float64)[:d]).astype(np.float32))
+        for b in boxes])
+    np.testing.assert_array_equal(tack.arrays.to_host(volumes), expected)

@@ -4,20 +4,31 @@
 """An AMR hierarchy's boxes as one table on a device, for AMR's own algorithms
 (``docs/design/plans/amr-box-sets.md``, D8): every rank's boxes level by level, in the
 hierarchy's order (``amr._boxes``), each box's cell-index box ``[lo, hi)`` and level,
-and each level's bins of boxes (``amr._box_bins``, over ``amr.level_domain``), which
-find the box of a level holding a cell or point index.
+and each level's bins of boxes (``amr._box_bins``, over the level's boxes' bounding
+box, at most ``_BINS_A_BOX`` a box), which find the box of a level holding a cell or
+point index: sized by the boxes, not by the level's domain (AMR-Wind's finest level
+had 1.8 million bins for 2,178 boxes, 16 MB of offsets on every rank).
 
-``box_table(amr, device)`` makes it once a device and keeps it on the hierarchy. The
-algorithms that look boxes up -- projection across box faces (``_amr_faces``) and the
-ghost fills (``amr_ghosts``, through a level's view) -- read it rather than building
-their own. A box is named by its global id, its place in the table; a level's boxes
-are ``level_start[level]`` on, ``level_start[level + 1]`` excluded."""
+``box_table(amr, device)`` makes it once a device and keeps it on the hierarchy, a
+search structure every filter over the hierarchy reuses (AMR plan D1's exception,
+D11): about 2 MB a rank for AMR-Wind's 15,598 boxes, counted by
+``tack.memory_info`` and freed by ``AMRDataSet.release_search``. Made each call it
+would cost 23 ms a table on AMR-Wind (four a call for ``average_down``). The
+algorithms that look boxes up -- projection across box faces (``_amr_faces``), the
+ghost fills (``amr_ghosts``, through a level's view), the contour's dual mesh, the
+boundary ``extract_surface`` finds, connected components and the reflux -- read it
+rather than building their own. A box is named by its global id, its place in the
+table; a level's boxes are ``level_start[level]`` on, ``level_start[level + 1]`` excluded."""
 
 import numpy as np
 
 import tack
 
 __all__ = ["BoxTable", "box_table"]
+
+# A level's bins at most this many a box: AMR-Wind's levels have 1.2 to 9.8 a box
+# over their boxes' bounding boxes, which this leaves as they are.
+_BINS_A_BOX = 16
 
 
 @tack.device_class
@@ -38,13 +49,21 @@ class BoxTable:
         bins = 0
         for level in range(amr.num_levels):
             boxes = np.asarray(amr._boxes[level], np.int64).reshape(-1, 2, 3)
-            domain_lo, domain_hi = amr.level_domain(level)
-            s, dm, off, idx = _box_bins(boxes, np.asarray(domain_lo, np.int64),
-                                        np.asarray(domain_hi, np.int64), d)
+            # Bins over the boxes' bounding box (an index outside it is in no box),
+            # on the domain's lattice of bins: a bin of the largest box's size from
+            # the domain's corner, which boxes aligned to it meet fewest of.
+            span_lo = np.asarray(amr.level_domain(level)[0], np.int64).copy()
+            span_hi = span_lo.copy()
+            if len(boxes):
+                step = np.maximum((boxes[:, 1, :d] - boxes[:, 0, :d]).max(axis=0), 1)
+                span_lo[:d] += (boxes[:, 0, :d].min(axis=0) - span_lo[:d]) // step * step
+                span_hi[:d] = boxes[:, 1, :d].max(axis=0)
+            s, dm, off, idx = _box_bins(boxes, span_lo, span_hi, d,
+                                        most=_BINS_A_BOX * len(boxes))
             lo.append(boxes[:, 0])
             hi.append(boxes[:, 1])
             level_of.append(np.full(len(boxes), level, np.int64))
-            origin.append(np.asarray(domain_lo, np.int64))
+            origin.append(span_lo)
             size.append(s)
             dims.append(dm)
             bin_start.append(bins)
@@ -178,7 +197,8 @@ class BoxTable:
 
 def box_table(amr, device):
     """The hierarchy's ``BoxTable`` on ``device``, made on first use (collective only
-    in that it reads the gathered boxes every rank holds alike) and kept on it."""
+    in that it reads the gathered boxes every rank holds alike) and kept on it until
+    ``release_search``."""
     tables = amr.__dict__.setdefault("_box_tables", {})
     if device not in tables:
         tables[device] = BoxTable(amr, device)

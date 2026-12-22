@@ -268,9 +268,8 @@ class Derivative:
             return v, S, self.d(f"tack.select({pick}, {g[0] or ZERO_V}, {g[1] or ZERO_V})")
         if fn == "mod":
             check(S, S)
-            q = self.emit(f"{c[0]} / {c[1]}", S)
-            n = self.emit(f"floor({q})", S)
-            v = self.emit(f"{c[0]} - {c[1]} * {n}", S)
+            v = self.emit(f"{c[0]} % {c[1]}", S)
+            n = self.emit(f"floor(({c[0]} - {v}) / {c[1]} + 0.5)", S)
             return v, S, self.sum([g[0], f"-{n} * {g[1]}" if g[1] else None], S)
         if fn == "atan2":
             check(S, S)
@@ -433,9 +432,8 @@ class Derivative:
         if op == "^":
             return self.power(a, da, b, db)
         if op == "%":
-            q = self.emit(f"{a} / {b}", S)
-            n = self.emit(f"(floor({q}) if {q} >= 0.0 else ceil({q}))", S)
-            v = self.emit(f"{a} - {b} * {n}", S)
+            v = self.emit(P._fmod(a, b), S)
+            n = self.emit(f"floor(({a} - {v}) / {b} + 0.5)", S)
             return v, S, self.sum([da, f"-{n} * {db}" if db else None], S)
         if op in P._COMPARE:
             return self.emit(f"tack.select({a} {P._COMPARE[op]} {b}, 1.0, 0.0)", S), S, None

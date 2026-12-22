@@ -85,7 +85,8 @@ def brick_grid(bricks, shape, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), d
     ------
     ValueError
         If there are no bricks, or ``bricks`` is not three integers a brick, or
-        ``shape`` is not three positive integers.
+        ``shape`` is not three positive integers, or a point's lattice index does
+        not fit in 32 bits.
     """
     dtype = tack.get_default_float() if dtype is None else dtype
     cells = np.asarray(shape)
@@ -94,10 +95,14 @@ def brick_grid(bricks, shape, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), d
     places = np.asarray(bricks)
     if places.ndim != 2 or places.shape[1] != 3 or places.dtype.kind not in "iu" or not len(places):
         raise ValueError("bricks must be three integers a brick, for at least one brick")
+    cells, places = cells.astype(np.int64), places.astype(np.int64)
+    start = places * cells
+    if start.min() < -2**31 or (start + cells).max() >= 2**31:
+        raise ValueError("the bricks' points must have lattice indices within 32-bit integers")
     frame = np.concatenate([np.broadcast_to(np.asarray(v, float), (3,)) for v in (origin, spacing)])
     dims, count = tuple(int(c) + 1 for c in cells), len(places)
     with tack.get_default_device() if device is None else tack.device(device):
-        first = tack.array((places * cells).astype(np.int32).ravel())
+        first = tack.array(start.astype(np.int32).ravel())
         points = _BrickPoints(first, tack.array(frame.astype(dtype.numpy_dtype)), dims, count, dtype)
         grid = StructuredTopology((dims[0], dims[1], dims[2] * count))
         data = DataSet(grid, points, dtype=dtype, unit=unit)

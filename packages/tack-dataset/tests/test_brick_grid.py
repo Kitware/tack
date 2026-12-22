@@ -60,3 +60,16 @@ def test_points_bricks_share_have_the_same_bits(backend):
 def test_what_is_not_bricks_is_refused(bricks, shape):
     with pytest.raises(ValueError):
         td.brick_grid(bricks, shape)
+
+
+@pytest.mark.parametrize("kind", [np.int8, np.int16, np.int32, np.int64, np.uint8])
+def test_places_are_widened_before_they_are_multiplied(kind):
+    data = td.brick_grid(np.array([[100, 0, 0]], kind), np.array([2, 1, 1], kind), dtype=tack.f64)
+    assert data.geometry.values.numpy().reshape(-1, 3)[0].tolist() == [200.0, 0.0, 0.0]
+
+
+def test_points_past_32_bits_are_refused():
+    with pytest.raises(ValueError, match="32-bit"):
+        td.brick_grid([[2**30, 0, 0]], (2, 1, 1))
+    data = td.brick_grid([[2**31 - 2, 0, 0]], (1, 1, 1), dtype=tack.f64)   # the last point is 2**31 - 1
+    assert data.geometry.values.numpy().reshape(-1, 3)[:, 0].max() == 2**31 - 1

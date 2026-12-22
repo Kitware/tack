@@ -628,19 +628,27 @@ def test_a_hierarchy_by_batches_is_its_box_sets_stored_measures(batch, monkeypat
         np.testing.assert_array_equal(_bits(got.values[name]), _bits(expected[name]))
 
 
-def test_integrate_keeps_nothing_and_its_peak_is_a_batch(monkeypatch):
-    """Nothing whole-input-sized: no measures kept with the geometry, no point links
-    derived for an image, and a peak of a batch's weights, the corners of a batch's
-    cells and the chunk sums, not every cell's measure or corner's weight (plan
+def test_integrate_keeps_only_cell_geometry_and_its_peak_is_a_batch(monkeypatch):
+    """What ``integrate`` keeps is ``cell_geometry``'s fields, with the mesh, as before;
+    no point links derived for an image, and, once those are kept, a peak of a
+    batch's point weights, the corners of a batch's cells and the chunk sums, not
+    every corner's weight nor a masked copy of the measures (plan
     ``filters-memory.md`` D8)."""
     module = _integrate_module()
 
     monkeypatch.setattr(module, "_BATCH", module._CHUNK)
     data = _with_fields(td.uniform_grid((48, 48, 48), dtype=tack.f32))
     names = ["p", "v", "c"]
-    td.integrate(data, names)                       # compiled, constant tables made
     tack.sync()
+    before = tack.memory_info().live
+    td.integrate(data, names)                       # compiled, cell_geometry kept
+    tack.sync()
+    kept = data.geometry.__dict__["_mesh_kept"][1]
+    assert list(kept) == ["cell_geometry"]
+    geometry = kept["cell_geometry"]
+    held = sum(f.values.numpy().nbytes for f in geometry)
     live = tack.memory_info().live
+    assert live - before <= held + 4096             # constant tables beside it
     tack.reset_peak_memory()
     td.integrate(data, names)
     tack.sync()
@@ -651,4 +659,4 @@ def test_integrate_keeps_nothing_and_its_peak_is_a_batch(monkeypatch):
     assert peak < 4 * data.num_cells                # every cell's measure, in f32
     assert tack.memory_info().live == live
     assert data.topology._current()._point_links is None
-    assert "_mesh_kept" not in data.geometry.__dict__
+    assert td.cell_geometry(data) is geometry

@@ -589,6 +589,34 @@ def _measure_chunks(weights, first, end, chunk, out, at, count):
         out[at + k] = total
 
 
+@tack.kernel
+def _kept_chunks(values, measures, flags, skipped, keep, chunk, n, out):
+    # ``_weighted_chunks`` by the cells' kept measures (``cell_geometry``'s), each
+    # counted where ``flags[c] & skipped`` is ``keep`` (``_counted``): the masked
+    # measures' sums, without a masked copy.
+    for k in range(out.shape[0]):
+        total = out[k]
+        for i in range(k * chunk, min((k + 1) * chunk, n)):
+            if (flags[i] & skipped) == keep:
+                w = measures[i]
+                if w != 0:
+                    total += values[i] * w
+        out[k] = total
+
+
+@tack.kernel
+def _kept_measure_chunks(measures, flags, skipped, keep, chunk, n, out):
+    # ``_kept_chunks`` of the measures themselves: their sum, by the same chunks.
+    for k in range(out.shape[0]):
+        total = out[k]
+        for i in range(k * chunk, min((k + 1) * chunk, n)):
+            if (flags[i] & skipped) == keep:
+                w = measures[i]
+                if w != 0:
+                    total += w
+        out[k] = total
+
+
 #: Entries a chunk of ``_weighted_chunks``: its sums go to the host, summed there in f64.
 _CHUNK = 4096
 
@@ -673,16 +701,19 @@ def _stored_point_weights(data, mask):
 
 # ── Weights by batches ──────────────────────────────────────────────
 #
-# The weights are not stored for every cell or point (a 320^3 image's measures
-# were 519 MB, kept with its geometry; its corners' weights 1.04 GB): they are
-# computed for a batch of ``_BATCH`` cells or points at a time, which every field's
-# sums read before the next batch. Each weight is the stored one's bits, and a
-# chunk of ``_weighted_chunks`` that two batches share is summed on in order, so
-# the sums are a single pass's.
+# The cells' measures are ``cell_geometry``'s, kept with the mesh (problem-sized
+# fields, read again by other filters), and read by the sums in place (``_kept_chunks``,
+# the ownership mask applied as they are read). The points' weights are not stored
+# for every corner (a 320^3 image's were 1.04 GB): they are computed for a batch of
+# ``_BATCH`` points at a time, which every field's sums read before the next batch.
+# Each weight is the stored one's bits, and a chunk of ``_weighted_chunks`` that two
+# batches share is summed on in order, so the sums are a single pass's.
 #
-# - A cell's measure comes from its group's ``cell_geometry`` (``_group_geometry``),
-#   for the group's cells whose ids fall in the batch: ids grow with a group's
-#   cells, so they are a range of them, found by ``_bounds``.
+# - A box set's measures, which a hierarchy's box set (made for each call) would
+#   not keep, are computed a batch of cells at a time by its groups' ``cell_geometry``
+#   code (``_group_geometry``), for the group's cells whose ids fall in the batch:
+#   ids grow with a group's cells, so they are a range of them, found by
+#   ``_bounds``.
 # - A point's weight is the sum, in its links' order, of what each corner's cell
 #   gives it. A structured grid's points find their cells by index: the corners'
 #   weights of the cells around a batch's points, a stretch of their ids, are
@@ -792,6 +823,18 @@ def _marks(data):
 
         return ghosts.cells, int(Ghosts.SKIPPED_CELLS)
     return arrays.ConstantArray(0, max(data.num_cells, 1), dtype=tack.u8), 0
+
+
+def _counted(data):
+    """``(flags, skipped, keep)``: a cell counts where ``flags[cell] & skipped`` is
+    ``keep``. The ghost marks themselves (every cell where there are none), or
+    where there are cells of a lower dimension than the mesh's, a byte a cell
+    (``_owned_mask``, 1 for a cell counted)."""
+    top = data.topology.dimension
+    if any(g.count and g.shape.DIMENSION < top for g in data.launch_groups("cells", [])):
+        return _owned_mask(data), 1, 1
+    marks, skipped = _marks(data)
+    return marks, skipped, 0
 
 
 def _cell_batches(data, size):
@@ -1217,8 +1260,48 @@ class _Sums:
 
     def run(self, f64):
         """Sums every field added, and gives the owned cells' measure: summed as the
-        fields are where the device has f64, else every cell's at once, summed in
-        f64 on the host (``owned_values``)."""
+        fields are where the device has f64, else in f64 on the host
+        (``owned_values``). The measures are ``cell_geometry``'s, kept with the mesh,
+        except a box set's, made for one call, which are computed by batches here
+        and dropped."""
+        from tack.dataset.box_set import BoxSetTopology
+
+        if isinstance(self.data.topology, BoxSetTopology):
+            measure = self._by_batches(f64)
+        else:
+            measure = self._by_kept(f64)
+        if self.points:
+            for first, count, weights in _point_batches(self.data, _BATCH):
+                for values, size, out in self.points:
+                    _accumulate(values, weights, first, count, size, out)
+        return measure
+
+    def _by_kept(self, f64):
+        """The measure and the cell data's sums by ``cell_geometry``'s measures,
+        made and kept with the mesh on first use."""
+        from tack.dataset.algorithms.cell_geometry import cell_geometry
+        from tack.dataset.ghosts import owned_values
+
+        data = self.data
+        n = data.num_cells
+        measures = arrays.materialize(cell_geometry(data).measure.values)
+        flags, skipped, keep = _counted(data)
+        for values, size, out in self.cells:
+            if size:
+                _kept_chunks(values, measures, flags, skipped, keep, _CHUNK, size, out)
+        if not f64:                             # the host's f64 sum, not the device's f32
+            if keep:                            # cells of a lower dimension: zeroed
+                measures = _top_cells(data, measures.copy())
+            owned = owned_values(data, Field(Values(data, "cells"), measures))
+            return float(np.sum(np.asarray(owned.numpy(), np.float64)))
+        out = _chunk_sums((data.dtype, None), n)
+        if n:
+            _kept_measure_chunks(measures, flags, skipped, keep, _CHUNK, n, out)
+        return float(_summed(out))
+
+    def _by_batches(self, f64):
+        """The measure and the cell data's sums by measures computed a batch of cells
+        at a time (``_cell_batches``)."""
         from tack.dataset.ghosts import owned_values
 
         data = self.data
@@ -1233,10 +1316,6 @@ class _Sums:
             for values, size, out in self.cells:
                 _accumulate(values, weights, first, count, size, out)
         weights = None                              # the last batch, let go
-        if self.points:
-            for first, count, weights in _point_batches(data, _BATCH):
-                for values, size, out in self.points:
-                    _accumulate(values, weights, first, count, size, out)
         if f64:
             return float(_summed(measures))
         if whole is None:
@@ -1478,9 +1557,9 @@ def _piece(data, names):
     """One dataset's owned cells' measure and integrals, summed in cell order (f64):
     ``names`` as ``_names`` gives them. Each sum leaves duplicate, hidden and
     refined cells out (``Ghosts.SKIPPED_CELLS``, as ``owned_values`` does), so the
-    dataset is taken as it is, not extracted (#404). The cells' measures and the
-    points' weights are computed by batches where the sums read them (``_Sums``),
-    none kept."""
+    dataset is taken as it is, not extracted (#404). The cells' measures are
+    ``cell_geometry``'s, kept with the mesh; the points' weights are computed by
+    batches where the sums read them (``_Sums``), none kept."""
     from tack.dataset.ghosts import owned_values
     from tack.runtime.dispatch import get_backend
 

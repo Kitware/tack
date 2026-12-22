@@ -298,16 +298,18 @@ def cell_geometry(data, level=None):
 
     Notes
     -----
-    The fields are computed afresh by each call, not kept with the mesh: a
-    filter that needs cells' measures computes them where it uses them
-    (``integrate``). A quad's area by Gauss points is
+    The fields are kept with the mesh (``mesh_kept``): computed once a mesh,
+    and again when its geometry changes. A quad's area by Gauss points is
     within rounding unless it is twisted far out of plane. Measuring a
     non-planar polygon by its projection measured a contour's wrinkled free
     surface 1% small; VTK measures a quad so.
     """
     from tack.dataset.box_set import over_box_set
 
-    return _cell_geometry_of(over_box_set(data, [], level))
+    data = over_box_set(data, [], level)
+    from tack.dataset.algorithms._common import mesh_kept
+
+    return mesh_kept(data, "cell_geometry", lambda: _cell_geometry_of(data))
 
 
 @tack.func

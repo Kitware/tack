@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Mesh metrics kept with the mesh: computed once a mesh, again when it changes; and
-``cell_geometry``, made by each call, kept nowhere."""
+"""Mesh metrics kept with the mesh: computed once a mesh, again when it changes."""
 
 import numpy as np
 import pytest
@@ -16,37 +15,21 @@ def _solid():
     return td.DataSet(tets.topology, tets.geometry.values.numpy())
 
 
-def test_face_geometry_once_a_mesh_and_cell_geometry_each_call(backend):
-    """``face_geometry`` is kept with the mesh; ``cell_geometry`` is not (plan
-    ``filters-memory.md`` D8: 519 MB left on a 320^3 image), and gives the same bits
-    each call."""
+def test_cell_and_face_geometry_once_a_mesh(backend):
     solid = _solid()
     measure = td.cell_geometry(solid).measure
     normal = td.face_geometry(solid).normal
     solid.fields["u"] = td.Field(td.Values(solid, "cells"),
                                  tack.array(np.ones(solid.num_cells, np.float32)))
-    again = td.cell_geometry(solid)
-    assert again.measure is not measure
-    np.testing.assert_array_equal(again.measure.values.numpy(), measure.values.numpy())
-    assert "cell_geometry" not in solid.geometry.__dict__.get("_mesh_kept", (0, {}))[1]
+    assert td.cell_geometry(solid).measure is measure
     assert td.face_geometry(solid).normal is normal
     stretched = solid.geometry.values.numpy() * np.float32(2.0)
     tack.copyto(solid.geometry.values, stretched)
     again = td.cell_geometry(solid).measure
+    assert again is not measure
     np.testing.assert_allclose(again.values.numpy().sum(), 8 * measure.values.numpy().sum(),
                                rtol=1e-5)
     assert td.face_geometry(solid).normal is not normal
-
-
-def test_cell_geometry_leaves_nothing(backend):
-    solid = _solid()
-    td.cell_geometry(solid)                     # compiled
-    tack.sync()
-    live = tack.memory_info().live
-    out = td.cell_geometry(solid)
-    del out
-    tack.sync()
-    assert tack.memory_info().live == live
 
 
 def test_the_boundary_of_one_mesh_has_its_normals_once(backend):

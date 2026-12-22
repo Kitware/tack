@@ -26,7 +26,8 @@ For every mesh, size, form (shape-based or polyhedral) and filter pair:
 3. VTK is timed as ``Modified(); Update()``, repeated;
 4. Tack is timed -- through ``tack.sync()``, since Metal queues launches -- two ways: ``warm`` -- the same dataset each run, so what it
    derived on earlier runs (faces, edges, launch groups) is kept, as in a
-   pipeline -- and ``fresh`` -- a new topology each run, built from the same
+   pipeline, except a result kept with the mesh itself (``Pair.kept_with_mesh``:
+   cell volume), timed on a new dataset over the same topology each run -- and ``fresh`` -- a new topology each run, built from the same
    arrays outside the timing, holding only what VTK's grid holds.
 
 Each measurement repeats for ``--budget`` seconds (at least 3 and at most 30
@@ -274,7 +275,11 @@ def run_config(config, sizes, mesh_names, filters, budget, vtk_threads,
                             f.Update()
                         _record(records, **key, impl=impl, mode="warm", comparable=ok,
                                 times=_measure(update, budget=budget))
-                warm = _measure(lambda _: run_tack(data), budget=budget)
+                if pair.kept_with_mesh:
+                    warm = _measure(run_tack, setup=lambda: source.dataset(fields),
+                                    budget=budget)
+                else:
+                    warm = _measure(lambda _: run_tack(data), budget=budget)
                 _record(records, **key, impl="tack", mode="warm", comparable=ok, times=warm)
                 _record(records, **key, impl="tack", mode="fresh", comparable=ok,
                         times=_measure(run_tack,

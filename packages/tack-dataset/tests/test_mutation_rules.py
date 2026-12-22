@@ -373,9 +373,8 @@ def _geometry(topology):
 
 
 def test_what_is_kept_with_the_mesh_follows_a_rebuild(backend):
-    """``face_geometry`` is kept with the mesh (``cell_geometry`` is made by each
-    call): after a write to the connectivity both are made again from the new cells,
-    not handed back."""
+    """``cell_geometry`` and ``face_geometry`` are kept with the mesh: after a write
+    to the connectivity they are made again from the new cells, not handed back."""
     connectivity = tack.array(FIRST)
     data = _geometry(_tets(connectivity.read_only()))
     cells, faces = td.cell_geometry(data), td.face_geometry(data)

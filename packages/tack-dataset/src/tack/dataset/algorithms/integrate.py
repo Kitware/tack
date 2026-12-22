@@ -641,8 +641,7 @@ def _stored_point_weights(data, mask):
     reduced over the point links; ``mask`` (``_owned_mask``) the cells counted.
     For polyhedra and polygons, whose corners ``_point_batches`` does not compute
     where it reads them; ``None`` where a group's cells are not ones it weighs."""
-    from tack.algorithms import segment_reduce
-    from tack.arrays import Permutation
+    from tack.dataset.algorithms._links import reduce_links
     from tack.dataset.topology import corner_layout, polyhedral_corners
 
     topology = data.topology
@@ -668,8 +667,7 @@ def _stored_point_weights(data, mask):
     weights = tack.zeros((data.num_points,), data.dtype)
     if total and data.num_points:
         offsets, entries = topology.point_links()
-        segment_reduce(Permutation(entries, corners), offsets, op="sum", out=weights,
-                       empty="keep")
+        reduce_links(offsets, entries, corners, "sum", weights)
     return weights
 
 

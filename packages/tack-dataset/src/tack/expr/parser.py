@@ -834,6 +834,8 @@ class _Compiler:
                       and self.toks[self.k + 1][0] in ("name", "str")
                       and self.toks[self.k + 2][1] == ")")
             pointwise = self.mode in ("corners", "pointloop")
+            if simple and self.toks[self.k + 1][0] == "name" and self.toks[self.k + 1][1] in self.defined:
+                _refuse_named(self, fn, self.toks[self.k + 1][1], self.toks[self.k + 1][2])
             if (not simple or pointwise) and fn in ("grad", "div", "curl", "qcrit"):
                 from ._derivative import compile_argument
                 _, t, d = compile_argument(self, fn, pos)
@@ -868,8 +870,8 @@ class _Compiler:
             return self.emit(f"{fn}({c[0]}, {c[1]})", S)
         if fn == "mod":
             check(S, S)
-            q, _ = self.emit(f"{c[0]} / {c[1]}", S)
-            return self.emit(f"{c[0]} - {c[1]} * floor({q})", S)
+            # The kernel's % is Python's: exact, with the divisor's sign.
+            return self.emit(f"{c[0]} % {c[1]}", S)
         if fn == "pow":
             check(S, S)
             return self.emit(f"{c[0]} ** {c[1]}", S)
@@ -1000,8 +1002,7 @@ class _Compiler:
         if op == "^":
             return self.emit(f"{lc} ** {rc}", S)
         if op == "%":
-            q, _ = self.emit(f"{lc} / {rc}", S)
-            return self.emit(f"{lc} - {rc} * (floor({q}) if {q} >= 0.0 else ceil({q}))", S)
+            return self.emit(_fmod(lc, rc), S)
         if op in _COMPARE:
             return self.emit(f"tack.select({lc} {_COMPARE[op]} {rc}, 1.0, 0.0)", S)
         if op in ("and", "&&", "&"):
@@ -1504,6 +1505,17 @@ def compile_expression(text, data, at="cells", replace_invalid=None, fields=None
         if expands(text, data):   # derivatives of tensors, written out by component
             return _prepared([text], data, at, replace_invalid, None, fields, units)
         raise
+
+
+def _fmod(a, b):
+    """C's fmod of a and b: |a| % |b|, which the kernel's % (Python's) computes exactly, with a's sign."""
+    return f"tack.select({a} < 0.0, -(abs({a}) % abs({b})), abs({a}) % abs({b}))"
+
+
+def _refuse_named(compiler, fn, name, pos):
+    """A derivative of a name defined before it: refused, not read as the field the name hides."""
+    compiler.error(f"{fn}() of '{name}', a name defined before it, is not implemented; write its expression out",
+                   pos)
 
 
 def compile_many(expressions, data, at="cells", replace_invalid=None, fields=None, units=None,

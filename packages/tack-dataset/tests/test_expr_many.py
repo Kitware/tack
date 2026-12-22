@@ -98,3 +98,15 @@ def test_more_constants_than_a_call_takes(data, where):
     for compiled, step in ((first, 0.001), (second, 0.002)):
         np.testing.assert_allclose(compiled(data)["a699"].values.numpy(), base + 0.5 * step * 699 * 350, rtol=1e-4)
 
+
+
+@pytest.mark.parametrize("at", ["cells", "points"])
+@pytest.mark.parametrize("text", ["grad(q)[0]", "grad(q * 1)[0]", "laplacian(q)"])
+def test_a_derivative_of_a_name_is_refused_not_read_as_the_field_it_hides(at, text):
+    """q, the field, is 7 x; q, the name, is 2 x: neither 7 nor a field's error, but a refusal."""
+    if at == "points" and text == "laplacian(q)":
+        pytest.skip("laplacian() is for cell and node expressions")
+    data = td.uniform_grid((2, 2, 2), dtype=tack.f64)
+    data.fields["q"] = td.Field(td.H1(data), tack.array(7 * data.geometry.values.numpy().reshape(-1, 3)[:, 0]))
+    with pytest.raises(fx.ExprError, match="a name defined before it"):
+        fx.compile_many({"q": "2 * coordsX", "r": text}, data, at=at, outputs=["r"])

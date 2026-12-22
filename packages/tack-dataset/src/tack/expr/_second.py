@@ -153,6 +153,8 @@ class Second:
 
     def name(self, val, pos):
         p = self.p
+        if val in p.defined:
+            P._refuse_named(p, "a derivative", val, pos)
         if p.has_field(val):
             return self.field(val, pos)
         if val in ("pi", "true", "false"):
@@ -270,8 +272,9 @@ class Second:
         if fn == "mod":
             want(2)
             x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)
-            n = self.e(f"floor({x[0]} / {y[0]})")
-            return self.add(x, self.mul(y, self.const(n)), "-")
+            v = self.e(f"{x[0]} % {y[0]}")
+            n = self.e(f"floor(({x[0]} - {v}) / {y[0]} + 0.5)")
+            return (v, *self.add(x, self.mul(y, self.const(n)), "-")[1:])
         if fn in ("min", "max"):
             want(2)
             x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)
@@ -382,9 +385,9 @@ class Second:
         if op == "^":
             return self.power(a, b)
         if op == "%":
-            q = self.e(f"{a[0]} / {b[0]}")
-            n = self.e(f"(floor({q}) if {q} >= 0.0 else ceil({q}))")
-            return self.add(a, self.mul(b, self.const(n)), "-")
+            v = self.e(P._fmod(a[0], b[0]))
+            n = self.e(f"floor(({a[0]} - {v}) / {b[0]} + 0.5)")
+            return (v, *self.add(a, self.mul(b, self.const(n)), "-")[1:])
         if op in P._COMPARE:
             return self.const(self.e(f"tack.select({a[0]} {P._COMPARE[op]} {b[0]}, 1.0, 0.0)"))
         if op in ("and", "&&", "&"):

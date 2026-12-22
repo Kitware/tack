@@ -311,13 +311,14 @@ def _image_rows(boxes):
     return np.asarray(rows, np.float64).reshape(-1, 9)
 
 
-def _tables(amr, boxes, rows=None, dtype=None):
-    """``_HierarchySearch``'s tables for ``boxes`` (this rank's, in the hierarchy's
-    order, every level's), or ``None`` where they are not all axis-aligned images
-    of the hierarchy's dimension and one element type, origin and spatial unit.
-    ``rows`` (``_image_rows`` of every rank's boxes, in the hierarchy's global order)
-    makes them for every rank's boxes: ``boxes`` then give the element type alone, or
-    ``dtype`` does (a rank with no boxes)."""
+def _tables(amr, boxes, rows=None, dtype=None, subset=None):
+    """``_HierarchySearch``'s tables for ``boxes`` (in the hierarchy's order, every
+    level's: every rank's, or those of the global ids ``subset``, ascending), or
+    ``None`` where they are not all axis-aligned images of the hierarchy's dimension
+    and one element type, origin and spatial unit. ``rows`` (``_image_rows`` of every
+    rank's boxes, in the hierarchy's global order) makes them for every rank's boxes:
+    ``boxes`` then give the element type alone, or ``dtype`` does (a rank with no
+    boxes)."""
     from tack.dataset.amr import _box_bins
     from tack.dataset.locator import _TOLERANCE
 
@@ -329,8 +330,11 @@ def _tables(amr, boxes, rows=None, dtype=None):
         if rows is None:
             return None
     box_origin, box_spacing, dims = rows[:, 0:3], rows[:, 3:6], rows[:, 6:9]
-    lo = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])[:, 0]
-    hi = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])[:, 1]
+    every = np.concatenate([amr._boxes[level] for level in range(amr.num_levels)])
+    level_of = np.repeat(np.arange(amr.num_levels), [len(b) for b in amr._boxes])
+    if subset is not None:
+        every, level_of = every[subset], level_of[subset]
+    lo, hi = every[:, 0], every[:, 1]
     if not np.array_equal(dims[:, :d], (hi - lo)[:, :d] + 1):
         return None
     # A box's reach along each axis, as ``locator._structured`` makes it for the box.
@@ -352,10 +356,10 @@ def _tables(amr, boxes, rows=None, dtype=None):
     start = 0
     bins_so_far = 0
     for level in range(amr.num_levels):
-        level_boxes = amr._boxes[level]
+        level_boxes = every[level_of == level]
         n = len(level_boxes)
-        if not n:  # Proper nesting leaves every finer level empty too.
-            break
+        if not n:  # A rank's share may skip a level: the tables' levels are its own.
+            continue
         mine = slice(start, start + n)
         # The cells the level's boxes span: a point beyond them by more than the
         # reach has no candidate there, and costs the level nothing.
@@ -406,21 +410,36 @@ def _search(amr, boxes):
     one, and an image box's origin and spacing are numbers, not arrays a caller
     could write. What changes a hierarchy (``with_field``, ``ghost_cells``)
     makes a new one, which makes its own search; fields and marks are read at
-    each call, never kept here."""
+    each call, never kept here.
+
+    Over ranks it is this rank's boxes' alone, a plain ``_HierarchySearch``
+    (``_across_ranks``): its box ``b`` is the rank's ``b``-th, in the
+    hierarchy's order."""
     if "_lattice_search" not in amr.__dict__:
         from tack.dataset.algorithms._amr_advection import _HierarchyMesh
         from tack.dataset.amr import _box_device
 
         devices = {_box_device(box) for box in boxes}
-        tables = _tables(amr, boxes) if len(devices) == 1 else None
+        subset = None if amr.world.size == 1 else _local_ids(amr)
+        tables = _tables(amr, boxes, subset=subset) if len(devices) == 1 else None
         amr._lattice_search = None
         if tables is not None:
             device = devices.pop()
             with device:
-                amr._lattice_search = _HierarchyMesh(
-                    tables, amr.dimension, boxes[0].dtype, device,
-                    int(sum(b.num_cells for b in boxes)))
+                amr._lattice_search = _HierarchySearch(
+                    tables, amr.dimension, boxes[0].dtype, device) if subset is not None \
+                    else _HierarchyMesh(tables, amr.dimension, boxes[0].dtype, device,
+                                        int(sum(b.num_cells for b in boxes)))
     return amr._lattice_search
+
+
+def _local_ids(amr):
+    """This rank's boxes' global ids (every level's boxes, level by level, each
+    level's rank by rank), in the hierarchy's order."""
+    starts = np.concatenate([[0], np.cumsum([len(b) for b in amr._boxes])])
+    return np.concatenate([starts[level] + amr._first[level]
+                           + np.arange(len(list(pieces)), dtype=np.int64)
+                           for level, pieces in enumerate(amr.levels)]).astype(np.int64)
 
 
 def _kind(box, name):
@@ -471,17 +490,53 @@ def _fields(boxes, fields):
     return out
 
 
+def _evaluated(search, located, points, probed, dtype):
+    """``({name: values}, valid)``: the fields ``probed`` (``_fields``) at ``points`` (3-vectors
+    of ``dtype`` relative to the boxes' origin), each point's cell found by ``located``
+    (``search`` with the boxes' marks), 0 where none holds it."""
+    from tack.dataset.algorithms.probe import _to_integers
+
+    m = points.shape[0]
+    found = tack.empty((m,), tack.i64)
+    cells = tack.empty((m,), tack.i64)
+    pcs = tack.empty((m,), tack.vec(3, dtype))
+    valid = tack.empty((m,), tack.i32)
+    if m:
+        _locate(located, points, found, cells, pcs, valid)
+    out = {}
+    for name, kind, values, _ in probed:
+        width = arrays.width_of(values)
+        given = arrays.dtype_of(values)
+        # An interpolated integer field is evaluated in the geometry's float
+        # type and rounded, as each box's probe does; cell values are copied.
+        rounds = kind == "points" and np.issubdtype(given.numpy_dtype, np.integer)
+        evaluated = dtype if rounds else given
+        result = (tack.empty((m,), tack.vec(width, evaluated)) if width
+                  else tack.empty((m,), evaluated))
+        if m:
+            result.fill(0)
+            if kind == "points":
+                _point_values(search, values, found, cells, pcs, result)
+            else:
+                _cell_values(search, values, found, cells, result)
+        if rounds:
+            result = _to_integers(result, width, given, dtype)
+        out[name] = result
+    return out, valid
+
+
 def probe_hierarchy(amr, where, fields):
     """``probe(amr, where, fields)`` by the levels' lattices (the module's
     docstring), or ``None`` where it does not serve the hierarchy, its fields or
-    ``where``."""
+    ``where``. Over ranks, collective (``_across_ranks``)."""
     from tack.dataset.algorithms._extract import _vertices
-    from tack.dataset.algorithms.probe import _to_integers
     from tack.dataset.ghosts import keep_marks
     from tack.dataset.partitioned import PartitionedDataSet
 
-    if amr.world.size > 1 or amr.layers or amr.dimension not in (2, 3):
+    if amr.layers or amr.dimension not in (2, 3):
         return None
+    if amr.world.size > 1:
+        return _across_ranks(amr, where, fields)
     boxes = [box for _, box in amr]
     many = isinstance(where, PartitionedDataSet)
     targets = list(where) if many else [where]
@@ -510,32 +565,163 @@ def probe_hierarchy(amr, where, fields):
                 tack.copyto(points, x)
             if not isinstance(target, DataSet):
                 target = _vertices(points, first)
-            found = tack.empty((m,), tack.i64)
-            cells = tack.empty((m,), tack.i64)
-            pcs = tack.empty((m,), tack.vec(3, dtype))
-            valid = tack.empty((m,), tack.i32)
-            if m:
-                _locate(located, points, found, cells, pcs, valid)
+            values, valid = _evaluated(search, located, points, probed, dtype)
             kept = dict(target.fields)
-            for name, kind, values, unit in probed:
-                width = arrays.width_of(values)
-                given = arrays.dtype_of(values)
-                # An interpolated integer field is evaluated in the geometry's float
-                # type and rounded, as each box's probe does; cell values are copied.
-                rounds = kind == "points" and np.issubdtype(given.numpy_dtype, np.integer)
-                evaluated = dtype if rounds else given
-                result = (tack.empty((m,), tack.vec(width, evaluated)) if width
-                          else tack.empty((m,), evaluated))
-                if m:
-                    result.fill(0)
-                    if kind == "points":
-                        _point_values(search, values, found, cells, pcs, result)
-                    else:
-                        _cell_values(search, values, found, cells, result)
-                if rounds:
-                    result = _to_integers(result, width, given, dtype)
-                kept[name] = Field(H1(target), result.to_device(target.device), unit)
+            for name, _, _, unit in probed:
+                kept[name] = Field(H1(target), values[name].to_device(target.device), unit)
             kept["valid"] = Field(Values(target, "points"), valid.to_device(target.device))
             out.append(keep_marks(target, DataSet(target.topology, target.geometry,
                                                   fields=kept, sets=dict(target.sets))))
     return PartitionedDataSet(out, world=amr.world) if many else out[0]
+
+
+@tack.kernel
+def _ranked(search, points, level_of, depth, out):
+    # Each point's rank among this rank's boxes, as probe's pieces rank it
+    # (``_probe_pieces``' ``holds``): 0 where no cell of theirs holds it or comes
+    # within its tolerance, else 1 + held, times the levels, plus the box's level.
+    for q in range(points.shape[0]):
+        b, e, pc, held = search.locate(points[q])
+        r = tack.i32(0)
+        if b >= 0:
+            r = (1 + held) * depth + level_of[b]
+        out[q] = r
+
+
+def _on(device, x, dtype):
+    """Host points ``x`` (``(m, 3)``) as 3-vectors of ``dtype`` on ``device``."""
+    points = tack.empty((len(x),), tack.vec(3, dtype), device=device)
+    if len(x):
+        tack.copyto(points, np.ascontiguousarray(x, dtype.numpy_dtype).reshape(-1, 3))
+    return points
+
+
+def _held_bounds(boxes, rows):
+    """The box holding what a probe of any of ``boxes`` (their ``_image_rows``) can
+    find: the union of their cells' boxes, each grown as ``probe._held_box`` grows a
+    piece's, relative to their origin."""
+    from tack.dataset.locator import _TOLERANCE
+
+    start, step, dims = rows[:, 0:3], rows[:, 3:6], rows[:, 6:9]
+    end = start + (dims - 1) * step
+    lower, upper = np.minimum(start, end), np.maximum(start, end)
+    grow = (_TOLERANCE * np.linalg.norm(upper - lower, axis=1))[:, None]
+    return (lower - grow).min(axis=0), (upper + grow).max(axis=0)
+
+
+def _across_ranks(amr, where, fields):
+    """``probe(amr, where, fields)`` over ranks by each rank's levels' lattices, or
+    ``None`` (on every rank alike) where any rank's boxes, fields or ``where`` are
+    not served or differ from another's. Collective.
+
+    It is the box-by-box probe (``probe._probe_pieces``) with each rank's boxes one
+    block: ``Routing`` asks the ranks whose boxes' bounds hold a point, each ranks it
+    by its own boxes' search, with its own marks, as each box ranks it there
+    (``_ranked``: held, then the finer level, then the lower box and cell), and the
+    highest rank takes it, the lower on a tie. Each rank's boxes come before the next
+    rank's in the pieces' order, so this is the box the pieces' probe chooses, and
+    the point is evaluated there as it is in one process: the same values, bit for
+    bit. Each rank searches once for the points it was asked about and once for
+    those it took, rather than a probe of every box."""
+    from tack import communication as tc
+    from tack.communication._kernels import gather
+    from tack.dataset.algorithms._common import _stand_in
+    from tack.dataset.algorithms._extract import _vertices
+    from tack.dataset.amr import _box_device
+    from tack.dataset.ghosts import keep_marks
+    from tack.dataset.partitioned import PartitionedDataSet
+
+    world = amr.world
+    placed = list(amr)
+    boxes = [box for _, box in placed]
+    many = isinstance(where, PartitionedDataSet)
+    targets = list(where) if many else [where]
+    refused = any(isinstance(t, DataSet) and not isinstance(t.geometry.space, H1)
+                  for t in targets)
+    search = probed = rows = None
+    mine = None
+    if boxes:
+        if all(box.ghosts is not None and box.ghosts.cells is not None for box in boxes):
+            search = _search(amr, boxes)
+        if search is not None:
+            probed = _fields(boxes, fields)
+        if probed is not None:
+            rows = _image_rows(boxes)
+        first = boxes[0]
+        mine = (False,) if rows is None else (True, str(first.dtype), first.origin,
+                                              first.unit, [
+            (name, kind, tack.vec(arrays.width_of(values), arrays.dtype_of(values))
+             if arrays.width_of(values) else arrays.dtype_of(values), unit)
+            for name, kind, values, unit in probed])
+    # Every rank takes the same path: the box-by-box one where any is not served.
+    every = world._allgather((refused, mine))
+    held = [m for _, m in every if m is not None]
+    if (any(r for r, _ in every) or not held or not all(m[0] for m in held)
+            or any(m[1:] != held[0][1:] for m in held)):
+        return None
+    origin, schema = held[0][2], held[0][4]
+    # A rank with no boxes takes part through a piece of nothing (``_stand_in``):
+    # its points go to the ranks whose boxes hold them.
+    nothing = _stand_in(amr._as_pieces(), origin)
+    like = boxes[0] if boxes else nothing
+    dtype, spatial = like.dtype, like.unit
+    device = _box_device(boxes[0]) if boxes else nothing.device
+    device = device if isinstance(device, tack.Device) else tack.device(device)
+    blocks = tc.Blocks([device], world)
+    me = blocks.local.start
+
+    # This rank's targets, their points end to end, relative to the boxes' origin,
+    # as the pieces' probe takes them (an array's through vertices of the boxes'
+    # precision).
+    for i, target in enumerate(targets):
+        if not isinstance(target, DataSet):
+            targets[i] = _vertices(relative_positions(target, origin, spatial), like)
+    points = [relative_positions(t, origin, spatial) for t in targets]
+    counts = [len(p) for p in points]
+    positions = {me: np.concatenate(points) if points else np.zeros((0, 3))}
+    located = level_of = None
+    if boxes:
+        with device:
+            located = search.with_marks(arrays._joined([box.ghosts.cells for box in boxes]))
+            level_of = tack.array(np.asarray([level for level, _ in placed], np.int32),
+                                  tack.i32)
+    depth = amr.num_levels
+
+    def holds(g, x):
+        with device:
+            ranks = tack.empty((len(x),), tack.i32)
+            if len(x):
+                _ranked(located, _on(device, x, dtype), level_of, depth, ranks)
+        return ranks.numpy()
+
+    routing = tc.Routing(blocks, positions,
+                         {me: _held_bounds(boxes, rows) if boxes else None}, holds)
+    x, _ = routing.send()[me]
+    answers = {}
+    if len(x):
+        with device:
+            values, valid = _evaluated(search, located, _on(device, x, dtype), probed, dtype)
+        answers[me] = {**values, "valid": valid}
+        del values, valid
+    like_types = {name: element for name, _, element, _ in schema}
+    like_types["valid"] = tack.i32
+    replied = routing.reply(answers, like_types)[me]
+    del answers
+    units_of = {name: unit for name, _, _, unit in schema}
+    units_of["valid"] = None
+
+    out = []
+    start = 0
+    for target, n in zip(targets, counts):
+        kept = dict(target.fields)
+        whole = len(targets) == 1
+        rows_of = None if whole else tack.arange(start, start + n, dtype=tack.i64,
+                                                  device=device)
+        for name in like_types:
+            values = replied[name] if whole else gather(replied[name], rows_of)
+            space = Values(target, "points") if name == "valid" else H1(target)
+            kept[name] = Field(space, values.to_device(target.device), units_of[name])
+        start += n
+        out.append(keep_marks(target, DataSet(target.topology, target.geometry, fields=kept,
+                                              sets=dict(target.sets))))
+    return PartitionedDataSet(out, world=world) if many else out[0]

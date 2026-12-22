@@ -2299,10 +2299,13 @@ class Faces(_OnItsArrays):
         self.rows = _side_map.FaceRows(at, count, idt)
         self.kinds = _side_map.FaceKinds(at, count)
         self.sides = _side_map.FaceSides(at, count, idt)
-        self.side_slot = _side_map.SideSlots(at, shaped)
-        self.side_orientation = _side_map.SideOrientations(at, shaped)
-        if count > nfp:
-            _side_map.side_one_problems(at, half_sides, nfp, problems)
+        # A half-side's slot and orientation, a byte: the orientation needs side 0's
+        # row, another cell's, which a cell's every face read would find again.
+        self.side_info = tack.empty((shaped,), _BYTE)
+        if shaped:
+            _side_map.side_info(at, self.side_info, problems)
+        self.side_slot = _side_map.SideSlots(self.side_info)
+        self.side_orientation = _side_map.SideOrientations(self.side_info)
         if problems[0] or problems[2]:
             raise ValueError(f"{problems[0] + problems[2]} cell faces do not go round their "
                              "face's points in either direction")

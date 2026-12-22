@@ -35,7 +35,7 @@ The numbering, rows, sides, slots and orientations are the explicit tables' as t
 derivations made them (``test_side_map.py``)."""
 
 import tack
-from tack.arrays import _Implicit, _metadata
+from tack.arrays import _Implicit, _metadata, size_of
 from tack.dataset import shapes
 from tack.dataset.topology import (
     _NO_POINT,
@@ -45,7 +45,7 @@ from tack.dataset.topology import (
     _row_points,
     _stored_row,
 )
-from tack.dataset.views import _COLLAPSED_SIDE, _FaceIncidence
+from tack.dataset.views import _COLLAPSED_SIDE
 
 __all__ = []
 
@@ -416,57 +416,48 @@ class FaceSides(_Computed):
         return [self.at.ids(s[0]), self.at.ids(s[1]), self.at.ids(s[2]), self.at.ids(s[3])]
 
 
+#: Where a half-side's slot is in its byte (``side_info``): above its orientation,
+#: which takes four bits (``2 * r + reflected``, ``_COLLAPSED_SIDE`` more).
+_SLOT_SHIFT = tack.constant(4)
+
+
+class _Info(_Implicit):
+    """A half-side table read from its byte, ``side_info``."""
+
+    def __init__(self, info):
+        self.info = info
+        _metadata(self, size_of(info), None, tack.i8)
+
+
 @tack.device_class
-class SideSlots(_Computed):
+class SideSlots(_Info):
     """Each half-side's side of its face, 0 or 1, ``i8``: ``Faces.side_slot``."""
 
-    def __init__(self, at, count):
-        super().__init__(at, count, None, tack.i8)
-
     @tack.func
     def get(self, h):
-        return tack.i8(self.at.slot(h))
+        return tack.i8(self.info[h] >> _SLOT_SHIFT)
 
 
 @tack.device_class
-class SideOrientations(_Computed):
+class SideOrientations(_Info):
     """Each half-side's orientation on its face, ``i8``: ``Faces.side_orientation``."""
-
-    def __init__(self, at, count):
-        super().__init__(at, count, None, tack.i8)
 
     @tack.func
     def get(self, h):
-        return tack.i8(max(self.at.orientation(h), 0))
+        return tack.i8(self.info[h] & ((1 << _SLOT_SHIFT) - 1))
 
 
-# ── A cell's faces, through the map ──────────────────────────────────
-
-class SideMapIncidence(_FaceIncidence):
-    """``views._FaceIncidence`` of a mesh whose faces are a side map (``face_map``):
-    a cell's side and orientation on each of its faces from the map, its own walk of
-    the face read from the cell itself rather than found again from the half-side."""
-
-    @tack.func
-    def face_side(self, c, f):
-        return tack.i8(self.face_map.slot(self.face_start + self.index(c) * self.NUM_FACES
-                                          + f))
-
-    @tack.func
-    def face_orientation(self, c, f):
-        h = self.face_start + self.index(c) * self.NUM_FACES + f
-        return tack.i8(max(self.face_map.orientation_from(h, _face_row(self, c, f),
-                                                          self.face_num_points(f)), 0))
-
-
-# ── Checks made once, as the map is built ───────────────────────────
+# ── Made once, as the map is built ──────────────────────────────────
 
 @tack.kernel
-def side_one_problems(at, half_sides, first, bad):
-    # [0]: faces of shaped cells (from ``first``) whose side 1 goes round side 0's
-    # row neither way.
-    for f in range(first, half_sides.shape[0]):
-        h = half_sides[f][1]
-        if h >= 0:
-            if at.orientation(h) < 0:
+def side_info(at, info, bad):
+    # Each half-side's byte: its orientation, its slot above it (_SLOT_SHIFT). bad[0]:
+    # a side of a face of shaped cells that goes round side 0's row neither way (a
+    # shaped cell beside a polyhedral face is checked as it takes its side).
+    for h in range(len(info)):
+        o = at.orientation(h)
+        if o < 0:
+            if at.stored(at.side_face[h]) == 0:
                 tack.atomic_add(bad, 0, 1)
+            o = 0
+        info[h] = o | (at.slot(h) << _SLOT_SHIFT)

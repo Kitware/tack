@@ -81,16 +81,22 @@ def main():
         theirs = case._box_by_box(amr, where)
         for a, b in zip(ours, theirs):
             _same(a, b, f"{d}D pieces")
-        # voxelize over the ranks is voxelize of the whole hierarchy in one process.
-        grid = td.uniform_grid((7, 9, 5) if d == 3 else (7, 9, 1), origin=(-0.3, -0.3, -0.3),
-                               spacing=(1.4, 1.1, 1.2) if d == 3 else (1.4, 1.1, 1.0))
-        box_by_box = probe_module._probe_pieces
-        probe_module._probe_pieces = None       # voxelize must not go box by box
-        try:
-            ours = td.voxelize(amr, grid, samples=3)
-        finally:
-            probe_module._probe_pieces = box_by_box
-        _same(ours, td.voxelize(whole, grid, samples=3), f"{d}D voxelize")
+        # voxelize over the ranks is voxelize of the whole hierarchy in one process:
+        # of one image on every rank (each rank sampling its share of the voxels),
+        # and of an image of each rank's own (each sampling all of its own).
+        for shift in (0.0, 0.1 * comm.rank):
+            grid = td.uniform_grid((7, 9, 5) if d == 3 else (7, 9, 1),
+                                   origin=(-0.3 + shift, -0.3, -0.3),
+                                   spacing=(1.4, 1.1, 1.2) if d == 3 else (1.4, 1.1, 1.0))
+            box_by_box = probe_module._probe_pieces
+            probe_module._probe_pieces = None       # voxelize must not go box by box
+            try:
+                ours = td.voxelize(amr, grid, samples=3)
+            finally:
+                probe_module._probe_pieces = box_by_box
+            _same(ours, td.voxelize(whole, grid, samples=3), f"{d}D voxelize {shift}")
+            assert np.array_equal(ours.ghosts.cells.numpy(),
+                                  td.voxelize(whole, grid, samples=3).ghosts.cells.numpy())
     total = comm.reduce(checked, root=0)
     if comm.rank == 0:
         print(f"ok: {total} points on {comm.size} ranks", flush=True)

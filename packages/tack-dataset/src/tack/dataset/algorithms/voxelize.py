@@ -15,8 +15,10 @@ from tack.dataset.spaces import Values
 
 __all__ = ['voxelize']
 
-#: Samples per batch: what one probe takes at a time.
-_BATCH = 1 << 22
+#: Samples per batch: what one probe takes at a time. Its working memory is about
+#: 150 bytes a sample over a hierarchy's ranks (the points routed and their values
+#: replied); 2**20 took the time 2**22 did on AMR-Wind, with a quarter the peak.
+_BATCH = 1 << 20
 
 
 @tack.kernel
@@ -120,7 +122,9 @@ def voxelize(data, grid, fields=None, samples=4):
     centres of its sub-voxels; a sample is inside where ``probe`` finds a
     cell holding it, and takes ``probe``'s value there. So ``fraction`` is
     right to about one sample's share, and a mean is the samples' mean, not
-    an integral; more samples cost more probes.
+    an integral; more samples cost more probes. Over MPI ranks that all give the
+    same image, each rank samples a share of the voxels and every rank gets
+    the whole image.
 
     Parameters
     ----------
@@ -152,7 +156,7 @@ def voxelize(data, grid, fields=None, samples=4):
         If ``samples`` is below 1, or the two spatial units differ.
     """
     from tack.dataset.algorithms._extract import _vertices
-    from tack.dataset.algorithms.probe import probe
+    from tack.dataset.algorithms.probe import _prober
     from tack.dataset.ghosts import Ghosts, keep_marks
     from tack.dataset.topology import StructuredTopology
 
@@ -175,6 +179,7 @@ def voxelize(data, grid, fields=None, samples=4):
     device = grid.device
     batch = max(1, _BATCH // per)
     first, last, rounds, world = _share(data, grid, coords, k, fields, n, batch)
+    prober = _prober(data, fields) if rounds else None
     with device:
         fraction = tack.empty((n,), like.dtype)
         hidden = tack.empty((n,), tack.u8)
@@ -185,7 +190,7 @@ def voxelize(data, grid, fields=None, samples=4):
             points = tack.empty((nb * per,), tack.vec3(like.dtype))
             _samples(coords, v0, cells[0], cells[1], ks[0], ks[1], ks[2], *halves, *shift,
                      per, points)
-            probed = probe(data, _vertices(points, like), fields=fields)
+            probed = prober(_vertices(points, like))
             valid = probed.fields["valid"].values
             _fractions(valid, v0, per, fraction, hidden, nb)
             for name, field in probed.fields.items():

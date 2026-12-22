@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``probe`` of an AMR hierarchy of image boxes in one process: each point's cell
+"""``probe`` of an AMR hierarchy of image boxes: each point's cell
 found by arithmetic on the levels' lattices, in one launch, and the fields read
 from the boxes' values end to end (`tack.arrays._joined`: the level buffers
 ``vtk_to_dataset`` and the sources give, without a copy), in one launch a field.
@@ -18,10 +18,15 @@ coordinates the box-by-box probe gives it, bit for bit: the finest level whose
 cell holds it, else the finest that comes within its tolerance; the lowest box
 of a level, and its lowest cell, on a tie.
 
-Served: image boxes of 2 or 3 dimensions without ghost layers, on one device, in
-one process; fields with values on points (``H1`` of order 1) or cells
-(``Constant``), stored arrays of one element type and unit in every box. Anything
-else goes box by box (``probe_hierarchy`` gives ``None``)."""
+Over MPI ranks (``_across_ranks``) each rank's boxes are searched so, and
+``Routing`` takes each point to the rank whose boxes rank it highest, as it took
+it to the box: 3,845 box probes a call of ``voxelize`` on AMR-Wind's 4 ranks
+became one search a rank of the points asked about and one of those taken.
+
+Served: image boxes of 2 or 3 dimensions without ghost layers, on one device a
+rank; fields with values on points (``H1`` of order 1) or cells (``Constant``),
+stored arrays of one element type and unit in every box, on every rank. Anything
+else goes box by box (``probe_hierarchy`` gives ``None``, on every rank alike)."""
 
 import copy
 
@@ -528,20 +533,30 @@ def _evaluated(search, located, points, probed, dtype):
 def probe_hierarchy(amr, where, fields):
     """``probe(amr, where, fields)`` by the levels' lattices (the module's
     docstring), or ``None`` where it does not serve the hierarchy, its fields or
-    ``where``. Over ranks, collective (``_across_ranks``)."""
-    from tack.dataset.algorithms._extract import _vertices
-    from tack.dataset.ghosts import keep_marks
+    ``where``. Over ranks, collective, and ``None`` on every rank alike."""
     from tack.dataset.partitioned import PartitionedDataSet
 
+    targets = list(where) if isinstance(where, PartitionedDataSet) else [where]
+    refused = any(isinstance(t, DataSet) and not isinstance(t.geometry.space, H1)
+                  for t in targets)                 # the box-by-box path refuses it
+    ready = prepared(amr, fields, refused)
+    return None if ready is None else ready(where)
+
+
+def prepared(amr, fields, refused=False):
+    """``probe(amr, where, fields)`` as a function of ``where`` alone, its search, the
+    boxes' marks and fields found once for many calls (``voxelize``'s batches): or
+    ``None`` where the levels' lattices do not serve the hierarchy or its fields,
+    or ``refused`` (this rank's points are not served). Over ranks, collective, as
+    each call of what it gives is, and ``None`` on every rank alike. The points of
+    each call must be an array or datasets with an ``H1`` geometry."""
     if amr.layers or amr.dimension not in (2, 3):
         return None
     if amr.world.size > 1:
-        return _across_ranks(amr, where, fields)
+        return _across_ranks(amr, fields, refused)
+    if refused:
+        return None
     boxes = [box for _, box in amr]
-    many = isinstance(where, PartitionedDataSet)
-    targets = list(where) if many else [where]
-    if any(isinstance(t, DataSet) and not isinstance(t.geometry.space, H1) for t in targets):
-        return None                         # the box-by-box path refuses it
     if any(box.ghosts is None or box.ghosts.cells is None for box in boxes):
         return None
     search = _search(amr, boxes)
@@ -551,10 +566,22 @@ def probe_hierarchy(amr, where, fields):
     if probed is None:
         return None
     first = boxes[0]
+    with first.device:
+        located = search.with_marks(arrays._joined([box.ghosts.cells for box in boxes]))
+    return lambda where: _in_one_process(amr, where, first, search, located, probed)
+
+
+def _in_one_process(amr, where, first, search, located, probed):
+    """``probe(amr, where, ...)`` in one process (``prepared``)."""
+    from tack.dataset.algorithms._extract import _vertices
+    from tack.dataset.ghosts import keep_marks
+    from tack.dataset.partitioned import PartitionedDataSet
+
+    many = isinstance(where, PartitionedDataSet)
+    targets = list(where) if many else [where]
     dtype, origin, spatial = first.dtype, first.origin, first.unit
     out = []
     with first.device:
-        located = search.with_marks(arrays._joined([box.ghosts.cells for box in boxes]))
         for target in targets:
             # Relative to the boxes' origin, in their precision, as each box's
             # search takes them (an array's through vertices of that precision).
@@ -609,10 +636,10 @@ def _held_bounds(boxes, rows):
     return (lower - grow).min(axis=0), (upper + grow).max(axis=0)
 
 
-def _across_ranks(amr, where, fields):
-    """``probe(amr, where, fields)`` over ranks by each rank's levels' lattices, or
-    ``None`` (on every rank alike) where any rank's boxes, fields or ``where`` are
-    not served or differ from another's. Collective.
+def _across_ranks(amr, fields, refused):
+    """``prepared`` over ranks, by each rank's levels' lattices, or ``None`` (on every
+    rank alike) where any rank's boxes, fields or points (``refused``) are not
+    served or differ from another's. Collective.
 
     It is the box-by-box probe (``probe._probe_pieces``) with each rank's boxes one
     block: ``Routing`` asks the ranks whose boxes' bounds hold a point, each ranks it
@@ -624,20 +651,12 @@ def _across_ranks(amr, where, fields):
     bit. Each rank searches once for the points it was asked about and once for
     those it took, rather than a probe of every box."""
     from tack import communication as tc
-    from tack.communication._kernels import gather
     from tack.dataset.algorithms._common import _stand_in
-    from tack.dataset.algorithms._extract import _vertices
     from tack.dataset.amr import _box_device
-    from tack.dataset.ghosts import keep_marks
-    from tack.dataset.partitioned import PartitionedDataSet
 
     world = amr.world
     placed = list(amr)
     boxes = [box for _, box in placed]
-    many = isinstance(where, PartitionedDataSet)
-    targets = list(where) if many else [where]
-    refused = any(isinstance(t, DataSet) and not isinstance(t.geometry.space, H1)
-                  for t in targets)
     search = probed = rows = None
     mine = None
     if boxes:
@@ -664,64 +683,91 @@ def _across_ranks(amr, where, fields):
     # its points go to the ranks whose boxes hold them.
     nothing = _stand_in(amr._as_pieces(), origin)
     like = boxes[0] if boxes else nothing
-    dtype, spatial = like.dtype, like.unit
     device = _box_device(boxes[0]) if boxes else nothing.device
     device = device if isinstance(device, tack.Device) else tack.device(device)
-    blocks = tc.Blocks([device], world)
-    me = blocks.local.start
-
-    # This rank's targets, their points end to end, relative to the boxes' origin,
-    # as the pieces' probe takes them (an array's through vertices of the boxes'
-    # precision).
-    for i, target in enumerate(targets):
-        if not isinstance(target, DataSet):
-            targets[i] = _vertices(relative_positions(target, origin, spatial), like)
-    points = [relative_positions(t, origin, spatial) for t in targets]
-    counts = [len(p) for p in points]
-    positions = {me: np.concatenate(points) if points else np.zeros((0, 3))}
-    located = level_of = None
+    ranks = _Ranks(amr, origin, schema, like, device, tc.Blocks([device], world),
+                   _held_bounds(boxes, rows) if boxes else None)
     if boxes:
         with device:
-            located = search.with_marks(arrays._joined([box.ghosts.cells for box in boxes]))
-            level_of = tack.array(np.asarray([level for level, _ in placed], np.int32),
-                                  tack.i32)
-    depth = amr.num_levels
+            ranks.search, ranks.probed = search, probed
+            ranks.located = search.with_marks(
+                arrays._joined([box.ghosts.cells for box in boxes]))
+            ranks.level_of = tack.array(np.asarray([level for level, _ in placed], np.int32),
+                                        tack.i32)
+    return ranks
 
-    def holds(g, x):
-        with device:
+
+class _Ranks:
+    """``prepared``'s probe over ranks (``_across_ranks``): called with this rank's
+    points, collective."""
+
+    def __init__(self, amr, origin, schema, like, device, blocks, bounds):
+        self.amr, self.origin, self.like, self.device = amr, origin, like, device
+        self.blocks, self.bounds = blocks, bounds
+        self.search = self.probed = self.located = self.level_of = None
+        #: What every rank gives back, its element type and unit by name; ``valid`` last.
+        self.types = {name: element for name, _, element, _ in schema}
+        self.types["valid"] = tack.i32
+        self.units = {name: unit for name, _, _, unit in schema}
+        self.units["valid"] = None
+
+    def holds(self, g, x):
+        """``Routing``'s ``holds``: each point's rank among this rank's boxes (``_ranked``)."""
+        with self.device:
             ranks = tack.empty((len(x),), tack.i32)
             if len(x):
-                _ranked(located, _on(device, x, dtype), level_of, depth, ranks)
+                _ranked(self.located, _on(self.device, x, self.like.dtype), self.level_of,
+                        self.amr.num_levels, ranks)
         return ranks.numpy()
 
-    routing = tc.Routing(blocks, positions,
-                         {me: _held_bounds(boxes, rows) if boxes else None}, holds)
-    x, _ = routing.send()[me]
-    answers = {}
-    if len(x):
-        with device:
-            values, valid = _evaluated(search, located, _on(device, x, dtype), probed, dtype)
-        answers[me] = {**values, "valid": valid}
-        del values, valid
-    like_types = {name: element for name, _, element, _ in schema}
-    like_types["valid"] = tack.i32
-    replied = routing.reply(answers, like_types)[me]
-    del answers
-    units_of = {name: unit for name, _, _, unit in schema}
-    units_of["valid"] = None
+    def __call__(self, where):
+        from tack import communication as tc
+        from tack.communication._kernels import gather
+        from tack.dataset.algorithms._extract import _vertices
+        from tack.dataset.ghosts import keep_marks
+        from tack.dataset.partitioned import PartitionedDataSet
 
-    out = []
-    start = 0
-    for target, n in zip(targets, counts):
-        kept = dict(target.fields)
+        like, device, origin = self.like, self.device, self.origin
+        dtype, spatial = like.dtype, like.unit
+        me = self.blocks.local.start
+        many = isinstance(where, PartitionedDataSet)
+        targets = list(where) if many else [where]
+        # This rank's targets, their points end to end, relative to the boxes' origin,
+        # as the pieces' probe takes them (an array's through vertices of the boxes'
+        # precision).
+        for i, target in enumerate(targets):
+            if not isinstance(target, DataSet):
+                targets[i] = _vertices(relative_positions(target, origin, spatial), like)
+        points = [relative_positions(t, origin, spatial) for t in targets]
+        counts = [len(p) for p in points]
+        positions = {me: np.concatenate(points) if points else np.zeros((0, 3))}
+        del points
+        routing = tc.Routing(self.blocks, positions, {me: self.bounds}, self.holds)
+        del positions
+        x, _ = routing.send()[me]
+        answers = {}
+        if len(x):
+            with device:
+                values, valid = _evaluated(self.search, self.located, _on(device, x, dtype),
+                                           self.probed, dtype)
+            answers[me] = {**values, "valid": valid}
+            del values, valid
+        del x
+        replied = routing.reply(answers, self.types)[me]
+        del answers, routing
+
+        out = []
+        start = 0
         whole = len(targets) == 1
-        rows_of = None if whole else tack.arange(start, start + n, dtype=tack.i64,
+        for target, n in zip(targets, counts):
+            kept = dict(target.fields)
+            rows = None if whole else tack.arange(start, start + n, dtype=tack.i64,
                                                   device=device)
-        for name in like_types:
-            values = replied[name] if whole else gather(replied[name], rows_of)
-            space = Values(target, "points") if name == "valid" else H1(target)
-            kept[name] = Field(space, values.to_device(target.device), units_of[name])
-        start += n
-        out.append(keep_marks(target, DataSet(target.topology, target.geometry, fields=kept,
-                                              sets=dict(target.sets))))
-    return PartitionedDataSet(out, world=world) if many else out[0]
+            for name in self.types:
+                values = replied[name] if whole else gather(replied[name], rows)
+                space = Values(target, "points") if name == "valid" else H1(target)
+                kept[name] = Field(space, values.to_device(target.device), self.units[name])
+            start += n
+            out.append(keep_marks(target, DataSet(target.topology, target.geometry,
+                                                  fields=kept, sets=dict(target.sets))))
+        return PartitionedDataSet(out, world=self.amr.world) if many else out[0]

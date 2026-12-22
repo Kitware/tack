@@ -322,33 +322,37 @@ def _owners_of(mesh, points, owner, ranks, held):
 
 
 @tack.kernel
-def _gather_windows(src, at, nparts, lo, hi, box_lo, box_hi, start, plus, first, out):
-    # Elements ``first`` on of the windows [lo, hi) of boxes [box_lo, box_hi) end to end
-    # (part p's from ``at[p]``: x fastest, then y, then z), gathered from ``src``, where
-    # part p's box's values start at ``start[p]``; ``plus`` 1 for points (the windows'
-    # corners), 0 for cells. A thread an element, its part by a binary search of ``at``.
-    for e in range(out.shape[0]):
-        g = first + e
+def _gather_window_rows(src, at, rows_at, nparts, lo, hi, box_lo, box_hi, start, plus, row0, nrows,
+                 first, count, out):
+    # Of the windows [lo, hi) of boxes [box_lo, box_hi) end to end -- part p's rows (x
+    # runs, then y, then z) from ``rows_at[p]``, its elements from ``at[p]`` -- rows
+    # ``row0`` on, each row's elements among ``[first, first + count)`` copied from
+    # ``src`` (part p's box's values from ``start[p]``) into ``out`` from ``first``;
+    # ``plus`` 1 for points (the windows' corners), 0 for cells. A thread a row, its
+    # part by a binary search of ``rows_at``.
+    for r in range(nrows):
+        row = row0 + r
         a = tack.i64(0)
         b = tack.i64(nparts)
         while b - a > 1:
             m = (a + b) // 2
-            if at[m] <= g:
+            if rows_at[m] <= row:
                 a = m
             else:
                 b = m
         p = a
-        local = g - at[p]
+        local = row - rows_at[p]
         wx = hi[3 * p] - lo[3 * p] + plus
         wy = hi[3 * p + 1] - lo[3 * p + 1] + plus
-        i = local % wx
-        r = local // wx
-        j = r % wy
-        k = r // wy
+        j = local % wy
+        k = local // wy
         nx = box_hi[3 * p] - box_lo[3 * p] + plus
         ny = box_hi[3 * p + 1] - box_lo[3 * p + 1] + plus
-        out[e] = src[start[p] + (lo[3 * p] - box_lo[3 * p] + i) + nx * (
-            (lo[3 * p + 1] - box_lo[3 * p + 1] + j) + ny * (lo[3 * p + 2] - box_lo[3 * p + 2] + k))]
+        g0 = at[p] + local * wx
+        s = start[p] + (lo[3 * p] - box_lo[3 * p]) + nx * (
+            (lo[3 * p + 1] - box_lo[3 * p + 1] + j) + ny * (lo[3 * p + 2] - box_lo[3 * p + 2] + k))
+        for g in range(max(g0, first), min(g0 + wx, first + count)):
+            out[g - first] = src[s + g - g0]
 
 
 @tack.kernel
@@ -700,34 +704,50 @@ class _Boxes:
 class _Sends:
     """What a rank sends another of its own values: its boxes' parts there (windows
     ``[lo, hi)`` of their level's cells), in box order, each read from its box's values
-    x fastest, then y, then z. Kept as a part each (Tack arrays), never a row or a cell
-    each: the gather finds an element's part by a binary search of the parts' starts
-    (``_gather_windows``)."""
+    by rows (x runs), then y, then z. Kept a part each (Tack arrays, and on the host
+    each part's first element and row), never a row or a cell each: the gather finds a
+    row's part by a binary search of the parts' first rows (``_gather_window_rows``)."""
 
-    def __init__(self, lo, hi, box_lo, box_hi, cell_start, point_start, part_cells,
-                 part_points):
+    def __init__(self, lo, hi, box_lo, box_hi, cell_start, point_start, dimension):
         def i64(a):
             return tack.array(np.ascontiguousarray(np.asarray(a, np.int64).reshape(-1)),
                               tack.i64)
 
+        lo, hi = np.asarray(lo, np.int64), np.asarray(hi, np.int64)
         self.count = len(lo)
-        self.cells = int(np.sum(part_cells))
-        self.points = int(np.sum(part_points))
         self.lo, self.hi = i64(lo), i64(hi)
         self.box_lo, self.box_hi = i64(box_lo), i64(box_hi)
-        self.cell_start, self.point_start = i64(cell_start), i64(point_start)
-        self.cells_at = i64(np.concatenate([[0], np.cumsum(part_cells)]))
-        self.points_at = i64(np.concatenate([[0], np.cumsum(part_points)]))
+        self.start = {0: i64(cell_start), 1: i64(point_start)}
+        #: Per kind (0 cells, 1 points): each part's elements in a row, and its first
+        #: element and first row (and the totals after the last), on the host; the
+        #: firsts on the device too.
+        self.width, self.at, self.rows_at, self.on = {}, {}, {}, {}
+        for plus in (0, 1):
+            extent = hi - lo + plus
+            layers = extent[:, 2] if dimension == 3 else np.ones(len(lo), np.int64)
+            rows = extent[:, 1] * layers
+            self.width[plus] = extent[:, 0]
+            self.at[plus] = np.concatenate([[0], np.cumsum(extent[:, 0] * rows)])
+            self.rows_at[plus] = np.concatenate([[0], np.cumsum(rows)])
+            self.on[plus] = (i64(self.at[plus]), i64(self.rows_at[plus]))
+        self.cells, self.points = int(self.at[0][-1]), int(self.at[1][-1])
 
     def gather(self, src, points, first, count, element):
         """Elements ``[first, first + count)`` of the message: of the windows' points
         (``points``) or cells, read from ``src``, into a new array of ``element``."""
         out = tack.empty((count,), element)
         if count:
-            at, start = ((self.points_at, self.point_start) if points
-                         else (self.cells_at, self.cell_start))
-            _gather_windows(src, at, self.count, self.lo, self.hi, self.box_lo, self.box_hi,
-                            start, 1 if points else 0, first, out)
+            plus = 1 if points else 0
+            at, rows_at, width = self.at[plus], self.rows_at[plus], self.width[plus]
+
+            def row_of(e):
+                p = int(np.searchsorted(at, e, side="right")) - 1
+                return int(rows_at[p] + (e - at[p]) // width[p])
+
+            row0 = row_of(first)
+            _gather_window_rows(src, *self.on[plus], self.count, self.lo, self.hi, self.box_lo,
+                         self.box_hi, self.start[plus], plus, row0,
+                         row_of(first + count - 1) - row0 + 1, first, count, out)
         return out
 
 
@@ -796,8 +816,7 @@ class _Layout:
             g = box[rows]
             with device:
                 self.sends[r] = _Sends(part_lo[rows], part_hi[rows], every[g, 0], every[g, 1],
-                                       cell_start[g], point_start[g], part_cells[rows],
-                                       part_points[rows])
+                                       cell_start[g], point_start[g], d)
         self.halo_cells = int(part_cells[mine].sum())
         self.halo_points = int(part_points[mine].sum())
         ncells = own_cells + self.halo_cells

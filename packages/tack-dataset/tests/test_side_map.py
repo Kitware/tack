@@ -311,6 +311,33 @@ def test_filters_read_the_computed_tables_as_the_explicit_ones(backend, mesh):
             np.testing.assert_array_equal(a, b, err_msg=name)
 
 
+@pytest.mark.parametrize("id_dtype", [tack.i32, tack.i64], ids=["i32", "i64"])
+@pytest.mark.parametrize("mesh", list(_MESHES))
+def test_faces_read_through_their_side_zero_cells(backend, debug, mesh, id_dtype):
+    """``face_geometry`` and ``face_centers`` read each face's corners through its side
+    0's cell (``_side_map.side_zero_views``; a mixed topology's polyhedral faces
+    through their groups), and give, bit for bit, what the faces' own groups give
+    over the explicit tables, with ids of either width, in debug mode too."""
+    from tack.dataset.algorithms.face_geometry import _face_geometry_of
+
+    def run(data):
+        normals, areas = _face_geometry_of(data)
+        return [_host(normals), _host(areas), _host(td.face_centers(data))]
+
+    data = _with_ids(_MESHES[mesh](), id_dtype)
+    walks = _side_map.side_zero_views(data)
+    t = data.topology
+    assert walks is not None
+    assert walks[1] == (t.num_polyhedral_faces if t.mixed else 0)
+    ours = run(data)
+    data = _with_ids(_MESHES[mesh](), id_dtype)
+    t = data.topology
+    t._faces = t._derived(_explicit(t))
+    assert _side_map.side_zero_views(data) is None
+    for a, b in zip(ours, run(data), strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
 def _live():
     gc.collect()
     tack.sync()

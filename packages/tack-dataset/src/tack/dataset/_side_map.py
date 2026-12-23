@@ -430,3 +430,68 @@ def side_info(cells, start, at, side_face, info, bad):
                     tack.atomic_add(bad, 0, 1)
                 o = 0
             info[first + f] = o | (slot << _SLOT_SHIFT)
+
+
+# ── Faces read through their side 0's cells ─────────────────────────
+
+@tack.func
+def side_zero_corners(cells, c, k):
+    """Cell ``c``'s local face ``k`` as the face's row reads it, where the cell is its
+    side 0: the row's number of points (2, 3 or 4, as its kind's ``NUM_POINTS``)
+    and the positions of its four slots, read through the cell's corners
+    (``cells``, a domain view of a shaped group), the last ones repeated past the
+    row. A collapsed face's row (``_walked``) is a choice among the walk's points,
+    so each slot takes the position of the corner whose point it names: the same
+    point, the same value as the face's own view reads, bit for bit."""
+    n = cells.face_num_points(k)
+    p0 = cells.point_id(c, cells.face_corner(k, 0))
+    p1 = cells.point_id(c, cells.face_corner(k, 1))
+    p2 = cells.point_id(c, cells.face_corner(k, 2)) if n >= 3 else _NO_POINT
+    p3 = cells.point_id(c, cells.face_corner(k, 3)) if n == 4 else _NO_POINT
+    row = _walked(n, p0, p1, p2, p3)
+    x0 = cells.corner_position(c, cells.face_corner(k, 0))
+    x1 = cells.corner_position(c, cells.face_corner(k, 1))
+    x2 = cells.corner_position(c, cells.face_corner(k, 2)) if n >= 3 else x1
+    x3 = cells.corner_position(c, cells.face_corner(k, 3)) if n == 4 else x2
+    # The row's slot 1 is p1, p2 or p3; slot 2 p2 or p3; slot 3 p3 (or past the row).
+    y1 = x1 if row[1] == p1 else (x2 if row[1] == p2 else x3)
+    y2 = x2 if row[2] == p2 else x3
+    return _row_points(row), x0, y1, y2, x3
+
+
+def side_zero_views(data):
+    """What a kernel over ``data``'s faces that reads their corners' positions can
+    read them through instead, where the faces are a side map and the geometry is
+    the points' (H1 of order 1): ``(cells, stored)``, the domain views of the
+    shaped cell groups with their face incidence, each to write the faces it is
+    side 0 of (``side_zero_corners``), and the number of faces it must leave to
+    the face groups, ``stored`` (a mixed topology's polyhedral faces, the first
+    ids, whose points are ``face_points``). ``None`` elsewhere.
+
+    The faces' own groups read each face's points through its side 0's cell (half
+    -side, type, offset, face table, connectivity), scattered across the cells;
+    each cell's walk reads them once and in order, and the faces need no groups by
+    kind. On the M6 wing (#780)..."""
+    from tack.dataset.spaces import H1
+
+    topology = data.topology
+    faces = topology.faces()
+    if getattr(faces, "_map", None) is None:
+        return None
+    space = data.geometry.space
+    if not isinstance(space, H1) or space.order != 1 or topology.dimension < 2:
+        return None
+    views = [data.domain_view("cells", group, incidence="faces")
+             for group in data.launch_groups("cells", [])
+             if group.count and group.root in faces.group_starts]
+    stored = faces._map.polyhedral if hasattr(faces._map, "polyhedral") else 0
+    return views, stored
+
+
+def stored_face_groups(data, stored):
+    """The face groups of ``data``'s first ``stored`` faces (a mixed topology's
+    polyhedral faces), which no shaped cell reads as its side 0."""
+    if not stored:
+        return []
+    faces = data.topology.faces()
+    return [g for g in faces.groups(tack.arange(stored, dtype=faces.id_dtype)) if g.count]

@@ -146,7 +146,7 @@ validation round or a merge gate, not for iteration.
 
 ```bash
 uv run pytest packages/tack-core/tests/test_cpu_jit.py   # 1. the files the change touches
-uv run pytest -m quick -n 4                              # 2. a module per area, 80 s on 4 workers
+uv run pytest -m quick -n 4                              # 2. a module per area, 5 min on 4 workers
 uv run pytest -n auto                                    # 3. the whole suite across processes
 ```
 

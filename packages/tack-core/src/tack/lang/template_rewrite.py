@@ -930,11 +930,23 @@ def _own_attribute(owner, name):
     return None
 
 
+def _holds(obj, name):
+    """Whether ``name`` is data of ``obj`` or its class: not a method or a property."""
+    if name in vars(obj):
+        return True
+    for cls in type(obj).__mro__:
+        if name in vars(cls):
+            value = vars(cls)[name]
+            return not callable(value) and not hasattr(type(value), "__get__")
+    return False
+
+
 def _resolve_attribute(node, names, root, strict=True):
     """``root.a.b.attr...``: through the held templates ``a`` and ``b``, ``attr`` as a
     constant or a synthetic name, with any further attributes (an array's
     ``.shape``) read from it. None for a method or a template, which only a call
-    or a longer chain may use; an unknown name raises when ``strict``."""
+    or a longer chain may use; an unknown name raises when ``strict``, and an
+    attribute the object holds under a name with an underscore always does."""
     owner = node
     for k, name in enumerate(names):
         if name in owner.children and k < len(names) - 1:
@@ -942,8 +954,15 @@ def _resolve_attribute(node, names, root, strict=True):
             continue
         base = _own_attribute(owner, name)
         if base is None:
-            if name in owner.methods or name in owner.funcs or name in owner.children \
-                    or not strict:
+            if name in owner.methods or name in owner.funcs or name in owner.children:
+                return None
+            if name.startswith('_') and _holds(owner.obj, name):
+                public = name.strip('_')
+                raise ValueError(
+                    f"{'.'.join([root, *names[:k + 1]])}: kernels do not see a device-class "
+                    f"object's attributes whose names start with an underscore; rename "
+                    f"{name!r}" + (f", for example to {public!r}" if public else ""))
+            if not strict:
                 return None
             raise ValueError(
                 f"Template method references {'.'.join([root, *names[:k + 1]])} which is "

@@ -23,19 +23,6 @@ __all__ = ["connected_components"]
 
 
 @tack.kernel
-def _structured_corners(members, cell_of, cx, cy, px, py, corners):
-    # Each cell's corners of a structured grid, x fastest, in any order.
-    for e in range(members.shape[0]):
-        c = e // corners
-        cell_of[e] = c
-        t = e % corners
-        i = c % cx
-        j = (c // cx) % cy
-        k = c // (cx * cy)
-        members[e] = (i + (t & 1)) + px * ((j + ((t >> 1) & 1)) + py * (k + ((t >> 2) & 1)))
-
-
-@tack.kernel
 def _cells_of_entries(offsets, cell_of):
     for c in range(offsets.shape[0] - 1):
         for e in range(offsets[c], offsets[c + 1]):
@@ -46,7 +33,7 @@ def _cells_of_entries(offsets, cell_of):
 def _hook(cell_of, members, ncells, hidden, labels, changed):
     # Each cell-point entry joins the two trees: the larger root under the
     # smaller (an atomic minimum, so concurrent hooks agree).
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         c = cell_of[e]
         if hidden[c] == 0:
             a = labels[c]
@@ -62,7 +49,7 @@ def _hook(cell_of, members, ncells, hidden, labels, changed):
 @tack.kernel
 def _used_points(cell_of, members, hidden, used):
     # The points a visible cell uses: the ones a radius may join.
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         if hidden[cell_of[e]] == 0:
             used[members[e]] = 1
 
@@ -192,7 +179,7 @@ def _hook_edges(order, runs, keys, owners, forward, normals, cosine, labels, cha
 @tack.kernel
 def _lowest_cells(cell_of, members, hidden, lowest):
     # Each point's lowest visible cell.
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         c = cell_of[e]
         if hidden[c] == 0:
             tack.atomic_min(lowest, members[e], c)
@@ -209,7 +196,7 @@ def _points_take_cells(lowest, ncells, labels):
 @tack.kernel
 def _point_region_pairs(cell_of, members, cell_region, keys):
     # Each cell-point entry as (point, the cell's region).
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         keys[e] = [members[e], cell_region[cell_of[e]]]
 
 
@@ -226,7 +213,7 @@ def _pair_sizes(order, runs, keys, count, sizes):
 @tack.kernel
 def _lowest_kept_cells(cell_of, members, cell_region, lowest):
     # Each point's lowest cell still in a region.
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         c = cell_of[e]
         if cell_region[c] >= 0:
             tack.atomic_min(lowest, members[e], c)
@@ -243,14 +230,10 @@ def _cell_points(data):
     """Each cell's points on the device, as ``(cell of each entry, point ids)``."""
     topology = data.topology
     if isinstance(topology, StructuredTopology):
-        dims = [*topology.point_dims, 1, 1]
-        corners = 2 ** len(topology.point_dims)
-        members = tack.empty((data.num_cells * corners,), tack.i64)
-        cell_of = tack.empty((data.num_cells * corners,), tack.i64)
-        if members.size:
-            _structured_corners(members, cell_of, dims[0] - 1, max(dims[1] - 1, 1), dims[0],
-                                dims[1], corners)
-        return cell_of, members
+        from tack.dataset._structured_incidence import cell_points
+
+        # Computed from each entry's index, stored nowhere (filters-memory.md, D2).
+        return cell_points(topology)
     from tack.dataset.ghosts import _rows
 
     offsets, members = _rows(topology)
@@ -282,7 +265,7 @@ def _labels(data, radius=None, locator=None, periodic=None, feature_angle=None):
     labels = tack.arange(ncells + npoints, dtype=dtype)
     changed = tack.zeros((1,), tack.i32)
     near = None
-    if radius is not None and npoints and members.shape[0]:
+    if radius is not None and npoints and arrays.size_of(members):
         from tack.dataset.algorithms.outliers import _locator
 
         used = tack.zeros((npoints,), tack.u8)
@@ -292,11 +275,11 @@ def _labels(data, radius=None, locator=None, periodic=None, feature_angle=None):
         near = (found.grid(), used)
     if feature_angle is not None:
         _join_across_edges(data, feature_angle, labels, changed)
-        if npoints and members.shape[0]:
+        if npoints and arrays.size_of(members):
             lowest = tack.full((npoints,), ncells, dtype)
             _lowest_cells(cell_of, members, hidden, lowest)
             _points_take_cells(lowest, ncells, labels)
-    while members.shape[0] and feature_angle is None:
+    while arrays.size_of(members) and feature_angle is None:
         changed.fill(0)
         _hook(cell_of, members, ncells, hidden, labels, changed)
         if near is not None:
@@ -521,7 +504,7 @@ def _smallest_split_dropped(data, cell_region, point_region, count, least):
     dtype = cell_region.dtype
     sizes = tack.zeros((count,), dtype)
     cell_of, members = _cell_points(data)
-    total = int(members.shape[0])
+    total = int(arrays.size_of(members))
     if total:
         keys = tack.empty((total,), tack.vec(2, dtype))
         _point_region_pairs(cell_of, members, cell_region, keys)

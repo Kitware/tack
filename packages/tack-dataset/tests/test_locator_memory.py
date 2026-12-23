@@ -201,7 +201,8 @@ def test_each_leaf_holds_the_cells_the_sort_gave_it_in_increasing_id(backend, na
     nleaves = len(offsets) - 1
     np.testing.assert_array_equal(offsets, np.searchsorted(keys, np.arange(nleaves + 1)))
     np.testing.assert_array_equal(cells, expected)        # each leaf in increasing id
-    assert offsets.dtype == np.int32 and cells.dtype == np.int32
+    ids = np.int64 if data.id_dtype == tack.i64 else np.int32    # i64 under --ids=i64
+    assert offsets.dtype == ids and cells.dtype == ids
 
 
 def test_large_leaves_are_sorted_too(backend):

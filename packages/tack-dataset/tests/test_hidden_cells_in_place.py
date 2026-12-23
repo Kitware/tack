@@ -162,7 +162,8 @@ def test_marks_written_through_an_export_are_read_again():
 
 def test_marks_vtk_shares_are_read_again():
     """A VTK image imported without a copy: a cell VTK hides after a clip is left
-    out by the next one."""
+    out by the next one. On the CPU: Metal shares only whole pages of VTK's memory,
+    and two marks are copied there."""
     vtk = pytest.importorskip("vtkmodules.vtkCommonDataModel")
     from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
 
@@ -174,7 +175,8 @@ def test_marks_vtk_shares_are_read_again():
     marks.SetNumberOfTuples(image.GetNumberOfCells())
     marks.Fill(0)
     image.GetCellData().AddArray(marks)
-    data = vtk_to_dataset(image, copy=False)
+    with tack.device("cpu"):
+        data = vtk_to_dataset(image, copy=False)
     assert _two_cells_clipped(data) == 2
     marks.SetValue(0, int(td.Ghosts.HIDDENCELL))
     marks.Modified()

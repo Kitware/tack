@@ -338,9 +338,9 @@ cells of about one size, one uniform grid of bins holds fewer candidates a
 bin, as VTK's `vtkStaticCellLocator` does. Build it with `levels=1` and pass
 it in.
 
-**Walk to the neighbours.** `neighbors=True` tries the face neighbours of the
-cell a particle was last in before searching the locator. On large meshes this
-takes about half the time, for a table of face neighbours (six ids a cell)
+**Walk to the neighbours.** `neighbors=True` walks from the cell a particle
+was last in, across the face the particle lies beyond, a few cells at most,
+before searching the locator. On large meshes this takes about half the time, for a table of face neighbours (six ids a cell)
 that the locator keeps. On surfaces and polyhedra it changes nothing, nor on
 images and rectilinear grids, whose locator finds cells by arithmetic as
 cheaply.

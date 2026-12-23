@@ -108,9 +108,9 @@ def streamlines(data, field, seeds, step_size, steps, integrator="rk4", locator=
         The length after which a path stops (any integrator), its last step
         landing on it in the length unit.
     neighbors : bool, optional
-        Whether to try the face neighbours of the cell a particle was last
-        found in before searching the locator's bins (default false), as
-        ``advect`` does.
+        Whether to walk from the cell a particle was last found in, across
+        the faces it lies beyond, before searching the locator's bins
+        (default false), as ``advect`` does.
     terminal_speed : float or quantity, optional
         The speed, in the velocity's unit (as ``vtkStreamTracer``'s), at or
         below which a path ends at its first point there, so a path stops

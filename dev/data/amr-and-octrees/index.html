@@ -6740,10 +6740,12 @@ what it gives box by box:</p>
   <code>cell_geometry</code>, <code>cell_quality</code>, <code>project</code>, <code>gradients</code>, <code>flow_quantities</code>.
   Each gives a field on the box set, which <code>amr.with_field</code> puts on the boxes.</li>
 <li><strong>Finite differences:</strong> <code>finite_differences</code> of point or cell data, orders 2, 4
-  and 6, first and second derivatives, over the box set grown by <code>order // 2</code>
-  ghost cells (<code>amr.box_set(layers=n)</code>, the hierarchy's ghost layer as one box
-  set), so the stencils cross box faces instead of turning one-sided there: each
-  box's points as the box grown by <code>ghost_cells</code> gives them.</li>
+  and 6, first and second derivatives, each box's points (cells) as the box grown
+  by <code>order // 2</code> ghost cells (<code>ghost_cells</code>) gives them, so the stencils cross box
+  faces instead of turning one-sided there. No grown box set is made: a stencil
+  reads a neighbour outside its box where it is, a sibling's or the coarser
+  level's, by the rules <code>ghost_cells</code> fills ghosts with (over MPI ranks, from a
+  halo of the one field).</li>
 <li><strong>Integrals:</strong> <code>integrate</code>, each region counted once, at its finest level (the
   box set masks refined cells); over MPI ranks the ranks' sums added.</li>
 <li><strong>New geometry:</strong> <code>threshold</code>, <code>contour</code>, <code>slice</code>, <code>slice_plane</code>, <code>clip</code>,
@@ -6774,7 +6776,8 @@ is its side 0, as on any mesh, even on a box's lower boundary.</p>
 <p>Given the hierarchy itself, they work across boxes and levels:</p>
 <ul>
 <li><strong><code>upwind_flux(amr, name, velocity)</code></strong> reads each face's two cells across box
-  faces, from a sibling or the coarser level, so the two copies of a face siblings
+  faces, from a sibling or the coarser level, where they are (as
+  <code>finite_differences</code> reads its neighbours), so the two copies of a face siblings
   share agree.</li>
 <li><strong>The reflux.</strong> <code>net_flux</code>, <code>divergence</code> and <code>perot</code> of the hierarchy replace a
   coarse face against a finer level with the fine faces over it: their sum, so what

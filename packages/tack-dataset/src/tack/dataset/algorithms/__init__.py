@@ -10,6 +10,7 @@ from types import ModuleType as _ModuleType
 
 __all__ = [
     "CellGeometry",
+    "Cuts",
     "EdgeKind",
     "FaceGeometry",
     "FlowQuantities",
@@ -61,6 +62,7 @@ __all__ = [
     "interpolate",
     "isovolume",
     "jump",
+    "kd_cuts",
     "log_values",
     "magnitude",
     "mask",
@@ -75,6 +77,7 @@ __all__ = [
     "point_normals",
     "probe",
     "project",
+    "redistribute",
     "remove_ghosts",
     "shrink",
     "slice",
@@ -104,6 +107,7 @@ __all__ = [
 
 _MODULES = {
     "CellGeometry": "cell_geometry",
+    "Cuts": "redistribute",
     "EdgeKind": "feature_edges",
     "FaceGeometry": "face_geometry",
     "FlowQuantities": "flow_quantities",
@@ -111,6 +115,7 @@ _MODULES = {
     "ParticleStatus": "advect",
     "Statistics": "statistics",
     "average_down": "amr_ghosts",
+    "kd_cuts": "redistribute",
     "slice_plane": "slice",
     "sph_density": "sph",
     "sph_interpolate": "sph",

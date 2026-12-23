@@ -1192,7 +1192,7 @@ def test_every_algorithm_has_a_wrapper():
     later = {"update_ghosts", "net_flux", "divergence", "perot", "contour", "slice_plane", "clip", "threshold",
              "extract_surface", "tetrahedralize", "surface_normals", "connected_components",
              "streamlines", "probe", "gradients", "point_elevation", "cell_quality",
-             "ghost_cells", "generate_global_ids", "merge_pieces"}
+             "ghost_cells", "generate_global_ids", "merge_pieces", "redistribute", "kd_cuts"}
     camel = {n: "".join(part.capitalize() for part in n.split("_")) for n in names - later}
     missing = [n for n, c in camel.items() if not hasattr(ta, c)]
     assert not missing

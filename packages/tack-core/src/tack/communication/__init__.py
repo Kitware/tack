@@ -10,7 +10,11 @@ over them:
 
 - `Blocks.exchange`: messages, each a dict of named Tack arrays, from any
   block to any block. Neighbour exchange and routing by destination are the
-  same call.
+  same call; with ``sources``, between known partners without a collective.
+- `Blocks.arrivals`: an exchange between known partners, each message
+  yielded as it arrives (a compositor's rounds).
+- `Blocks.flag` and `Blocks.until_all`: a word one rank raises for every
+  rank (a press that stops work), and a barrier that keeps polling.
 - `Blocks.all_reduce`, `Blocks.all_gather`, `Blocks.exclusive_scan`: small
   host values combined over every block, in global-id order, so the result
   does not depend on how blocks are assigned.
@@ -39,6 +43,6 @@ from ._blocks import Blocks
 from ._plan import Plan
 from ._route import Routing
 from ._sort import sort_by_key
-from ._world import World
+from ._world import Flag, World
 
-__all__ = ["Blocks", "Plan", "Routing", "World", "sort_by_key"]
+__all__ = ["Blocks", "Flag", "Plan", "Routing", "World", "sort_by_key"]

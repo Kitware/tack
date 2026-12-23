@@ -330,6 +330,11 @@ def test_openpmd_refinement(tmp_path, consistent_units):
     assert joined is not None
     assert sum(np.count_nonzero(b.ghosts.cells.numpy() & Ghosts.REFINEDCELL)
                for b in data.levels[0]) == 4
+    # Dealt by space, it carries its cuts, in world coordinates from (10, 20) (#707).
+    assert data.cuts is not None and data.cuts.regions[0][0] == 10.0
+    assert read_series(path, dtype=tack.f64, partition=data.cuts).cuts is data.cuts
+    with pytest.raises(ValueError, match="partition must be"):
+        read_series(path, partition="file")
 
 
 def test_openpmd_refined_chunks_dealt_by_space(tmp_path, mpiexec):
@@ -346,7 +351,9 @@ def test_openpmd_refined_chunks_dealt_by_space(tmp_path, mpiexec):
         mesh = it.meshes["rho" if lv == 0 else "rho_lvl1"]
         mesh.axis_labels = ["x", "y"]
         mesh.grid_spacing = [1. / (1 + lv)] * 2
-        mesh.grid_global_offset = [0., 0.]
+        # Off the world's origin: the cuts it carries and reads into are in world
+        # coordinates (#707).
+        mesh.grid_global_offset = [3., 5.]
         c = mesh[io.Mesh_Record_Component.SCALAR]
         c.reset_dataset(io.Dataset(np.dtype("f8"), [n, n]))
         c.position = [.5, .5]

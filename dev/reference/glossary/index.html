@@ -7429,7 +7429,7 @@ devices, instead of on files it writes.</p>
 <h3 id="locator">locator<a class="headerlink" href="#locator" title="Permanent link">&para;</a></h3>
 <p>A search structure that finds the cell holding a point (<code>CellLocator</code>) or the
 points near a point (<code>PointLocator</code>). A topology keeps the locator it builds,
-so later searches reuse it.</p>
+so later searches reuse it, until <code>release_locator()</code> frees the cell locator.</p>
 <p><em>VTK:</em> <code>vtkCellLocator</code>, <code>vtkStaticCellLocator</code>, <code>vtkStaticPointLocator</code> ·
 <em>ParaView:</em> — · <em>Viskores:</em> <code>CellLocatorTwoLevel</code>, <code>CellLocatorUniformGrid</code>,
 <code>CellLocatorRectilinearGrid</code>, <code>PointLocatorSparseGrid</code></p>

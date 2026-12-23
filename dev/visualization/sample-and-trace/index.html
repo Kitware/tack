@@ -6399,6 +6399,11 @@ nothing: it finds a point's cell from the point's position along each axis.</p>
 <code>copyto</code>), the kept one is rebuilt, and one you built is refused, since its
 bins describe the old mesh. Positions changed through memory shared with
 another library are not seen, so build a new locator then.</p>
+<p>The kept locator is the one structure a topology keeps for later calls. Its
+cell bins hold about six cell ids a cell, 1.1 GB on DLR's 46.9M-cell M6 wing,
+and <code>tack.memory_info()</code> counts them as it counts every Tack array
+(<code>locator.nbytes</code> gives its own). <code>data.topology.release_locator()</code> frees it,
+and the next call that needs one builds it again.</p>
 <p><code>probe</code> also takes AMR datasets and octrees, as VTK's <code>vtkAMRResampleFilter</code>
 and <code>vtkHyperTreeGridProbeFilter</code> do (<a href="../adaptive-data/">adaptive data</a>), and
 datasets in pieces over MPI ranks (<a href="../over-pieces/">filters over pieces</a>). See

@@ -17,6 +17,7 @@ from test_amr_fluxes import _hidden_hierarchy, _nested
 
 import tack
 import tack.dataset as td
+from tack.lang.types import get_default_float, set_default_float
 
 pytestmark = pytest.mark.quick
 
@@ -200,6 +201,24 @@ def test_windows_and_reads_in_place_give_the_same(monkeypatch, case, name, order
     np.testing.assert_array_equal(results[1], results[0])
     np.testing.assert_array_equal(results[2], results[0])
     assert np.isfinite(results[0]).any()
+
+
+@pytest.mark.parametrize("name", ["p", "p64", "c64"])
+@pytest.mark.parametrize("order, derivative", [(2, 2), (4, 2), (6, 1)])
+def test_windows_of_f64_boxes(monkeypatch, f64_backend, name, order, derivative):
+    """Boxes with f64 positions, whose derivatives are f64 (an f32 field's too): a window
+    holds f64 values, and the stencils give what they do in place, bit for bit."""
+    before = get_default_float()
+    set_default_float(tack.f64)
+    try:
+        amr = _hierarchy("hidden 3d")
+        ours = td.finite_differences(amr, name, order=order, derivative=derivative).values
+        monkeypatch.setattr(fd, "_READ_IN_PLACE", {(order, derivative)})
+        theirs = td.finite_differences(amr, name, order=order, derivative=derivative).values
+    finally:
+        set_default_float(before)
+    assert ours.numpy().dtype == np.float64
+    np.testing.assert_array_equal(ours.numpy(), theirs.numpy())
 
 
 @pytest.mark.parametrize("d", [1, 2, 3])

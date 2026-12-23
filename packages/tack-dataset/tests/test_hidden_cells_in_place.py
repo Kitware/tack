@@ -124,12 +124,20 @@ def _two_cells_clipped(data):
     return td.clip(data, "f", 0.5).num_cells
 
 
+def _numpy_reads():
+    """The default device where NumPy can import its arrays through DLPack (the CPU,
+    Metal's unified memory), else the CPU: a discrete GPU's are refused there."""
+    device = tack.get_default_device()
+    return device if device.type in ("cpu", "metal") else tack.device("cpu")
+
+
 def test_marks_written_through_an_export_are_read_again():
     """Marks handed out through DLPack may be written outside Tack, which changes no
     token: ``_has`` scans them every call, so a cell hidden through the export is
     left out by the next clip (the first clip's answer, kept, let it through)."""
-    data = td.uniform_grid((3, 2, 2))
-    data.ghosts = td.Ghosts(cells=tack.zeros((data.num_cells,), tack.u8))
+    device = _numpy_reads()
+    data = td.uniform_grid((3, 2, 2), device=device)
+    data.ghosts = td.Ghosts(cells=tack.zeros((data.num_cells,), tack.u8, device=device))
     assert _two_cells_clipped(data) == 2
     view = np.from_dlpack(data.ghosts.cells)
     view[0] = td.Ghosts.HIDDENCELL
@@ -165,9 +173,9 @@ def test_imports_and_exports_are_flagged_as_shared():
     not."""
     from tack.arrays import _outside
 
-    plain = tack.zeros((8,), tack.u8)
+    plain = tack.zeros((8,), tack.u8, device=_numpy_reads())
     assert not _outside(plain)
-    exported = tack.zeros((8,), tack.u8)
+    exported = tack.zeros((8,), tack.u8, device=_numpy_reads())
     np.from_dlpack(exported)
     assert _outside(exported) and _outside(exported[2:5])
     host = np.zeros(8, np.uint8)
@@ -180,7 +188,7 @@ def test_a_dlpack_device_query_shares_nothing():
     from tack.arrays import _outside
     from tack.dataset.ghosts import _has
 
-    marks = tack.zeros((1000,), tack.u8)
+    marks = tack.zeros((1000,), tack.u8, device=_numpy_reads())
     assert not _has(marks, td.Ghosts.REFINEDCELL)
     marks.__dlpack_device__()
     assert not _outside(marks)

@@ -144,7 +144,7 @@ def test_faces_edges_and_field_storage_views():
         _check(data.domain_view(domain, group))
     text = tack.inspect_template(soa.view(group := next(
         g for g in data.launch_groups("cells", [soa]) if g.count)))
-    assert ", soa, cpu" in text
+    assert f", soa, {soa.values.device}" in text
 
 
 def test_a_field_views_corner_value_names_the_dof_it_reads():

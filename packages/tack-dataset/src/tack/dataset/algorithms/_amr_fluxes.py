@@ -6,8 +6,10 @@
 (``_box_faces``, D5) carry fluxes that cross box faces and agree across levels.
 
 - **Upwind fluxes across box faces (D6, ``hierarchy_upwind``).** A face's two cells are
-  read in the box set grown by one ghost layer (``amr.box_set(layers=1)``): a cell
-  inside the face's box, or a ghost, a sibling's value or the coarser level's cell's.
+  read as the box grown by one ghost layer holds them, in place, through the
+  hierarchy's neighbour reader (``tack.dataset._neighbours``; the AMR memory plan's
+  D5): a cell inside the face's box, or a ghost, a sibling's value or the coarser
+  level's cell's, with no grown box set.
   So the two copies of a face two siblings share read the same two values and agree,
   and a face on the domain's boundary, outside which the box was not grown, takes its
   one cell's, as a mesh's boundary face does.
@@ -28,12 +30,11 @@ of one level has nothing to reflux."""
 import numpy as np
 
 import tack
+from tack import arrays
 from tack.dataset.ghosts import Ghosts
 
 __all__ = ["hierarchy_upwind", "refluxed"]
 
-#: ``Ghosts.HIDDENCELL``: a ghost no box filled.
-_HIDDEN = tack.constant(int(Ghosts.HIDDENCELL), tack.i32)
 #: ``Ghosts.REFINEDCELL``: a cell a finer level covers.
 _REFINED = tack.constant(int(Ghosts.REFINEDCELL), tack.i32)
 
@@ -75,49 +76,46 @@ def _area(spacing, b, a, d):
 
 
 @tack.func
-def _grown_cell(grown_lo, grown_cells, grown_start, b, q0, q1, q2, d):
-    """The grown box set's cell of box ``b`` at level index ``q``, or -1 outside the
-    grown box (beyond the domain)."""
-    g0 = q0 - grown_lo[3 * b]
-    g1 = q1 - grown_lo[3 * b + 1]
-    g2 = q2 - grown_lo[3 * b + 2]
-    nx = grown_cells[3 * b]
-    ny = grown_cells[3 * b + 1]
-    nz = grown_cells[3 * b + 2]
-    out = -1 + 0 * q0
-    if g0 >= 0 and g0 < nx and g1 >= 0 and g1 < ny and (d == 2 or (g2 >= 0 and g2 < nz)):
-        out = grown_start[b] + g0 + nx * (g1 + ny * g2)
-    return out
+def _ghost(reader, gid, elo, ehi, b, q0, q1, q2, d):
+    """The cell at level index ``q`` as box ``b`` grown by one ghost layer holds it
+    (``reader``, the hierarchy's ``Neighbours``; ``elo``, ``ehi`` the grown box):
+    ``(value, 1)``, or ``(_, 0)`` where it is hidden or past the grown box (beyond
+    the domain)."""
+    inside = (q0 >= elo[3 * b] and q0 < ehi[3 * b] and q1 >= elo[3 * b + 1]
+              and q1 < ehi[3 * b + 1]
+              and (d == 2 or (q2 >= elo[3 * b + 2] and q2 < ehi[3 * b + 2])))
+    v = reader.value(0 * q0)
+    ok = 0 * q0
+    if inside:
+        v, h = reader.cell(gid[b], q0, q1, q2)
+        ok = 1 - h
+    return v, ok
 
 
 @tack.kernel
-def _upwind(cells, lo, spacing, grown_lo, grown_cells, grown_start, marks, values,
-            vx, vy, vz, d, out):
+def _upwind(cells, lo, spacing, reader, gid, elo, ehi, vx, vy, vz, d, width, comp, out):
     # Each face: (v . n) * area * u, u the cell's the flow leaves, the one below the
     # face for a flow along +axis, else the one above; a face with one cell takes it.
     # The velocity is floating, as the dataset's upwind_flux takes it, whatever the
-    # field's type.
+    # field's type. A component of the field a launch, ``out[f * width + comp]``.
     for c in cells:
         for a in range(d):
             for up in range(2):
                 if _handles(cells, c, a, up):
                     f, b, q0, q1, q2 = _face_of(cells, c, a, up, lo)
                     vn = vx if a == 0 else (vy if a == 1 else vz)
-                    below = _grown_cell(grown_lo, grown_cells, grown_start, b,
-                                        q0 - (1 if a == 0 else 0), q1 - (1 if a == 1 else 0),
-                                        q2 - (1 if a == 2 else 0), d)
-                    above = _grown_cell(grown_lo, grown_cells, grown_start, b, q0, q1, q2, d)
-                    if below >= 0 and (tack.i32(marks[below]) & _HIDDEN) != 0:
-                        below = -1
-                    if above >= 0 and (tack.i32(marks[above]) & _HIDDEN) != 0:
-                        above = -1
-                    cell = below
-                    if (vn < 0.0 and above >= 0) or below < 0:
-                        cell = above
-                    if cell >= 0:
-                        out[f] = vn * _area(spacing, b, a, d) * values[cell]
+                    below, has_below = _ghost(reader, gid, elo, ehi, b,
+                                              q0 - (1 if a == 0 else 0),
+                                              q1 - (1 if a == 1 else 0),
+                                              q2 - (1 if a == 2 else 0), d)
+                    above, has_above = _ghost(reader, gid, elo, ehi, b, q0, q1, q2, d)
+                    u = below
+                    if (vn < 0.0 and has_above == 1) or has_below == 0:
+                        u = above
+                    if has_below == 1 or has_above == 1:
+                        out[f * width + comp] = vn * _area(spacing, b, a, d) * u
                     else:
-                        out[f] = 0.0 * vn       # both cells hidden: nothing flows
+                        out[f * width + comp] = 0.0 * vn       # both hidden: nothing flows
 
 
 @tack.func
@@ -338,30 +336,37 @@ def refluxed(amr, data, flux, mean):
 
 def hierarchy_upwind(amr, data, name, velocity):
     """The upwind fluxes of cell field ``name`` on the box set ``data``'s faces, each
-    face's cells read in the box set grown by one ghost layer (the module's
-    docstring)."""
-    from tack.arrays import materialize
-    from tack.dataset.carry import _like
+    face's cells read as the box set grown by one ghost layer holds them, in place,
+    through the hierarchy's neighbour reader (``_neighbours``; the module's
+    docstring). Collective over the hierarchy's ranks (its halo)."""
+    from tack.dataset._neighbours import components, neighbours
+    from tack.dataset.algorithms._common import _field
 
-    grown = amr.box_set(fields=[name], layers=1)
+    values = _field(data, name).values
+    marks = data.ghosts.cells if data.ghosts is not None else None
+    if marks is None:
+        with data.device:
+            marks = tack.zeros((max(data.num_cells, 1),), tack.u8)
+    reading = neighbours(amr, data, name, marks, "cells", 1)
     faces = data.topology.faces()
-    gtop = grown.topology
-    cells = np.asarray(gtop.box_cells, np.int64).reshape(-1, 3)
-    if len(cells) != len(data.topology.box_cells):
-        raise AssertionError("the grown box set's boxes are not the box set's")
-    lo = np.asarray(gtop.box_lo, np.int64).reshape(-1, 3)
-    starts = np.concatenate([gtop.cell_start.numpy().astype(np.int64)[:len(cells)],
-                             [grown.num_cells]])
-    values = materialize(grown.fields[name].values)
-    out = _like(values, faces.num_faces)
+    width = arrays.width_of(values)
+    dtype = tack.vec(width, arrays.dtype_of(values)) if width else arrays.dtype_of(values)
+    out = tack.empty((faces.num_faces,), dtype, device=data.device)
+    target = out._scalar_view() if width else out
+    ext = reading.extent
+
+    def i64(a):
+        a = np.ascontiguousarray(np.asarray(a, np.int64).reshape(-1))
+        return tack.array(a if len(a) else np.zeros(3, np.int64), tack.i64)
+
     with data.device:
         corners = _corners(data)
-        grown_lo = tack.array(lo.reshape(-1), tack.i64)
-        grown_cells = tack.array(cells.reshape(-1), tack.i64)
-        grown_start = tack.array(starts, tack.i64)
-        for group in data.launch_groups("cells", []):
-            if group.count:
-                _upwind(data.domain_view("cells", group, incidence="faces"), corners,
-                        data.geometry.values.spacing, grown_lo, grown_cells, grown_start,
-                        grown.ghosts.cells, values, *velocity, amr.dimension, out)
+        gid, elo, ehi = i64(reading.gid), i64(ext[:, 0]), i64(ext[:, 1])
+        for comp, (own, vs, vo) in enumerate(components(values)):
+            reader = reading.reader(own, vs, vo, comp)
+            for group in data.launch_groups("cells", []):
+                if group.count:
+                    _upwind(data.domain_view("cells", group, incidence="faces"), corners,
+                            data.geometry.values.spacing, reader, gid, elo, ehi, *velocity,
+                            amr.dimension, width or 1, comp, target)
     return out

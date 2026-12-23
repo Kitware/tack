@@ -21,8 +21,6 @@ import tack.dataset as td
 from tack.dataset.ghosts import visible
 from tack.dataset.locator import cached_locator
 
-pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
-
 
 def _bits(a):
     return np.asarray(a).view(np.uint8)

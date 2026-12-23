@@ -33,6 +33,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack import communication as tc
+from tack.dataset._stop import Stopped, _unchecked, stopping
 from tack.dataset.algorithms._advection import (
     HANDOFF,
     SPATIAL_BOUNDS,
@@ -397,8 +398,19 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
     pending, finished = _seeded(blocks, seeds, pieces[0], steps, resume=not record)
     time_unit = _time_unit(data, field, resolved)
     traced = {g: [] for g in blocks.local}
+    # Over ranks a rank stops only with the others (stop_when): the rounds decide
+    # together, and a piece's launches do not look alone.
+    alone = blocks.world.size == 1
+
+    def round_status():
+        return stopping(), any(len(pending[g]) for g in blocks.local)
+
     for _ in range(int(steps) + 2):
-        if not blocks.all_reduce({g: len(pending[g]) for g in blocks.local}):
+        # Propagate callback failures before acting on a stop or on exhausted work.
+        stops, in_flight = zip(*agree(blocks.world, round_status))
+        if any(stops):
+            raise Stopped("stopped by its caller")
+        if not any(in_flight):
             break
         arrived, outside, extended = _route(blocks, pieces, locators, boxes, pending,
                                             None if route is None else route.holds)
@@ -411,11 +423,12 @@ def _rounds(data, field, seeds, step_size, steps, integrator, record, who, unit=
                         break
         for g in blocks.local:
             finished[g].append(outside[g])
-            pending[g], done = _advance(pieces[g - blocks.local.start],
-                                        fields[g - blocks.local.start],
-                                        arrived[g], step_size, steps, integrator, record,
-                                        traced[g], unit, neighbors, adaptive,
-                                        None if route is None else route.run)
+            with _unchecked(not alone):
+                pending[g], done = _advance(pieces[g - blocks.local.start],
+                                            fields[g - blocks.local.start],
+                                            arrived[g], step_size, steps, integrator,
+                                            record, traced[g], unit, neighbors, adaptive,
+                                            None if route is None else route.run)
             finished[g].append(done)
     else:
         raise RuntimeError("particles were still in flight after a round per step")

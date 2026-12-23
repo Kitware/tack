@@ -67,6 +67,12 @@ reads the object's attributes and turns each one into part of the kernel:
 | another device-class object | `self.base = base` | its attributes, in turn |
 | a `@tack.func` function | `self.profile = linear` | inlined where it is called |
 
+An attribute whose name starts with an underscore, on the object or its
+class, stays in Python: kernels do not see it. Use such a name for what only the
+Python side needs, such as a cache. A `@tack.func` method that reads
+`self._value` is refused when the kernel compiles, so store the number as
+`self.value`. The names of the methods themselves may start with an underscore.
+
 Inlining means that the method's body replaces each call when the kernel
 compiles. A method call therefore costs nothing at run time, and methods
 can call each other through `self`.

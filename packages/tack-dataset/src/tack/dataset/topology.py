@@ -1354,6 +1354,10 @@ class StructuredTopology(_Topology):
     point_dims = _Fixed("The number of points along each axis.")
     offset = _Fixed("The grid index of its first point in a larger grid, one per axis.")
 
+    # Its point links, computed from a point's index: kept, as they store nothing
+    # (another topology's are derived per call).
+    _point_links = None
+
     def __init__(self, point_dims, id_dtype=None, device=None, offset=None):
         point_dims = tuple(int(d) for d in point_dims)
         if not 1 <= len(point_dims) <= 3 or min(point_dims) < 2:

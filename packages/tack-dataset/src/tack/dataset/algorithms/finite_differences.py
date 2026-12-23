@@ -553,9 +553,11 @@ def _fill_window(where, gstart, gfirst, gshift, base, count, values, marks):
             marks[s] = h
 
 
-#: The highest order whose stencils read their neighbours in place; those of the higher
-#: orders, which read many more outside their box, read them from a window.
-_MOST_IN_PLACE = 2
+#: The ``(order, derivative)`` whose stencils read their neighbours in place, each read
+#: through the reader. The others read many more outside their box (a mixed second
+#: derivative squares the stencil), and more often than there are ghosts: they read
+#: them from a window, where each ghost is found once.
+_READ_IN_PLACE = {(2, 1)}
 
 #: The entries of grown boxes a window holds: whole boxes up to this many, or a slab
 #: of a box that has more (`_windows_of`).
@@ -733,29 +735,32 @@ def _hierarchy_reading(amr, own, name, kind, layers, dtype):
                 for comp, (values, vs, vo) in enumerate(components(field.values))], width
 
 
-def _in_windows(where, cap, dtype):
-    """The boxes of ``where`` (`_hierarchy_reading`'s view of a component) a window at a
-    time (`_windows_of`): for each, the `_InWindow` holding it, its values and marks
-    read through ``where`` into one scratch every window reuses, and its first own
-    entry and their number."""
+def _in_windows(views, cap, dtype):
+    """The boxes of ``views`` (`_hierarchy_reading`'s, one a component) a window at a
+    time (`_windows_of`): for each and each component, the component, the
+    `_InWindow` holding its values and marks, read through its view into the one
+    scratch every window reuses, and the window's first own entry and their number."""
     from tack.dataset.box_set import _bucket_shift, _buckets
 
-    own, grown, offset = (a.numpy().reshape(-1, 3) for a in (where.own, where.grown,
-                                                             where.offset))
-    windows = _windows_of(own, grown, offset, cap, where.d)
+    boxes = views[0]
+    own, grown, offset = (a.numpy().reshape(-1, 3) for a in (boxes.own, boxes.grown,
+                                                             boxes.offset))
+    windows = _windows_of(own, grown, offset, cap, boxes.d)
     gstart = np.concatenate([[0], np.cumsum(np.prod(grown, axis=1))]).astype(np.int64)
     shift = _bucket_shift(gstart)
-    most = max(count for *_, count in windows)
+    most = max(size for *_, size in windows)
     values = tack.empty((most,), dtype)
-    marks = tack.empty((most if where.masked.max() else 1,), tack.u8)
-    gstart, gfirst = tack.array(gstart, tack.i64), tack.array(_buckets(gstart, shift), tack.i64)
-    view = _InWindow(values, marks, gstart, where.starts, where.first, where.shift, where.own,
-                     where.grown, where.offset, where.masked, where.positions, where.centres,
-                     where.cstart, where.points)
+    marks = tack.empty((most if boxes.masked.numpy().any() else 1,), tack.u8)
+    gfirst = tack.array(_buckets(gstart, shift), tack.i64)
+    gstart = tack.array(gstart, tack.i64)
+    window = _InWindow(values, marks, gstart, boxes.starts, boxes.first, boxes.shift, boxes.own,
+                       boxes.grown, boxes.offset, boxes.masked, boxes.positions, boxes.centres,
+                       boxes.cstart, boxes.points)
     for begin, count, base, size in windows:
-        _fill_window(where, gstart, gfirst, shift, base, size, values, marks)
-        view.base = base
-        yield view, begin, count
+        window.base = base
+        for comp, view in enumerate(views):
+            _fill_window(view, gstart, gfirst, shift, base, size, values, marks)
+            yield comp, window, begin, count
 
 
 def _of_hierarchy(amr, name, order, derivative):
@@ -763,7 +768,9 @@ def _of_hierarchy(amr, name, order, derivative):
     its box grown by ``order // 2`` ghost cells (the centered stencils' reach, as
     ``ghost_cells`` grows it) alone gives it, the ghosts read where they are
     (`_InPlace`: the box's own entries, a sibling's, the coarser level's, through
-    the hierarchy's neighbour reader); a field on the box set (``amr.box_set()``),
+    the hierarchy's neighbour reader), by the stencils themselves or, for all but
+    order 2's gradient, into a window of the grown boxes that the stencils read
+    (`_in_windows`); a field on the box set (``amr.box_set()``),
     which ``with_field`` puts on the boxes."""
     if not isinstance(name, str):
         raise TypeError("finite_differences of an AMRDataSet takes a field by name")
@@ -794,19 +801,17 @@ def _of_hierarchy(amr, name, order, derivative):
     with own.device:
         if derivative == 2:
             starts2, lengths2, weights2, cap2, span2 = _table(order, 2, dtype)
-        for comp, view in enumerate(where):
-            if order > _MOST_IN_PLACE:
-                parts = _in_windows(view, cap1 if derivative == 1 else cap2, dtype)
+        if (order, derivative) in _READ_IN_PLACE:
+            parts = [(comp, view, 0, n) for comp, view in enumerate(where)]
+        else:
+            parts = _in_windows(where, cap1 if derivative == 1 else cap2, dtype)
+        for comp, grid, begin, count in parts:
+            if derivative == 1:
+                _box_gradient(grid, width, comp, nan, cap1, starts1, lengths1, weights1, span1,
+                              begin, count, target)
             else:
-                parts = [(view, 0, n)]
-            for grid, begin, count in parts:
-                if derivative == 1:
-                    _box_gradient(grid, width, comp, nan, cap1, starts1, lengths1, weights1,
-                                  span1, begin, count, target)
-                else:
-                    _box_hessian(grid, width, comp, nan, cap1, starts1, lengths1, weights1,
-                                 span1, cap2, starts2, lengths2, weights2, span2, begin, count,
-                                 target)
+                _box_hessian(grid, width, comp, nan, cap1, starts1, lengths1, weights1, span1,
+                             cap2, starts2, lengths2, weights2, span2, begin, count, target)
     return Field(space, out, unit)
 
 
@@ -863,8 +868,9 @@ def finite_differences(data, field, order=2, derivative=1):
     (``ghost_cells``: the siblings' values or the coarser level's), so
     stencils cross box faces instead of turning one-sided there. The
     neighbours outside a box are read where they are, by the rules
-    ``ghost_cells`` fills ghosts with, with no grown copy of the hierarchy;
-    over MPI ranks, from a halo of the field. ``amr.with_field`` puts the
+    ``ghost_cells`` fills ghosts with, with no grown copy of the hierarchy
+    (at most a few of its boxes grown at a time, in a small scratch); over
+    MPI ranks, from a halo of the field. ``amr.with_field`` puts the
     result on the boxes.
 
     Parameters

@@ -226,8 +226,8 @@ def test_windows_of_f64_boxes(monkeypatch, f64_backend, name, order, derivative)
 def test_windows_hold_every_stencil(monkeypatch, d, window):
     """`_windows_of`: the windows' own entries are the boxes', in order, each once; each
     window holds every grown entry within a stencil's reach of its own along each
-    axis; and none is larger than the bound but a slab of a box that is, which has no
-    more than twice the reach of its own layers when it is."""
+    axis; and one larger than the bound is a slab with at most twice the reach in
+    layers of its own."""
     monkeypatch.setattr(fd, "_WINDOW", window)
     cap, layers = 5, 2
     rng = np.random.default_rng(d)

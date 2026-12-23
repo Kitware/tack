@@ -569,8 +569,9 @@ def _windows_of(own, grown, offset, cap, d):
     ``(first own entry, own entries, first grown entry, grown entries)`` each. A
     window is as many whole boxes as ``_WINDOW`` grown entries hold; a larger box goes
     by slabs along its last axis, each with the ``cap`` layers a stencil may reach on
-    either side and at least ``2 * cap`` of its own, so that its own are no less than
-    a third of it."""
+    either side and at least ``2 * cap`` of its own (but the last), so that half of
+    what it fills is its own: at most ``4 * cap`` layers where those alone pass
+    ``_WINDOW``."""
     counts = np.prod(own, axis=1)
     sizes = np.prod(grown, axis=1)
     starts = np.concatenate([[0], np.cumsum(counts)])

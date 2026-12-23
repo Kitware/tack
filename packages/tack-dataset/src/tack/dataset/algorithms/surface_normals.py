@@ -274,13 +274,13 @@ def _loop_corner_cells(cells, start, corners, out):
 
 @tack.kernel
 def _link_flags(links, entry_cells, marks, flags):
-    for i in range(links.shape[0]):
+    for i in range(len(links)):
         flags[i] = 0 if (tack.i32(marks[entry_cells[links[i]]]) & 40) != 0 else 1
 
 
 @tack.kernel
 def _kept_links(links, flags, slots, out):
-    for i in range(links.shape[0]):
+    for i in range(len(links)):
         if flags[i] == 1:
             out[slots[i]] = links[i]
 
@@ -295,15 +295,15 @@ def _kept_offsets(offsets, slots, total, kept, out):
 def _links_left(offsets, links, entry_cells, marks):
     """``(offsets, links)`` without the entries of hidden or refined cells, each
     point's others in their order."""
-    total = links.shape[0]
+    total = arrays.size_of(links)
     flags = tack.empty((total,), tack.i32)
     _link_flags(links, entry_cells, marks, flags)
-    slots = tack.empty((total,), offsets.dtype)
+    slots = tack.empty((total,), arrays.dtype_of(offsets))
     kept = exclusive_scan(flags, slots, total) if total else 0
-    out_links = tack.empty((kept,), links.dtype)
+    out_links = tack.empty((kept,), arrays.dtype_of(links))
     if kept:
         _kept_links(links, flags, slots, out_links)
-    out_offsets = tack.empty((offsets.shape[0],), offsets.dtype)
+    out_offsets = tack.empty((arrays.size_of(offsets),), arrays.dtype_of(offsets))
     _kept_offsets(offsets, slots, total, kept, out_offsets)
     return out_offsets, out_links
 

@@ -47,6 +47,7 @@ RULES = (
     ("mkdocs.yml", ("docs",)),
     ("changelog.d/", ()),           # lint checks the entries
     ("LICENSE", ()),
+    (".gitlab-ci.yml", ()),         # the Frank cluster's CI, run by GitLab
     (_prose, ("docs",)),
 )
 

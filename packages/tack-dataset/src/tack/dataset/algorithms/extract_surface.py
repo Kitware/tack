@@ -1255,11 +1255,20 @@ def _boundary_of(piece):
 
     topology = piece.topology
     faces = topology.faces()
-    ids = np.asarray(arrays.to_host(faces.boundary()), np.int64).reshape(-1)
+    on_device = faces.boundary()
+    ids = np.asarray(arrays.to_host(on_device), np.int64).reshape(-1)
     n = piece.num_cells
     marks = piece.ghosts.cells.numpy() if piece.ghosts is not None and \
         piece.ghosts.cells is not None else np.zeros(n, np.uint8)
-    if hasattr(faces, "rows"):
+    if hasattr(faces, "rows") and isinstance(faces.rows, arrays._Implicit):
+        # Computed tables (a structured grid's): the boundary's faces alone, computed.
+        rows = np.asarray(arrays.to_host(arrays.Permutation(on_device, faces.rows)),
+                          np.int64).reshape(-1, 4)
+        sizes = (rows >= 0).sum(axis=1)
+        points = rows[rows >= 0]
+        cells = np.asarray(arrays.to_host(arrays.Permutation(on_device, faces.sides)),
+                           np.int64).reshape(-1, 4)[:, 0]
+    elif hasattr(faces, "rows"):
         rows = np.asarray(arrays.to_host(faces.rows), np.int64).reshape(-1, 4)[ids]
         sizes = (rows >= 0).sum(axis=1)
         points = rows[rows >= 0]

@@ -1404,6 +1404,18 @@ class StructuredTopology(_Topology):
     def groups(self):
         return self._groups
 
+    @on_inputs_device
+    def point_links(self):
+        """Each point's cell corners, ``_Topology.point_links``' layout -- CSR by point
+        in ``id_dtype``, ``entries`` indexing the (cell, corner) layout in increasing
+        order -- as implicit arrays computed from a point's index: a point's cells
+        are at most two along each axis. Nothing is stored."""
+        if self._point_links is None:
+            from tack.dataset._structured_incidence import point_links
+
+            self._point_links = point_links(self)
+        return self._point_links
+
     def point_grids(self):
         """Gives its points as grids in which the cells around a point are its neighbours by index.
 
@@ -1859,80 +1871,6 @@ def _faces_from_runs(order, offsets, rows, kinds, owners, face_rows, face_kinds,
                 orientation[s] = o
 
 
-@tack.func
-def _before(i, j, k, nx, ny, a, b, c):
-    """How many points before (i, j, k), x fastest, have their own i < a, j < b and
-    k < c: on a grid, the entities of one kind that start at earlier points."""
-    across = min(nx, a)
-    n = min(k, c) * across * min(ny, b)
-    if k < c:
-        n += min(j, b) * across
-        if j < b:
-            n += min(i, a)
-    return n
-
-
-@tack.kernel
-def _structured_faces_by_cell(cells, nx, ny, nz, solid, face_axis, face_high, face_turned,
-                              side_face, side_slot, side_orientation, face_rows, face_kinds,
-                              face_sides):
-    # A structured grid's faces, one pass over the cells, no sort: each local
-    # face's normal axis and side are the shape's (face_axis, face_high), so its
-    # face id follows from the cell's (i, j, k), numbered as the general
-    # derivation's sort numbers faces (by smallest point, then z-, y-, x-normal
-    # in 3D, the edge along x before the edge along y in 2D). Side 0 is the cell
-    # below the face along its normal, or the only one on the boundary, and its
-    # face is the face's row; side 1's orientation is the shape's (face_turned).
-    cx = nx - 1
-    cy = ny - 1
-    cz = nz - 1
-    for c in cells:
-        e = cells.entity_id(c)
-        ci = e % cx
-        rest = e // cx
-        cj = rest % max(cy, 1)
-        ck = rest // max(cy, 1)
-        first = cells.index(c) * cells.NUM_FACES
-        for lf in range(cells.NUM_FACES):
-            axis = face_axis[lf]
-            high = face_high[lf]
-            i = ci + (high if axis == 0 else 0)
-            j = cj + (high if axis == 1 else 0)
-            k = ck + (high if axis == 2 else 0)
-            pos = ci if axis == 0 else (cj if axis == 1 else ck)
-            f = e - e
-            if solid == 1:
-                f = (_before(i, j, k, nx, ny, nx, cy, cz) + _before(i, j, k, nx, ny, cx, ny, cz)
-                     + _before(i, j, k, nx, ny, cx, cy, nz))
-                z_here = 1 if i < cx and j < cy else 0
-                y_here = 1 if i < cx and k < cz else 0
-                if axis == 0:
-                    f += z_here + y_here
-                elif axis == 1:
-                    f += z_here
-            else:
-                f = _before(i, j, k, nx, ny, cx, ny, 1) + _before(i, j, k, nx, ny, nx, cy, 1)
-                if axis == 0:
-                    f += 1 if i < cx else 0
-            slot = 1 if high == 0 and pos > 0 else 0
-            side_face[first + lf] = f
-            side_slot[first + lf] = slot
-            side_orientation[first + lf] = face_turned[lf] if slot == 1 else 0
-            if slot == 0:
-                n = cells.face_num_points(lf)
-                p0 = cells.point_id(c, cells.face_corner(lf, 0))
-                p1 = cells.point_id(c, cells.face_corner(lf, 1))
-                p2 = cells.point_id(c, cells.face_corner(lf, 2)) if n >= 3 else _NO_POINT
-                p3 = cells.point_id(c, cells.face_corner(lf, 3)) if n == 4 else _NO_POINT
-                face_rows[f] = [p0, p1, p2, p3]
-                face_kinds[f] = cells.face_shape(lf)
-                face_sides[f][0] = e
-                face_sides[f][1] = lf
-            else:
-                face_sides[f][2] = e
-                face_sides[f][3] = lf
-
-
 # The shapes' corner tables, read on the host for the structured tables.
 _HEXAHEDRON_FACE_CORNERS = shapes._HEXAHEDRON_FACES
 _HEXAHEDRON_EDGE_CORNERS = shapes._HEXAHEDRON_EDGES
@@ -2310,7 +2248,10 @@ class Faces(_OnItsArrays):
     @classmethod
     def _derive(cls, topology):
         if isinstance(topology, StructuredTopology) and topology.dimension >= 2:
-            return cls._derive_structured(topology)
+            from tack.dataset._structured_incidence import StructuredFaces
+
+            # Computed from indices, stored nowhere (filters-memory.md, D2).
+            return StructuredFaces(topology)
         if topology.mixed:
             derived = cls._derive_mixed_bucketed(topology)
             return derived if derived is not None else cls._derive_mixed(topology)
@@ -2661,37 +2602,6 @@ class Faces(_OnItsArrays):
             if bad[0]:
                 raise ValueError(f"{bad[0]} cell faces do not go round their face's points "
                                  "in either direction")
-        self._boundary = None
-        return self
-
-    @classmethod
-    def _derive_structured(cls, topology):
-        """A structured grid's faces by arithmetic, one pass over the cells with no
-        sort, numbered, sided and oriented exactly as the general derivation
-        would (``_structured_face_tables``)."""
-        self = cls()
-        (group,) = topology.groups()
-        solid = topology.dimension == 3
-        nx, ny, nz = topology.point_dims + (1,) * (3 - len(topology.point_dims))
-        cx, cy, cz = nx - 1, ny - 1, nz - 1
-        total = group.count * group.shape.NUM_FACES
-        self.group_starts = {group: 0}
-        self.id_dtype = idt = topology.id_dtype
-        count = (nx * cy * cz + cx * ny * cz + cx * cy * nz) if solid else (nx * cy + cx * ny)
-        self.num_faces = count
-        self.side_face = tack.empty((total,), idt)
-        self.side_slot = tack.empty((total,), tack.i32)
-        self.side_orientation = tack.empty((total,), tack.i32)
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), tack.i32)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
-        self.sides.fill(-1)
-        axis, high, turned = _structured_face_tables(group.shape)
-        _structured_faces_by_cell(group.view(), nx, ny, nz, 1 if solid else 0,
-                                  tack.array(axis), tack.array(high), tack.array(turned),
-                                  self.side_face, self.side_slot, self.side_orientation,
-                                  self.rows, self.kinds, self.sides)
-        self._groups = None
         self._boundary = None
         return self
 
@@ -3057,39 +2967,6 @@ def _assign_edges(starts, records, first, rows, side_edge, face_edge, at, low, h
                 face_edge[r[1] - at] = edge
 
 
-@tack.kernel
-def _structured_edges_by_cell(cells, nx, ny, nz, edge_axis, edge_low, edge_sign, side_edge,
-                              side_sign):
-    # A structured grid's edge of each (cell, local edge), one pass over the
-    # cells, no sort: each local edge's axis, low corner and direction are the
-    # shape's, so its id follows from the cell's (i, j, k), numbered as the
-    # general derivation's sort numbers edges (by low point, then along x, y, z).
-    cx = nx - 1
-    cy = ny - 1
-    cz = nz - 1
-    for c in cells:
-        e = cells.entity_id(c)
-        ci = e % cx
-        rest = e // cx
-        cj = rest % max(cy, 1)
-        ck = rest // max(cy, 1)
-        first = cells.index(c) * cells.NUM_EDGES
-        for le in range(cells.NUM_EDGES):
-            low = edge_low[le]
-            i = ci + ((low ^ (low >> 1)) & 1)
-            j = cj + ((low >> 1) & 1)
-            k = ck + (low >> 2)
-            g = (_before(i, j, k, nx, ny, cx, ny, nz) + _before(i, j, k, nx, ny, nx, cy, nz)
-                 + _before(i, j, k, nx, ny, nx, ny, cz))
-            axis = edge_axis[le]
-            if axis == 1:
-                g += 1 if i < cx else 0
-            elif axis == 2:
-                g += (1 if i < cx else 0) + (1 if j < cy else 0)
-            side_edge[first + le] = g
-            side_sign[first + le] = edge_sign[le]
-
-
 _EDGE_TABLES = {}
 
 
@@ -3111,29 +2988,6 @@ def _structured_edge_tables(shape):
     return _EDGE_TABLES[shape]
 
 
-@tack.kernel
-def _structured_edge_rows(nx, ny, nz, rows):
-    # Each point's edges, in order, where its count of earlier edges puts them.
-    cx = nx - 1
-    cy = ny - 1
-    cz = nz - 1
-    for p in range(nx * ny * nz):
-        i = p % nx
-        rest = p // nx
-        j = rest % ny
-        k = rest // ny
-        e = (_before(i, j, k, nx, ny, cx, ny, nz) + _before(i, j, k, nx, ny, nx, cy, nz)
-             + _before(i, j, k, nx, ny, nx, ny, cz))
-        if i < cx:
-            rows[e] = [p, p + 1]
-            e += 1
-        if j < cy:
-            rows[e] = [p, p + nx]
-            e += 1
-        if k < cz:
-            rows[e] = [p, p + nx * ny]
-
-
 class Edges(_OnItsArrays):
     """The edges of a topology's cells, as global entities.
 
@@ -3147,7 +3001,10 @@ class Edges(_OnItsArrays):
     @classmethod
     def _derive(cls, topology):
         if isinstance(topology, StructuredTopology) and topology.dimension >= 2:
-            return cls._derive_structured(topology)
+            from tack.dataset._structured_incidence import StructuredEdges
+
+            # Computed from indices, stored nowhere (filters-memory.md, D2).
+            return StructuredEdges(topology)
         derived = cls._derive_bucketed(topology)
         return derived if derived is not None else cls._derive_sorted(topology)
 
@@ -3239,7 +3096,7 @@ class Edges(_OnItsArrays):
     @classmethod
     def _derive_sorted(cls, topology):
         """Any topology's edges: emitted by every cell, matched by a sort of their
-        (low, high) keys."""
+        (low, high) points."""
         self = cls()
         cell_groups = [g for g in topology.groups() if g.shape.NUM_EDGES]
         starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_EDGES
@@ -3279,28 +3136,6 @@ class Edges(_OnItsArrays):
             self.face_edge, self.face_edge_sign = face_edge, face_signs
         return self
 
-    @classmethod
-    def _derive_structured(cls, topology):
-        """A structured grid's edges by arithmetic, one pass over the cells with no
-        sort, numbered and signed exactly as the general derivation would."""
-        self = cls()
-        (group,) = topology.groups()
-        nx, ny, nz = topology.point_dims + (1,) * (3 - len(topology.point_dims))
-        cx, cy, cz = nx - 1, ny - 1, nz - 1
-        total = group.count * group.shape.NUM_EDGES
-        self.group_starts = {group: 0}
-        self.id_dtype = idt = topology.id_dtype
-        self.side_edge = tack.empty((total,), idt)
-        self.side_sign = tack.empty((total,), tack.i32)
-        axis, low, sign = _structured_edge_tables(group.shape)
-        _structured_edges_by_cell(group.view(), nx, ny, nz, tack.array(axis), tack.array(low),
-                                  tack.array(sign), self.side_edge, self.side_sign)
-        count = cx * ny * nz + nx * cy * nz + nx * ny * cz
-        self.num_edges = count
-        self.rows = tack.empty((count,), tack.vec(2, idt))
-        _structured_edge_rows(nx, ny, nz, self.rows)
-        return self
-
     @on_inputs_device
     def groups(self, subset=None):
         return edge_groups(self, subset)
@@ -3316,5 +3151,7 @@ def edge_groups(edges, subset=None):
     else:
         edge_ids = ids.as_ids(subset, edges.id_dtype)
         n = edge_ids.shape[0]
-        rows = _take_vector(edges.rows, edge_ids)
+        # Computed rows (a structured grid's) are read through the ids, not gathered.
+        rows = (Permutation(edge_ids, edges.rows) if isinstance(edges.rows, _Implicit)
+                else _take_vector(edges.rows, edge_ids))
     return [DomainGroup(_Edges, shapes.Line, (rows, edge_ids, n), n, 0)]

@@ -1,0 +1,154 @@
+# Spack/HPSF "Frank" cluster CI (gitlab.spack.io). GitHub pull requests are
+# mirrored to GitLab by the github-sync component below, which reports the
+# result back to GitHub as the "Frank CI (GPU)" status. Runner tags are listed
+# at https://gitlab.spack.io/groups/hpsf/-/wikis/supported-tags
+#
+# Part of Kitware/tack#332. Metal is not here: the supported tags list no macOS
+# runner, so Metal stays on GitHub's.
+
+default:
+  interruptible: true
+
+stages:
+  - build  # the github-sync component's job runs here
+  - test
+
+variables:
+  UV_VERSION: "0.11.11"
+
+# The GPU jobs run on the default branch and on branches that change code
+# (what GitHub's `code` group is, tools/ci_changes.py); a docs-only change skips
+# them. Scheduled pipelines are the sync's alone.
+.common:
+  stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: on_success
+    - changes:
+        paths:
+          - packages/**/*
+          - pyproject.toml
+          - uv.lock
+          - conftest.py
+          - .gitlab-ci.yml
+        compare_to: refs/heads/main
+      when: on_success
+    - when: never
+
+# Per device: install uv, sync the backend's extra, check the device is found,
+# run the quick tier's tests for that backend. The suite's backend fixtures name
+# their tests by backend ([cuda], [hip], [level_zero]), so -k BACKEND keeps the
+# tests that run on the GPU and leaves the CPU-only ones to GitHub's runners.
+# DEVICE, BACKEND and EXTRA come from the job.
+.gpu-test:
+  extends: [.common]
+  timeout: 1h
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git
+    - curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+    - export PATH="$HOME/.local/bin:$PATH"
+    - uv sync --extra cpu --extra dev ${EXTRA:+--extra $EXTRA}
+    - if [ -n "$PIN" ]; then uv pip install "$PIN"; fi
+    - uv run python -c "import tack; tack.set_default_device('$DEVICE'); print(tack.get_default_device())"
+    - uv run pytest -m quick -n 4 -k "$BACKEND"
+
+# AMD GPU (ROCm/HIP), pinned to an MI210 (gfx90a); gfx942 (MI300) later. A tag
+# like x86_64-amdgpu takes whatever card is free, so results would vary with the
+# node. hip-python's version follows ROCm's: the extra's bound is a lower one and
+# would pull hip-python 10, so PIN holds it to ROCm's minor, and UV_NO_SYNC keeps
+# `uv run` from syncing it back.
+.rocm:
+  extends: [.gpu-test]
+  tags:
+    - amd-mi210
+  image:
+    name: rocm/dev-ubuntu-24.04:$ROCM
+  variables:
+    DEVICE: hip
+    BACKEND: hip
+    EXTRA: hip
+    PIN: "hip-python==$HIP_PYTHON"
+    UV_NO_SYNC: "1"
+  before_script:
+    - rocminfo | grep -E "Name:|Marketing"
+
+test:frank-rocm:
+  extends: [.rocm]
+  parallel:
+    matrix:
+      - ROCM: "7.0.2"
+        HIP_PYTHON: "7.0.2.*"
+      - ROCM: "7.1.1"
+        HIP_PYTHON: "7.1.1.*"
+
+# ROCm 7.2: hipRTC fails with "'hip/hip_runtime.h' file not found" on every
+# kernel (7.2.0 and 7.2.4 alike), a Tack/ROCm 7.2 incompatibility to fix, so it
+# reports without failing the pipeline until then.
+test:frank-rocm-7.2:
+  extends: [.rocm]
+  allow_failure: true
+  variables:
+    ROCM: "7.2.4"
+    HIP_PYTHON: "7.2.2.*"
+
+# NVIDIA GPU (CUDA), on the two architectures CUDA 13 supports that most users
+# have: an A100 (sm_80, driver R580, CUDA 13.0) and an H100 (sm_90). An image
+# newer than the node driver's CUDA would outrun it, so 13.0.2 is the newest; the
+# 12.x entries check the older NVRTCs (Tack warns on them), on the A100 alone.
+# x86_64-nvidiagpu gave a Tesla T4, which failed 238 tests with
+# CUDA_ERROR_UNKNOWN, and CUDA 13 dropped the P100's sm_60, so the parts are named.
+test:frank-cuda:
+  extends: [.gpu-test]
+  tags:
+    - $GPU
+  image:
+    name: nvidia/cuda:$CUDA-devel-ubuntu24.04
+  parallel:
+    matrix:
+      - GPU: nvidia-a100
+        CUDA: ["12.6.3", "12.9.1", "13.0.2"]
+      - GPU: nvidia-h100
+        CUDA: "13.0.2"
+  variables:
+    DEVICE: cuda
+    BACKEND: cuda
+    EXTRA: cuda
+  before_script:
+    - nvidia-smi
+
+# Intel GPU (oneAPI Level Zero), pinned to an Arc A770; intel-data-center-max-1100
+# is the other part. The backend needs libze_loader (libze1) and libocloc
+# (intel-ocloc) in the image, and the GPU driver from the host; it has no extra,
+# so none is synced.
+test:frank-level-zero:
+  extends: [.gpu-test]
+  tags:
+    - intel-a770
+  image:
+    name: ubuntu:24.04
+  variables:
+    DEVICE: level_zero
+    BACKEND: level_zero
+    EXTRA: ""
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends
+        intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc clinfo
+    - dpkg-query -W intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc
+    - clinfo -l
+    - ls /dev/dri
+
+include:
+  - component: $CI_SERVER_FQDN/dav-sdk/gh-gl-sync/github-sync@~latest
+    inputs:
+      github_project: Kitware/tack
+      gitlab_repo: git@ssh.gitlab.spack.io:tack/tack.git
+      gitlab_host: https://gitlab.spack.io/
+      gitlab_project: tack/tack
+      status_context: "Frank CI (GPU)"
+      sync_draft_prs: true
+      environment: spackio
+      job_name: github-sync-spack
+    rules:
+      - if: $CI_SERVER_HOST == "gitlab.spack.io"

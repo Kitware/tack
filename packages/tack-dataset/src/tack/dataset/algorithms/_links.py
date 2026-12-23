@@ -24,8 +24,21 @@ def _average_links(offsets, entries, contributions, out):
     ``offsets[p]:offsets[p + 1]``; a point without links keeps its value."""
     if not size_of(out):
         return
-    segment_reduce(Permutation(entries, contributions), offsets, op="mean", out=out,
-                   empty="keep")
+    reduce_links(offsets, entries, contributions, "mean", out)
+
+
+def reduce_links(offsets, entries, values, op, out):
+    """``out[p]``: the ``op`` (``"sum"``, ``"mean"``) of ``values[entries[i]]`` over
+    point ``p``'s links; a point without links keeps its value. A structured grid's
+    links are computed (``_structured_incidence``): its points' cells are found
+    from their indices, one thread a point, rather than each entry decoded."""
+    from tack.dataset._structured_incidence import _LinkEntries
+    from tack.dataset._structured_incidence import reduce_links as by_index
+
+    if isinstance(entries, _LinkEntries):
+        return by_index(entries, values, op, out)
+    return segment_reduce(Permutation(entries, values), offsets, op=op, out=out,
+                          empty="keep")
 
 
 @tack.kernel

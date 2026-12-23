@@ -8,7 +8,7 @@ input and prints ``group=true`` or ``group=false`` for each group, which
 ci.yml's ``changes`` job appends to ``$GITHUB_OUTPUT``:
 
 - ``code``: the packages, their tests, the build and the workflows. Every
-  test job, the packaging jobs and Metal.
+  test job and the packaging jobs.
 - ``docs``: the site's pages and the prose around the code. The docs job.
 - ``examples``: the shipped examples. The examples job.
 
@@ -47,6 +47,7 @@ RULES = (
     ("mkdocs.yml", ("docs",)),
     ("changelog.d/", ()),           # lint checks the entries
     ("LICENSE", ()),
+    (".gitlab-ci.yml", ()),         # the Frank cluster's CI, run by GitLab
     (_prose, ("docs",)),
 )
 

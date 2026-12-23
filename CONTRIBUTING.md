@@ -311,8 +311,8 @@ security vulnerability is reported privately, as [SECURITY.md](SECURITY.md) says
 not in an issue or a pull request.
 
 Open a PR against `main`. CI runs lint (with `tools/changelog.py check` and `tools/spdx_headers.py check`), the suite on Python 3.11/3.12/3.13, the
-packaging gate, the example sweep, and a Metal job on an Apple Silicon runner.
-All of them should be green.
+packaging gate and the example sweep, and the GPU backends on the Frank
+cluster ("Frank CI (GPU)"). All of them should be green.
 
 The lint job is worth running locally first because it is the one that catches
 things no test can. Its first run found an f-string with a backslash in an

@@ -131,6 +131,21 @@ def _numpy_reads():
     return device if device.type in ("cpu", "metal") else tack.device("cpu")
 
 
+def test_marks_are_scanned_on_their_own_device():
+    """``_has`` makes its flags where the marks are, not on the default device: CPU
+    marks (NumPy's to export) with a discrete GPU the default were refused (arrays
+    on two devices)."""
+    from test_dataset_devices import _NoF64CPU
+
+    from tack.dataset.ghosts import _has
+    from tack.runtime import dispatch
+
+    marks = tack.zeros((1000,), tack.u8, device="cpu")
+    marks.fill(int(td.Ghosts.HIDDENCELL))
+    with dispatch.as_device(_NoF64CPU()):
+        assert _has(marks, td.Ghosts.HIDDENCELL)
+
+
 def test_marks_written_through_an_export_are_read_again():
     """Marks handed out through DLPack may be written outside Tack, which changes no
     token: ``_has`` scans them every call, so a cell hidden through the export is

@@ -441,7 +441,7 @@ def _has(marks, bit):
     if kept is not None and kept[0] == token and bit in kept[1]:
         return kept[1][bit]
     n = int(marks.shape[0])
-    found = tack.empty((-(-n // int(_ANY_CHUNK)),), tack.i32)
+    found = tack.empty((-(-n // int(_ANY_CHUNK)),), tack.i32, device=marks.device)
     _any_bit(marks, bit, n, found)
     answer = bool(found.numpy().max())
     if token is not None:

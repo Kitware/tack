@@ -199,7 +199,9 @@ def test_its_memory_is_its_outputs():
     tack.sync()
     peak = tack.memory_info().peak - live
     held = tack.memory_info().live - live
-    assert peak <= held + 5 * data.num_points + 4 * data.num_cells + (1 << 16), (peak, held)
+    size = data.id_dtype.bits // 8                   # i64 under --ids=i64
+    assert peak <= held + 5 * data.num_points + size * data.num_cells + (1 << 16), \
+        (peak, held)
     del out
     gc.collect()
     assert tack.memory_info().live == live

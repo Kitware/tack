@@ -77,9 +77,10 @@ def test_a_structured_grid_is_split_beside_its_tetrahedra():
     start."""
     data = td.uniform_grid((30, 30, 30), dtype=tack.f32)
     n = data.num_cells
+    size = data.id_dtype.bits // 8                   # i64 under --ids=i64
     peak, held = _peak(lambda: td.tetrahedralize(data))
-    assert 0 <= held - 5 * n * 4 * 4 < 4096           # the tetrahedra's ids
-    assert peak <= held + 5 * n * 4 + n * 4 + (1 << 16), (peak, held)
+    assert 0 <= held - 5 * n * 4 * size < 4096        # the tetrahedra's ids
+    assert peak <= held + (5 * n + n) * size + (1 << 16), (peak, held)
 
 
 def _field(n=200_000, seed=0):

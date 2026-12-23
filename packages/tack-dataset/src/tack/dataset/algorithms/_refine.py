@@ -501,6 +501,14 @@ def _polyhedral_points(data, group, odt):
     return slots, flags, offsets, members, average_cells, added
 
 
+def _piece_ids(odt, count, num_points):
+    """The type of ``count`` pieces' point ids: ``odt``, or i64 where the pieces'
+    topology takes it (``UnstructuredTopology`` sizes its ids by 12 a cell), so the
+    ids are written in the type they are kept in, not copied into it (twice their
+    memory at the copy: 9 GB a rank of AMR-Wind's tetrahedra)."""
+    return ids.at_least(odt, max(12 * count, num_points))
+
+
 def _without_repeats(connectivity, sources, count, width):
     """The pieces whose points are distinct. VTK keeps the others, of no volume,
     but their faces repeat and would meet more than two cells. Counted by batches
@@ -580,7 +588,7 @@ def _tetrahedra(data, fields, averages=False):
     starts = tack.empty((n,), odt)
     count = exclusive_scan(counts, starts, n) if n else 0
     del counts
-    connectivity = tack.empty((4 * count,), odt)
+    connectivity = tack.empty((4 * count,), _piece_ids(odt, count, data.num_points))
     sources = tack.empty((count,), data.id_dtype)
     # Corners rank by global id where there are global ids, so pieces of a
     # partitioned dataset split the faces they share alike; by point id otherwise.
@@ -652,7 +660,7 @@ def _split(data, kind, fields):
     starts = tack.empty((n,), odt)
     count = exclusive_scan(counts, starts, n) if n else 0
     del counts
-    connectivity = tack.empty((count * width,), odt)
+    connectivity = tack.empty((count * width,), _piece_ids(odt, count, data.num_points))
     sources = tack.empty((count,), data.id_dtype)
     for group in groups:
         table = np.asarray(tables[int(group.shape.ID)], np.int32)

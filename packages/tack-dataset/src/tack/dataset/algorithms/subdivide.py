@@ -1202,7 +1202,8 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
 
     geometry = tack.empty((points,), tack.vec(3, data.dtype))
     size = sub if pyramid else subs * sub            # connectivity a cell
-    idt = ids.at_least(data.id_dtype, max(points, count * size))
+    # 12 ids a cell, as UnstructuredTopology sizes them: given i32 past that, it refused.
+    idt = ids.at_least(data.id_dtype, max(points, count * size, 12 * count * subs))
     conn = tack.empty((count * size,), idt)
     parent = tack.empty((count * subs,), data.id_dtype)
     steps = tack.empty((level + 1,), data.dtype)
@@ -1454,7 +1455,7 @@ def _joined(data, parts):
     cells = [part[0].num_cells for part in parts]
     conns = [part[0].topology.connectivity for part in parts]
     sizes = [size_of(c) for c in conns]
-    idt = ids.at_least(data.id_dtype, max(points, sum(sizes)))
+    idt = ids.at_least(data.id_dtype, max(points, sum(sizes), 12 * sum(cells)))
     connectivity = tack.empty((sum(sizes),), idt)
     types = tack.empty((sum(cells),), tack.u8)
     offsets = tack.empty((sum(cells) + 1,), idt)

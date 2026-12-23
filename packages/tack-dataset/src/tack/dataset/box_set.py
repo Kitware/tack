@@ -1224,7 +1224,9 @@ class Appending:
         group = first.topology.groups()[0]
         self.shape = int(group.shape.ID)
         per_cell = int(group.shape.NUM_POINTS)
-        self.idt = ids.choose(None, max(self.num_points, per_cell * self.num_cells))
+        # As the topology sizes its ids (12 a cell), so the rows are not copied into it.
+        self.idt = ids.choose(None, max(self.num_points, per_cell * self.num_cells,
+                                        12 * self.num_cells))
         with first.device:
             self.rows = tack.empty((self.num_cells * per_cell,), self.idt)
             self.positions = tack.empty((self.num_points,),

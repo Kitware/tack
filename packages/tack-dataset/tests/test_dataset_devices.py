@@ -21,8 +21,6 @@ from tack import arrays
 from tack.runtime import dispatch
 from tack.runtime.cpu import CPUBackend
 
-pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
-
 
 class _SecondCPU(CPUBackend):
     """A CPU backend posing as another device's: its arrays are not the default's."""
@@ -312,6 +310,7 @@ def test_every_algorithm_runs_on_the_datasets_device(second, name, make):
     assert _on(second, data)          # nothing derived it elsewhere
 
 
+@pytest.mark.quick
 def test_a_cpu_without_f64_does_not_load_what_a_cpu_with_it_stored(no_f64):
     """The stand-in for Metal refuses an f64 kernel as it builds it; the disk cache
     keeps the CPU's variants by target, so its target names that it has no f64,
@@ -320,6 +319,7 @@ def test_a_cpu_without_f64_does_not_load_what_a_cpu_with_it_stored(no_f64):
     assert no_f64._backend.cache_target() != CPUBackend().cache_target()
 
 
+@pytest.mark.quick
 def test_point_gradients_at_singular_corners_run_without_f64(no_f64):
     """The rescaling of points whose corners are left out (a corner where two faces
     meet flat) runs only where there is one; on a device without f64 too."""
@@ -337,6 +337,7 @@ def test_point_gradients_at_singular_corners_run_without_f64(no_f64):
     np.testing.assert_allclose(g, np.tile([1.0, 2.0, 3.0], (12, 1)), rtol=1e-5)
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize("name", CALLS)
 @pytest.mark.parametrize("make", list(MAKERS))
 def test_every_algorithm_runs_on_a_device_without_f64(no_f64, name, make):
@@ -348,6 +349,7 @@ def test_every_algorithm_runs_on_a_device_without_f64(no_f64, name, make):
         assert _on(no_f64, part), f"{name} left {part!r} on another device"
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize("make", ["hexes", "grid", "mixed"])
 def test_derived_state_and_iteration_are_on_the_datasets_device(second, make):
     data = MAKERS[make](second)
@@ -367,6 +369,7 @@ def test_derived_state_and_iteration_are_on_the_datasets_device(second, make):
     assert found.tets is None if make != "mixed" else _on(second, found.tets)
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize("make", ["hexes", "grid", "mixed"])
 def test_the_public_building_blocks_run_on_the_datasets_device(second, make):
     """What filters of one's own are written with (`visible`, `owned_values`,
@@ -398,6 +401,7 @@ def test_the_public_building_blocks_run_on_the_datasets_device(second, make):
         refuse_hidden(data, "this")
 
 
+@pytest.mark.quick
 def test_a_dataset_refuses_parts_on_two_devices(second):
     data = _hexes(second)
     with pytest.raises(ValueError, match="two devices"):
@@ -410,6 +414,7 @@ def test_a_dataset_refuses_parts_on_two_devices(second):
         td.contour(data, "s", 3.0)
 
 
+@pytest.mark.quick
 @pytest.mark.parametrize("make", ["hexes", "grid", "polyhedra", "mixed", "polygons"])
 def test_to_device_moves_everything_and_computes_the_same(second, make):
     here = tack.device("cpu")
@@ -427,6 +432,7 @@ def test_to_device_moves_everything_and_computes_the_same(second, make):
     assert moved.to_device(second) is moved and data.to_device(here) is data
 
 
+@pytest.mark.quick
 def test_sources_take_a_device(second):
     for data in (td.uniform_grid((3, 3, 3), device=second),
                  td.rectilinear_grid([0, 1, 2], [0, 1], [0, 1], device=second),
@@ -439,6 +445,7 @@ def test_sources_take_a_device(second):
     assert _on(second, td.rectilinear_grid(axes, [0, 1], [0, 1]))   # the axes' device
 
 
+@pytest.mark.quick
 def test_a_cell_locators_tables_are_on_its_datasets_device(second):
     """Found on cuda (2026-10-28): called directly, not from a search or an
     algorithm that made the dataset's device the default, ``cell_bins``,
@@ -450,6 +457,7 @@ def test_a_cell_locators_tables_are_on_its_datasets_device(second):
         assert all(_on(second, a) for a in (built if isinstance(built, tuple) else (built,)))
 
 
+@pytest.mark.quick
 def test_a_point_locator_searches_on_its_datasets_device(second):
     """Found on every GPU (2026-10-25): with no Tack array among its arguments (its
     own points as the queries, or host positions), a search ran on the default
@@ -465,6 +473,7 @@ def test_a_point_locator_searches_on_its_datasets_device(second):
                 np.testing.assert_array_equal(a.numpy(), b.numpy())
 
 
+@pytest.mark.quick
 def test_a_point_cloud_is_on_the_device_of_its_arrays(second):
     """Found on Metal (#500): `point_cloud(positions)` made its topology on the
     default device and met the positions on another."""
@@ -481,6 +490,7 @@ def test_a_point_cloud_is_on_the_device_of_its_arrays(second):
     assert _on(second, td.point_cloud(there, device=second))
 
 
+@pytest.mark.quick
 def test_a_dataset_of_parts_on_two_devices_is_refused_by_its_name(second):
     """The message named `__init__()`, which says nothing of whose it is."""
     data = _hexes(second)

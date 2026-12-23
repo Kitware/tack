@@ -21,8 +21,6 @@ import tack
 import tack.dataset as td
 from tack.dataset.locator import CellLocator, cached_locator
 
-pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
-
 _ROTATION = (np.array([[np.cos(0.4), -np.sin(0.4), 0.0], [np.sin(0.4), np.cos(0.4), 0.0],
                        [0.0, 0.0, 1.0]])
              @ np.array([[1.0, 0.0, 0.0], [0.0, np.cos(0.3), -np.sin(0.3)],

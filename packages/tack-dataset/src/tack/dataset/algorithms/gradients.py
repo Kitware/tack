@@ -1181,22 +1181,25 @@ def _add_corners(starts, s0, stops, s1, n, points, entries, corners, first, end,
                                 if kind == 2:
                                     spare += g
                                     spared += 1
+                # Stored from each branch, never put back into a sum: the settled mean is
+                # f64 where a field is (its `nan` is), and would make the sums f64 too.
                 if which == 0:
-                    acc = total
+                    out[p] = total
                     mark += kept
                 elif which == 2:
-                    acc = spare
+                    out[p] = spare
                     mark += spared
                 elif opens == 1 and closes == 1:
-                    acc = _settled_mean(acc / (e - b), total, kept, spare, spared, left_out,
-                                        nan)
+                    out[p] = _settled_mean(acc / (e - b), total, kept, spare, spared, left_out,
+                                           nan)
                 else:
                     if closes == 1:
-                        acc = acc / (e - b)
+                        out[p] = acc / (e - b)
+                    else:
+                        out[p] = acc
                     if left_out > 0 and mark == 0:
                         mark = 2
                         tack.atomic_add(counts, 1, 1)
-                out[p] = acc
         marks[p] = mark
 
 

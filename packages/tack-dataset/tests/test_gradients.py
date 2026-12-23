@@ -538,6 +538,22 @@ def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monke
         assert np.array_equal(ours.view(np.uint8), again.view(np.uint8))
 
 
+@pytest.mark.parametrize("make", ["curvilinear f32", "solids f32",
+                                  "pole with a flat tetrahedron",
+                                  "a pole of three shapes, one cell flat"])
+def test_point_gradients_of_f64_fields_on_f32_positions_are_the_stored_corners(
+        make, monkeypatch, f64_backend):
+    """A gradient is in the positions' type and summed in it, whatever the field's: a
+    corner's is computed in f64 for an f64 field and rounded before the sum."""
+    data = _with_fields(_computed_makes()[make](), np.float64)
+    assert data.dtype == tack.f32
+    for name in ("s", "v"):
+        ours = td.gradients(data, name, at="points").values.numpy()
+        theirs = _stored(data, name, monkeypatch)
+        assert ours.dtype == theirs.dtype == np.float32
+        assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8)), (make, name)
+
+
 @pytest.mark.parametrize("make", ["tetrahedra, wedges", "solids, folded ones among them",
                                   "hexahedra and polyhedra",
                                   "a pole of three shapes, one cell flat"])
@@ -546,13 +562,15 @@ def test_a_large_meshs_shapes_in_one_launch_are_a_launch_a_shapes_bit_for_bit(
     """A large mesh's shapes are summed in one launch (``_CHAINED``), a small one's in a
     launch each, which compiles less: the same bits."""
     module = importlib.import_module("tack.dataset.algorithms.gradients")
-    data = _with_fields(_computed_makes()[make]())
+    data = _with_fields(_computed_makes()[make]())      # f64 fields, on f32 positions too
     for name in ("s", "v"):
         in_turn = td.gradients(data, name, at="points").values.numpy()
         with monkeypatch.context() as m:
             m.setattr(module, "_CHAINED", 0)
             chained = td.gradients(data, name, at="points").values.numpy()
         assert np.array_equal(in_turn.view(np.uint8), chained.view(np.uint8)), name
+        stored = _stored(data, name, monkeypatch)
+        assert np.array_equal(in_turn.view(np.uint8), stored.view(np.uint8)), name
 
 
 def _compiled(monkeypatch, capsys, run):

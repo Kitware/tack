@@ -754,7 +754,8 @@ _FLAG_BLOCK = 256
 
 
 @tack.kernel
-def _count_flags(flags, size, block, blocks, count):
+def _count_flags(flags, size, block, blocks, slot, counts):
+    # The cells with a flag, added (modulo 2^32) to counts[slot].
     for b in range(blocks):
         lo = tack.i64(b) * block
         n = 0
@@ -762,15 +763,30 @@ def _count_flags(flags, size, block, blocks, count):
             if flags[c] != 0:
                 n += 1
         if n > 0:
-            tack.atomic_add(count, 0, n)
+            tack.atomic_add(counts, slot, n)
 
 
-def _flagged(flags):
-    """How many cells of ``flags`` have a flag (modulo 2^32)."""
+def _flag_groups(checks, groups, flags):
+    """Writes the cells' flags of each of ``checks``, ``(k, view, edges, by_parts)`` for
+    ``groups[k]`` (``by_parts``, `_TrustedByParts`), and gives the ``k`` of those with a
+    flagged cell. Counted after each group, its own the rise since the last, and read
+    once, after them all: a read a group waited for the device a group."""
+    if len(groups) > 1 or not groups[0].shape.REFERENCE:
+        flags.fill(0)               # counted before every group has written its cells'
     size = flags.shape[0]
-    count = tack.zeros((1,), tack.i32)
-    _count_flags(flags, size, _FLAG_BLOCK, -(-size // _FLAG_BLOCK), count)
-    return int(count[0])
+    counts = tack.zeros((len(checks),), tack.i32)
+    for slot, (k, view, edges, _) in enumerate(checks):
+        _cell_flags(view, _FromEdges() if edges else _FromJacobian(), flags)
+        _count_flags(flags, size, _FLAG_BLOCK, -(-size // _FLAG_BLOCK), slot, counts)
+    flagged = set()
+    before = 0
+    for (k, view, _, by_parts), count in zip(checks, counts.numpy().tolist()):
+        if count != before:
+            flagged.add(k)
+            if groups[k].shape.DIMENSION == 3:
+                _cell_trusted(view, _TrustedByParts() if by_parts else _TrustedByFaces(), flags)
+        before = count
+    return flagged
 
 
 #: A corner's gradient, from its cell's flags (`_corner_how`): its own; none (left
@@ -1113,11 +1129,11 @@ def _settled_mean(mean, total, kept, spare, spared, left_out, nan):
 # carries on the sum the ones before left in ``out``, the links' order and so the
 # bits of one launch over every shape's corners. A mix of shapes then compiles only
 # the shapes not seen before, where a kernel of the whole mix took seconds a mix
-# (#782). A large mesh's shapes are chained into one launch all the same (`_CHAINED`):
-# a point's links and its cells' points are then read once, not once a shape. What a
-# mesh with a corner left out or a point of many links needs besides goes through the
-# same compiled kernel again, over those points (`_settle_points`; a single launch
-# settles its own) or over the chunks of their links (`_add_long`).
+# (#782). What a mesh with a corner left out or a point of many links needs besides goes
+# through the same compiled kernel again, over those points (`_settle_points`) or over
+# the chunks of their links (`_add_long`). A large mesh's shapes are chained into one
+# launch all the same (`_CHAINED`, `_mean_short`), which reads a point's links and its
+# cells' points once, not once a shape, and settles its points itself.
 
 #: Links from which a mesh's shapes are summed in one launch. A launch a shape took a
 #: fifth to a third longer once compiled (12M cells of four shapes: 100 ms of 350 on 32
@@ -1131,15 +1147,14 @@ _EVERY = tack.constant(-1, tack.i32)
 
 @tack.kernel
 def _add_corners(starts, s0, stops, s1, n, points, entries, corners, first, end, opens, closes,
-                 limit, which, nan, out, marks, counts):
+                 limit, which, out, marks, counts):
     # Adds to out[p] point p's corners in one shape's entries, [first, end), of its
     # links entries[starts[p + s0]:stops[p + s1]], in their order. `which` _EVERY: p
     # every point below n, its first link's gradient starting the sum; the first shape's
     # launch (`opens`) marks a point of more than `limit` links 1 for the chunks, which
     # sum it, and the last's (`closes`) divides by the links; marks 2 a point with a
-    # corner left out, or settles it (`_settled_mean`) where the launch is both, every
-    # corner's here. Else p the n `points`, summing the corners whose code is `which`, and
-    # marks counts them.
+    # corner left out. Else p the n `points`, summing the corners whose code is `which`,
+    # and marks counts them.
     for r in range(n):
         p = tack.i64(r)
         if which != _EVERY:
@@ -1158,48 +1173,66 @@ def _add_corners(starts, s0, stops, s1, n, points, entries, corners, first, end,
                 here = 1
             if here == 1 or closes == 1:
                 acc = out[p]
-                total = acc                  # 0 where every shape's corners are here
-                spare = acc
-                kept = 0
-                spared = 0
                 left_out = 0
+                taken = 0
                 if here == 1:
                     for k in range(b, e):
                         i = entries[k]
                         if i >= first and i < end:
                             g, kind = corners.settled(i)
-                            if which == _EVERY:
-                                if k == b:
-                                    acc = g
-                                else:
-                                    acc = acc + g
-                            if kind == 0:
-                                total += g
-                                kept += 1
-                            else:
-                                left_out += 1
-                                if kind == 2:
-                                    spare += g
-                                    spared += 1
-                # Stored from each branch, never put back into a sum: the settled mean is
-                # f64 where a field is (its `nan` is), and would make the sums f64 too.
-                if which == 0:
-                    out[p] = total
-                    mark += kept
-                elif which == 2:
-                    out[p] = spare
-                    mark += spared
-                elif opens == 1 and closes == 1:
-                    out[p] = _settled_mean(acc / (e - b), total, kept, spare, spared, left_out,
-                                           nan)
+                            if kind != 0:
+                                left_out = 1
+                            if which == _EVERY and k == b:
+                                acc = g
+                            elif which == _EVERY or which == kind:
+                                acc = acc + g
+                                taken += 1
+                if closes == 1:
+                    acc = acc / (e - b)
+                out[p] = acc
+                if which != _EVERY:
+                    mark += taken
+                elif left_out == 1 and mark == 0:
+                    mark = 2
+                    tack.atomic_add(counts, 1, 1)
+        marks[p] = mark
+
+
+@tack.kernel
+def _mean_short(offsets, entries, corners, limit, nan, out, marks, counts):
+    # _add_corners over every shape's corners at once, the corners left out settled as
+    # _without_singular settles them, each corner computed once, at one place in the
+    # code: a large mesh's (`_CHAINED`). The settled mean is never put back into a sum:
+    # it is f64 where a field is (`nan` is), and would make an f32 mesh's sums f64.
+    for p in range(out.shape[0]):
+        b = offsets[p]
+        e = offsets[p + 1]
+        mark = 0
+        if e - b > limit:
+            mark = 1
+            tack.atomic_add(counts, 0, 1)
+        elif e > b:
+            acc = out[p]
+            total = acc
+            spare = acc
+            kept = 0
+            spared = 0
+            left_out = 0
+            for k in range(b, e):
+                g, kind = corners.settled(entries[k])
+                if k == b:
+                    acc = g
                 else:
-                    if closes == 1:
-                        out[p] = acc / (e - b)
-                    else:
-                        out[p] = acc
-                    if left_out > 0 and mark == 0:
-                        mark = 2
-                        tack.atomic_add(counts, 1, 1)
+                    acc = acc + g
+                if kind == 0:
+                    total += g
+                    kept += 1
+                else:
+                    left_out += 1
+                    if kind == 2:
+                        spare += g
+                        spared += 1
+            out[p] = _settled_mean(acc / (e - b), total, kept, spare, spared, left_out, nan)
         marks[p] = mark
 
 
@@ -1412,12 +1445,16 @@ def _mean_over_links(offsets, entries, parts, total, out):
         for k, (corners, first, end) in enumerate(parts):
             _add_corners(starts, s0, stops, s1, count, no_points if points is None else points,
                          entries, corners, first, end, int(whole and k == 0),
-                         int(whole and k == len(parts) - 1), limit, which, float("nan"), out,
-                         marks, counts)
+                         int(whole and k == len(parts) - 1), limit, which, out, marks, counts)
 
     marks = tack.empty((n,), tack.i32)
     counts = tack.zeros((2,), tack.i32)
-    add(offsets, 0, offsets, 1, n, None, True, segmented._CHUNK, int(_EVERY), out, marks, counts)
+    if total >= _CHAINED:
+        [(corners, _, _)] = parts
+        _mean_short(offsets, entries, corners, segmented._CHUNK, float("nan"), out, marks, counts)
+    else:
+        add(offsets, 0, offsets, 1, n, None, True, segmented._CHUNK, int(_EVERY), out, marks,
+            counts)
     nlong, left_out = (int(count) for count in counts.numpy())
     if nlong:
         _add_long(add, offsets, total, marks, counts, out)
@@ -1746,25 +1783,26 @@ def _corner_means(data, field, values, size):
     flags = tack.empty((data.num_cells if checked else 1,), tack.u8)
     if values is None and any(not g.shape.REFERENCE for g in groups):
         values = materialize(field.values)
-    if checked and (len(groups) > 1 or not groups[0].shape.REFERENCE):
-        flags.fill(0)               # counted before every group has written its cells'
+    views = [data.domain_view("cells", group) for group in groups]
+    by_edges = [group.shape.REFERENCE and _by_edges(data, field, group) for group in groups]
+    checks = [(k, views[k], by_edges[k], bool(size == 9 and by_edges[k]))
+              for k, group in enumerate(groups)
+              if checked and group.shape.REFERENCE and group.shape.DIMENSION >= 2]
+    flagged = _flag_groups(checks, groups, flags) if checks else ()
     parts = []
-    flagged = 0                     # the cells with a flag in the groups so far
-    for group in groups:
+    for k, (group, view, edges) in enumerate(zip(groups, views, by_edges)):
         start = start_of[group]
         if not group.shape.REFERENCE:
             offsets, count = polyhedral_corners(data.topology)
             cells = _cell_gradients(data, field, values, size // 3, group)
-            parts.append((_CellCorners(data.domain_view("cells", group), cells, offsets,
-                                       group.count, start), start, start + count))
+            parts.append((_CellCorners(view, cells, offsets, group.count, start), start,
+                          start + count))
             continue
-        view = data.domain_view("cells", group)
         u = field.view(group)
         fields = (u,)
-        edges = _by_edges(data, field, group)
         basis = _BasisGradient in type(u).__mro__
         if size == 9 and not edges:
-            components = tuple(field.component(k).view(group) for k in range(3))
+            components = tuple(field.component(i).view(group) for i in range(3))
             if not all(_BasisGradient in type(part).__mro__ for part in components):
                 return None
             fields = (u, *components)
@@ -1773,18 +1811,9 @@ def _corner_means(data, field, values, size):
         if basis and group.shape.DIMENSION < 2:
             parts.append(((_FlatRows if size == 9 else _FlatCorners)(), start, end))
             continue
-        any_flag = 0
-        if checked and group.shape.DIMENSION >= 2:
-            _cell_flags(view, _FromEdges() if edges else _FromJacobian(), flags)
-            count = _flagged(flags)
-            any_flag = int(count != flagged)
-            flagged = count
-            if any_flag and group.shape.DIMENSION == 3:
-                _cell_trusted(view, _TrustedByParts() if size == 9 and edges
-                              else _TrustedByFaces(), flags)
-        mode = _corner_mode(group.shape, basis, edges, size, any_flag)
-        parts.append((group_corners(mode, group, view, fields, flags, start, any_flag),
-                      start, end))
+        check = int(k in flagged)
+        mode = _corner_mode(group.shape, basis, edges, size, check)
+        parts.append((group_corners(mode, group, view, fields, flags, start, check), start, end))
     offsets, entries = data.topology.point_links()
     if isinstance(entries, _LinkEntries) or total >= _CHAINED:
         parts = [(chained([(corners, end) for corners, _, end in parts]), 0, total)]

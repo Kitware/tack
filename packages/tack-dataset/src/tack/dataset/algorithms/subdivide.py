@@ -8,10 +8,13 @@ only the cells that can hold the cut (``_refined``).
 
 A lattice point on a cell's edge, face or corner is shared with the cells around
 it: its id is a node of the equispaced ``H1`` space of order ``level``, numbered
-by entity, so every cell names it alike. Each is evaluated once (a stable sort of
-the ids), so a continuous field and the geometry have one value there, to the
-bit, and cuts through neighbouring cells meet without cracks. No atomics, no
-tolerance.
+by entity, so every cell names it alike, and the points are numbered in the order
+of their ids. A continuous field and the geometry have one value there, to the
+bit, and cuts through neighbouring cells meet without cracks. Where every cell
+holding a point computes the same bits there, each writes it, and the ids used are
+flagged and scanned with nothing stored per cell's node (``_ByKey``); otherwise one
+cell evaluates it, chosen through a stable sort of every cell's ids (``_Entries``).
+No atomics, no tolerance.
 
 The same holds across pieces. A point on an edge or face is computed from that
 entity's own values (a continuous field's trace there), in a frame its corners'

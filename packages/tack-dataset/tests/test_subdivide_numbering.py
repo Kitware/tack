@@ -271,9 +271,11 @@ def test_a_hierarchy_is_joined_box_by_box(d, level):
 def test_ids_past_i32_at_twelve_a_cell(monkeypatch):
     """A topology sizes its ids by 12 a cell: a subdivision whose sub-cells pass that
     limit but whose connectivity (8 a hexahedron) does not takes i64 ids. It was
-    given i32, which the topology refused. Here with the limit lowered."""
+    given i32, which the topology refused. Here with the limit lowered, and i32 the
+    narrowest type under ``--ids=i64`` too."""
     from tack.dataset import ids
 
+    monkeypatch.setattr(ids, "_minimum", tack.i32)
     data = td.uniform_grid((5, 5, 5), dtype=tack.f32)          # 64 hexahedra, i32 ids
     monkeypatch.setattr(ids, "LIMIT", 10 * 64)                  # 8 a cell fits, 12 not
     assert data.id_dtype == tack.i32

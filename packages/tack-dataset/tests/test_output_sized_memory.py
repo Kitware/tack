@@ -40,7 +40,7 @@ def _peak(run):
 def _collapsed():
     """Hexahedra of a grid, every third with its top face pinched to a point: some
     of their tetrahedra repeat a point."""
-    grid = td.uniform_grid((6, 5, 4), dtype=tack.f64)
+    grid = td.uniform_grid((6, 5, 4), dtype=tack.f32)
     conn = td.extract_cells(grid, np.arange(grid.num_cells)).topology.connectivity.numpy()
     conn = conn.reshape(-1, 8).copy()
     conn[::3, 4:] = conn[::3, 4:5]
@@ -50,7 +50,7 @@ def _collapsed():
                                               num_points=grid.num_points),
                       grid.geometry.values)
     data.fields["c"] = td.Field(td.Constant(data),
-                                tack.array(np.arange(data.num_cells, dtype=np.float64)))
+                                tack.array(np.arange(data.num_cells, dtype=np.float32)))
     return data
 
 

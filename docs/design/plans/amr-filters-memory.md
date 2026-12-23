@@ -223,18 +223,43 @@ halo (420 MB), and makes its dual-cell arrays for every cell (526 MB).
 
 Expected: the halo of one field and the crossed cells, a few hundred MB at most.
 
-### D5. One field's ghost layers (`finite_differences`; `ghost_cells` itself)
+### D5. Finite differences read their neighbours in place (`finite_differences`; `ghost_cells` itself)
 
-`finite_differences` grows every field by a layer to differentiate one: 2.9 GB for
-a 550 MB result.
+`finite_differences` differentiates on `amr.box_set([name], layers=n)`: 2.9 GB a rank
+for a 550 MB result. Most of that is not the grown field but the bookkeeping that
+fills its ghosts (`amr_ghosts`): `_ghost_parts`, `_one_source` and `_counted` make
+several i64 arrays per ghost entry (its source box, index, weight and part), 150 to
+557 MB each. AMR-Wind's boxes are small, so one layer of ghosts is a large share of
+all cells. The grown copy of the field and its cell centres come on top.
 
-*Recommended:* it grows only the field it differentiates. Better, its stencil reads
-across box faces through the box set's tables and the halo, with no grown copy; the
-neighbour filters' plan (`amr-neighbour-filters.md`) is where that reading is
-defined.
+*Recommended:* no grown box set. The stencil reads each neighbour where it is, by the
+rules `ghost_cells` fills ghosts with, so it sees the same values:
+1. **Inside its box** (most stencil points): read directly.
+2. **Outside, where a sibling holds the position:** that box's value, found through
+   the box table (as the crack-free contour and the advection find boxes), as
+   AMReX's `FillBoundary` gives a ghost.
+3. **Where no sibling holds it:** the coarser level, as the fill does: a coarse
+   cell's value for a cell (injection), the coarse cell's corners by the same linear
+   weights for a point, computed at read time in the same arithmetic and order.
+4. **Hidden sources** count as hidden, as a ghost of a hidden source is, so a stencil
+   falls back to its one-sided form exactly as today.
+5. **Over ranks:** a halo exchange of the one field, for the boxes within the
+   stencil's reach across rank boundaries, held beside the own values and read
+   through the same lookup (the contour's split halo, #744).
+6. **Positions:** image boxes compute cell centres from (i, j, k); rectilinear and
+   curvilinear boxes read their neighbours' geometry through the same lookup.
 
-`ghost_cells` itself gives grown boxes, so its output is the copy. Its peak should
-come down from 1.2 times the output toward the output, by the rules above.
+The output is the same bit for bit. Expected: the output and one field's halo, about
+0.6 GB a rank.
+
+**A shared neighbour reader.** The device function that reads a neighbour across box
+faces and levels is written once, in the box set's code. `upwind_flux` of a hierarchy
+(#676) builds a grown box set on every call today (Jeff Lee's review note there); it
+takes the same reader.
+
+**`ghost_cells` itself** gives grown boxes, so its output is the copy. Its bookkeeping
+(`_ghost_parts`, `_one_source`, `_counted`) is counted by chunks in i32 and sized by
+what is filled, bringing its peak from 1.2 times the output toward the output.
 
 ### D6. `average_down` without per-fine-cell i64 arrays
 
@@ -357,7 +382,7 @@ cross-rank boundary decisions.
 1. D4, the crack-free contour: the AMR filter in most use, at 400 times its output.
 2. D3, clip and isovolume.
 3. D9, owned ids and point flags, after #720's D6 (#730, which also does D2 here).
-4. D5, finite differences on one field.
+4. D5, finite differences reading their neighbours in place.
 5. D6, `average_down`.
 6. D7, `integrate`.
 7. D8, advection's copies and halos.

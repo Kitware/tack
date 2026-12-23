@@ -12,8 +12,6 @@ import tack
 import tack.dataset as td
 from tack.dataset.algorithms.isovolume import _RANGE
 
-pytestmark = pytest.mark.quick
-
 
 @pytest.fixture(autouse=True)
 def _f64(f64_backend):

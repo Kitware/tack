@@ -1,14 +1,16 @@
 # Install
 
 This page installs Tack and checks that it runs on your devices. It is for
-anyone about to use Tack for the first time. After it you have both of Tack's
+anyone about to use Tack for the first time. After it you have Tack's
 packages installed, with the extras for your GPU, and a check that each device
 compiles and runs a kernel.
 
-Tack is two packages, both on PyPI, released together at one version:
+Tack is three packages, all on PyPI, released together at one version:
 - **`tack-core`** holds the core and communication layers.
 - **`tack-dataset`** holds the data and visualization layers (`tack.dataset`,
   `tack.interop`) and field expressions (`tack.expr`).
+- **`tack-rendering`** holds volume rendering (`tack.rendering`). It is
+  optional: install it if you render volumes with Tack.
 
 Tack needs Python 3.11 or newer. There is no build step: Tack is pure Python
 and compiles kernels when they are first called.
@@ -16,12 +18,13 @@ and compiles kernels when they are first called.
 ```bash
 python -m pip install 'tack-core[cpu]'
 python -m pip install tack-dataset
+python -m pip install tack-rendering                         # optional
 python -c "import tack; print(tack.device('cpu'))"          # prints: cpu
 ```
 
 Install `tack-core` first, with the extras for your devices (below), then
 `tack-dataset`, which depends on it and brings the CPU backend (`tack-core[cpu]`)
-itself. Use a virtual environment (`python -m venv
+itself, then `tack-rendering` if you want it, which depends on `tack-dataset`. Use a virtual environment (`python -m venv
 .venv`, then activate it) rather than the system's Python.
 
 ## Choose the extras for your devices
@@ -61,7 +64,7 @@ Some parts of Tack connect to other packages, which you install beside it:
 ## Work on Tack from a clone
 
 To change Tack, or to run its tests and the documentation's examples, install
-both packages from a clone with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+the packages from a clone with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 `uv sync` installs them into the clone's own environment, with the same extras
 as above (`--extra cuda`), plus `interop` (VTK and PyMFEM), `mpi`, and `dev`
 (`pytest` and the test tools):

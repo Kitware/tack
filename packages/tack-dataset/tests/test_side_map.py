@@ -16,7 +16,7 @@ import gc
 
 import numpy as np
 import pytest
-from _explicit_faces import derive_mixed, derive_sorted
+from _explicit_faces import explicit_faces
 from test_dataset_api import _star_of_tetrahedra, _two_hexes_and_a_pyramid
 from test_mixed_cells import _hexes, _mixed, _pentagonal_prisms
 
@@ -132,17 +132,6 @@ def _with_ids(data, id_dtype):
     return td.DataSet(topology, np.asarray(data.positions()))
 
 
-def _explicit(topology):
-    """The explicit tables as #748 derived them, as ``Faces``."""
-    found = derive_mixed(topology) if topology.mixed else derive_sorted(topology)
-    faces = Faces()
-    faces.__dict__.update(vars(found))
-    faces._boundary = None
-    if topology.mixed:
-        faces.topology = topology
-    return faces
-
-
 def _element(values):
     """An array's element type, a computed one's too."""
     if isinstance(values, tack.Array):
@@ -170,7 +159,7 @@ def test_the_computed_tables_are_the_explicit_ones(backend, debug, mesh, id_dtyp
     half-sides, and each face's kind, a byte."""
     t = _with_ids(_MESHES[mesh](), id_dtype).topology
     faces = t.faces()
-    reference = _explicit(t)
+    reference = explicit_faces(t)
     assert faces.num_faces == reference.num_faces
     for name in _TABLES:
         ours, theirs = getattr(faces, name), getattr(reference, name)
@@ -297,7 +286,7 @@ def test_filters_read_the_computed_tables_as_the_explicit_ones(backend, mesh):
     # The same mesh again, nothing derived yet, with the explicit tables as its faces.
     data = _MESHES[mesh]()
     t = data.topology
-    t._faces = t._derived(_explicit(t))
+    t._faces = t._derived(explicit_faces(t))
     assert isinstance(t.faces().rows, tack.Array)
     theirs = {name: _host(run()) for name, run in _filters(data).items()}
     assert ours.keys() == theirs.keys()
@@ -332,7 +321,7 @@ def test_faces_read_through_their_side_zero_cells(backend, debug, mesh, id_dtype
     ours = run(data)
     data = _with_ids(_MESHES[mesh](), id_dtype)
     t = data.topology
-    t._faces = t._derived(_explicit(t))
+    t._faces = t._derived(explicit_faces(t))
     assert _side_map.side_zero_views(data) is None
     for a, b in zip(ours, run(data), strict=True):
         np.testing.assert_array_equal(a, b)

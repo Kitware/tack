@@ -24,6 +24,7 @@ from tack.dataset.buckets import run_offsets, sorted_key_order
 from tack.dataset.topology import (
     _BYTE,
     _NO_POINT,
+    Faces,
     _candidate_rows,
     _classify_runs,
     _face_keys,
@@ -37,7 +38,7 @@ from tack.dataset.topology import (
 )
 from tack.dataset.views import _COLLAPSED_SIDE
 
-__all__ = ["derive_mixed", "derive_sorted"]
+__all__ = ["derive_mixed", "derive_sorted", "explicit_faces"]
 
 
 @tack.func
@@ -320,3 +321,14 @@ def derive_mixed(topology):
                          "with no side 0); tack.dataset.polyhedra.orient turns them "
                          "around")
     return self
+
+
+def explicit_faces(topology):
+    """The explicit tables of any topology, a structured grid's too, as ``Faces``."""
+    found = derive_mixed(topology) if topology.mixed else derive_sorted(topology)
+    faces = Faces()
+    faces.__dict__.update(vars(found))
+    faces._boundary = None
+    if topology.mixed:
+        faces.topology = topology
+    return faces

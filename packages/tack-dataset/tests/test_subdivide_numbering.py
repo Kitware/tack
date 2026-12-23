@@ -280,3 +280,35 @@ def test_ids_past_i32_at_twelve_a_cell(monkeypatch):
     out = td.subdivide(data)
     assert out.topology.id_dtype == tack.i64
     assert out.num_cells == 64
+
+
+def _boxes(data):
+    """Each cell's bounding box from its points, ``(lo, hi)`` of shape (cells, 3)."""
+    x = data.positions()
+    offsets = arrays.to_host(arrays.materialize(data.topology.offsets)).astype(np.int64)
+    ids = arrays.to_host(arrays.materialize(data.topology.connectivity)).astype(np.int64)
+    lo = np.minimum.reduceat(x[ids], offsets[:-1])
+    hi = np.maximum.reduceat(x[ids], offsets[:-1])
+    return lo, hi
+
+
+@pytest.mark.parametrize("level", [2, 3])
+@pytest.mark.parametrize("cells", ["hexahedra", "tetrahedra", "wedges", "quads", "triangles",
+                                   "pyramids"])
+def test_cell_ids_name_each_sub_cells_cell(f64_backend, cells, level):
+    """``td.cell_ids`` stored as a field reaches the output as each sub-cell's
+    pedigree: every input cell gives the same number of sub-cells and each
+    sub-cell's centre lies in the box of the cell it names (widened by 5%: a
+    curved geometry's sub-cells bulge past their cell's corners; a neighbour's
+    sub-cell would be out by at least a sixth of the cell)."""
+    data = _pyramid_mesh("pyramids") if cells == "pyramids" else _crossing_mesh(cells, order=1)
+    data.fields["cell"] = td.cell_ids(data)
+    out = td.subdivide(data, level)
+    ids = _host(out.fields["cell"].values).astype(np.int64)
+    counts = np.bincount(ids, minlength=data.num_cells)
+    assert counts.min() == counts.max() > 1 and counts.sum() == out.num_cells
+    lo, hi = _boxes(data)
+    sub_lo, sub_hi = _boxes(out)
+    centre = (sub_lo + sub_hi) / 2
+    margin = 0.05 * (hi - lo).max(axis=1, keepdims=True)
+    assert ((centre >= (lo - margin)[ids]) & (centre <= (hi + margin)[ids])).all()

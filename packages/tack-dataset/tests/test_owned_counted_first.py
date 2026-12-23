@@ -293,7 +293,8 @@ def test_entropy_holds_a_count_a_chunk_not_ids_an_entry(monkeypatch):
     # Through owned_values, with ids stored: about the ids and the values taken.
     monkeypatch.setattr(import_module("tack.dataset.algorithms.entropy"), "_in_place", lambda data, field: None)
     taken = _peak(lambda: td.entropy(data, "c"))
-    assert 4 * n <= taken <= 4 * n + 64 * 1024, taken
+    held = (data.id_dtype.bits // 8 + 4) * (n // 2)              # i64 ids under --ids=i64
+    assert held <= taken <= held + 64 * 1024, taken
 
 
 def test_extract_points_holds_about_its_output():

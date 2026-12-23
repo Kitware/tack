@@ -12,7 +12,10 @@
   same outputs. A structured grid's faces are unchanged.
 
   On the M6 wing (47M cells, 105M faces) the faces keep 2.0 GB (4.7 before) and
-  derive in 3.5 s warm, peaking at 4.5 GB (3.5 s, 4.7 GB). Filters that read every
-  face's points through its cell take longer: `face_geometry` 0.70 s (0.48),
-  `face_centers` 0.83 s (0.48); `boundary_faces`, `jump` and `net_flux` take as long
-  as before.
+  derive in 3.5 s warm, peaking at 4.5 GB (3.5 s, 4.7 GB). `face_geometry` and
+  `face_centers` of an unstructured mesh read each face's points through the cell
+  on its side 0, walking the cells in order (#780), and no longer make the faces'
+  groups by shape: warm on 32 CPU threads, `face_geometry` takes 0.41 s (0.48) and
+  `face_centers` 0.54 s (0.48), each peaking at its output's size (1.68 GB and
+  1.26 GB, from 2.11 GB and 1.69 GB); `boundary_faces`, `jump` and `net_flux` take
+  as long as before.

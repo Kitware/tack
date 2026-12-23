@@ -6,6 +6,7 @@ quantities derived from them, against VTK's vtkGradientFilter and
 vtkCellDerivatives."""
 
 import importlib
+import re
 
 import numpy as np
 import pytest
@@ -407,6 +408,64 @@ def _pole(flat=False, n=300, id_dtype=tack.i32):
     return td.DataSet(topology, points)
 
 
+#: Each linear shape's corners, by VTK's cell type.
+_CORNERS = {
+    1: [[0, 0, 0]], 3: [[0, 0, 0], [1, 0, 0]], 5: [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+    8: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+    9: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+    10: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    11: [[i, j, k] for k in (0, 1) for j in (0, 1) for i in (0, 1)],
+    12: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+         [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+    13: [[0, 0, 0], [0, 1, 0], [1, 0, 0], [0, 0, 1], [0, 1, 1], [1, 0, 1]],
+    14: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0.5, 0.5, 1]]}
+
+
+def _cells_of(types, rounds=3, moved=0.08, flat=False, dtype=tack.f64, id_dtype=tack.i32):
+    """``rounds`` of a cell of each of ``types`` in turn, their corners moved about by up
+    to ``moved`` (0.6 folds cells over), all round one point by their first corners, so
+    it has links of every shape; with ``flat``, the first solid of each shape has its
+    first four points on one."""
+    rng = np.random.default_rng(3)
+    points, connectivity, offsets = [np.zeros((1, 3))], [], [0]
+    count = 1
+    for turn in range(rounds):
+        for kind in types:
+            x = np.array(_CORNERS[kind], float) * [1.0, 1.1, 0.9]
+            x = x + rng.uniform(-moved, moved, x.shape)
+            if flat and turn == 0 and kind >= 10:
+                x[:4] = x[0]
+            connectivity += [0, *range(count, count + len(x) - 1)]
+            offsets.append(len(connectivity))
+            points.append((x - x[0])[1:])
+            count += len(x) - 1
+    topology = td.UnstructuredTopology(np.tile(np.array(types, np.uint8), rounds),
+                                       np.array(offsets), np.array(connectivity),
+                                       num_points=count, id_dtype=id_dtype)
+    return td.DataSet(topology, np.vstack(points).astype(dtype.numpy_dtype), dtype=dtype)
+
+
+def _mixed_pole(flat=False, n=300):
+    """Tetrahedra, pyramids and wedges by turns, ``n`` of each round one point, whose links
+    of three shapes the chunks sum; with ``flat``, one tetrahedron of no volume."""
+    rng = np.random.default_rng(5)
+    points, connectivity, types, offsets = [[0.0, 0.0, 0.0]], [], [], [0]
+    for turn in range(n):
+        for kind in (10, 14, 13):
+            x = np.array(_CORNERS[kind], float)
+            x = x + rng.uniform(-0.08, 0.08, x.shape)
+            x -= x[0]
+            if flat and turn == n // 2 and kind == 10:
+                x[3] = x[2]
+            connectivity += [0, *range(len(points), len(points) + len(x) - 1)]
+            points += x[1:].tolist()
+            types.append(kind)
+            offsets.append(len(connectivity))
+    topology = td.UnstructuredTopology(np.array(types, np.uint8), np.array(offsets),
+                                       np.array(connectivity), num_points=len(points))
+    return td.DataSet(topology, np.array(points))
+
+
 def _computed_makes():
     from test_dataset_api import _two_hexes_and_a_pyramid
     from test_mixed_cells import _located
@@ -443,6 +502,18 @@ def _computed_makes():
         "pole with a flat tetrahedron": lambda: _pole(flat=True),
         "hexahedra and a pyramid": _two_hexes_and_a_pyramid,
         "hexahedra and polyhedra": located(1),
+        **{f"cells of type {kind}": lambda kind=kind: _cells_of([kind]) for kind in _CORNERS},
+        "solids": lambda: _cells_of([13, 10, 14, 12]),
+        "solids f32": lambda: _cells_of([13, 10, 14, 12], dtype=tack.f32),
+        "solids i64": lambda: _cells_of([13, 10, 14, 12], id_dtype=tack.i64),
+        "solids, flat ones among them": lambda: _cells_of([13, 10, 14, 12], flat=True),
+        "solids, folded ones among them": lambda: _cells_of([13, 10, 14, 12], 8, 0.6),
+        "tetrahedra, wedges": lambda: _cells_of([13, 10]),
+        "every shape": lambda: _cells_of(list(_CORNERS)),
+        "every shape, folded and flat": lambda: _cells_of(list(_CORNERS), 8, 0.6, flat=True),
+        "a pole of three shapes": _mixed_pole,
+        "a pole of three shapes, one cell flat": lambda: _mixed_pole(flat=True),
+        "a pole over two levels of chunks": lambda: _mixed_pole(n=22000),
     }
 
 
@@ -467,10 +538,57 @@ def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monke
         assert np.array_equal(ours.view(np.uint8), again.view(np.uint8))
 
 
-def test_point_gradients_computed_in_debug_mode_are_plains(f64_backend):
+@pytest.mark.parametrize("make", ["tetrahedra, wedges", "solids, folded ones among them",
+                                  "hexahedra and polyhedra",
+                                  "a pole of three shapes, one cell flat"])
+def test_a_large_meshs_shapes_in_one_launch_are_a_launch_a_shapes_bit_for_bit(
+        make, monkeypatch, f64_backend):
+    """A large mesh's shapes are summed in one launch (``_CHAINED``), a small one's in a
+    launch each, which compiles less: the same bits."""
+    module = importlib.import_module("tack.dataset.algorithms.gradients")
+    data = _with_fields(_computed_makes()[make]())
+    for name in ("s", "v"):
+        in_turn = td.gradients(data, name, at="points").values.numpy()
+        with monkeypatch.context() as m:
+            m.setattr(module, "_CHAINED", 0)
+            chained = td.gradients(data, name, at="points").values.numpy()
+        assert np.array_equal(in_turn.view(np.uint8), chained.view(np.uint8)), name
+
+
+def _compiled(monkeypatch, capsys, run):
+    """The names of the kernels ``run`` compiles, one a variant."""
+    from tack.runtime import compile_log
+
+    capsys.readouterr()
+    monkeypatch.setattr(compile_log, "enabled", True)
+    try:
+        run()
+    finally:
+        monkeypatch.setattr(compile_log, "enabled", False)
+    return re.findall(r"compiled kernel=(\S+)", capsys.readouterr().err)
+
+
+def test_a_new_mix_of_shapes_compiles_nothing_its_shapes_have(monkeypatch, capsys, f64_backend):
+    """A mesh's shapes are summed by a kernel each, so a mix of shapes seen before, one at
+    a time, compiles nothing (#782: one kernel a mix took 1 to 6 s each)."""
+    def run(types):
+        data = _with_fields(_cells_of(types))
+        data.topology.point_links()
+        return lambda: [td.gradients(data, name, at="points") for name in ("s", "v")]
+
+    for kind in (10, 12, 13):
+        run([kind])()
+    for types in ([10, 13], [12, 10], [13, 12, 10]):
+        assert _compiled(monkeypatch, capsys, run(types)) == []
+
+
+@pytest.mark.parametrize("make", ["curvilinear", "solids", "a pole of three shapes"])
+def test_point_gradients_computed_in_debug_mode_are_plains(make, f64_backend):
     """Debug mode's bounds checks pass over the corners computed as they are read (a
     flagged mesh, so the settling reads them too), and change nothing."""
-    data = _with_fields(_curvilinear(bad=True))
+    data = _with_fields({"curvilinear": lambda: _curvilinear(bad=True),
+                         "solids": lambda: _cells_of([13, 10, 14, 12], flat=True),
+                         "a pole of three shapes": lambda: _mixed_pole(flat=True)}[make]())
     plain = [td.gradients(data, n, at="points").values.numpy() for n in ("s", "v")]
     was = tack.runtime.dispatch.debug_enabled()
     tack.set_debug(True)

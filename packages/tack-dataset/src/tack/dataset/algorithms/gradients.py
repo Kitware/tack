@@ -7,8 +7,10 @@ import numpy as np
 
 import tack
 from tack import arrays
+from tack.algorithms import exclusive_scan, segmented
 from tack.arrays import materialize, width_of
 from tack.dataset import shapes, units
+from tack.dataset._structured_incidence import _LinkEntries
 from tack.dataset.algorithms._common import _field, _vectors, _with_basis
 from tack.dataset.algorithms._links import (
     _average_links,
@@ -679,52 +681,95 @@ _TRUSTED = tack.constant(4, tack.i32)
 
 
 @tack.device_class
-class _FlagWay:
-    """How `_cell_flags` reads a group's corners: from their edges (``EDGES``, a straight
-    hexahedron's), and trusting the cell's Green-Gauss gradient by
-    ``_green_gauss_trusted`` (``FACES``, the 3-vector field's on such cells) or by
-    ``_shape_green_gauss``. Both compiled in."""
+class _FromEdges:
+    """A straight hexahedron's corners' kinds, from their edges (``_corner_gradients``'
+    ``edges`` 1), for `_cell_flags`: ``(flat, folded)``."""
 
-    EDGES = 0
-    FACES = 0
+    @tack.func
+    def kind(self, cells, c, j):
+        ea, eb, ed = _hexahedron_edges(cells, c, j)
+        bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
+        return (1 if abs(scaled) <= _FLAT else 0), (1 if scaled < -_FLAT else 0)
 
-    def __init__(self, edges, faces):
-        self.EDGES = edges
-        self.FACES = faces
+
+@tack.device_class
+class _FromJacobian:
+    """A cell's corners' kinds from its geometry's Jacobian there (``_corner_kind``)."""
+
+    @tack.func
+    def kind(self, cells, c, j):
+        return _corner_kind(cells, c, cells.parametric_point(j))
+
+
+@tack.device_class
+class _TrustedByFaces:
+    """Whether a solid's Green-Gauss gradient is trusted, for `_cell_trusted`, as
+    ``_shape_green_gauss`` finds it."""
+
+    @tack.func
+    def trusted(self, cells, c):
+        return _shape_green_gauss_trusted(cells, c)
+
+
+@tack.device_class
+class _TrustedByParts:
+    """As `_TrustedByFaces`, by ``_green_gauss_trusted``: a 3-vector field's on straight
+    hexahedra."""
+
+    @tack.func
+    def trusted(self, cells, c):
+        return _green_gauss_trusted(cells, c)
 
 
 @tack.kernel
 def _cell_flags(cells, way, flags):
-    # Each cell's corners' kinds as _corner_gradients finds them, and where one is
-    # flat or folded, whether its Green-Gauss gradient is trusted.
+    # Each cell's corners' kinds as _corner_gradients finds them (a pyramid's apex has
+    # none).
     for c in cells:
         tangled = 0
         flats = 0
         for j in range(cells.NUM_POINTS):
             if cells.ID != shapes.PYRAMID or j != 4:
-                if way.EDGES == 1:
-                    ea, eb, ed = _hexahedron_edges(cells, c, j)
-                    bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
-                    if scaled < -_FLAT:
-                        tangled = 1
-                    if abs(scaled) <= _FLAT:
-                        flats = 1
-                else:
-                    flat, folded = _corner_kind(cells, c, cells.parametric_point(j))
-                    if folded == 1:
-                        tangled = 1
-                    if flat == 1:
-                        flats = 1
-        f = tangled * _TANGLED + flats * _FLATS
-        if cells.DIMENSION == 3:
-            if f != 0:
-                trusted = 0
-                if way.FACES == 1:
-                    trusted = _green_gauss_trusted(cells, c)
-                else:
-                    trusted = _shape_green_gauss_trusted(cells, c)
-                f += trusted * _TRUSTED
-        flags[cells.entity_id(c)] = tack.u8(f)
+                flat, folded = way.kind(cells, c, j)
+                if folded == 1:
+                    tangled = 1
+                if flat == 1:
+                    flats = 1
+        flags[cells.entity_id(c)] = tack.u8(tangled * _TANGLED + flats * _FLATS)
+
+
+@tack.kernel
+def _cell_trusted(cells, way, flags):
+    # Where a solid's corner is flat or folded, whether its Green-Gauss gradient is
+    # trusted: a pass of its own, over the shapes with such a cell only, since most
+    # meshes have none and need not compile it.
+    for c in cells:
+        f = tack.i32(flags[cells.entity_id(c)])
+        if f != 0:
+            flags[cells.entity_id(c)] = tack.u8(f + way.trusted(cells, c) * _TRUSTED)
+
+
+#: Cells a thread of `_count_flags` counts.
+_FLAG_BLOCK = 4096
+
+
+@tack.kernel
+def _count_flags(flags, size, block, counts):
+    for b in range(counts.shape[0]):
+        lo = tack.i64(b) * block
+        n = 0
+        for c in range(lo, min(lo + block, tack.i64(size))):
+            if flags[c] != 0:
+                n += 1
+        counts[b] = n
+
+
+def _flagged(flags):
+    """How many cells of ``flags`` have a flag."""
+    size = flags.shape[0]
+    counts = tack.empty((-(-size // _FLAG_BLOCK),), tack.i32)
+    _count_flags(flags, size, _FLAG_BLOCK, counts)
+    return int(counts.sum())
 
 
 #: A corner's gradient, from its cell's flags (`_corner_how`): its own; none (left
@@ -767,73 +812,9 @@ def _corner_how(cells, c, j, flags):
 
 
 @tack.func
-def _own_gradient(cells, u, c, j):
-    """A corner's own gradient: the field's at the corner; at a pyramid's apex, where
-    its Jacobian is singular, extrapolated from two points just below it on the axis,
-    as vtkPyramid does."""
-    g = tack.vec3(0.0, 0.0, 0.0)
-    if cells.ID == shapes.PYRAMID:
-        if j == 4:
-            ga = world_gradient(cells, u, c, tack.vec3(0.5, 0.5, 0.998))
-            gb = world_gradient(cells, u, c, tack.vec3(0.5, 0.5, 0.996))
-            g = 2.0 * ga - gb
-        else:
-            g = world_gradient(cells, u, c, cells.parametric_point(j))
-    else:
-        g = world_gradient(cells, u, c, cells.parametric_point(j))
-    return g
-
-
-@tack.func
-def _rows_at(cells, u0, u1, u2, c, pc):
-    """``world_gradient`` of three scalar fields' views (`_BasisGradient`'s) at
-    parametric ``pc`` of cell ``c``, the geometry's Jacobian formed once: the same
-    arithmetic, so the same bits, as each's own."""
-    g0 = tack.vec3(0.0, 0.0, 0.0)
-    g1 = tack.vec3(0.0, 0.0, 0.0)
-    g2 = tack.vec3(0.0, 0.0, 0.0)
-    if cells.DIMENSION == 3:
-        inverse = cells.geometry_jacobian(c, pc).inverse().transpose()
-        g0 = inverse @ u0.parametric_gradient(c, pc)
-        g1 = inverse @ u1.parametric_gradient(c, pc)
-        g2 = inverse @ u2.parametric_gradient(c, pc)
-    elif cells.DIMENSION == 2:
-        m = cells.geometry_jacobian(c, pc)
-        g0 = _in_plane(m, u0.parametric_gradient(c, pc))
-        g1 = _in_plane(m, u1.parametric_gradient(c, pc))
-        g2 = _in_plane(m, u2.parametric_gradient(c, pc))
-    return g0, g1, g2
-
-
-@tack.func
-def _own_rows(cells, u0, u1, u2, c, j):
-    """`_own_gradient` of three scalar fields' views, a Jacobian a point (`_rows_at`)."""
-    g0 = tack.vec3(0.0, 0.0, 0.0)
-    g1 = tack.vec3(0.0, 0.0, 0.0)
-    g2 = tack.vec3(0.0, 0.0, 0.0)
-    if cells.ID == shapes.PYRAMID:
-        if j == 4:
-            a0, a1, a2 = _rows_at(cells, u0, u1, u2, c, tack.vec3(0.5, 0.5, 0.998))
-            b0, b1, b2 = _rows_at(cells, u0, u1, u2, c, tack.vec3(0.5, 0.5, 0.996))
-            g0 = 2.0 * a0 - b0
-            g1 = 2.0 * a1 - b1
-            g2 = 2.0 * a2 - b2
-        else:
-            g0, g1, g2 = _rows_at(cells, u0, u1, u2, c, cells.parametric_point(j))
-    else:
-        g0, g1, g2 = _rows_at(cells, u0, u1, u2, c, cells.parametric_point(j))
-    return g0, g1, g2
-
-
-@tack.func
-def _taken(cells, u, c, j, how):
-    """A scalar field's gradient at corner ``j`` of cell ``c``, taken ``how``."""
-    g = tack.vec3(0.0, 0.0, 0.0)
-    if how == _OWN:
-        g = _own_gradient(cells, u, c, j)
-    elif how != _NONE:
-        g, trusted = _shape_green_gauss(cells, u, c)
-    return g
+def _rows(g0, g1, g2):
+    """Three gradients as the nine values of a 3-vector field's, row by row."""
+    return [g0[0], g0[1], g0[2], g1[0], g1[1], g1[2], g2[0], g2[1], g2[2]]
 
 
 @tack.func
@@ -853,73 +834,255 @@ def _edge_how(scaled, flags):
     return how
 
 
-@tack.func
-def _edge_corner(cells, u, c, j, flags):
-    """A scalar field's gradient at corner ``j`` of a straight hexahedron ``c`` from its
-    edges (``_hexahedron_corner``), and its singular code."""
-    ea, eb, ed, pg = _hexahedron_corner(cells, u, c, j)
-    bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
-    how = _edge_how(scaled, flags)
-    g = tack.vec3(0.0, 0.0, 0.0)
-    if how == _OWN:
-        g = (pg[0] * bc + pg[1] * ca + pg[2] * ab) / det
-    elif how != _NONE:
-        g, trusted = _shape_green_gauss(cells, u, c)
-    return g, _singular(how)
+# A group's corners (`_links._GroupCorners`) take their gradients through mixins, each
+# with only the code its shape and field run: a kernel lowers every branch it is
+# given, those a class constant rules out too, so a pyramid's apex or a surface's
+# tangent plane in every shape's code cost each kernel more than its own gradient.
+# ``own(c, j)`` is a corner's own gradient, 3 values or 9; ``whole(c)`` its cell's
+# Green-Gauss gradient; ``corner(c, j, flags)`` what the corner gives and its
+# singular code, `_AsTheyAre`'s where no cell of the group has a flag.
+
+class _SolidOwn:
+    """A solid's (but a pyramid's) from the field's basis: `_BasisGradient`'s."""
+
+    @tack.func
+    def own(self, c, j):
+        pc = self.cells.parametric_point(j)
+        return (self.cells.geometry_jacobian(c, pc).inverse().transpose()
+                @ self.u.parametric_gradient(c, pc))
+
+
+class _SurfaceOwn:
+    """A 2D cell's, in its plane, from the field's basis: `_BasisGradient`'s."""
+
+    @tack.func
+    def own(self, c, j):
+        pc = self.cells.parametric_point(j)
+        return _in_plane(self.cells.geometry_jacobian(c, pc),
+                         self.u.parametric_gradient(c, pc))
+
+
+class _AnyOwn:
+    """Any field view's ``world_gradient`` (a field given its gradient, or a space with
+    its own)."""
+
+    @tack.func
+    def own(self, c, j):
+        return world_gradient(self.cells, self.u, c, self.cells.parametric_point(j))
+
+
+class _PyramidOwn:
+    """A pyramid's: at the apex, where its Jacobian is singular, extrapolated from two
+    points just below it on the axis, as vtkPyramid does."""
+
+    @tack.func
+    def own(self, c, j):
+        g = tack.vec3(0.0, 0.0, 0.0)
+        if j == 4:
+            ga = world_gradient(self.cells, self.u, c, tack.vec3(0.5, 0.5, 0.998))
+            gb = world_gradient(self.cells, self.u, c, tack.vec3(0.5, 0.5, 0.996))
+            g = 2.0 * ga - gb
+        else:
+            g = world_gradient(self.cells, self.u, c, self.cells.parametric_point(j))
+        return g
+
+
+class _EdgesOwn:
+    """A straight hexahedron's, of an order-1 field, from its edges
+    (``_hexahedron_corner``)."""
+
+    @tack.func
+    def own(self, c, j):
+        ea, eb, ed, pg = _hexahedron_corner(self.cells, self.u, c, j)
+        bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
+        return (pg[0] * bc + pg[1] * ca + pg[2] * ab) / det
 
 
 @tack.func
-def _vector_edge_corner(cells, u, c, j, flags):
-    """`_edge_corner` of a 3-vector field, every component from one frame
+def _solid_rows(cells, u0, u1, u2, c, pc):
+    """`_BasisGradient`'s gradient on a solid of three scalar fields' views, the
+    geometry's Jacobian formed once: the same arithmetic, so the same bits, as each's
+    own."""
+    inverse = cells.geometry_jacobian(c, pc).inverse().transpose()
+    return _rows(inverse @ u0.parametric_gradient(c, pc), inverse @ u1.parametric_gradient(c, pc),
+                 inverse @ u2.parametric_gradient(c, pc))
+
+
+class _SolidRows:
+    """A 3-vector field's on a solid, each component's gradient as a scalar field's
+    (``u0``, ``u1``, ``u2``)."""
+
+    @tack.func
+    def own(self, c, j):
+        return _solid_rows(self.cells, self.u0, self.u1, self.u2, c,
+                           self.cells.parametric_point(j))
+
+
+class _SurfaceRows:
+    """`_SolidRows` of a 2D cell, in its plane."""
+
+    @tack.func
+    def own(self, c, j):
+        pc = self.cells.parametric_point(j)
+        m = self.cells.geometry_jacobian(c, pc)
+        g0 = _in_plane(m, self.u0.parametric_gradient(c, pc))
+        g1 = _in_plane(m, self.u1.parametric_gradient(c, pc))
+        g2 = _in_plane(m, self.u2.parametric_gradient(c, pc))
+        return _rows(g0, g1, g2)
+
+
+class _PyramidRows:
+    """`_SolidRows` of a pyramid, its apex as `_PyramidOwn`'s."""
+
+    @tack.func
+    def own(self, c, j):
+        g = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if j == 4:
+            ga = _solid_rows(self.cells, self.u0, self.u1, self.u2, c,
+                             tack.vec3(0.5, 0.5, 0.998))
+            gb = _solid_rows(self.cells, self.u0, self.u1, self.u2, c,
+                             tack.vec3(0.5, 0.5, 0.996))
+            g = 2.0 * ga - gb
+        else:
+            g = _solid_rows(self.cells, self.u0, self.u1, self.u2, c,
+                            self.cells.parametric_point(j))
+        return g
+
+
+class _EdgesRows:
+    """`_EdgesOwn` of a 3-vector field, every component from one frame
     (``_edges_frame``): component i's gradient is (da_i (eb x ed) + db_i (ed x ea) +
-    dd_i (ea x eb)) / det, row i; its Green-Gauss gradient each component's
-    (``_green_gauss_rows``)."""
-    ea, eb, ed, da, db, dd = _hexahedron_corner_rows(cells, u, c, j)
-    bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
-    how = _edge_how(scaled, flags)
-    g = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    if how == _OWN:
+    dd_i (ea x eb)) / det, row i."""
+
+    @tack.func
+    def own(self, c, j):
+        ea, eb, ed, da, db, dd = _hexahedron_corner_rows(self.cells, self.u, c, j)
+        bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
         g0 = (da[0] * bc + db[0] * ca + dd[0] * ab) / det
         g1 = (da[1] * bc + db[1] * ca + dd[1] * ab) / det
         g2 = (da[2] * bc + db[2] * ca + dd[2] * ab) / det
-        g = [g0[0], g0[1], g0[2], g1[0], g1[1], g1[2], g2[0], g2[1], g2[2]]
-    elif how != _NONE:
-        g0, g1, g2 = _green_gauss_rows(cells, u, c)
-        g = [g0[0], g0[1], g0[2], g1[0], g1[1], g1[2], g2[0], g2[1], g2[2]]
-    return g, _singular(how)
+        return _rows(g0, g1, g2)
 
 
-class _ScalarCorners:
+class _Whole:
+    @tack.func
+    def whole(self, c):
+        g, trusted = _shape_green_gauss(self.cells, self.u, c)
+        return g
+
+
+class _WholeRows:
+    @tack.func
+    def whole(self, c):
+        g0, g1, g2 = _green_gauss_rows(self.cells, self.u, c)
+        return _rows(g0, g1, g2)
+
+
+class _AsTheyAre:
     @tack.func
     def corner(self, c, j, flags):
-        if self.EDGES == 1:
-            return _edge_corner(self.cells, self.u, c, j, flags)
+        return self.own(c, j), 0
+
+
+class _SettledSolid:
+    """A solid's corners, settled by their cell's flags as `_corner_gradients` settles
+    them (`_corner_how`)."""
+
+    @tack.func
+    def corner(self, c, j, flags):
         how = _corner_how(self.cells, c, j, flags)
-        return _taken(self.cells, self.u, c, j, how), _singular(how)
-
-
-class _VectorEdgeCorners:
-    @tack.func
-    def corner(self, c, j, flags):
-        return _vector_edge_corner(self.cells, self.u, c, j, flags)
-
-
-class _VectorCorners:
-    """A 3-vector field, each component's gradient as a scalar field's: from the
-    components' views (``u0``, ``u1``, ``u2``) through one Jacobian, or the field's
-    Green-Gauss gradient (``u``'s, `_green_gauss_rows`)."""
-
-    @tack.func
-    def corner(self, c, j, flags):
-        how = _corner_how(self.cells, c, j, flags)
-        g0 = tack.vec3(0.0, 0.0, 0.0)
-        g1 = tack.vec3(0.0, 0.0, 0.0)
-        g2 = tack.vec3(0.0, 0.0, 0.0)
+        g = self.nothing()
         if how == _OWN:
-            g0, g1, g2 = _own_rows(self.cells, self.u0, self.u1, self.u2, c, j)
+            g = self.own(c, j)
         elif how != _NONE:
-            g0, g1, g2 = _green_gauss_rows(self.cells, self.u, c)
-        return [g0[0], g0[1], g0[2], g1[0], g1[1], g1[2], g2[0], g2[1], g2[2]], _singular(how)
+            g = self.whole(c)
+        return g, _singular(how)
+
+
+class _SettledEdges:
+    """`_SettledSolid` of a straight hexahedron, a corner's kind from its edges
+    (`_edge_how`)."""
+
+    @tack.func
+    def corner(self, c, j, flags):
+        how = _OWN
+        if flags != 0:
+            ea, eb, ed = _hexahedron_edges(self.cells, c, j)
+            bc, ca, ab, det, scaled = _edges_frame(ea, eb, ed)
+            how = _edge_how(scaled, flags)
+        g = self.nothing()
+        if how == _OWN:
+            g = self.own(c, j)
+        elif how != _NONE:
+            g = self.whole(c)
+        return g, _singular(how)
+
+
+class _SettledSurface:
+    """A 2D cell's corners: one of no area gives nothing (`_corner_how`)."""
+
+    @tack.func
+    def corner(self, c, j, flags):
+        how = _corner_how(self.cells, c, j, flags)
+        g = self.nothing()
+        if how == _OWN:
+            g = self.own(c, j)
+        return g, _singular(how)
+
+
+class _Three:
+    @tack.func
+    def nothing(self):
+        return tack.vec3(0.0, 0.0, 0.0)
+
+
+class _Nine:
+    @tack.func
+    def nothing(self):
+        return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+
+@tack.device_class
+class _FlatCorners(_Three):
+    """The corners of lines and vertices: a gradient of zero from the field's basis
+    (`_BasisGradient`). One class whatever the shape."""
+
+    @tack.func
+    def settled(self, e):
+        return self.nothing(), 0
+
+
+@tack.device_class
+class _FlatRows(_Nine):
+    """`_FlatCorners` of a 3-vector field."""
+
+    @tack.func
+    def settled(self, e):
+        return self.nothing(), 0
+
+
+def _corner_mode(shape, basis, edges, size, checked):
+    """The mixins of a group of ``shape``'s corners' gradients: ``size`` 3 or 9 values;
+    ``basis``, whether the field's gradient is its basis' (`_BasisGradient`);
+    ``edges``, `_by_edges`'; ``checked``, whether a cell of the group has a flag."""
+    rows = size == 9
+    if edges:
+        own = _EdgesRows if rows else _EdgesOwn
+    elif shape is shapes.Pyramid:
+        own = _PyramidRows if rows else _PyramidOwn
+    elif not basis:
+        own = _AnyOwn
+    elif shape.DIMENSION == 3:
+        own = _SolidRows if rows else _SolidOwn
+    else:
+        own = _SurfaceRows if rows else _SurfaceOwn
+    if not checked:
+        return (own, _AsTheyAre)
+    nothing = _Nine if rows else _Three
+    if shape.DIMENSION == 2:
+        return (own, _SettledSurface, nothing)
+    return (own, _SettledEdges if edges else _SettledSolid, _WholeRows if rows else _Whole,
+            nothing)
 
 
 @tack.func
@@ -944,50 +1107,79 @@ def _settled_mean(mean, total, kept, spare, spared, left_out, nan):
     return g
 
 
+# On a mesh, one kernel a shape, run in turn over the shapes: a point's links are in
+# increasing order of entry (``point_links``), so shape by shape, and each launch
+# carries on the sum the ones before left in ``out``, the links' order and so the
+# bits of one kernel that reads every shape's corners (which compiled every mix of
+# shapes afresh). What a mesh with a corner left out or a point of many links needs
+# besides goes through the same compiled kernel again, over those points
+# (`_settle_points`) or over the chunks of their links (`_add_long`).
+
+#: What `_add_corners` sums: every corner's gradient; or those of one singular code,
+#: 0 (a gradient) or 2 (to spare).
+_EVERY = tack.constant(-1, tack.i32)
+
+
 @tack.kernel
-def _mean_short(offsets, entries, corners, limit, nan, out, long_flags, long_count):
-    # Each point's mean of its cells' gradients at it (_average_links': segment_reduce's
-    # _reduce_short, the same bits), the corners left out settled as
-    # _without_singular settles them, each corner computed once, at one place in the
-    # code. A point of more than `limit` links is flagged for the chunks; one
-    # without links keeps its value (out's fill, 0, also the sums' start).
-    for p in range(out.shape[0]):
-        b = offsets[p]
-        e = offsets[p + 1]
-        f = 0
-        if e - b > limit:
-            f = 1
-            tack.atomic_add(long_count, 0, 1)
-        elif e > b:
-            acc = out[p]
-            total = acc
-            spare = acc
-            kept = 0
-            spared = 0
-            left_out = 0
-            for k in range(b, e):
-                g, kind = corners.settled(entries[k])
-                if k == b:
-                    acc = g
-                else:
-                    acc = acc + g
-                if kind == 0:
-                    total += g
-                    kept += 1
-                else:
-                    left_out += 1
-                    if kind == 2:
-                        spare += g
-                        spared += 1
-            out[p] = _settled_mean(acc / (e - b), total, kept, spare, spared, left_out, nan)
-        long_flags[p] = f
+def _add_corners(starts, s0, stops, s1, n, points, entries, corners, first, end, opens, closes,
+                 limit, which, out, marks, counts):
+    # Adds to out[p] point p's corners in one shape's entries, [first, end), of its
+    # links entries[starts[p + s0]:stops[p + s1]], in their order. `which` _EVERY: p
+    # every point below n, its first link's gradient starting the sum; the first shape's
+    # launch (`opens`) marks a point of more than `limit` links 1 for the chunks, which
+    # sum it, and the last's (`closes`) divides by the links; marks 2 a point with a
+    # corner left out. Else p the n `points`, summing the corners whose code is `which`,
+    # and marks counts them.
+    for r in range(n):
+        p = tack.i64(r)
+        if which != _EVERY:
+            p = points[r]
+        b = starts[p + s0]
+        e = stops[p + s1]
+        mark = marks[p]
+        if opens == 1:
+            mark = 0
+            if e - b > limit:
+                mark = 1
+                tack.atomic_add(counts, 0, 1)
+        if e > b and e - b <= limit:
+            here = 0
+            if entries[b] < end and entries[e - 1] >= first:
+                here = 1
+            if here == 1 or closes == 1:
+                acc = out[p]
+                left_out = 0
+                taken = 0
+                if here == 1:
+                    for k in range(b, e):
+                        i = entries[k]
+                        if i >= first and i < end:
+                            g, kind = corners.settled(i)
+                            if kind != 0:
+                                left_out = 1
+                            if which == _EVERY and k == b:
+                                acc = g
+                            elif which == _EVERY or which == kind:
+                                acc = acc + g
+                                taken += 1
+                if closes == 1:
+                    acc = acc / (e - b)
+                out[p] = acc
+                if which != _EVERY:
+                    mark += taken
+                elif left_out == 1 and mark == 0:
+                    mark = 2
+                    tack.atomic_add(counts, 1, 1)
+        marks[p] = mark
 
 
 @tack.kernel
 def _grid_mean(links, corners, nan, out):
-    # _mean_short over a structured grid's point links (_structured_incidence's
-    # _reduce_links): the point's cells found from its (i, j, k), read in the links'
-    # order, the same bits. Every point has a cell.
+    # Each point's mean of its cells' gradients at it over a structured grid's point
+    # links (_structured_incidence's _reduce_links): the point's cells found from its
+    # (i, j, k), read in the links' order, and the corners left out settled as
+    # _without_singular settles them, the same bits, each corner computed once, at one
+    # place in the code. Every point has a cell.
     for p in range(len(out)):
         nx = tack.i64(links.nx)
         ny = tack.i64(links.ny)
@@ -1032,68 +1224,175 @@ def _grid_mean(links, corners, nan, out):
 
 
 @tack.kernel
-def _settle_long(points, offsets, entries, corners, nan, out):
-    # _without_singular at the points of many links, whose means the chunks gave.
+def _is_marked(marks, mark, flags):
+    for p in range(marks.shape[0]):
+        flags[p] = 1 if marks[p] == mark else 0
+
+
+@tack.kernel
+def _list_marked(flags, slots, points):
+    for p in range(flags.shape[0]):
+        if flags[p] == 1:
+            points[slots[p]] = p
+
+
+def _marked(marks, mark, count):
+    """The ``count`` points whose mark is ``mark``, in order."""
+    flags = tack.empty(marks.shape, tack.i32)
+    _is_marked(marks, mark, flags)
+    slots = tack.empty(marks.shape, tack.i64)
+    exclusive_scan(flags, slots, marks.shape[0], total=False)
+    points = tack.empty((count,), tack.i64)
+    _list_marked(flags, slots, points)
+    return points
+
+
+@tack.kernel
+def _restart(points, out, marks):
+    # The sum settled from 0, or from NaN where the mean is not finite, as
+    # _without_singular's.
+    for r in range(points.shape[0]):
+        out[points[r]] = out[points[r]] - out[points[r]]
+        marks[points[r]] = 0
+
+
+@tack.kernel
+def _settled(points, last, nan, out, marks, counts):
+    # The means of the points that kept a corner; the rest marked 2 and counted, or
+    # NaN on the last round.
     for r in range(points.shape[0]):
         p = points[r]
-        zero = out[p] - out[p]
-        total = zero
-        spare = zero
-        kept = 0
-        spared = 0
+        kept = marks[p]
+        if kept > 0:
+            out[p] = out[p] / kept
+            marks[p] = 0
+        elif last == 1:
+            out[p] = out[p] * nan            # of any width: 3 or 9 components
+        else:
+            marks[p] = 2
+            tack.atomic_add(counts, 1, 1)
+
+
+@tack.kernel
+def _long_parts(starts, stops, nlong, n, chunk, open_starts, open_stops, open_seg, head_starts,
+                head_stops):
+    # segmented._reduce_chunks' chunks of the entries, for segments longer than one:
+    # the part in each of the segment running on past it (open_seg, -1 for none), and
+    # of the one begun before that ends in it.
+    for c in range(open_seg.shape[0]):
+        lo = tack.i64(c) * chunk
+        hi = min(lo + chunk, tack.i64(n))
+        open_starts[c] = 0
+        open_stops[c] = 0
+        open_seg[c] = -1
+        head_starts[c] = 0
+        head_stops[c] = 0
+        k = segmented._first_overlapping(stops, 0, nlong, lo)
+        for r in range(k, min(k + 2, tack.i64(nlong))):
+            b = max(starts[r], lo)
+            if b < hi:
+                if stops[r] > hi:
+                    open_starts[c] = b
+                    open_stops[c] = hi
+                    open_seg[c] = r
+                else:
+                    head_starts[c] = b
+                    head_stops[c] = stops[r]
+
+
+@tack.kernel
+def _mark_long(starts, stops, points, chunk, opened, heads, marks, counts):
+    # A long point with a corner left out in one of its chunks is marked 2.
+    for r in range(points.shape[0]):
+        last = (stops[r] - 1) // chunk
         left_out = 0
-        for k in range(offsets[p], offsets[p + 1]):
-            if corners.flagged(entries[k]) == 1:
-                g, kind = corners.settled(entries[k])
-                if kind != 0:
-                    left_out += 1
-        if left_out > 0:
-            for k in range(offsets[p], offsets[p + 1]):
-                g, kind = corners.settled(entries[k])
-                if kind == 0:
-                    total += g
-                    kept += 1
-                elif kind == 2:
-                    spare += g
-                    spared += 1
-            if kept == 0:
-                total = spare
-                kept = spared
-            if kept == 0:
-                out[p] = total * nan
-            else:
-                out[p] = total / kept
+        for c in range(starts[r] // chunk, last):
+            if opened[c] != 0:
+                left_out = 1
+        if heads[last] != 0:
+            left_out = 1
+        if left_out == 1:
+            marks[points[r]] = 2
+            tack.atomic_add(counts, 1, 1)
 
 
-def _mean_over_links(offsets, entries, corners, flagged, out):
-    """``_at_points`` over corners computed as they are read (`_CornerValues`), the same
-    bits, each corner's gradient inlined once in a kernel (it is the most code a
-    kernel here holds); ``flagged``, whether any corner may be left out. ``out`` is
-    filled with 0."""
-    from tack.algorithms import segmented
-    from tack.arrays import element_type
-    from tack.dataset._structured_incidence import _LinkEntries
+def _add_long(add, offsets, total, marks, counts, out):
+    """The means of the points of many links (marked 1; a pole every cell of a fan
+    meets) by chunks of the entries, as ``segment_reduce`` sums them, the same bits:
+    each chunk's part of a point summed as a point's links are, then the parts by
+    ``segmented``."""
+    n = marks.shape[0]
+    chunk = segmented._CHUNK
+    flags = tack.empty((n,), tack.i32)
+    _is_marked(marks, 1, flags)
+    starts, stops, points, nlong = segmented._long(offsets, flags, counts, n)
+    nchunks = -(-total // chunk)
+    ids = arrays.dtype_of(offsets)
+    open_starts, open_stops, head_starts, head_stops = (tack.empty((nchunks,), ids)
+                                                        for _ in range(4))
+    open_seg = tack.empty((nchunks,), tack.i64)
+    _long_parts(starts, stops, nlong, total, chunk, open_starts, open_stops, open_seg,
+                head_starts, head_stops)
+    kind = arrays.element_type(out)
+    parts = []
+    for part_starts, part_stops in ((open_starts, open_stops), (head_starts, head_stops)):
+        sums = tack.zeros((nchunks,), kind)
+        left_out = tack.zeros((nchunks,), tack.i32)
+        add(part_starts, 0, part_stops, 0, nchunks, None, False, chunk, int(_EVERY), sums,
+            left_out, tack.zeros((2,), tack.i32))
+        parts.append((sums, left_out))
+    (opened, open_left), (heads, head_left) = parts
+    run_starts, run_stops, run_seg, nruns = segmented._open_runs(open_seg, nchunks)
+    upper = tack.empty((nruns,), kind)
+    zero = tack.zeros((1,), kind)
+    add_up = segmented._OPS["sum"]
+    segmented._reduce(opened, run_starts, 0, run_stops, 0, nruns, nchunks, add_up, upper, zero)
+    sums = tack.empty((nlong,), kind)
+    segmented._finish_runs(run_stops, run_seg, upper, heads, add_up, sums, nruns)
+    segmented._scatter_long(points, starts, stops, sums, segmented._OPS["mean"], out, nlong)
+    _mark_long(starts, stops, points, chunk, open_left, head_left, marks, counts)
 
-    nan = float("nan")
-    if isinstance(entries, _LinkEntries):
-        _grid_mean(entries.links, corners, nan, out)
-        return
+
+def _settle_points(add, offsets, marks, counts, out):
+    """`_without_singular` at the points with a corner left out (marked 2, counted in
+    ``counts[1]``): the mean of their corners with a gradient; where none has, of those
+    with their cell's Green-Gauss gradient to spare; NaN where there is neither."""
+    for which, last in ((0, 0), (2, 1)):
+        count = int(counts[1])
+        if not count:
+            return
+        points = _marked(marks, 2, count)
+        _restart(points, out, marks)
+        # No limit: a point of many links is one thread's here.
+        add(offsets, 0, offsets, 1, count, points, False, 2 ** 31 - 1, which, out, marks,
+            counts)
+        counts.fill(0)
+        _settled(points, last, float("nan"), out, marks, counts)
+
+
+def _mean_over_links(offsets, entries, parts, total, out):
+    """``_at_points`` over corners computed as they are read, the same bits: ``parts``,
+    ``(corners, first, end)`` a shape group, its `_CornerValues` and its entries.
+    ``out`` is filled with 0."""
     n = arrays.size_of(out)
-    long_flags = tack.empty((n,), tack.i32)
-    long_count = tack.zeros((1,), tack.i32)
-    _mean_short(offsets, entries, corners, segmented._CHUNK, nan, out, long_flags, long_count)
-    starts, stops, ids, nlong = segmented._long(offsets, long_flags, long_count, n)
+    parts = sorted(parts, key=lambda part: part[1])
+    no_points = tack.zeros((1,), tack.i64)
+
+    def add(starts, s0, stops, s1, count, points, whole, limit, which, out, marks, counts):
+        for k, (corners, first, end) in enumerate(parts):
+            _add_corners(starts, s0, stops, s1, count, no_points if points is None else points,
+                         entries, corners, first, end, int(whole and k == 0),
+                         int(whole and k == len(parts) - 1), limit, which, out, marks, counts)
+
+    marks = tack.empty((n,), tack.i32)
+    counts = tack.zeros((2,), tack.i32)
+    add(offsets, 0, offsets, 1, n, None, True, segmented._CHUNK, int(_EVERY), out, marks, counts)
+    nlong, left_out = (int(count) for count in counts.numpy())
     if nlong:
-        # Points of more links (a pole every cell of a fan meets) by chunks, as
-        # segment_reduce sums them, then settled.
-        kind = element_type(corners)
-        sums = tack.empty((nlong,), kind)
-        segmented._reduce(arrays.Permutation(entries, corners), starts, 0, stops, 0, nlong,
-                          arrays.size_of(entries), segmented._OPS["sum"], sums,
-                          tack.full((1,), nan, kind))
-        segmented._scatter_long(ids, starts, stops, sums, segmented._OPS["mean"], out, nlong)
-        if flagged:
-            _settle_long(ids, offsets, entries, corners, nan, out)
+        _add_long(add, offsets, total, marks, counts, out)
+        left_out = int(counts[1])
+    if left_out:
+        _settle_points(add, offsets, marks, counts, out)
 
 
 @tack.kernel
@@ -1416,37 +1715,54 @@ def _corner_means(data, field, values, size):
     flags = tack.empty((data.num_cells if checked else 1,), tack.u8)
     if values is None and any(not g.shape.REFERENCE for g in groups):
         values = materialize(field.values)
+    if checked:
+        flags.fill(0)
     parts = []
-    flagged = False
+    flagged = 0                     # the cells with a flag in the groups so far
     for group in groups:
         start = start_of[group]
         if not group.shape.REFERENCE:
             offsets, count = polyhedral_corners(data.topology)
             cells = _cell_gradients(data, field, values, size // 3, group)
             parts.append((_CellCorners(data.domain_view("cells", group), cells, offsets,
-                                       group.count, start), start + count))
+                                       group.count, start), start, start + count))
             continue
         view = data.domain_view("cells", group)
+        u = field.view(group)
+        fields = (u,)
         edges = _by_edges(data, field, group)
-        if size == 9 and edges:
-            mode, fields = _VectorEdgeCorners, (field.view(group),)
-        elif size == 9:
-            mode = _VectorCorners
+        basis = _BasisGradient in type(u).__mro__
+        if size == 9 and not edges:
             components = tuple(field.component(k).view(group) for k in range(3))
-            if not all(_BasisGradient in type(view).__mro__ for view in components):
+            if not all(_BasisGradient in type(part).__mro__ for part in components):
                 return None
-            fields = (field.view(group), *components)
-        else:
-            mode, fields = _ScalarCorners, (field.view(group),)
-        check = int(checked and group.shape.DIMENSION >= 2)
-        if check:
-            _cell_flags(view, _FlagWay(edges, int(size == 9 and edges)), flags)
-            flagged = True
-        corners = group_corners(mode, group, view, fields, flags, start, check, edges)
-        parts.append((corners, start + group.count * group.shape.NUM_POINTS))
-    corners = corner_values(data, chained(parts), total, size, data.dtype)
+            fields = (u, *components)
+            basis = True
+        end = start + group.count * group.shape.NUM_POINTS
+        if basis and group.shape.DIMENSION < 2:
+            parts.append(((_FlatRows if size == 9 else _FlatCorners)(), start, end))
+            continue
+        any_flag = 0
+        if checked and group.shape.DIMENSION >= 2:
+            _cell_flags(view, _FromEdges() if edges else _FromJacobian(), flags)
+            count = _flagged(flags)
+            any_flag = int(count > flagged)
+            flagged = count
+            if any_flag and group.shape.DIMENSION == 3:
+                _cell_trusted(view, _TrustedByParts() if size == 9 and edges
+                              else _TrustedByFaces(), flags)
+        mode = _corner_mode(group.shape, basis, edges, size, any_flag)
+        parts.append((group_corners(mode, group, view, fields, flags, start, any_flag),
+                      start, end))
     offsets, entries = data.topology.point_links()
-    _mean_over_links(offsets, entries, corners, flagged, out)
+    if isinstance(entries, _LinkEntries):
+        chain = chained([(corners, end) for corners, _, end in parts])
+        _grid_mean(entries.links, corner_values(data, chain, total, size, data.dtype),
+                   float("nan"), out)
+        return out
+    _mean_over_links(offsets, entries,
+                     [(corner_values(data, corners, total, size, data.dtype), first, end)
+                      for corners, first, end in parts], total, out)
     return out
 
 

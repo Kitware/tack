@@ -3,7 +3,7 @@
 
 """Averaging over each point's cells, through the point links: ``to_points`` and
 ``surface_normals``; ``gradients(at="points")`` sums as these do in kernels of its own,
-each corner's gradient computed where they read it (``gradients._mean_short``).
+each corner's gradient computed where they read it (``gradients._add_corners``).
 
 A point's links are a segment of the links' entries (``point_links``: CSR by
 point), so a point's mean is a segmented mean, ``tack.algorithms.segment_reduce``
@@ -129,13 +129,12 @@ class _GroupCorners:
     read where ``CHECK``, nonzero where a corner's value depends on its whole cell. A
     mode mixin gives ``corner(c, j, flags)``, the value and a code (`gradients`'
     singular code, else 0); a handle mixin ``handle(n)``, the loop index of the
-    group's cell ``n`` (its ``index``). ``settled(e)``, ``flagged(e)`` and ``cell(e)``
-    take an entry."""
+    group's cell ``n`` (its ``index``). ``settled(e)`` and ``cell(e)`` take an
+    entry."""
 
     CHECK = 1
-    EDGES = 0
 
-    def __init__(self, cells, fields, flags, start, check, edges):
+    def __init__(self, cells, fields, flags, start, check):
         self.cells = cells
         self.u = fields[0]
         if len(fields) == 4:
@@ -143,7 +142,6 @@ class _GroupCorners:
         self.flags = flags
         self.start = start
         self.CHECK = check
-        self.EDGES = edges
 
     @tack.func
     def place(self, e):
@@ -157,11 +155,6 @@ class _GroupCorners:
         if self.CHECK == 1:
             f = tack.i32(self.flags[self.cells.entity_id(c)])
         return f
-
-    @tack.func
-    def flagged(self, e):
-        c, j = self.place(e)
-        return 1 if self.flag(c) != 0 else 0
 
     @tack.func
     def cell(self, e):
@@ -216,12 +209,13 @@ _corner_classes = {}
 
 
 def _corners_class(mode, handle):
-    """The device class of a group's corners, made once a combination."""
-    key = (mode, handle)
-    if key not in _corner_classes:
-        name = mode.__name__.strip("_") + handle.__name__.strip("_")
-        _corner_classes[key] = tack.device_class(type(name, (mode, handle, _GroupCorners), {}))
-    return _corner_classes[key]
+    """The device class of a group's corners (``mode`` a mixin, or several), made once a
+    combination."""
+    mixins = (*(mode if isinstance(mode, tuple) else (mode,)), handle)
+    if mixins not in _corner_classes:
+        name = "".join(mixin.__name__.strip("_") for mixin in mixins)
+        _corner_classes[mixins] = tack.device_class(type(name, (*mixins, _GroupCorners), {}))
+    return _corner_classes[mixins]
 
 
 @tack.device_class
@@ -236,10 +230,6 @@ class _CellCorners:
         self.offsets = offsets
         self.count = count
         self.start = start
-
-    @tack.func
-    def flagged(self, e):
-        return 0
 
     @tack.func
     def cell(self, e):
@@ -259,12 +249,6 @@ class _Either:
         self.here = here
         self.end = end
         self.rest = rest
-
-    @tack.func
-    def flagged(self, e):
-        if e < self.end:
-            return self.here.flagged(e)
-        return self.rest.flagged(e)
 
     @tack.func
     def settled(self, e):
@@ -302,10 +286,6 @@ class _CornerValues(_Implicit):
     def settled(self, e):
         g, kind = self.corners.settled(e)
         return self.cast(g), kind
-
-    @tack.func
-    def flagged(self, e):
-        return self.corners.flagged(e)
 
 
 @tack.device_class
@@ -375,7 +355,7 @@ def _handle(group):
     return None
 
 
-def group_corners(mode, group, view, fields, flags=None, start=0, check=0, edges=0):
+def group_corners(mode, group, view, fields, flags=None, start=0, check=0):
     """A shape group's corners in ``mode`` (``view`` its cells', from entry ``start``,
     values from ``fields``), or None for a group whose cells' loop index cannot be
     found from their index in it (a subgroup, which a field whose space varies
@@ -385,4 +365,4 @@ def group_corners(mode, group, view, fields, flags=None, start=0, check=0, edges
         return None
     if flags is None:
         flags = tack.zeros((1,), tack.u8)
-    return _corners_class(mode, handle)(view, fields, flags, start, check, edges)
+    return _corners_class(mode, handle)(view, fields, flags, start, check)

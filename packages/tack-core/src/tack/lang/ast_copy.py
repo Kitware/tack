@@ -9,6 +9,11 @@ a second of a large kernel's cold compile. This walks the nodes' attributes
 directly: nodes and lists copied, immutable leaves and the weak references
 of ``_tack_origin`` shared (as deepcopy shares them), anything else through
 ``copy.deepcopy``.
+
+The nodes without fields (``Load``, ``Add``, ``Lt``) are shared too: the parser
+makes one of each for every tree in the process, so an attribute another library
+sets on one is on Tack's trees as well. IPython's tracebacks (``executing``) set
+``parent``, which leads back to the node: a copy that followed it never ended.
 """
 
 import ast
@@ -16,11 +21,14 @@ import copy
 import weakref
 
 _SHARED = (str, int, float, bool, type(None), bytes, complex, type(Ellipsis),
-           weakref.ReferenceType)
+           weakref.ReferenceType,
+           ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
 
 
 def copy_ast(value):
     """A deep copy of ``value``: a node, a list of nodes, or a leaf."""
+    if isinstance(value, _SHARED):
+        return value
     if isinstance(value, ast.AST):
         kind = type(value)
         new = kind.__new__(kind)
@@ -30,6 +38,4 @@ def copy_ast(value):
         return new
     if type(value) is list:
         return [copy_ast(item) for item in value]
-    if isinstance(value, _SHARED):
-        return value
     return copy.deepcopy(value)

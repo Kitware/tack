@@ -174,6 +174,9 @@ def _boundary_points(topology):
             chosen = np.zeros(0, np.int64)
         elif isinstance(faces.rows, tack.Array):
             chosen = arrays.to_host(_take(faces.rows, on_device)).reshape(-1)
+        elif isinstance(faces.rows, arrays._Implicit):
+            # Computed rows (a structured grid's): the boundary's alone, computed.
+            chosen = arrays.to_host(arrays.Permutation(on_device, faces.rows)).reshape(-1)
         else:
             # Computed rows (a mesh's side map): the boundary's alone, computed.
             chosen = arrays.to_host(arrays.Permutation(on_device, faces.rows)).reshape(-1)

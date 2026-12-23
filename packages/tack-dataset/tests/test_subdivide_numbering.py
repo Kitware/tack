@@ -266,3 +266,17 @@ def test_a_hierarchy_is_joined_box_by_box(d, level):
     levels = np.concatenate([np.full(box.num_cells * level ** d, lv) for lv, box in amr])
     np.testing.assert_array_equal(out.fields["level"].values.numpy(), levels)
     assert peak <= held + 2 * largest + (1 << 16), (peak, held, largest)
+
+
+def test_ids_past_i32_at_twelve_a_cell(monkeypatch):
+    """A topology sizes its ids by 12 a cell: a subdivision whose sub-cells pass that
+    limit but whose connectivity (8 a hexahedron) does not takes i64 ids. It was
+    given i32, which the topology refused. Here with the limit lowered."""
+    from tack.dataset import ids
+
+    data = td.uniform_grid((5, 5, 5), dtype=tack.f32)          # 64 hexahedra, i32 ids
+    monkeypatch.setattr(ids, "LIMIT", 10 * 64)                  # 8 a cell fits, 12 not
+    assert data.id_dtype == tack.i32
+    out = td.subdivide(data)
+    assert out.topology.id_dtype == tack.i64
+    assert out.num_cells == 64

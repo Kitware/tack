@@ -120,6 +120,21 @@ def test_pyramids_and_mixed_meshes(f64_backend, kind, level):
     _check(lambda: td.subdivide(data, level))
 
 
+@pytest.mark.parametrize("level", [1, 2])
+def test_marks_of_a_mesh_of_several_families(f64_backend, level):
+    """Hexahedra beside pyramids with ghost marks: each family's marks, the
+    hexahedra's numbered by key and the pyramids' by the sort above level 1, the
+    marking kernels run over every family's cells."""
+    data = _pyramid_mesh("conforming")
+    data.fields["u"] = td.interpolate(data, _cubic, td.H1(data, order=2))
+    rng = np.random.default_rng(3)
+    data.ghosts = td.Ghosts(cells=tack.array((rng.random(data.num_cells) < 0.2).astype(np.uint8)),
+                            points=tack.array((rng.random(data.num_points) < 0.3)
+                                              .astype(np.uint8)))
+    out = _check(lambda: td.subdivide(data, level))
+    assert out.ghosts.points.numpy().any()
+
+
 @pytest.mark.parametrize("level", [2, 3])
 def test_hexahedra_beside_wedges(f64_backend, level):
     data = _hexahedron_and_wedges()

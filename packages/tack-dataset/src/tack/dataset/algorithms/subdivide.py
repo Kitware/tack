@@ -1165,7 +1165,9 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
         point_of = tack.empty((span,), ids.at_least(tack.i32, span))
         points = exclusive_scan(used, point_of, span) if span else 0
         del used
-        lat_of = lambda group: _ByKey(keys_of(group), point_of)
+        # A group of another family (whose cells have no slot) reads none: any map.
+        lat_of = lambda group: (_ByKey(keys_of(group), point_of)
+                                if _family(group.shape) == cell_family else _Own(per_cell))
     else:
         keys = tack.empty((total,), tack.i64)
         if count:

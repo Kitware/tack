@@ -16,6 +16,7 @@ import itertools
 
 import numpy as np
 import pytest
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -75,8 +76,11 @@ def _rotated(data, seed):
     return td.DataSet(topology, data.geometry.values)
 
 
-def _hexes(dtype=tack.f64):
-    grid = td.rectilinear_grid([0, 0.5, 1.2, 2], [0, 1, 1.5, 1.9], [0, 0.7, 1.0], dtype=dtype)
+def _hexes(dtype=None):
+    """Hexahedra in ``dtype``: f64 where the device has it (the f64_backend tests
+    compare in it), else f32."""
+    grid = td.rectilinear_grid([0, 0.5, 1.2, 2], [0, 1, 1.5, 1.9], [0, 0.7, 1.0],
+                               dtype=dtype or _real())
     return td.extract_cells(grid, np.arange(grid.num_cells))
 
 

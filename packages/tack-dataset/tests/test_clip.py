@@ -606,6 +606,10 @@ def test_the_band_at_the_value_follows_the_values_precision(dtype):
     1e-12 in f64: round-off at the nodes (half an ulp to either side of a plane of
     them) still gives whole cells, and in f64 an offset of 3e-8 on cells 0.1 wide
     is a cut, where clip and contour agree."""
+    from tack.runtime.dispatch import get_backend
+
+    if dtype == "f64" and not get_backend().supports_f64:
+        pytest.skip("no f64")
     element, numpy_type = (tack.f64, np.float64) if dtype == "f64" else (tack.f32, np.float32)
     grid = td.uniform_grid((11, 3, 3), spacing=(0.1, 0.1, 0.1), dtype=element)
     data = td.extract_cells(grid, np.arange(grid.num_cells))

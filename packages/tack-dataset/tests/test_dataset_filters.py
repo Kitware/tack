@@ -173,7 +173,7 @@ def test_a_clip_through_points_matches_its_pieces_as_it_is(layers):
         expected.num_cells
 
 
-def test_threshold_bounds_are_the_range_as_given():
+def test_threshold_bounds_are_the_range_as_given(f64_backend):
     """A bound that f32 cannot hold (0.1) is rounded inward to the field's type, so a
     value is kept exactly when it is in [lower, upper] as given: f32(-0.1) and
     f32(0.1), just outside, are left out, as VTK (comparing in double) leaves

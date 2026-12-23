@@ -117,8 +117,10 @@ def test_whether_marks_have_a_bit_is_kept_until_they_change():
 
 def _two_cells_clipped(data):
     """``clip`` of a two-cell image by a point field of ones at 0.5: the visible
-    cells' count."""
-    data.fields["f"] = td.Field(td.H1(data), tack.full((data.num_points,), 1.0, tack.f32))
+    cells' count. The field is on the image's device: VTK's arrays shared without
+    a copy are the CPU's whatever the default device (unless it is Metal)."""
+    data.fields["f"] = td.Field(td.H1(data), tack.full((data.num_points,), 1.0, tack.f32,
+                                                       device=data.device))
     return td.clip(data, "f", 0.5).num_cells
 
 

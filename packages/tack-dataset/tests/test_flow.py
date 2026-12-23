@@ -262,9 +262,13 @@ def test_the_last_particles_finish_on_the_cpu_unchanged(mesh, tail, monkeypatch)
     one CPU launch under ``tack.run_on``, their state and traces taken there and
     put back (``_advection._finish_on_cpu``). Forced here on the CPU, with
     launches of a few steps before it: one launch's paths, times, statuses and
-    steps, bit for bit, through a trace, RK45's step sizes and a resumed call."""
+    steps, bit for bit, through a trace, RK45's step sizes and a resumed call. On
+    the CPU device whatever the default: a GPU's launches before the CPU's finish
+    round differently (contractions), an ulp apart (#732)."""
     from tack.dataset.algorithms import _advection
+    from tack.runtime import dispatch
 
+    monkeypatch.setattr(dispatch, "_current_backend", tack.device("cpu")._backend)
     data = MESHES[mesh]()
     center = (0.0, 0.0)
     _rotation(data, center)

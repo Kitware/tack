@@ -64,23 +64,16 @@ _POWERS = (2, 3, 4)
 @tack.func
 def _term(values, weights, weighted, mean, what, i):
     # The expressions statistics stored an array of each of, each product rounded as
-    # it was, so the sums of them are the same bits.
+    # it was (w d^2 d is (w d^2) d), so the sums of them are the same bits. Every
+    # value is read and the term chosen by selects, with no branch in the loop.
     x = values[i]
-    out = x - x
-    if what == 0:
-        out = weights[i] * x
-    elif what == 1:
-        w = weights[i]
-        out = w * w
-    else:
-        d = x - mean
-        d2 = d * d
-        if weighted == 1:
-            wd2 = weights[i] * d2
-            out = wd2 if what == 2 else (wd2 * d if what == 3 else wd2 * d2)
-        else:
-            out = d2 if what == 2 else (d2 * d if what == 3 else d2 * d2)
-    return out
+    w = weights[i]
+    d = x - mean
+    d2 = d * d
+    wd2 = w * d2
+    p = wd2 if weighted == 1 else d2
+    power = p if what == 2 else (p * d if what == 3 else p * d2)
+    return w * x if what == 0 else (w * w if what == 1 else power)
 
 
 @tack.kernel

@@ -32,6 +32,11 @@ the faces, stored, and everything else about a face computed from it.
   (``topology._orientation``). Side 1's needs side 0's row, another cell's: computed
   on every read of a cell's faces, it made traces (and so jump) twice as slow.
 
+**Read by cells:** a filter that reads every face's corners (``face_geometry``,
+``face_centers``) walks the cells instead (``side_zero_views``): each writes the faces
+it is side 0 of, from its own corners (``side_zero_corners``), so the points are read
+in the cells' order, not through each face's cell out of order (#780).
+
 **Polyhedra** keep what they store: their faces' points are the topology's
 ``face_points``, under their own ids (the first ``polyhedral`` face ids), and a
 polyhedral face's sides ``[cell0, local0, cell1, local1]`` are stored
@@ -468,10 +473,13 @@ def side_zero_views(data):
     the face groups, ``stored`` (a mixed topology's polyhedral faces, the first
     ids, whose points are ``face_points``). ``None`` elsewhere.
 
-    The faces' own groups read each face's points through its side 0's cell (half
-    -side, type, offset, face table, connectivity), scattered across the cells;
-    each cell's walk reads them once and in order, and the faces need no groups by
-    kind. On the M6 wing (#780)..."""
+    The faces' own groups read each face's points through its side 0's cell (its
+    half-side, the cell's type and offset, the face table, the connectivity),
+    scattered across the cells; a cell's walk reads them in order, its faces'
+    results scattered instead, and the faces need no groups by kind. On the M6
+    wing (#780; 47M cells, 105M faces) ``face_geometry`` 0.71 s to 0.41 and
+    ``face_centers`` 0.87 s to 0.54 on 32 CPU threads, 46 ms to 30 and 42 ms to 24
+    on CUDA; with the rows stored (#748) they took 0.48 s each."""
     from tack.dataset.spaces import H1
 
     topology = data.topology

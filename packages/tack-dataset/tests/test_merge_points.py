@@ -356,6 +356,14 @@ def test_merging_equal_points_by_sorting_is_the_union_finds_merge(dtype):
     for a, b in zip(sorted_, found):
         np.testing.assert_array_equal(a, b)
     assert np.isnan(x[sorted_[1]]).any(axis=1).sum() == np.isnan(x).any(axis=1).sum()
+    # Compared by their bits, as f64 positions are on a device without f64: the same.
+    from tack import arrays
+    from tack.dataset.algorithms.merge_points import _equal_labels
+
+    host = x.astype(dtype.numpy_dtype)
+    np.testing.assert_array_equal(
+        _equal_labels(None, tack.i32, host=host).numpy(),
+        _equal_labels(arrays.materialize(data.geometry.values), tack.i32, host=host).numpy())
 
 
 def test_a_third_cell_on_a_face_is_refused():

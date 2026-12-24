@@ -8,6 +8,7 @@ against VTK where VTK has the filter."""
 import numpy as np
 import pytest
 from test_dataset_api import _scalars
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -281,7 +282,8 @@ def test_tetrahedra_tell_the_points_polyhedra_add():
     the tetrahedra are the same as without it."""
     from tack.dataset.algorithms._refine import _tetrahedra
 
-    grid = td.uniform_grid((3, 3, 3), dtype=tack.f64)
+    real = _real()
+    grid = td.uniform_grid((3, 3, 3), dtype=real)
     shaped, none = _tetrahedra(grid, None, averages=True)
     assert none is None and shaped.num_points == grid.num_points
     # a pentagonal prism: its cell and its two pentagons each add a point
@@ -297,7 +299,7 @@ def test_tetrahedra_tell_the_points_polyhedra_add():
         tack.full((1,), int(shapes.POLYHEDRON), tack.u8), offs, conn, num_points=10,
         polyhedra=(t.face_offsets, t.face_points, t.cell_offsets, t.cell_faces,
                    t.cell_face_sides))
-    poly = td.DataSet(mixed, points, dtype=tack.f64)
+    poly = td.DataSet(mixed, points, dtype=real)
     out, (offsets, members) = _tetrahedra(poly, None, averages=True)
     offsets, members = offsets.numpy(), members.numpy()
     added = len(offsets) - 1
@@ -305,7 +307,8 @@ def test_tetrahedra_tell_the_points_polyhedra_add():
     x, y = poly.positions(), out.positions()
     for k in range(added):
         np.testing.assert_allclose(y[poly.num_points + k],
-                                   x[members[offsets[k]:offsets[k + 1]]].mean(axis=0))
+                                   x[members[offsets[k]:offsets[k + 1]]].mean(axis=0),
+                                   atol=0 if real is tack.f64 else 1e-6)
     plain = _tetrahedra(poly, None)
     np.testing.assert_array_equal(plain.positions(), y)
     np.testing.assert_array_equal(plain.topology.connectivity.numpy(),

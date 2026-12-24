@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_structured_incidence import _real
 
 import tack
 from tack.dataset import units
@@ -56,7 +57,8 @@ def test_amrex_particle_storage(tmp_path, monkeypatch):
     monkeypatch.setattr(_amrex_particles, "READ_BUFFER_BYTES", 24)
     path = mixed_amrex(tmp_path / "plt")
     write_amrex_species(path / "tracers", 2, ids=False)
-    result = read_plotfile(path, mode="particles", fields=["id", "weight", "tag"], dtype=tack.f64)
+    result = read_plotfile(path, mode="particles", fields=["id", "weight", "tag"],
+                           dtype=_real())
     assert list(result) == ["electrons", "ions", "tracers"]
     for species, n, base in (("electrons", 3, 2**35), ("ions", 7, 5), ("tracers", 2, None)):
         cloud = result[species][0]

@@ -10,6 +10,7 @@ import importlib
 import numpy as np
 import pytest
 from test_amr import amr_of, image
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -82,7 +83,7 @@ def test_a_cell_fields_contour_does_not_crack_between_levels(case):
     the domain), where box by box leaves 30 to 113 open edges. The prototype's counts
     and VTK's pulse area within 6% (VTK contours averaged point values)."""
     if case == "pulse":
-        amr = td.amr_gaussian_pulse(pulse_origin=(-0.5, -0.75, 1.25), dtype=tack.f64)
+        amr = td.amr_gaussian_pulse(pulse_origin=(-0.5, -0.75, 1.25), dtype=_real())
         values = np.concatenate([box.fields["Gaussian-Pulse"].values.numpy() for _, box in amr])
         surface = td.contour(amr, "Gaussian-Pulse", 0.25 * float(values.max()))
         expected = 150

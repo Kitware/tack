@@ -15,6 +15,7 @@ stored winding points out of.
 import numpy as np
 import pytest
 from test_dataset_api import _two_hexes_and_a_pyramid
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -23,6 +24,15 @@ from tack.dataset import shapes
 pytestmark = pytest.mark.quick
 
 POLYHEDRON = int(shapes.POLYHEDRON)
+
+
+def _tolerance(rtol=1e-12, atol=0.0):
+    """``assert_allclose``'s tolerances for two readings of one mesh (or a reading
+    and the exact answer): as given where the default device has f64, whose data
+    is in it, and f32's where it has none (Metal, Arc), whose data is f32."""
+    if _real() is tack.f64:
+        return {"rtol": rtol, "atol": atol}
+    return {"rtol": max(rtol, 2e-5), "atol": max(atol, 1e-5)}
 
 
 def _hexes(n=(4, 3, 3)):
@@ -38,7 +48,7 @@ def _hexes(n=(4, 3, 3)):
     topology = td.UnstructuredTopology(np.full(cells, 12, np.uint8),
                                        np.arange(0, 8 * cells + 1, 8), np.array(conn),
                                        num_points=len(pts))
-    return td.DataSet(topology, tack.array(pts, tack.vec3(tack.f64)))
+    return td.DataSet(topology, tack.array(pts, tack.vec3(_real())))
 
 
 def _faces_by_cell(topology):
@@ -307,7 +317,7 @@ def test_a_clip_through_a_plane_of_mesh_points_leaves_no_face_without_a_cell():
     as all polyhedra, and just above the plane, it was right."""
     import test_dataset_devices as devices
 
-    mixed = devices._mixed_hexes(tack.device("cpu"))
+    mixed = devices._mixed_hexes(tack.get_default_device())
     x = mixed.positions()
     mixed.fields["f"] = td.Field(td.H1(mixed), tack.array(np.ascontiguousarray(x[:, 0])))
 
@@ -359,7 +369,7 @@ def _pentagonal_prisms():
         num_points=len(pts),
         polyhedra=(face_offsets, np.concatenate(faces), np.array(cell_face_offsets),
                    np.array(cell_faces), np.array(sides, np.uint8)))
-    return td.DataSet(topology, tack.array(np.array(pts, np.float64), tack.vec3(tack.f64)))
+    return td.DataSet(topology, tack.array(np.array(pts, np.float64), tack.vec3(_real())))
 
 
 def test_the_bucketed_mixed_faces_take_a_polygon_beside_a_hexahedron():
@@ -685,10 +695,10 @@ def test_an_algorithm_takes_mixed_cells_or_refuses_them(name):
 
     import test_dataset_devices as devices
 
-    cpu = tack.device("cpu")
-    shaped = devices._hexes(cpu)
+    here = tack.get_default_device()
+    shaped = devices._hexes(here)
     mixed = td.DataSet(_mixed(shaped.topology, [0, 3, 5]), shaped.geometry.values)
-    devices._with_fields(mixed, cpu)
+    devices._with_fields(mixed, here)
     call = devices.CALLS[name]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -697,7 +707,7 @@ def test_an_algorithm_takes_mixed_cells_or_refuses_them(name):
                 call(mixed)
             # Only what the mesh as all polyhedra is refused too.
             with pytest.raises(NotImplementedError):
-                call(devices._with_fields(td.as_polyhedra(shaped), cpu))
+                call(devices._with_fields(td.as_polyhedra(shaped), here))
             return
         if name in OWN_TESTS:
             call(mixed)
@@ -707,11 +717,11 @@ def test_an_algorithm_takes_mixed_cells_or_refuses_them(name):
             assert got[:1] + got[2:] == expected[:1] + expected[2:]
             return
         if name in AS_POLYHEDRA:
-            every = devices._with_fields(td.as_polyhedra(shaped), cpu)
+            every = devices._with_fields(td.as_polyhedra(shaped), here)
             assert _summary(call(mixed)) == _summary(call(every))
             return
         if name in PER_CELL:
-            every = devices._with_fields(td.as_polyhedra(shaped), cpu)
+            every = devices._with_fields(td.as_polyhedra(shaped), here)
             chosen = np.zeros(shaped.num_cells, bool)
             chosen[[0, 3, 5]] = True
             expected = np.where(chosen, call(every).values.numpy(), call(shaped).values.numpy())
@@ -723,10 +733,10 @@ def test_an_algorithm_takes_mixed_cells_or_refuses_them(name):
 def test_face_algorithms_on_polygon_faces_are_the_all_polyhedra_readings():
     vtk = _vtk()
     mixed = _pentagonal_prisms()
-    every = vtk.vtk_to_dataset(vtk.dataset_to_vtk(mixed), polyhedral="all", dtype=tack.f64)
+    every = vtk.vtk_to_dataset(vtk.dataset_to_vtk(mixed), polyhedral="all", dtype=_real())
     assert isinstance(every.topology, td.PolyhedralTopology)
     np.testing.assert_allclose(td.cell_geometry(mixed).measure.values.numpy(),
-                               td.cell_geometry(every).measure.values.numpy(), rtol=1e-12)
+                               td.cell_geometry(every).measure.values.numpy(), **_tolerance())
 
     def by_points(data, values):
         faces = data.topology.faces()
@@ -746,7 +756,7 @@ def test_face_algorithms_on_polygon_faces_are_the_all_polyhedra_readings():
         theirs = by_points(every, tack.arrays.to_host(measure(every).values))
         assert mine.keys() == theirs.keys()
         for k in mine:
-            np.testing.assert_allclose(mine[k], theirs[k], rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(mine[k], theirs[k], **_tolerance(1e-12, 1e-12))
     # A face flux of 1 out of each face's side 0: the net flux of a cell is its
     # count of side-0 faces less its side-1 faces, whatever the numbering.
     for data in (mixed, every):
@@ -786,14 +796,14 @@ def _three_ways(seed=0):
     shaped = _hexes()
     x = shaped.positions() + np.random.default_rng(seed).uniform(-0.2, 0.2,
                                                                  (shaped.num_points, 3))
-    shaped = td.DataSet(shaped.topology, tack.array(x, tack.vec3(tack.f64)))
+    shaped = td.DataSet(shaped.topology, tack.array(x, tack.vec3(_real())))
     mixed = td.DataSet(_mixed(shaped.topology, CHOSEN), shaped.geometry.values)
     every = td.as_polyhedra(shaped)
     f = np.sin(x[:, 0]) * x[:, 1] + x[:, 2] ** 2
     c = np.cos(np.arange(shaped.num_cells, dtype=np.float64))
     for d in (shaped, mixed, every):
-        d.fields["f"] = td.Field(td.H1(d), tack.array(f))
-        d.fields["c"] = td.Field(td.Constant(d), tack.array(c))
+        d.fields["f"] = td.Field(td.H1(d), tack.array(f, _real()))
+        d.fields["c"] = td.Field(td.Constant(d), tack.array(c, _real()))
     return shaped, mixed, every
 
 
@@ -822,8 +832,8 @@ def test_per_cell_answers_are_each_groups_own(what):
         "cell_quality": lambda d: np.stack([v.values.numpy()
                                             for v in td.cell_quality(d).values()], 1),
     }[what]
-    np.testing.assert_allclose(values(mixed), _per_cell(shaped, every, values), rtol=1e-12,
-                               atol=1e-12)
+    np.testing.assert_allclose(values(mixed), _per_cell(shaped, every, values),
+                               **_tolerance(1e-12, 1e-12))
 
 
 def test_integrals_sum_each_groups_own():
@@ -834,10 +844,11 @@ def test_integrals_sum_each_groups_own():
     means = lambda d: td.project(d, "f", td.Constant(d)).values.numpy()
     expected = (_per_cell(shaped, every, means) * _per_cell(shaped, every, measure)).sum()
     got = td.integrate(mixed, ["f", "c"])
-    assert got.measure == pytest.approx(_per_cell(shaped, every, measure).sum(), rel=1e-12)
-    assert got.values["f"] == pytest.approx(expected, rel=1e-12)
+    rel = _tolerance()["rtol"]
+    assert got.measure == pytest.approx(_per_cell(shaped, every, measure).sum(), rel=rel)
+    assert got.values["f"] == pytest.approx(expected, rel=rel)
     c = mixed.fields["c"].values.numpy()
-    assert got.values["c"] == pytest.approx((c * measure(mixed)).sum(), rel=1e-12)
+    assert got.values["c"] == pytest.approx((c * measure(mixed)).sum(), rel=rel)
 
 
 def test_point_links_are_the_shaped_meshs_by_cell():
@@ -884,16 +895,17 @@ def test_point_values_from_cells_are_the_shaped_meshs():
     for data in (mixed, every):
         np.testing.assert_allclose(td.project(data, "c", td.H1(data)).values.numpy(),
                                    td.project(shaped, "c", td.H1(shaped)).values.numpy(),
-                                   rtol=1e-12)
+                                   **_tolerance())
 
 
 def test_point_gradients_average_each_groups_own():
     shaped, mixed, every = _three_ways()
     # A linear field's gradient is exact on every cell, so at every point.
     x = mixed.positions()
-    mixed.fields["l"] = td.Field(td.H1(mixed), tack.array(x @ [2.0, -1.0, 0.5]))
+    mixed.fields["l"] = td.Field(td.H1(mixed), tack.array(x @ [2.0, -1.0, 0.5], _real()))
     np.testing.assert_allclose(td.gradients(mixed, "l", at="points").values.numpy(),
-                               np.tile([2.0, -1.0, 0.5], (mixed.num_points, 1)), atol=1e-12)
+                               np.tile([2.0, -1.0, 0.5], (mixed.num_points, 1)),
+                               **_tolerance(1e-7, 1e-12))
     # A point among shapes alone has the shaped mesh's, among polyhedra alone the
     # all-polyhedra mesh's.
     kinds = {}
@@ -905,8 +917,8 @@ def test_point_gradients_average_each_groups_own():
     shapes_only = [p for p, k in kinds.items() if k == {False}]
     polyhedra_only = [p for p, k in kinds.items() if k == {True}]
     assert shapes_only and polyhedra_only
-    np.testing.assert_allclose(got[shapes_only], a[shapes_only], rtol=1e-12)
-    np.testing.assert_allclose(got[polyhedra_only], b[polyhedra_only], rtol=1e-12)
+    np.testing.assert_allclose(got[shapes_only], a[shapes_only], **_tolerance())
+    np.testing.assert_allclose(got[polyhedra_only], b[polyhedra_only], **_tolerance())
 
 
 def test_traces_are_the_shaped_meshs_face_by_face():
@@ -930,12 +942,13 @@ def test_traces_are_the_shaped_meshs_face_by_face():
         for k in mine:
             assert mine[k].keys() == theirs[k].keys()
             np.testing.assert_allclose(list(mine[k].values()),
-                                       [theirs[k][p] for p in mine[k]], rtol=1e-12)
+                                       [theirs[k][p] for p in mine[k]], **_tolerance())
     for name in ("f", "c"):
         np.testing.assert_allclose(np.sort(td.jump(mixed, name).values.numpy()),
-                                   np.sort(td.jump(shaped, name).values.numpy()), atol=1e-12)
+                                   np.sort(td.jump(shaped, name).values.numpy()),
+                                   **_tolerance(1e-7, 1e-12))
     flux = lambda d: td.divergence(d, td.upwind_flux(d, "f", (1.0, 0.5, -0.25))).values.numpy()
-    np.testing.assert_allclose(flux(mixed), flux(shaped), rtol=1e-12)
+    np.testing.assert_allclose(flux(mixed), flux(shaped), **_tolerance())
 
 
 def test_traces_refuse_polygon_faces():
@@ -952,7 +965,7 @@ def test_point_data_crosses_polygon_faces_without_traces():
     data = _pentagonal_prisms()
     x = data.positions()
     u = np.sin(x[:, 0]) + x[:, 1] * x[:, 2]
-    data.fields["u"] = td.Field(td.H1(data), tack.array(u))
+    data.fields["u"] = td.Field(td.H1(data), tack.array(u, _real()))
     faces = data.topology.faces()
     assert not td.jump(data, "u").values.numpy().any()
     v = np.array([1.0, 0.5, -0.25])
@@ -960,7 +973,7 @@ def test_point_data_crosses_polygon_faces_without_traces():
     means = np.array([u[sorted(_face_points(data.topology, f))].mean()
                       for f in range(faces.num_faces)])
     np.testing.assert_allclose(td.upwind_flux(data, "u", tuple(v)).values.numpy(),
-                               normals @ v * areas * means, rtol=1e-12, atol=1e-14)
+                               normals @ v * areas * means, **_tolerance(1e-12, 1e-14))
 
 
 def _face_points(topology, f):
@@ -1012,7 +1025,7 @@ def _exploded(data):
         t.types.numpy(), offsets, np.arange(len(conn)), num_points=len(conn),
         polyhedra=(np.array(face_offsets), np.array(face_points), np.array(cell_face_offsets),
                    np.array(cell_faces), np.zeros(len(cell_faces), np.uint8)))
-    return td.DataSet(topology, tack.array(data.positions()[conn], tack.vec3(tack.f64)))
+    return td.DataSet(topology, tack.array(data.positions()[conn], tack.vec3(_real())))
 
 
 # ── Phase 3: filters that build a topology ──────────────────────────
@@ -1023,10 +1036,10 @@ def test_as_polyhedra_of_a_mixed_mesh_is_the_all_polyhedra_mesh():
     assert isinstance(out.topology, td.PolyhedralTopology)
     for values in (lambda d: td.cell_geometry(d).measure.values.numpy(),
                    lambda d: td.gradients(d, "f").values.numpy()):
-        np.testing.assert_allclose(values(out), values(every), rtol=1e-12)
+        np.testing.assert_allclose(values(out), values(every), **_tolerance())
     prisms = _pentagonal_prisms()
     np.testing.assert_allclose(td.cell_geometry(td.as_polyhedra(prisms)).measure.values.numpy(),
-                               td.cell_geometry(prisms).measure.values.numpy(), rtol=1e-12)
+                               td.cell_geometry(prisms).measure.values.numpy(), **_tolerance())
 
 
 def test_merging_an_exploded_mixed_mesh_gives_it_back():
@@ -1074,9 +1087,9 @@ def test_clipping_a_mixed_mesh_keeps_whole_shapes_and_cuts_into_polyhedra(level,
     assert out.topology.faces().boundary().shape[0] == \
         expected.topology.faces().boundary().shape[0]
     assert td.cell_geometry(out).measure.values.numpy().sum() == pytest.approx(
-        td.cell_geometry(expected).measure.values.numpy().sum(), rel=1e-12)
+        td.cell_geometry(expected).measure.values.numpy().sum(), rel=_tolerance()["rtol"])
     np.testing.assert_allclose(np.sort(out.positions(), 0), np.sort(expected.positions(), 0),
-                               atol=1e-12)
+                               **_tolerance(1e-7, 1e-12))
     f = mixed.fields["f"].values.numpy()
     corners = mixed.topology.connectivity.numpy().reshape(-1, 8)
     kept = (f >= level) if not inside else (f <= level)
@@ -1109,7 +1122,7 @@ def test_tetrahedralized_polyhedra_meet_their_neighbours_face_to_face(make):
         assert boundary == td.tetrahedralize(shaped).topology.faces().boundary().shape[0]
     if make != "distorted":         # planar faces: the volume is the input's
         assert volumes.sum() == pytest.approx(
-            td.cell_geometry(data).measure.values.numpy().sum(), rel=1e-12)
+            td.cell_geometry(data).measure.values.numpy().sum(), rel=_tolerance()["rtol"])
     # The input points as they were, then each added point at its points' mean,
     # with their values' mean.
     n = data.num_points
@@ -1159,7 +1172,7 @@ def _quads(n=(5, 4), z=None):
     topology = td.UnstructuredTopology(np.full(cells, 9, np.uint8),
                                        np.arange(0, 4 * cells + 1, 4), np.array(conn),
                                        num_points=len(pts))
-    return td.DataSet(topology, tack.array(pts, tack.vec3(tack.f64)))
+    return td.DataSet(topology, tack.array(pts, tack.vec3(_real())))
 
 
 def _surfaces(z=None):
@@ -1169,9 +1182,9 @@ def _surfaces(z=None):
     is its side 0, which the shaped and the mixed derivations choose apart."""
     import test_dataset_devices as devices
 
-    cpu = tack.device("cpu")
-    shaped = devices._with_fields(_quads(z=z), cpu)
-    mixed = devices._with_fields(_as_polygons_beside(shaped, [0, 3, 5, 10]), cpu)
+    here = tack.get_default_device()
+    shaped = devices._with_fields(_quads(z=z), here)
+    mixed = devices._with_fields(_as_polygons_beside(shaped, [0, 3, 5, 10]), here)
     return shaped, mixed
 
 
@@ -1222,7 +1235,7 @@ def test_an_algorithm_takes_polygons_beside_shapes_or_refuses_them(name):
                 call(mixed)
             # Only what the surface as all polygons is refused too.
             with pytest.raises(NotImplementedError):
-                call(devices._with_fields(td.as_polygons(shaped), tack.device("cpu")))
+                call(devices._with_fields(td.as_polygons(shaped), tack.get_default_device()))
             return
         got = call(mixed)
         if name in ORIENTED_2D:
@@ -1318,7 +1331,7 @@ def test_a_six_point_polygon_shares_its_edges_with_the_quads_beside_it():
     np.testing.assert_allclose(td.cell_geometry(merged).measure.values.numpy(),
                                [2.0] + [1.0] * (merged.num_cells - 1))
     x = merged.positions()
-    merged.fields["l"] = td.Field(td.H1(merged), tack.array(x @ [2.0, -1.0, 0.0]))
+    merged.fields["l"] = td.Field(td.H1(merged), tack.array(x @ [2.0, -1.0, 0.0], _real()))
     np.testing.assert_allclose(td.gradients(merged, "l").values.numpy(),
                                np.tile([2.0, -1.0, 0.0], (merged.num_cells, 1)), atol=1e-12)
     # The integral of 2x - y over the rectangle [0, 4] x [0, 3].
@@ -1356,7 +1369,7 @@ def test_as_polygons_of_polygons_beside_quads_keeps_every_loop():
 def test_a_mixed_contour_is_each_cells_own_and_conforms(level):
     shaped, mixed, every = _three_ways()
     for d in (shaped, mixed, every):
-        d.fields["id"] = td.Field(td.Constant(d), tack.array(np.arange(d.num_cells, dtype=float)))
+        d.fields["id"] = td.Field(td.Constant(d), tack.array(np.arange(d.num_cells), _real()))
     out = {k: td.contour(d, "f", level) for k, d in (("s", shaped), ("m", mixed), ("e", every))}
 
     def area_by_cell(o):
@@ -1390,15 +1403,16 @@ def _located(distorted=False, seed=1):
     x = shaped.positions()
     if distorted:
         x = x + rng.uniform(-0.2, 0.2, x.shape)
-    shaped = td.DataSet(shaped.topology, tack.array(x, tack.vec3(tack.f64)))
+    shaped = td.DataSet(shaped.topology, tack.array(x, tack.vec3(_real())))
     chosen = list(range(0, shaped.num_cells, 3))
     mixed = td.DataSet(_mixed(shaped.topology, chosen), shaped.geometry.values)
     every = td.as_polyhedra(shaped)
     f = np.sin(x[:, 0]) * x[:, 1] + x[:, 2] ** 2
     for d in (shaped, mixed, every):
-        d.fields["f"] = td.Field(td.H1(d), tack.array(f))
+        d.fields["f"] = td.Field(td.H1(d), tack.array(f, _real()))
         d.fields["c"] = td.Field(td.Constant(d), tack.array(np.cos(np.arange(d.num_cells,
-                                                                             dtype=float))))
+                                                                             dtype=float)),
+                                                                  _real()))
     points = rng.uniform([0.3, 0.3, 0.3], [4.7, 3.7, 3.7], (60, 3))
     return shaped, mixed, every, chosen, points
 
@@ -1445,7 +1459,7 @@ def test_probing_a_mixed_mesh_is_each_cells_own(many):
     for name in ("f", "c"):
         values = {k: o.fields[name].values.numpy() for k, o in out.items()}
         expected = np.where(polyhedra, values["e"], values["s"])
-        np.testing.assert_allclose(values["m"][same], expected[same], rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(values["m"][same], expected[same], **_tolerance(1e-12, 1e-14))
     assert (out["m"].fields["valid"].values.numpy() == 1).all()
 
 
@@ -1473,7 +1487,7 @@ def _prism_beside_a_hexahedron(top, pts):
         np.r_[np.arange(c), hexahedron], num_points=len(pts),
         polyhedra=(face_offsets, face_points, np.array([0, len(faces), len(faces)]),
                    np.arange(len(faces)), sides))
-    return td.DataSet(topology, tack.array(pts, tack.vec3(tack.f64)))
+    return td.DataSet(topology, tack.array(pts, tack.vec3(_real())))
 
 
 @pytest.mark.parametrize("many", [False, True], ids=["from the cells", "from the points"])
@@ -1492,7 +1506,7 @@ def test_a_mixed_meshs_concave_polyhedron_is_fanned_from_a_point_inside(many):
     np.testing.assert_array_equal(valid, [1, 1, 1, 1, 0, 0, 1, 1])
     want = 2 * probes[:, 0] + 3 * probes[:, 1] - probes[:, 2] + 1
     np.testing.assert_allclose(out.fields["u"].values.numpy()[::stride][valid == 1],
-                               want[valid == 1], rtol=1e-12)
+                               want[valid == 1], **_tolerance())
 
 
 @pytest.mark.parametrize("many", [False, True], ids=["from the cells", "from the points"])
@@ -1503,7 +1517,7 @@ def test_a_mixed_meshs_polyhedron_with_no_kernel_holds_its_points(many):
     from test_polyhedra import _C_HELD, _C_PROBES, _c_prism, _linear
 
     data = _prism_beside_a_hexahedron(*_c_prism())
-    data.fields["u"] = td.Field(td.H1(data), tack.array(_linear(data.positions())))
+    data.fields["u"] = td.Field(td.H1(data), tack.array(_linear(data.positions()), _real()))
     locator = td.CellLocator(data)
     np.testing.assert_array_equal(locator.moved_cell_points[0].numpy(), [-2, -1])
     stride = 100 if many else 1
@@ -1511,7 +1525,7 @@ def test_a_mixed_meshs_polyhedron_with_no_kernel_holds_its_points(many):
     valid = out.fields["valid"].values.numpy()[::stride]
     np.testing.assert_array_equal(valid, _C_HELD)
     np.testing.assert_allclose(out.fields["u"].values.numpy()[::stride][valid == 1],
-                               _linear(_C_PROBES)[valid == 1], atol=1e-12)
+                               _linear(_C_PROBES)[valid == 1], **_tolerance(1e-7, 1e-12))
 
 
 @pytest.mark.parametrize("neighbors", [False, True])
@@ -1524,13 +1538,13 @@ def test_particles_cross_a_mixed_mesh_as_the_shaped_one(neighbors):
     for d in (shaped, mixed):
         x = d.positions()
         v = np.c_[-(x[:, 1] - 2.0), x[:, 0] - 2.5, 0.2 + 0.1 * x[:, 2]]
-        d.fields["v"] = td.Field(td.H1(d), tack.array(v, tack.vec3(tack.f64)))
+        d.fields["v"] = td.Field(td.H1(d), tack.array(v, tack.vec3(_real())))
         ends = td.advect(d, "v", seeds, 0.05, 80, neighbors=neighbors)
         lines = td.streamlines(d, "v", seeds, 0.05, 80)
         paths.append((ends.positions(), ends.fields["steps"].values.numpy(),
                       ends.fields["status"].values.numpy(), lines.positions()))
     for a, b in zip(*paths):
-        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(a, b, **_tolerance(1e-9, 1e-12))
 
 
 def test_a_surface_of_quads_and_polygons_locates_and_probes_as_the_quads():
@@ -1548,8 +1562,8 @@ def test_a_surface_of_quads_and_polygons_locates_and_probes_as_the_quads():
         out = td.probe(mixed, where, locator=td.CellLocator(mixed))
         np.testing.assert_array_equal(out.fields["valid"].values.numpy(), 1)
         np.testing.assert_allclose(out.fields["u"].values.numpy(),
-                                   2 * where[:, 0] - 3 * where[:, 1] + 1, rtol=1e-12,
-                                   atol=1e-12)
+                                   2 * where[:, 0] - 3 * where[:, 1] + 1,
+                                   **_tolerance(1e-12, 1e-12))
 
 
 # ── Pieces (phase 5) ────────────────────────────────────────────────

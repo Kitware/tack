@@ -880,13 +880,15 @@ _SCALAR = re.compile(
     re.MULTILINE | re.VERBOSE)
 #: A shuffle of float vectors, with the counts it reads and gives; any other
 #: instruction but a phi that gives a float vector (its first type, or a cast's last).
+#: Those left out name a vector type first and give something else.
 _SHUFFLE = re.compile(
     r"""^(\s*)(%(?:[-\w.$]+|"[^"\n]*"))\ =\ (
         shufflevector\ <(\d+)\ x\ (half|float|double)>\ [^\n]*,\ <(\d+)\ x\ i32>[^\n]*)$""",
     re.MULTILINE | re.VERBOSE)
 _VECTOR = re.compile(
     r"""^(\s*)(%(?:[-\w.$]+|"[^"\n]*"))\ =\ (
-        (?!phi|shufflevector|extractelement|[fi]cmp|bitcast|[su]itofp|fp|getelementptr)
+        (?!phi|shufflevector|extractelement|[fi]cmp|bitcast|[su]itofp|fp|getelementptr
+          |alloca|extractvalue|insertvalue)
         (?:select\ [^\n<]*<\d+\ x\ i1>\ [^\n<]*|[^\n<@(]*)<(\d+)\ x\ (half|float|double)>(?!\*)[^\n]*
       | (?:bitcast|[su]itofp|fpext|fptrunc)\ [^\n]*\ to\ <(\d+)\ x\ (half|float|double)>(?!\*)[^\n]*)$""",
     re.MULTILINE | re.VERBOSE)

@@ -155,6 +155,23 @@ declare double @llvm.vector.reduce.fadd.v3f64(double, <3 x double>)
     assert calls == ["%w", "%l", "%m", "%k", "%y", "%z", '%"q r"', "%o", "%n", "%one", "%sum"]
 
 
+@pytest.mark.skipif(llvm.llvm_version_info[0] < 16, reason="written with LLVM 16's pointers")
+@pytest.mark.parametrize("instruction", [
+    "alloca <3 x double>, align 32", "alloca [4 x <3 x double>], align 32",
+    "extractvalue { <3 x double>, i32 } %s, 1", "insertvalue { <3 x double>, i32 } %s, i32 3, 1",
+    "getelementptr inbounds <3 x double>, ptr %p, i64 1", "fcmp olt <3 x double> %w, %w",
+    "fptosi <3 x double> %w to <3 x i32>", "bitcast <3 x double> %w to <6 x i32>"])
+def test_what_names_a_vector_but_gives_none_is_left_alone(instruction):
+    text = f"""
+define void @g(ptr %p, <3 x double> %w, {{ <3 x double>, i32 }} %s) {{
+  %a = {instruction}
+  ret void
+}}
+"""
+    llvm.parse_assembly(text).verify()
+    assert cpu._fence_elements(text) is None
+
+
 def test_code_without_vectors_is_left_alone():
     assert cpu._fence_elements("""
 define float @g(float %x, <4 x i32> %i) {

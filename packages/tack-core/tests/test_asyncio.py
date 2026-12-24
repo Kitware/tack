@@ -24,6 +24,9 @@ pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
 # stands clear of a blocked wait's 2.
 _TICKS_PER_MS = 0.01 if sys.platform == "win32" else 0.05
 _MIN_WAIT = 0.4 if sys.platform == "win32" else 0.1
+# A tick that also launches takes longer: 20 to 23 ms each on an Arc A770, busy with
+# four pytest workers.
+_LAUNCHES_PER_MS = 0.01 if sys.platform == "win32" else 0.03
 
 # The device is kept busy by several launches of `_spin`, each of `_PIECE` to
 # twice that, for about `_BUSY` in all. One launch as long as the whole (150 ms,
@@ -229,11 +232,11 @@ def test_the_loop_launches_while_a_read_waits(backend):
         return (launched, elapsed), (elapsed,)
 
     launched, elapsed = _long_enough(once, count)
-    # At least one per 20 ms of a 1 ms cadence: a loaded host's 1 ms sleep
+    # At least one per 33 ms of a 1 ms cadence: a loaded host's 1 ms sleep
     # takes ~10 ms (illyad at load 120-185 reached 0.09 per ms), and a wait
     # that blocks launches allows about one per wait (0.003 per ms). Windows
-    # asks for one per 100 ms (`_TICKS_PER_MS`).
-    assert launched >= elapsed * 1000 * _TICKS_PER_MS, (launched, elapsed)
+    # asks for one per 100 ms (`_LAUNCHES_PER_MS`).
+    assert launched >= elapsed * 1000 * _LAUNCHES_PER_MS, (launched, elapsed)
 
 
 @pytest.mark.usefixtures("no_debug")

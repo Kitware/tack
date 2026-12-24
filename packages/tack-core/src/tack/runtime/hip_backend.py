@@ -621,7 +621,7 @@ def _compile_code_object(hip_source: str, func_name: str, isa=None, options=None
     """Compile HIP C source to a code object: through comgr with Tack's own
     header (`hip_comgr`) for ``isa``, through hipRTC for a source that
     samples a texture, without an ``isa``, or where comgr is missing. Where
-    comgr cannot find clang's headers, hip_comgr warns once and turns itself
+    clang's headers are not to be found, hip_comgr warns once and turns itself
     off, and every kernel from then on compiles through hipRTC. ``options``
     are the device's (`_compile_options`; `_HIPRTC_OPTIONS` if None), given
     to either compiler."""
@@ -669,11 +669,13 @@ def _compile_options(arch: str, runtime_version: int) -> list:
 
 def _compile_with_hiprtc(hip_source: str, func_name: str, options=None) -> bytes:
     """Compile HIP C source to a code object via hipRTC, with ``options``
-    (`_HIPRTC_OPTIONS` if None)."""
+    (`_HIPRTC_OPTIONS` if None). hipRTC includes the HIP runtime's header
+    itself, and ROCm 7.2's no longer finds it by the name the source includes
+    it by, so that line is left blank."""
     if options is None:
         options = _HIPRTC_OPTIONS
 
-    src = hip_source.encode("utf-8")
+    src = hip_source.replace("#include <hip/hip_runtime.h>\n", "\n", 1).encode("utf-8")
     err, prog = hiprtc.hiprtcCreateProgram(
         src, f"{func_name}.hip".encode(), 0, [], [],
     )

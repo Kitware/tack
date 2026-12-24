@@ -472,16 +472,18 @@ def _pool_module() -> ir.Module:
     return m
 
 
-#: CPUs LLVM 20 compiles wrongly for when it tunes for them (`host_target`).
+#: CPUs LLVM 20 compiled a kernel wrongly for when it tuned for them (`host_target`).
 _MISTUNED = ("znver1", "znver2")
 
 
 def host_target():
     """The CPU and features code is compiled for: LLVM's name for the host, and what
     it finds the host to have. AMD's Zen 1 and Zen 2 go by ``x86-64-v3`` before LLVM
-    22, with the same features: tuned for them, LLVM 20.1.8's optimizer leaves
-    kernels in a form its code generation gets wrong (point gradients of f32 wedges,
-    #794; docs/design/vendor-workarounds.md). The disk cache's target names this."""
+    22, with the same features: tuned for them, LLVM 20.1.8's optimizer leaves point
+    gradients of f32 wedges in a form its register coalescer gets wrong (#794).
+    `cpu._fence_elements` guards every x86 CPU against that bug; this is a second
+    guard for these two (docs/design/vendor-workarounds.md). The disk cache's target
+    names this."""
     cpu = llvm.get_host_cpu_name()
     if cpu in _MISTUNED and llvm.llvm_version_info[0] < 22:
         cpu = "x86-64-v3"

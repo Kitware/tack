@@ -12,8 +12,9 @@ import numpy as np
 
 import tack
 from tack import arrays
+from tack.arrays import _Implicit, _metadata
 from tack.dataset import shapes, units, views
-from tack.dataset.algorithms._common import _field, _with_basis
+from tack.dataset.algorithms._common import _field, _table, _with_basis
 from tack.dataset.algorithms.cell_geometry import _signed_twice_area
 from tack.dataset.dataset import Field, is_field_key
 from tack.dataset.spaces import H1, L2, Constant, Values
@@ -58,20 +59,29 @@ def _element(m, dimension):
     return out
 
 
-@tack.kernel
-def _cell_measures(cells, points, weights, measures, centroids):
-    # Each cell's measure and centroid: the quadrature's weights times the measure
-    # element, and the positions those weigh.
-    for c in cells:
-        e = cells.entity_id(c)
-        m = weights[0] * 0.0
-        x = cells.position(c, points[0]) * 0.0
-        for q in range(weights.shape[0]):
-            d = weights[q] * _element(cells.geometry_jacobian(c, points[q]), cells.DIMENSION)
+@tack.device_class
+class _Quadrature:
+    """A cell's measure and centroid through its own map, by the rule ``points``,
+    ``weights``: the weights times the measure element, and the positions those
+    weigh (a curved geometry's ``cell_geometry``, ``cell_measures``)."""
+
+    def __init__(self, points, weights):
+        self.points = points
+        self.weights = weights
+
+    @tack.func
+    def geometry(self, cells, c):
+        m = self.weights[0] * 0.0
+        x = cells.position(c, self.points[0]) * 0.0
+        for q in range(self.weights.shape[0]):
+            d = self.weights[q] * _element(cells.geometry_jacobian(c, self.points[q]),
+                                           cells.DIMENSION)
             m += d
-            x += d * cells.position(c, points[q])
-        measures[e] = m
-        centroids[e] = x / m if m > 0.0 else cells.position(c, cells.parametric_center())
+            x += d * cells.position(c, self.points[q])
+        centroid = cells.position(c, cells.parametric_center())
+        if m > 0.0:
+            centroid = x / m
+        return m, centroid
 
 
 @tack.func
@@ -549,24 +559,61 @@ def _owned_cells(marks, skipped, mask):
 
 
 @tack.kernel
-def _masked(values, mask, out):
-    # A literal zero where a cell is left out: its value times 0 is NaN where the
-    # value is NaN or infinite.
-    for c in range(out.shape[0]):
-        out[c] = values[c] if mask[c] != 0 else 0.0
-
-
-@tack.kernel
-def _weighted_chunks(values, weights, chunk, n, out):
-    # Each chunk of ``chunk`` entries' sum of value times weight, accumulated in
+def _weighted_chunks(values, weights, first, end, chunk, out, at, count):
+    # The sum of value times weight over each of ``count`` chunks of ``chunk``
+    # entries from chunk ``at``, those of entries ``first`` to ``end`` (``weights``
+    # from ``first``, a batch's) added to what out[chunk] holds: a chunk a batch
+    # splits continues where the batch before left it, in order. Accumulated in
     # ``out``'s type (f64 where the device has it). An entry of weight 0 adds
     # nothing: a cell left out, or a point only such cells use, may hold NaN or an
     # infinity, which times 0 is NaN.
+    for k in range(count):
+        total = out[at + k]
+        for i in range(max((at + k) * chunk, first), min((at + k + 1) * chunk, end)):
+            w = weights[i - first]
+            if w != 0:
+                total += values[i] * w
+        out[at + k] = total
+
+
+@tack.kernel
+def _measure_chunks(weights, first, end, chunk, out, at, count):
+    # ``_weighted_chunks`` of the measures themselves (each owned cell's measure
+    # times 1): their sum, by the same chunks.
+    for k in range(count):
+        total = out[at + k]
+        for i in range(max((at + k) * chunk, first), min((at + k + 1) * chunk, end)):
+            w = weights[i - first]
+            if w != 0:
+                total += w
+        out[at + k] = total
+
+
+@tack.kernel
+def _kept_chunks(values, measures, flags, skipped, keep, chunk, n, out):
+    # ``_weighted_chunks`` by the cells' kept measures (``cell_geometry``'s), each
+    # counted where ``flags[c] & skipped`` is ``keep`` (``_counted``): the masked
+    # measures' sums, without a masked copy.
     for k in range(out.shape[0]):
-        total = out[k] * 0.0
+        total = out[k]
         for i in range(k * chunk, min((k + 1) * chunk, n)):
-            if weights[i] != 0:
-                total += values[i] * weights[i]
+            if (flags[i] & skipped) == keep:
+                w = measures[i]
+                if w != 0:
+                    total += values[i] * w
+        out[k] = total
+
+
+@tack.kernel
+def _kept_measure_chunks(measures, flags, skipped, keep, chunk, n, out):
+    # ``_kept_chunks`` of the measures themselves: their sum, by the same chunks.
+    for k in range(out.shape[0]):
+        total = out[k]
+        for i in range(k * chunk, min((k + 1) * chunk, n)):
+            if (flags[i] & skipped) == keep:
+                w = measures[i]
+                if w != 0:
+                    total += w
         out[k] = total
 
 
@@ -574,100 +621,722 @@ def _weighted_chunks(values, weights, chunk, n, out):
 _CHUNK = 4096
 
 
-def _weighted_sum(values, weights):
-    """``sum_i values[i] weights[i]`` as a float (or an array, for vector values): by
-    chunks on the device, in f64 where it has it, then in f64 on the host."""
+def _chunk_sums(values, n):
+    """The zeroed chunk sums of ``n`` entries like ``values`` (an array, or a
+    ``(dtype, width)``): in f64 where the device has it, else in the values' type."""
     from tack.runtime.dispatch import get_backend
 
-    n = arrays.size_of(values)
-    width = arrays.width_of(values)
-    acc = tack.f64 if get_backend().supports_f64 else arrays.dtype_of(values)
-    chunks = max(-(-n // _CHUNK), 1)
-    out = tack.zeros((chunks,), tack.vec(width, acc) if width else acc)
-    if n:
-        _weighted_chunks(values, weights, _CHUNK, n, out)
+    dtype, width = values if isinstance(values, tuple) else (arrays.dtype_of(values),
+                                                             arrays.width_of(values))
+    acc = tack.f64 if get_backend().supports_f64 else dtype
+    return tack.zeros((max(-(-n // _CHUNK), 1),), tack.vec(width, acc) if width else acc)
+
+
+def _summed(out):
+    """The chunk sums ``out`` summed in f64 on the host: a float, or an array for
+    vector values."""
     return np.asarray(out.numpy(), np.float64).sum(axis=0)
 
 
-class _Weights:
-    """The weights ``integrate`` takes fields' integrals by, made on first use: each
-    cell's measure for cell data, each point's shape function's integral for point
-    data; cells not owned (ghost marks) or below the mesh's dimension weigh 0.
-    ``None`` from ``points`` where a group's cells are not ones it weighs (a
-    polyhedral topology's: their integrals take ``_no_reference_values``)."""
+def _weighted_sum(values, weights):
+    """``sum_i values[i] weights[i]`` as a float (or an array, for vector values): by
+    chunks on the device, in f64 where it has it, then in f64 on the host."""
+    n = arrays.size_of(values)
+    out = _chunk_sums(values, n)
+    if n:
+        _weighted_chunks(values, weights, 0, n, _CHUNK, out, 0, arrays.size_of(out))
+    return _summed(out)
 
-    def __init__(self, data, measures):
-        self.data = data
-        self.measures = measures            # top cells' measures (_top_cells)
-        self._mask = self._points = self._cells = None
 
-    def mask(self):
-        if self._mask is None:
-            data = self.data
-            mask = tack.empty((data.num_cells,), tack.u8)
-            ghosts = data.ghosts
-            if ghosts is not None and ghosts.cells is not None:
-                from tack.dataset.ghosts import Ghosts
+def _owned_mask(data):
+    """A byte a cell: 1 for a cell the integrals count (owned, by the ghost marks,
+    and of the mesh's dimension), else 0. For the stored corners alone
+    (``_stored_point_weights``)."""
+    mask = tack.empty((data.num_cells,), tack.u8)
+    ghosts = data.ghosts
+    if ghosts is not None and ghosts.cells is not None:
+        from tack.dataset.ghosts import Ghosts
 
-                if data.num_cells:
-                    _owned_cells(ghosts.cells, int(Ghosts.SKIPPED_CELLS), mask)
+        if data.num_cells:
+            _owned_cells(ghosts.cells, int(Ghosts.SKIPPED_CELLS), mask)
+    else:
+        mask.fill(1)
+    return _top_cells(data, mask)
+
+
+def _stored_point_weights(data, mask):
+    """Each point's weight through every corner's, stored (`corner_layout`) and
+    reduced over the point links; ``mask`` (``_owned_mask``) the cells counted.
+    For polyhedra and polygons, whose corners ``_point_batches`` does not compute
+    where it reads them; ``None`` where a group's cells are not ones it weighs."""
+    from tack.dataset.algorithms._links import reduce_links
+    from tack.dataset.topology import corner_layout, polyhedral_corners
+
+    topology = data.topology
+    top = topology.dimension
+    start_of, total = corner_layout(topology)
+    corners = tack.zeros((max(total, 1),), data.dtype)
+    for group in data.launch_groups("cells", []):
+        if not group.count or group.shape.DIMENSION != top:
+            continue                                  # weighs nothing
+        cells = data.domain_view("cells", group)
+        start = start_of[group.root]
+        if group.shape.REFERENCE:
+            n = _per_axis(group.shape, _points_per_axis(data, 1, group.shape))
+            _corner_weights(cells, *_tables(data, group.shape, n), start, mask, corners)
+        elif group.shape.DIMENSION == 3:
+            _polyhedron_corner_weights(cells, polyhedral_corners(topology)[0], start, mask,
+                                       corners)
+        elif group.shape.DIMENSION == 2:
+            _polygon_corner_weights(cells, polyhedral_corners(topology)[0], start, mask,
+                                    corners)
+        else:
+            return None
+    weights = tack.zeros((data.num_points,), data.dtype)
+    if total and data.num_points:
+        offsets, entries = topology.point_links()
+        reduce_links(offsets, entries, corners, "sum", weights)
+    return weights
+
+
+# ── Weights by batches ──────────────────────────────────────────────
+#
+# The cells' measures are ``cell_geometry``'s, kept with the mesh (problem-sized
+# fields, read again by other filters), and read by the sums in place (``_kept_chunks``,
+# the ownership mask applied as they are read). The points' weights are not stored
+# for every corner (a 320^3 image's were 1.04 GB): they are computed for a batch of
+# ``_BATCH`` points at a time, which every field's sums read before the next batch.
+# Each weight is the stored one's bits, and a chunk of ``_weighted_chunks`` that two
+# batches share is summed on in order, so the sums are a single pass's.
+#
+# - A box set's measures, which a hierarchy's box set (made for each call) would
+#   not keep, are computed a batch of cells at a time by its groups' ``cell_geometry``
+#   code (``_group_geometry``), for the group's cells whose ids fall in the batch:
+#   ids grow with a group's cells, so they are a range of them, found by
+#   ``_bounds``.
+# - A point's weight is the sum, in its links' order, of what each corner's cell
+#   gives it. A structured grid's points find their cells by index: the corners'
+#   weights of the cells around a batch's points, a stretch of their ids, are
+#   computed once (``_cell_corner_weights``) and read in the links' order
+#   (``_grid_point_sums``). A mesh's points have no such order: every point's
+#   weight is summed on, in its links' order, over the corners of a stretch of
+#   cells at a time, whose weights are computed once (``_cell_corner_weights``,
+#   ``_link_partial_sums``), so a mesh keeps a weight a point for the call, not one
+#   a corner; the few points of more than 256 links are summed by segment_reduce's
+#   chunks, their corners computed where they are read (``_CornerWeights``, a chain
+#   of the shape groups). Polyhedra and polygons store their corners as before
+#   (``_stored_point_weights``).
+
+#: Cells or points a batch.
+_BATCH = 1 << 20
+
+#: Corners' weights a batch of points stores, in multiples of ``_BATCH``: those of the
+#: cells around a structured grid's points (at least two layers of cells'), those of a
+#: stretch of a mesh's cells.
+_GRID_CORNERS = 8
+
+
+@tack.device_class
+class _ByIndex:
+    """A group's cell ``n`` (its place in the group) as the loop index of its
+    view: itself."""
+
+    @tack.func
+    def at(self, n):
+        return n
+
+
+@tack.device_class
+class _ByIJ:
+    """A group's cell ``n`` as ``(i, j)``, x fastest, ``cx`` cells a row."""
+
+    def __init__(self, cx):
+        self.cx = cx
+
+    @tack.func
+    def at(self, n):
+        cx = tack.i64(self.cx)
+        return [n % cx, n // cx]
+
+
+@tack.device_class
+class _ByIJK:
+    """A group's cell ``n`` as ``(i, j, k)``, x fastest, ``cx`` by ``cy`` a layer."""
+
+    def __init__(self, cx, cy):
+        self.cx = cx
+        self.cy = cy
+
+    @tack.func
+    def at(self, n):
+        cx = tack.i64(self.cx)
+        cy = tack.i64(self.cy)
+        r = n // cx
+        return [n - r * cx, r % cy, r // cy]
+
+
+def _handle(view):
+    """What gives ``view``'s loop index from a cell's place in its group: its loop
+    runs over its cells in that order, by one index or by (i, j) or (i, j, k)."""
+    walk = type(view).__tack_iterate__
+    if isinstance(walk, str):
+        return _ByIndex()
+    if len(walk) == 2:
+        return _ByIJ(int(view.cx))
+    return _ByIJK(int(view.cx), int(view.cy))
+
+
+@tack.kernel
+def _bounds(cells, handle, cuts, count, out):
+    # Each cut's place among the group's ``count`` cells: the first whose id is at
+    # least the cut (a group's ids grow with its cells).
+    for t in range(cuts.shape[0]):
+        lo = tack.i64(0)
+        hi = tack.i64(count)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if cells.entity_id(handle.at(mid)) < cuts[t]:
+                lo = mid + 1
             else:
-                mask.fill(1)
-            self._mask = _top_cells(data, mask)
-        return self._mask
+                hi = mid
+        out[t] = lo
 
-    def cells(self):
-        if self._cells is None:
-            measures = self.measures
-            self._cells = tack.empty((arrays.size_of(measures),), arrays.dtype_of(measures))
-            if self.data.num_cells:
-                _masked(measures, self.mask(), self._cells)
-        return self._cells
 
-    def points(self):
-        if self._points is None:
-            self._points = self._point_weights()
-        return self._points
+@tack.kernel
+def _batch_measures(cells, how, handle, lo, first, marks, skipped, count, out):
+    # The measures of the group's cells lo to lo + count, at out[id - first]; a
+    # literal 0 for a cell the ghost marks leave out (its measure times 0 would be
+    # NaN where the measure is NaN or infinite).
+    for t in range(count):
+        c = handle.at(tack.i64(lo) + t)
+        e = cells.entity_id(c)
+        m, centroid = how.geometry(cells, c)
+        out[e - first] = m if (marks[e] & skipped) == 0 else 0.0
 
-    def _point_weights(self):
-        from tack.dataset.algorithms._links import reduce_links
-        from tack.dataset.topology import (
-            StructuredTopology,
-            UnstructuredTopology,
-            corner_layout,
-            polyhedral_corners,
-        )
+
+def _marks(data):
+    """``(marks, skipped)``: a cell is counted where ``marks[cell] & skipped`` is 0
+    (``Ghosts.SKIPPED_CELLS``), every cell where it has no marks."""
+    ghosts = data.ghosts
+    if ghosts is not None and ghosts.cells is not None:
+        from tack.dataset.ghosts import Ghosts
+
+        return ghosts.cells, int(Ghosts.SKIPPED_CELLS)
+    return arrays.ConstantArray(0, max(data.num_cells, 1), dtype=tack.u8), 0
+
+
+def _counted(data):
+    """``(flags, skipped, keep)``: a cell counts where ``flags[cell] & skipped`` is
+    ``keep``. The ghost marks themselves (every cell where there are none), or
+    where there are cells of a lower dimension than the mesh's, a byte a cell
+    (``_owned_mask``, 1 for a cell counted)."""
+    top = data.topology.dimension
+    if any(g.count and g.shape.DIMENSION < top for g in data.launch_groups("cells", [])):
+        return _owned_mask(data), 1, 1
+    marks, skipped = _marks(data)
+    return marks, skipped, 0
+
+
+def _cell_batches(data, size):
+    """``(first, count, measures)`` for each batch of ``size`` cells: the batch's
+    measures (``measures[c - first]``) as ``cell_geometry`` gives them, 0 for a cell
+    left out (ghost marks) or of a lower dimension than the mesh."""
+    from tack.dataset.algorithms.cell_geometry import _group_geometry, curved
+
+    n = data.num_cells
+    if not n:
+        return
+    top = data.topology.dimension
+    marks, skipped = _marks(data)
+    groups = [g for g in data.launch_groups("cells", []) if g.count]
+    whole = len(groups) == 1
+    parts = []
+    for group in groups:
+        if group.shape.DIMENSION != top:
+            continue                                  # measures nothing here
+        cells = data.domain_view("cells", group)
+        how = _quadrature_of(data, group) if curved(data) else _group_geometry(data, group)
+        parts.append((group, cells, how, _handle(cells)))
+    cuts = [*range(0, n, size), n]
+    if whole:
+        # One group of every cell: its places are the ids.
+        places = [np.asarray(cuts, np.int64) for _ in parts]
+    else:
+        device_cuts = tack.array(np.asarray(cuts, np.int64))
+        places = []
+        for group, cells, how, handle in parts:
+            found = tack.empty((len(cuts),), tack.i64)
+            _bounds(cells, handle, device_cuts, group.count, found)
+            places.append(found.numpy())
+    measures = tack.empty((min(size, n),), data.dtype)
+    covered = sum(group.count for group, *_ in parts) == n
+    for b in range(len(cuts) - 1):
+        first, count = cuts[b], cuts[b + 1] - cuts[b]
+        if not covered:
+            measures.fill(0)
+        for (group, cells, how, handle), at in zip(parts, places):
+            lo, hi = int(at[b]), int(at[b + 1])
+            if hi > lo:
+                _batch_measures(cells, how, handle, lo, first, marks, skipped, hi - lo,
+                                measures)
+        yield first, count, measures
+
+
+@tack.func
+def _corner_weight(cells, c, j, points, weights):
+    # Corner j's share of cell c's integral of a field linear in its points'
+    # values (``_corner_weights``'): the quadrature's weights times the measure
+    # element times the shape function, summed in the same order.
+    w = weights[0] * 0.0
+    for q in range(weights.shape[0]):
+        d = weights[q] * _element(cells.geometry_jacobian(c, points[q]), cells.DIMENSION)
+        w += d * cells.shape_function(j, points[q])
+    return w
+
+
+@tack.kernel
+def _cell_corner_weights(cells, handle, points, weights, lo, marks, skipped, count, out):
+    # The corners' weights of the group's cells lo to lo + count, cell lo + t's at
+    # out[t NUM_POINTS + j]: ``_corner_weights``' arithmetic, 0 for a cell left out.
+    for t in range(count):
+        c = handle.at(tack.i64(lo) + t)
+        first = t * cells.NUM_POINTS
+        for j in range(cells.NUM_POINTS):
+            out[first + j] = weights[0] * 0.0
+        if (marks[cells.entity_id(c)] & skipped) == 0:
+            for q in range(weights.shape[0]):
+                d = weights[q] * _element(cells.geometry_jacobian(c, points[q]), cells.DIMENSION)
+                for j in range(cells.NUM_POINTS):
+                    out[first + j] += d * cells.shape_function(j, points[q])
+
+
+@tack.kernel
+def _grid_point_sums(corners, place, lo, first, nx, ny, cx, cy, cz, count, out):
+    # Each point's weight on a structured grid: its cells' corner weights (those of
+    # cells lo on, ``_cell_corner_weights``, which hold every cell around the
+    # points) summed in the order of the cells' ids, as the point links list them
+    # and segment_reduce's ``_reduce_short`` adds them (the first, then each in
+    # turn). ``place[a + 2 b + 4 d]`` is the corner at offset (a, b, d) in its cell.
+    for t in range(count):
+        p = tack.i64(first) + t
+        i = p % nx
+        r = p // nx
+        j = r % ny
+        k = r // ny
+        acc = corners[0] * 0.0
+        started = 0
+        for dk in range(2):
+            ck = k - 1 + dk
+            for dj in range(2):
+                cj = j - 1 + dj
+                for di in range(2):
+                    ci = i - 1 + di
+                    if ci >= 0 and ci < cx and cj >= 0 and cj < cy and ck >= 0 and ck < cz:
+                        e = ci + cx * (cj + cy * ck)
+                        w = corners[(e - lo) * place.shape[0]
+                                    + place[(1 - di) + 2 * (1 - dj) + 4 * (1 - dk)]]
+                        if started == 1:
+                            acc = acc + w
+                        else:
+                            acc = w
+                            started = 1
+        out[t] = acc
+
+
+def _grid_cells_around(dims, cell_dims, first, end):
+    """``(lo, hi)``: the lowest and highest ids of the cells around points ``first``
+    to ``end`` of a structured grid (``dims`` points, ``cell_dims`` cells an axis,
+    three each). Within a row a point's lowest and highest cells grow with it, and
+    from row to row too, but for the first two rows, which reach the same cells,
+    and the last two (likewise layers): the lowest is the first point's, or the
+    second row's or layer's first; the highest the last point's, or the one-but-last
+    row's or layer's last."""
+    nx, ny, _ = dims
+    cx, cy, cz = cell_dims
+
+    def around(p):
+        i, j, k = p % nx, (p // nx) % ny, p // (nx * ny)
+        low = max(i - 1, 0) + cx * (max(j - 1, 0) + cy * max(k - 1, 0))
+        high = min(i, cx - 1) + cx * (min(j, cy - 1) + cy * min(k, cz - 1))
+        return low, high
+
+    last = end - 1
+    firsts = [q for q in (first, (first // nx + 1) * nx, (first // (nx * ny) + 1) * nx * ny)
+              if q <= last]
+    lasts = [q for q in (last, (last // nx) * nx - 1, (last // (nx * ny)) * nx * ny - 1)
+             if q >= first]
+    return min(around(q)[0] for q in firsts), max(around(q)[1] for q in lasts)
+
+
+#: Each shape's corner at offset (a, b, d) in its cell, at a + 2 b + 4 d.
+_GRID_PLACES = {shapes.Line: (0, 1), shapes.Quad: (0, 1, 3, 2),
+                shapes.Hexahedron: (0, 1, 3, 2, 4, 5, 7, 6)}
+
+
+@tack.kernel
+def _link_partial_sums(cells, handle, offsets, entries, corners, n0, first, end, limit, count,
+                       out):
+    # Each point's weight summed on over its links to corners first to end (the
+    # corners of the group's cells n0 on, ``corners[e - first]``), in its links'
+    # order, from what out[point] holds: a point's links are in corner order, so
+    # those to a stretch of corners are a stretch of them, and stretches taken in
+    # corner order add as segment_reduce's ``_reduce_short`` does. The thread of a
+    # point's first corner in the stretch adds them all; a point of more than
+    # ``limit`` links is left to segment_reduce's chunks (``_long_point_weights``).
+    for t in range(count):
+        e = tack.i64(first) + t
+        n = tack.i64(n0) + t // cells.NUM_POINTS
+        p = cells.point_id(handle.at(n), t - (n - n0) * cells.NUM_POINTS)
+        b = tack.i64(offsets[p])
+        stop = tack.i64(offsets[p + 1])
+        if stop - b <= limit:
+            lo = b
+            hi = stop
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if entries[mid] < first:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            if lo < stop and entries[lo] == e:
+                acc = out[p]
+                k = lo
+                while k < stop and entries[k] < end:
+                    acc = acc + corners[entries[k] - first]
+                    k += 1
+                out[p] = acc
+
+
+@tack.kernel
+def _count_long(offsets, limit, count, n):
+    # The points of more than ``limit`` links, counted.
+    for p in range(n):
+        if offsets[p + 1] - offsets[p] > limit:
+            tack.atomic_add(count, 0, 1)
+
+
+@tack.kernel
+def _long_points(offsets, limit, flags, n):
+    # 1 for a point of more than ``limit`` links.
+    for p in range(n):
+        flags[p] = 1 if offsets[p + 1] - offsets[p] > limit else 0
+
+
+def _long_point_weights(data, offsets, entries, chain, total, out):
+    """The weights of the points of more than ``segmented._CHUNK`` links, summed as
+    ``segment_reduce`` sums them (by chunks), each corner's weight computed where
+    it is read (``chain``): rare, a pole's."""
+    from tack.algorithms import segmented
+    from tack.arrays import Permutation
+
+    n = data.num_points
+    count = tack.zeros((1,), tack.i32)
+    _count_long(offsets, segmented._CHUNK, count, n)
+    if not int(count[0]):
+        return
+    flags = tack.empty((n,), tack.i32)
+    _long_points(offsets, segmented._CHUNK, flags, n)
+    starts, stops, ids, nlong = segmented._long(offsets, flags, count, n)
+    del flags
+    values = Permutation(entries, _CornerWeights(chain, total, data.dtype, data._device))
+    sums = tack.empty((nlong,), data.dtype)
+    identity = tack.zeros((1,), data.dtype)
+    segmented._reduce(values, starts, 0, stops, 0, nlong, arrays.size_of(values),
+                      segmented._OPS["sum"], sums, identity)
+    segmented._scatter_long(ids, starts, stops, sums, segmented._OPS["sum"], out, nlong)
+
+
+@tack.device_class
+class _ShapeCorners:
+    """A shape group's corners from ``start`` in `corner_layout` (cell ``n``'s
+    ``NUM_POINTS`` from ``start + n NUM_POINTS``): each one's weight computed when
+    read (``_corner_weight``), 0 for a cell the marks leave out."""
+
+    def __init__(self, cells, handle, points, weights, marks, skipped, start):
+        self.cells = cells
+        self.handle = handle
+        self.points = points
+        self.weights = weights
+        self.marks = marks
+        self.skipped = skipped
+        self.start = start
+
+    @tack.func
+    def weight(self, e):
+        i = tack.i64(e) - self.start
+        n = i // self.cells.NUM_POINTS
+        c = self.handle.at(n)
+        w = self.weights[0] * 0.0
+        if (self.marks[self.cells.entity_id(c)] & self.skipped) == 0:
+            w = _corner_weight(self.cells, c, i - n * self.cells.NUM_POINTS, self.points,
+                               self.weights)
+        return w
+
+
+@tack.device_class
+class _NoCorners:
+    """A group's corners that weigh nothing: its cells are of a lower dimension than
+    the mesh's. ``zero`` gives the type."""
+
+    def __init__(self, zero):
+        self.zero = zero
+
+    @tack.func
+    def weight(self, e):
+        return self.zero[0] * 0.0
+
+
+@tack.device_class
+class _Either:
+    """Corners of several groups: entries before ``end`` are ``here``'s, the rest
+    ``rest``'s (another ``_Either``, or the last group's)."""
+
+    def __init__(self, here, end, rest):
+        self.here = here
+        self.end = end
+        self.rest = rest
+
+    @tack.func
+    def weight(self, e):
+        if e < self.end:
+            return self.here.weight(e)
+        return self.rest.weight(e)
+
+
+@tack.device_class
+class _CornerWeights(_Implicit):
+    """Every corner's weight by its `corner_layout` entry, computed when read from
+    ``corners`` (a group's, or an ``_Either`` of several)."""
+
+    def __init__(self, corners, size, dtype, device):
+        self.corners = corners
+        self._found = device
+        _metadata(self, size, None, dtype)
+
+    @property
+    def _device(self):
+        return self._found
+
+    @tack.func
+    def get(self, e):
+        return self.corners.weight(e)
+
+
+def _point_weighing(data):
+    """How point data is weighed: ``"computed"`` (``_point_batches``), ``"stored"``
+    where polyhedra or polygons store their corners (``_stored_point_weights``), or
+    None where it is not (integrated cell by cell): a topology other than an
+    unstructured or a structured one, a geometry other than ``H1``, or polylines."""
+    from tack.dataset.topology import StructuredTopology, UnstructuredTopology
+
+    if (not isinstance(data.topology, (UnstructuredTopology, StructuredTopology))
+            or not isinstance(data.geometry.space, H1)):
+        return None
+    top = data.topology.dimension
+    shaped = [g.shape for g in data.launch_groups("cells", []) if g.count
+              and g.shape.DIMENSION == top]
+    if all(shape.REFERENCE for shape in shaped):
+        return "computed"
+    if any(not shape.REFERENCE and shape.DIMENSION not in (2, 3) for shape in shaped):
+        return None
+    return "stored"
+
+
+def _point_batches(data, size):
+    """``(first, count, weights)`` for each batch of points, where
+    ``_point_weighing`` says ``"computed"``: each point's weight, the bits the
+    stored corners' sum over its links gives (``_stored_point_weights``). A
+    structured grid's batches are of at most ``size`` points; a mesh's one, every
+    point's."""
+    from tack.algorithms import segmented
+    from tack.dataset.topology import StructuredTopology, corner_layout
+
+    topology = data.topology
+    top = topology.dimension
+    groups = [g for g in data.launch_groups("cells", []) if g.count]
+    npoints = data.num_points
+    marks, skipped = _marks(data)
+    if not npoints:
+        return
+    if not groups:
+        weights = tack.zeros((min(size, npoints),), data.dtype)
+        for first in range(0, npoints, size):
+            yield first, min(size, npoints - first), weights
+        return
+
+    def rule(group):
+        n = _per_axis(group.shape, _points_per_axis(data, 1, group.shape))
+        return _tables(data, group.shape, n)
+
+    if isinstance(topology, StructuredTopology):
+        (group,) = groups
+        cells = data.domain_view("cells", group)
+        handle = _handle(cells)
+        dims = tuple(topology.point_dims) + (1,) * (3 - len(topology.point_dims))
+        cell_dims = tuple(max(d - 1, 1) for d in dims)
+        place = _table(("grid places", group.shape), _GRID_PLACES[group.shape], tack.i32)
+        points, rule_weights = rule(group)
+        # Points a batch whose cells' corners fit: the cells around a stretch of
+        # points reach a cell, a row and a layer of cells before its own count; a
+        # batch takes at least that many points.
+        reach = (1 + (cell_dims[0] if dims[1] > 1 else 0)
+                 + (cell_dims[0] * cell_dims[1] if dims[2] > 1 else 0))
+        step = max(_GRID_CORNERS * size // group.shape.NUM_POINTS - reach, reach)
+        cells_kept = min(step + reach, group.count)
+        weights = tack.empty((min(step, npoints),), data.dtype)
+        corners = tack.empty((cells_kept * group.shape.NUM_POINTS,), data.dtype)
+        for first in range(0, npoints, step):
+            count = min(step, npoints - first)
+            lo, hi = _grid_cells_around(dims, cell_dims, first, first + count)
+            _cell_corner_weights(cells, handle, points, rule_weights, lo, marks, skipped,
+                                 hi + 1 - lo, corners)
+            _grid_point_sums(corners, place, lo, first, dims[0], dims[1], *cell_dims, count,
+                             weights)
+            yield first, count, weights
+        return
+    # A mesh's: every point's weight summed on over the corners of a stretch of
+    # cells at a time, whose weights are computed once (``_link_partial_sums``).
+    start_of, total = corner_layout(topology)
+    offsets, entries = topology.point_links()
+    weights = tack.zeros((npoints,), data.dtype)
+    parts = []
+    for group in groups:
+        start = start_of[group.root]
+        end = start + group.count * group.shape.NUM_POINTS
+        if group.shape.DIMENSION != top:
+            parts.append((_NoCorners(_table(("zero", data.dtype), (0,), data.dtype)), end))
+            continue                                  # its corners weigh 0
+        cells = data.domain_view("cells", group)
+        handle = _handle(cells)
+        points, rule_weights = rule(group)
+        parts.append((_ShapeCorners(cells, handle, points, rule_weights, marks, skipped, start),
+                      end))
+        np_ = group.shape.NUM_POINTS
+        step = max(_GRID_CORNERS * size // np_, 1)
+        corners = tack.empty((min(step, group.count) * np_,), data.dtype)
+        for n0 in range(0, group.count, step):
+            count = min(step, group.count - n0)
+            _cell_corner_weights(cells, handle, points, rule_weights, n0, marks, skipped, count,
+                                 corners)
+            _link_partial_sums(cells, handle, offsets, entries, corners, n0, start + n0 * np_,
+                               start + (n0 + count) * np_, segmented._CHUNK, count * np_,
+                               weights)
+        del corners
+    chain = parts[-1][0]
+    for corners, end in reversed(parts[:-1]):
+        chain = _Either(corners, end, chain)
+    _long_point_weights(data, offsets, entries, chain, total, weights)
+    yield 0, npoints, weights
+
+
+class _Sums:
+    """The sums ``integrate`` takes of a piece by weights: the owned cells' measure,
+    and each field given (``add``) as a weighted sum of its values, cell data by the
+    cells' measures and point data by the points' weights. The weights are made by
+    batches (``_cell_batches``, ``_point_batches``), each read by every field before
+    the next; ``run`` makes them."""
+
+    def __init__(self, data):
+        self.data = data
+        self.cells = []
+        self.points = []
+        self.weighing = _point_weighing(data)
+        self._stored = None
+
+    def add(self, on, values):
+        """Sums ``values`` (on ``"cells"`` or ``"points"``), when ``run`` runs;
+        returns its chunk sums, which ``_summed`` adds up."""
+        n = arrays.size_of(values)
+        out = _chunk_sums(values, n)
+        if on == "points" and self.weighing == "stored":
+            if self._stored is None:
+                self._stored = _stored_point_weights(self.data, _owned_mask(self.data))
+            if n:
+                _weighted_chunks(values, self._stored, 0, n, _CHUNK, out, 0,
+                                 arrays.size_of(out))
+            return out
+        (self.cells if on == "cells" else self.points).append((values, n, out))
+        return out
+
+    def run(self, f64):
+        """Sums every field added, and gives the owned cells' measure: summed as the
+        fields are where the device has f64, else in f64 on the host
+        (``owned_values``). The measures are ``cell_geometry``'s, kept with the mesh,
+        except a box set's, made for one call, which are computed by batches here
+        and dropped."""
+        from tack.dataset.box_set import BoxSetTopology
+
+        if isinstance(self.data.topology, BoxSetTopology):
+            measure = self._by_batches(f64)
+        else:
+            measure = self._by_kept(f64)
+        if self.points:
+            for first, count, weights in _point_batches(self.data, _BATCH):
+                for values, size, out in self.points:
+                    _accumulate(values, weights, first, count, size, out)
+        return measure
+
+    def _by_kept(self, f64):
+        """The measure and the cell data's sums by ``cell_geometry``'s measures,
+        made and kept with the mesh on first use."""
+        from tack.dataset.algorithms.cell_geometry import cell_geometry
+        from tack.dataset.ghosts import owned_values
 
         data = self.data
-        topology = data.topology
-        if (not isinstance(topology, (UnstructuredTopology, StructuredTopology))
-                or not isinstance(data.geometry.space, H1)):
-            return None
-        top = topology.dimension
-        start_of, total = corner_layout(topology)
-        corners = tack.zeros((max(total, 1),), data.dtype)
-        mask = self.mask()
-        for group in data.launch_groups("cells", []):
-            if not group.count or group.shape.DIMENSION != top:
-                continue                                  # weighs nothing
-            cells = data.domain_view("cells", group)
-            start = start_of[group.root]
-            if group.shape.REFERENCE:
-                n = _per_axis(group.shape, _points_per_axis(data, 1, group.shape))
-                _corner_weights(cells, *_tables(data, group.shape, n), start, mask, corners)
-            elif group.shape.DIMENSION == 3:
-                _polyhedron_corner_weights(cells, polyhedral_corners(topology)[0], start, mask,
-                                           corners)
-            elif group.shape.DIMENSION == 2:
-                _polygon_corner_weights(cells, polyhedral_corners(topology)[0], start, mask,
-                                        corners)
+        n = data.num_cells
+        measures = arrays.materialize(cell_geometry(data).measure.values)
+        flags, skipped, keep = _counted(data)
+        for values, size, out in self.cells:
+            if size:
+                _kept_chunks(values, measures, flags, skipped, keep, _CHUNK, size, out)
+        if not f64:                             # the host's f64 sum, not the device's f32
+            if keep:                            # cells of a lower dimension: zeroed
+                measures = _top_cells(data, measures.copy())
+            owned = owned_values(data, Field(Values(data, "cells"), measures))
+            return float(np.sum(np.asarray(owned.numpy(), np.float64)))
+        out = _chunk_sums((data.dtype, None), n)
+        if n:
+            _kept_measure_chunks(measures, flags, skipped, keep, _CHUNK, n, out)
+        return float(_summed(out))
+
+    def _by_batches(self, f64):
+        """The measure and the cell data's sums by measures computed a batch of cells
+        at a time (``_cell_batches``)."""
+        from tack.dataset.ghosts import owned_values
+
+        data = self.data
+        n = data.num_cells
+        measures = _chunk_sums((data.dtype, None), n)
+        whole = None
+        for first, count, weights in _cell_batches(data, _BATCH if f64 else n):
+            if f64:
+                _accumulate(None, weights, first, count, n, measures)
             else:
-                return None
-        weights = tack.zeros((data.num_points,), data.dtype)
-        if total and data.num_points:
-            offsets, entries = topology.point_links()
-            reduce_links(offsets, entries, corners, "sum", weights)
-        return weights
+                whole = weights
+            for values, size, out in self.cells:
+                _accumulate(values, weights, first, count, size, out)
+        weights = None                              # the last batch, let go
+        if f64:
+            return float(_summed(measures))
+        if whole is None:
+            return 0.0
+        owned = owned_values(data, Field(Values(data, "cells"), whole))
+        return float(np.sum(np.asarray(owned.numpy(), np.float64)))
+
+
+def _accumulate(values, weights, first, count, n, out):
+    """A batch's part of the chunk sums ``out``: of ``values`` times ``weights``, or
+    of the weights alone (``values`` None), entries ``first`` to ``first + count``
+    of ``n``; a chunk a batch splits continues where the batch before left it."""
+    end = min(first + count, n)
+    if first >= end:
+        return
+    at = first // _CHUNK
+    chunks = (end - 1) // _CHUNK - at + 1
+    if values is None:
+        _measure_chunks(weights, first, end, _CHUNK, out, at, chunks)
+    else:
+        _weighted_chunks(values, weights, first, end, _CHUNK, out, at, chunks)
 
 
 def quadrature(shape, n):
@@ -762,17 +1431,24 @@ def cell_measures(data, n=None):
     """``(measures, centroids)`` of every cell with a reference element, by quadrature
     (``n`` points an axis, by default enough for the geometry): the curved cells'
     ``cell_geometry``."""
+    from tack.dataset.algorithms.cell_geometry import _measured
+
     vec = tack.vec(3, data.dtype)
     measures = tack.empty((data.num_cells,), data.dtype)
     centroids = tack.empty((data.num_cells,), vec)
-    given = n
-    n = _points_per_axis(data, 0) if n is None else n
     for group in data.launch_groups("cells", []):
         if group.count:
-            m = n if given is not None else _per_axis(group.shape, n)
-            _cell_measures(data.domain_view("cells", group), *_tables(data, group.shape, m),
-                           measures, centroids)
+            _measured(data.domain_view("cells", group), _quadrature_of(data, group, n),
+                      measures, centroids)
     return measures, centroids
+
+
+def _quadrature_of(data, group, n=None):
+    """``_Quadrature`` for ``group``'s cells: ``n`` points an axis, by default enough
+    for the geometry (at least ``_QUAD_POINTS`` on a quad)."""
+    if n is None:
+        n = _per_axis(group.shape, _points_per_axis(data, 0))
+    return _Quadrature(*_tables(data, group.shape, n))
 
 
 def _group_integrals(data, field, group, order, out):
@@ -879,28 +1555,24 @@ def _mixed_cell_values(data, field, measures):
 
 def _piece(data, names):
     """One dataset's owned cells' measure and integrals, summed in cell order (f64):
-    ``names`` as ``_names`` gives them. Each sum is of ``owned_values``, which
-    leaves duplicate, hidden and refined cells out (``Ghosts.SKIPPED_CELLS``), so
-    the dataset is taken as it is, its cell geometry kept, not extracted (#404)."""
-    from tack.dataset.algorithms.cell_geometry import cell_geometry
+    ``names`` as ``_names`` gives them. Each sum leaves duplicate, hidden and
+    refined cells out (``Ghosts.SKIPPED_CELLS``, as ``owned_values`` does), so the
+    dataset is taken as it is, not extracted (#404). The cells' measures are
+    ``cell_geometry``'s, kept with the mesh; the points' weights are computed by
+    batches where the sums read them (``_Sums``), none kept."""
     from tack.dataset.ghosts import owned_values
-
-    given = [field for _, field in names]
-    measures = Field(Values(data, "cells"), _top_cells(data, arrays.materialize(
-        cell_geometry(data).measure.values)))
-    weights = _Weights(data, measures.values)
     from tack.runtime.dispatch import get_backend
 
-    if get_backend().supports_f64:
+    f64 = get_backend().supports_f64
+    if f64:
         # The owned cells' measures summed as the fields are, by chunks in f64 on the
         # device, not copied to the host (21.5M of AhmedML's: 0.1 s of 0.17 on CUDA);
         # refused, as owned_values refuses, where the cells' marks were lost.
         from tack.dataset.ghosts import refuse_lost
 
-        refuse_lost(data, measures.space)
-        measure = float(_weighted_sum(measures.values, weights.mask()))
-    else:                                       # the host's f64 sum, not the device's f32
-        measure = float(np.sum(np.asarray(owned_values(data, measures).numpy(), np.float64)))
+        refuse_lost(data, Values(data, "cells"))
+    given = [field for _, field in names]
+    sums = _Sums(data)
     values = {}
     field_units = {}
     for (name, _), field in zip(names, given):
@@ -910,41 +1582,36 @@ def _piece(data, names):
             field = field.space.stored(field, data)
         # Point data and cell data: a weighted sum of their values.
         space = _with_basis(data, field).space
-        if _on_points(space) and weights.points() is not None:
-            values[name] = _weighted_sum(arrays.materialize(field.values), weights.points())
+        if _on_points(space) and sums.weighing is not None:
+            values[name] = sums.add("points", arrays.materialize(field.values))
             continue
         if isinstance(space, Constant) or (isinstance(space, Values) and space.on == "cells"):
-            values[name] = _weighted_sum(arrays.materialize(field.values), weights.cells())
+            values[name] = sums.add("cells", arrays.materialize(field.values))
             continue
         if data.topology.mixed:
-            # Polyhedra beside the shapes: each group its own way, cell by cell.
-            per_cell = _top_cells(data, _mixed_cell_values(data, field, measures.values))
+            # Polyhedra beside the shapes: each group its own way, cell by cell (cell
+            # data, which needs the measures, is summed above).
+            per_cell = _top_cells(data, _mixed_cell_values(data, field, None))
             values[name] = np.asarray(owned_values(data, Field(Values(data, "cells"), per_cell))
                                       .numpy(), np.float64).sum(axis=0)
             continue
         if not getattr(data.topology, "reference_cells", True):
             space = _with_basis(data, field).space
-            if _on_points(space):
-                per_cell = _top_cells(data, _no_reference_values(data, field))
-                values[name] = np.asarray(owned_values(data, Field(Values(data, "cells"),
-                                                                   per_cell)).numpy(),
-                                          np.float64).sum(axis=0)
-                continue
-            if not isinstance(space, Constant):
+            if not _on_points(space):
                 raise NotImplementedError(
                     f"integrating {space!r} needs a reference element (polygons and "
                     "polyhedra integrate cell data and point data)")
-            # Constant in each cell: its value times the cell's measure.
-            cell_values = owned_values(data, Field(Values(data, "cells"),
-                                                   arrays.materialize(field.values))).numpy()
-            owned = np.asarray(owned_values(data, measures).numpy(), np.float64)
-            cell_values = np.asarray(cell_values, np.float64)
-            values[name] = (cell_values * (owned if cell_values.ndim == 1
-                                           else owned[:, None])).sum(axis=0)
+            per_cell = _top_cells(data, _no_reference_values(data, field))
+            values[name] = np.asarray(owned_values(data, Field(Values(data, "cells"),
+                                                               per_cell)).numpy(),
+                                      np.float64).sum(axis=0)
             continue
         per_cell = _cell_values(data, field)
         values[name] = np.asarray(owned_values(data, Field(Values(data, "cells"), per_cell))
                                   .numpy(), np.float64).sum(axis=0)
+    measure = sums.run(f64)
+    values = {name: _summed(v) if isinstance(v, tack.Array) else v
+              for name, v in values.items()}
     return measure, values, field_units
 
 

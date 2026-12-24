@@ -272,6 +272,22 @@ def probe(data, where, fields=None, locator=None):
                                      sets=dict(where.sets)))
 
 
+def _prober(data, fields):
+    """``probe(data, where, fields)`` as a function of ``where`` alone, for many calls
+    (``voxelize``'s batches): an AMR hierarchy's search, marks and fields found once
+    (``_amr_probe.prepared``) where its levels' lattices serve it, else ``probe``
+    itself. Collective over ranks, as each call of what it gives is."""
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        from tack.dataset.algorithms._amr_probe import prepared
+
+        ready = prepared(data, fields)
+        if ready is not None:
+            return ready
+    return lambda where: probe(data, where, fields=fields)
+
+
 def _to_integers(values, width, dtype, evaluated):
     """``values`` rounded into ``dtype``, clamped to its range: the type's least
     value (a power of two, or 0) and the float type ``evaluated``'s largest value

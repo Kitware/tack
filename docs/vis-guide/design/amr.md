@@ -182,7 +182,11 @@ without a copy when the parts are abutting views of one buffer, and
   tested by the same code that tests it box by box, so the two agree bit for
   bit. `streamlines` and `advect` use the same search as a mesh of every
   level's cells (`algorithms/_amr_advection.py`), so a particle crosses boxes
-  and levels inside one launch. `voxelize` samples through `probe`.
+  and levels inside one launch. Over MPI ranks each rank's boxes are searched
+  so, and `Routing` takes a point to the rank whose boxes rank it highest, as it
+  took it to the box. `voxelize` samples through `probe`, the search prepared
+  once for its batches (`_amr_probe.prepared`); over ranks that give the same
+  image, each rank samples a share of the voxels.
 
 ### Cheap boxes
 

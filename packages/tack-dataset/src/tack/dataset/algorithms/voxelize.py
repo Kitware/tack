@@ -15,8 +15,10 @@ from tack.dataset.spaces import Values
 
 __all__ = ['voxelize']
 
-#: Samples per batch: what one probe takes at a time.
-_BATCH = 1 << 22
+#: Samples per batch: what one probe takes at a time. Its working memory is about
+#: 150 bytes a sample over a hierarchy's ranks (the points routed and their values
+#: replied); 2**20 took the time 2**22 did on AMR-Wind, with a quarter the peak.
+_BATCH = 1 << 20
 
 
 @tack.kernel
@@ -80,6 +82,37 @@ def _like(data):
     return data
 
 
+def _share(data, grid, coords, k, fields, n, batch):
+    """``(first, last, rounds, world)``: the voxels ``[first, last)`` this rank samples,
+    in ``rounds`` probes of ``batch`` voxels at most, and the world whose ranks
+    sample the rest (``None``: all of them here). Over ranks that all give the same
+    image (and samples and fields), each samples its share and ``_gathered`` joins
+    the shares, rather than every rank sampling every voxel; every rank probes as
+    many times, since a probe over ranks is collective. Collective where ``data``
+    is over more than one rank."""
+    world = getattr(data, "world", None)
+    if world is not None and world.size > 1:
+        key = (tuple(coords.dims), tuple(coords._origin), tuple(coords._spacing),
+               np.asarray(coords._matrix, np.float64).tobytes(), tuple(grid.origin),
+               str(grid.dtype), k, None if fields is None else list(fields),
+               sorted(grid.fields))
+        keys = world._allgather(key)
+        if all(other == key for other in keys):
+            share = -(-n // world.size)
+            first = min(n, world.rank * share)
+            return first, min(n, first + share), -(-share // batch), world
+    return 0, n, -(-n // batch), None
+
+
+def _gathered(world, first, last, arrays_):
+    """Each of ``arrays_`` (an element a voxel, this rank's ``[first, last)`` written)
+    made whole on every rank from every rank's share, the shares in rank order."""
+    mine = [a.numpy()[first:last] for a in arrays_]
+    shares = world._allgather(mine)
+    for i, array in enumerate(arrays_):
+        tack.copyto(array, np.concatenate([part[i] for part in shares]))
+
+
 def voxelize(data, grid, fields=None, samples=4):
     """Samples a dataset on an image's voxels: the share each covers and fields' means.
 
@@ -89,7 +122,9 @@ def voxelize(data, grid, fields=None, samples=4):
     centres of its sub-voxels; a sample is inside where ``probe`` finds a
     cell holding it, and takes ``probe``'s value there. So ``fraction`` is
     right to about one sample's share, and a mean is the samples' mean, not
-    an integral; more samples cost more probes.
+    an integral; more samples cost more probes. Over MPI ranks that all give the
+    same image, each rank samples a share of the voxels and every rank gets
+    the whole image.
 
     Parameters
     ----------
@@ -121,7 +156,7 @@ def voxelize(data, grid, fields=None, samples=4):
         If ``samples`` is below 1, or the two spatial units differ.
     """
     from tack.dataset.algorithms._extract import _vertices
-    from tack.dataset.algorithms.probe import probe
+    from tack.dataset.algorithms.probe import _prober
     from tack.dataset.ghosts import Ghosts, keep_marks
     from tack.dataset.topology import StructuredTopology
 
@@ -142,17 +177,20 @@ def voxelize(data, grid, fields=None, samples=4):
     n = grid.num_cells
     shift = np.asarray(grid.origin, np.float64) - np.asarray(like.origin, np.float64)
     device = grid.device
+    batch = max(1, _BATCH // per)
+    first, last, rounds, world = _share(data, grid, coords, k, fields, n, batch)
+    prober = _prober(data, fields) if rounds else None
     with device:
         fraction = tack.empty((n,), like.dtype)
         hidden = tack.empty((n,), tack.u8)
         means = {}
-        batch = max(1, _BATCH // per)
-        for v0 in range(0, n, batch):
-            nb = min(batch, n - v0)
+        for r in range(rounds):
+            v0 = first + r * batch
+            nb = max(0, min(batch, last - v0))
             points = tack.empty((nb * per,), tack.vec3(like.dtype))
             _samples(coords, v0, cells[0], cells[1], ks[0], ks[1], ks[2], *halves, *shift,
                      per, points)
-            probed = probe(data, _vertices(points, like), fields=fields)
+            probed = prober(_vertices(points, like))
             valid = probed.fields["valid"].values
             _fractions(valid, v0, per, fraction, hidden, nb)
             for name, field in probed.fields.items():
@@ -166,6 +204,10 @@ def voxelize(data, grid, fields=None, samples=4):
                     means[name] = (tack.zeros((n,), tack.vec(width, dtype) if width else dtype),
                                    field.unit)
                 _means(values, valid, v0, per, means[name][0], nb)
+            # One batch's samples live at a time: the next is made after these go.
+            points = probed = valid = values = field = None
+        if world is not None:
+            _gathered(world, first, last, [fraction, hidden] + [m for m, _ in means.values()])
     out = dict(grid.fields)
     space = Values(grid, "cells")
     out["fraction"] = Field(space, fraction, "dimensionless")

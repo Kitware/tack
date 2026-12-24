@@ -200,3 +200,14 @@ def test_amr_across_mpi_ranks(mpiexec):
     for ranks in (2, 3):
         run = mpiexec(ranks, script)
         assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr
+
+
+def test_the_levels_lattices_across_mpi_ranks(mpiexec):
+    """Over 2, 3 and 4 ranks (with 3 one holds no level-0 box, with 4 one holds none
+    at all), each rank's boxes searched by their levels' lattices give what the
+    box-by-box probe gives over the ranks, bit for bit, and ``voxelize`` what it
+    gives over the whole hierarchy in one process (``_amr_probe_mpi.py``)."""
+    script = os.path.join(os.path.dirname(__file__), "_amr_probe_mpi.py")
+    for ranks in (2, 3, 4):
+        run = mpiexec(ranks, script)
+        assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr

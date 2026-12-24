@@ -6568,6 +6568,9 @@ NumPy storage, first touched by the kernel that writes it.</p>
 <li><code>_optimize_module()</code> runs the new pass manager's O3 pipeline
   (<code>create_pipeline_tuning_options(3)</code>) with loop vectorization, SLP
   vectorization, loop unrolling and loop interleaving enabled.</li>
+<li>On x86, <code>_fence_elements()</code> then fences the scalars the optimized IR takes out
+  of vectors, against an LLVM bug that cuts spilled vectors
+  (<a href="../vendor-workarounds/#vectors-cut-to-their-first-element">Vendor workarounds</a>).</li>
 <li>The code joins a shared MCJIT engine (<code>cpu_pool.shared_jit</code>, a new one
   every <code>MODULES_PER_ENGINE</code> (32) modules), under an entry name made unique
   (<code>unique_name</code>: the process's random tag and a serial number), since

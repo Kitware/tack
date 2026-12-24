@@ -7967,6 +7967,11 @@ it is queued (see <a href="#host-operations">Host operations</a>).</p>
 <td><strong>Linux.</strong> A boolean flag read like <code>TACK_NO_REINIT</code>. When on, the first CPU backend sets glibc's <code>malloc</code> thresholds so freed blocks keep their pages (<code>cpu._tune_malloc</code>), process-wide. Off by default</td>
 </tr>
 <tr>
+<td><code>TACK_NO_ELEMENT_FENCE</code></td>
+<td>The CPU backend, at each kernel compiled</td>
+<td><strong>x86.</strong> A boolean flag read like <code>TACK_NO_REINIT</code>. When on, kernels are compiled without the guard against an LLVM bug that cuts spilled vectors to their first element, which can give wrong values. For telling whether the guard matters; see <a href="../../design/vendor-workarounds/#vectors-cut-to-their-first-element">Vendor workarounds</a></td>
+</tr>
+<tr>
 <td><code>TACK_DEBUG</code></td>
 <td><code>import tack</code> (<code>runtime/dispatch.py</code>)</td>
 <td>A boolean flag read like <code>TACK_NO_REINIT</code>: turns on debug mode's bounds checks. <code>tack.set_debug</code> overrides it (above)</td>

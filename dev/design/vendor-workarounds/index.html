@@ -4956,6 +4956,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="CPU (LLVM)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#vectors-cut-to-their-first-element" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Vectors cut to their first element
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6053,6 +6070,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="CPU (LLVM)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#vectors-cut-to-their-first-element" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Vectors cut to their first element
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6409,14 +6443,47 @@ and goes when 7.x support does.</p>
 <td>the suite on an AVX-512 host with llvmlite 0.50</td>
 </tr>
 <tr>
+<td>On x86, every scalar float the optimized IR takes out of a vector (<code>extractelement</code>, a bit cast to a float, <code>llvm.vector.reduce</code>) goes through <code>llvm.arithmetic.fence</code> before code generation, and so does every float vector whose length is no power of two, with the vectors taken out of it. <code>TACK_NO_ELEMENT_FENCE=1</code> turns it off; the disk cache's target says which.</td>
+<td>LLVM's register coalescer (<a href="https://github.com/llvm/llvm-project/issues/240874">llvm-project #240874</a>, open; a fix is proposed in #242583), in LLVM 15.0.7, 20.1.8 and 22.1 (llvmlite 0.44, 0.46, 0.50), whatever x86-64 CPU the code is for; 2026-12-23</td>
+<td>A vector live together with its own element 0 may come back from a spill with zeros for its other elements, and nothing is raised: see below.</td>
+<td><code>runtime/cpu.py</code> (<code>_fence_elements</code>)</td>
+<td><code>test_element_fence.py</code>: with the fence taken out, <code>test_a_spilled_vector_keeps_its_elements</code> fails on x86-64 and <code>test_only_whole_vectors_are_spilled</code> on any host, until LLVM has the fix</td>
+</tr>
+<tr>
 <td>A host LLVM names <code>znver1</code> or <code>znver2</code> is compiled for as <code>x86-64-v3</code>, with its own features.</td>
 <td>LLVM 20.1.8 (llvmlite 0.45 to 0.47) on an EPYC 7402 (Zen 2), 2026-12-23; Zen 1 by its tuning alone, tried on that machine</td>
-<td>f32 point gradients of wedges (<code>gradients._corner_gradients</code>) are wrong at every point, on one thread or many, and nothing is raised (#794). The optimizer, tuned for either CPU, leaves the kernel in a form that code generation above <code>-O0</code> gets wrong, whichever CPU it generates for; tuned for <code>x86-64-v3</code>, <code>x86-64-v2</code>, <code>haswell</code>, <code>skylake</code> or <code>znver3</code> it is right. LLVM 15 (llvmlite 0.44) and 22 (0.48, 0.50) are right with either, so it goes with the cap on llvmlite.</td>
+<td>f32 point gradients of wedges (<code>gradients._corner_gradients</code>) were wrong at every point (#794), by the coalescer bug above: tuned for either CPU, the optimizer leaves the vectors and elements of that kernel as the bug needs them. LLVM 15 and 22 have the bug too and were right on this kernel by chance. The fence above covers this kernel as well; this row stays as a second guard for the CPUs known to have met it.</td>
 <td><code>runtime/cpu_pool.py</code> (<code>host_target</code>)</td>
 <td><code>test_cpu_jit.py</code>; <code>test_gradients.py</code>'s linear field, on such a host</td>
 </tr>
 </tbody>
 </table>
+<h3 id="vectors-cut-to-their-first-element">Vectors cut to their first element<a class="headerlink" href="#vectors-cut-to-their-first-element" title="Permanent link">&para;</a></h3>
+<p>An xmm register holds a <code>&lt;2 x float&gt;</code> or <code>&lt;2 x double&gt;</code> whole, or one scalar float,
+and LLVM moves either with the same register copy. Its register coalescer
+(<code>JoinVals::followCopyChain</code>) follows those copies to see whether two registers hold
+one value, and passes through scalar ones: a vector and its element 0, kept as a
+scalar, count as the same, so it may drop the vector's copy and take the scalar's
+register for both. Moved about in registers the other elements survive. Spilled, a
+scalar's register saves 4 or 8 bytes, and the vector reloaded from them has zeros
+above its element 0.</p>
+<p>Kernels have the form after the optimizer packs scalars into vectors (a loop that
+carries a point as a vector and its <code>x</code> as a scalar), and need every register taken
+for the spill. Which kernels are hit changes with the LLVM version, the CPU tuned for
+and the order of the blocks, so no list of CPUs or kernels guards against it.</p>
+<p>A fence is not a copy to the coalescer, so an element that has passed one is never
+taken for its vector. It emits no instruction and changes no value; it goes in after
+the optimizer, and keeps code generation from folding the element into what reads it.
+On a Xeon E5-2650, 20 kernels and filters are 0.3% slower with it on average, first
+calls take as long, and <code>gradients</code> at points, the one clearly slower, loses 3 to 5%.
+A vector whose length is no power of two (the optimizer joins loop variables into
+<code>&lt;10 x double&gt;</code>, say) is carried from block to block as scalars that code generation
+takes out itself, so it is fenced whole, where it is made.
+Code generation also moves scalars through vector registers of its own (scalar <code>min</code>
+and <code>max</code>), which the fence does not reach; nothing reads past element 0 there.</p>
+<p>Turning the coalescer off (<code>-join-liveintervals=false</code>) is a guard too, but it is an
+option of the whole process, Numba's code included, and on that Xeon it slowed them by
+5% on average and <code>gradients</code> at cells by 59%.</p>
 <h2 id="not-workarounds">Not workarounds<a class="headerlink" href="#not-workarounds" title="Permanent link">&para;</a></h2>
 <p>These shape generated code or runtime behavior for reasons in the language
 contract or in Tack's own design; no vendor fix would remove them.</p>

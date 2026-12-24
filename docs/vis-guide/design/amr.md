@@ -208,6 +208,16 @@ and any other refuses a hierarchy by name. The plan
 records why it is a topology, why it covers the whole hierarchy, what a
 filter gives back, and the measurements.
 
+The box set's filters read the boxes where they are and size their working
+memory by their output. `clip` and `isovolume` (`_clip_box_set.py`) walk each
+box's cells in batches, count what each batch makes, and write it from the
+batches' starts, storing nothing a cell; where the output is small they number
+its points by sorting the slots it uses rather than by an array over every point.
+An isovolume of a hierarchy whose boxes share points leaves the cells above its
+range out of its lower clip. On a synthetic hierarchy of 37.7M cells, a ball's
+isovolume needs 232 MB, for a 56 MB output, where it needed 6.9 GB; what it holds
+beyond its output is the values it cuts by, four bytes a point.
+
 AMR's own algorithms read one table of the hierarchy's boxes per device,
 `_box_table.box_table(amr, device)`, kept on the hierarchy. A `BoxTable` holds
 every rank's boxes level by level in global ids, and each level's bins of

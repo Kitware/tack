@@ -6483,10 +6483,14 @@ shape's tables.</p>
 </tr>
 </tbody>
 </table>
-<p>Only cell -&gt; vertex is required. The rest is derived on demand by the
-sort-based pattern <code>external_faces</code> already uses (key each local side by
-its sorted vertex ids, sort, find runs) and cached on the topology, as
-<code>point_links</code> is. Structured topology implies all of it arithmetically.</p>
+<p>Only cell -&gt; vertex is required. The rest is derived on demand: each local
+side is keyed by its sorted vertex ids and placed in the bucket of its lowest
+vertex (a counting sort, as VTK hashes faces), each bucket sorted, and each run
+of equal keys is one entity, numbered in key order (a sort of every key where
+buckets are crowded, with the same numbering). Faces and edges are kept on the
+topology until <code>release_faces()</code>/<code>release_edges()</code>; point links are derived for
+each call and not kept (the filters' memory plan, D3). Structured topology
+implies all of it arithmetically.</p>
 <p><strong>Orientation</strong> is stored where MFEM stores it: an edge's direction is
 from its lower to its higher global vertex id, so each (cell, local edge)
 carries a sign; a face's canonical vertex order is that of the first cell

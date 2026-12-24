@@ -6916,8 +6916,9 @@ becomes the cell type given as a number (VTK keeps it as a
 <h3 id="ids">Ids<a class="headerlink" href="#ids" title="Permanent link">&para;</a></h3>
 <p>Every id a topology stores or derives has one integer type,
 <code>topology.id_dtype</code> (also <code>data.id_dtype</code>): point and cell ids, offsets,
-faces, edges, point links, and the orders and keys that sort them. It is
-<code>i32</code> unless the topology:</p>
+faces, edges, point links, and the orders and keys that sort them. (The small
+numbers derived beside them -- a face's kind, a cell's slot and orientation on
+it, an edge's sign -- are bytes, <code>i8</code>.) It is <code>i32</code> unless the topology:</p>
 <ul>
 <li>is asked for <code>i64</code> (<code>id_dtype=tack.i64</code>);</li>
 <li>is built from <code>i64</code> fields;</li>

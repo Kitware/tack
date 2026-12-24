@@ -414,6 +414,8 @@ def half_sides_of(cells, start, side_face, side_slot, half_sides):
         for f in range(cells.NUM_FACES):
             s = side_slot[first + f]
             if s == 0 or s == 1:
+                # In the topology's id type: i32 only while 12 ids a cell fit it
+                # (UnstructuredTopology), so the 8 a cell of a half-side do.
                 half_sides[side_face[first + f]][s] = (e << SIDE_BITS) + f
 
 

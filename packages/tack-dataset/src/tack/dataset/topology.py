@@ -2262,6 +2262,7 @@ def _side_of_polyhedral_face(cells, start, side_face, side_slot, face_offsets, f
                 slot = 0 if polyhedral_sides[face][0] < 0 else 1
                 polyhedral_sides[face][2 * slot] = cells.entity_id(c)
                 polyhedral_sides[face][2 * slot + 1] = f
+                # Fits the id type, i32 too: 12 ids a cell do (UnstructuredTopology).
                 half_sides[face][slot] = (cells.entity_id(c) << _SIDE_BITS) + f
                 o = _orientation(_face_row(cells, c, f),
                                  _stored_row(face_offsets, face_points, face),

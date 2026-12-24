@@ -279,13 +279,15 @@ def test_subgroups_by_a_set_follow_its_ids(backend):
 
 def test_modified_reports_writes_tack_cannot_see():
     """A solver writing the connectivity it shares through DLPack: the topology
-    derives its structure again once told (``modified()``), not before."""
+    derives what it keeps again once told (``modified()``), not before. Its point
+    links are derived for each call, from the connectivity as it then stands."""
     with tack.device("cpu"):                                # NumPy shares its memory
         connectivity = tack.array(FIRST)
         topology = _tets(connectivity.read_only())
         first = _structure(topology)
         np.from_dlpack(connectivity)[:] = SECOND           # outside Tack
-        _same(_structure(topology), first)                  # not seen
+        kept = 3                                            # the faces' arrays
+        _same(_structure(topology)[:kept], first[:kept])    # not seen
         topology.connectivity.modified()                    # reported on the view it holds
         _same(_structure(topology), _structure(_tets(SECOND)))
 

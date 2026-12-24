@@ -86,9 +86,9 @@ def test_derived_structure_is_sealed(backend):
     faces = topology.faces()
     # The faces' stored side map (their rows and sides are computed from it).
     derived = [faces.side_face, faces.half_sides, faces.side_info, faces.boundary(),
-               *topology.point_links(),
-               *topology.cell_points(), topology.edges().rows,
-               topology.groups()[0].args[1]]               # the group's cell ids
+               *topology.point_links(), *topology.cell_points(), topology.edges().rows]
+    # Cells of one type: their ids are a CountingArray, stored nowhere.
+    assert isinstance(topology.groups()[0].args[1], tack.arrays.CountingArray)
     for array in derived:
         with pytest.raises((RuntimeError, ValueError), match="sealed"):
             _zero(array._scalar_view())
@@ -283,13 +283,15 @@ def test_subgroups_by_a_set_follow_its_ids(backend):
 
 def test_modified_reports_writes_tack_cannot_see():
     """A solver writing the connectivity it shares through DLPack: the topology
-    derives its structure again once told (``modified()``), not before."""
+    derives what it keeps again once told (``modified()``), not before. Its point
+    links are derived for each call, from the connectivity as it then stands."""
     with tack.device("cpu"):                                # NumPy shares its memory
         connectivity = tack.array(FIRST)
         topology = _tets(connectivity.read_only())
         first = _structure(topology)
         np.from_dlpack(connectivity)[:] = SECOND           # outside Tack
-        _same(_structure(topology), first)                  # not seen
+        kept = 4                                            # the faces' arrays
+        _same(_structure(topology)[:kept], first[:kept])    # not seen
         topology.connectivity.modified()                    # reported on the view it holds
         _same(_structure(topology), _structure(_tets(SECOND)))
 

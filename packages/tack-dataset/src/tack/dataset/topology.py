@@ -45,7 +45,6 @@ import tack
 from tack import arrays
 from tack._deprecation import _outside_tack
 from tack.algorithms.scan import exclusive_scan
-from tack.algorithms.sort import argsort
 from tack.arrays import (
     Cast,
     ConstantArray,
@@ -71,6 +70,7 @@ from tack.dataset.views import (
     _Cells,
     _Edges,
     _Faces,
+    _ListedCells,
     _MixedPolyhedra,
     _OffsetCells,
     _PolygonFaces,
@@ -129,12 +129,27 @@ def _ids_of(values, id_dtype):
 
 # ── Cell groups ─────────────────────────────────────────────────────
 
+#: VTK's point count of each cell type with a shape (``shapes._BY_ID``), -1 for any
+#: other type (polygons, polyhedra and types refused by name): what a cell's run of the
+#: connectivity is checked against as its type is counted.
+_POINT_COUNTS = tack.constant(tuple(
+    int(shapes._BY_ID[t].NUM_POINTS) if t in shapes._BY_ID else -1 for t in range(256)),
+    tack.i32)
+
+
+@tack.func
+def _miscounted(types, offsets, c):
+    """1 if cell ``c``'s run of the connectivity is not its shape's point count."""
+    k = _POINT_COUNTS[tack.i32(types[c])]
+    return 1 if k >= 0 and offsets[c + 1] - offsets[c] != k else 0
+
+
 @tack.kernel
-def _histogram_types(types, keys, counts):
-    for c in range(keys.shape[0]):              # types may be implicit: no shape
-        t = tack.i32(types[c])
-        keys[c] = t
-        tack.atomic_add(counts, t, 1)
+def _histogram_types(types, offsets, counts, bad, n):
+    for c in range(n):                          # types may be implicit: no shape
+        tack.atomic_add(counts, tack.i32(types[c]), 1)
+        if _miscounted(types, offsets, c) == 1:
+            tack.atomic_add(bad, 0, 1)
 
 
 # On the CPU the types are counted by chunks, each into a private table, and the
@@ -147,20 +162,28 @@ _TYPE_CHUNKS = 1024
 
 
 @tack.kernel
-def _count_types(types, keys, chunk_counts, n, chunk, nchunks):
-    # chunk_counts[t * nchunks + c]: the cells of type t in chunk c.
+def _count_types(types, offsets, chunk_counts, bad, n, chunk, nchunks):
+    # chunk_counts[t * nchunks + c]: the cells of type t in chunk c; bad[0] the cells
+    # whose point count is not their shape's.
     for c in range(nchunks):
-        table = tack.local_array(tack.i32, 256)
-        for t in range(256):
+        # Four tables, a cell's by its index: one table's entry added to cell after
+        # cell of one type is a chain through memory, four tables a quarter of it
+        # (13 ms to 6-8 for 47M cells, in runs of a type or in no order).
+        table = tack.local_array(tack.i32, 1024)
+        for t in range(1024):
             table[t] = 0
         start = c * chunk
         end = min(start + chunk, n)
+        wrong = 0
         for i in range(start, end):
-            t = tack.i32(types[i])
-            keys[i] = t
-            table[t] = table[t] + 1
+            slot = 4 * tack.i32(types[i]) + tack.i32(i & 3)
+            table[slot] = table[slot] + 1
+            wrong += _miscounted(types, offsets, i)
         for t in range(256):
-            chunk_counts[t * nchunks + c] = table[t]
+            chunk_counts[t * nchunks + c] = (table[4 * t] + table[4 * t + 1] + table[4 * t + 2]
+                                             + table[4 * t + 3])
+        if wrong > 0:
+            tack.atomic_add(bad, 0, wrong)
 
 
 @tack.kernel
@@ -172,40 +195,73 @@ def _sum_type_counts(chunk_counts, counts, nchunks):
         counts[t] = total
 
 
-def _type_counts(types, n):
-    """Each cell's type as an i32 key, and the count of each of the 256 types."""
-    keys = tack.empty((n,), tack.i32)
+def _type_counts(types, offsets, n):
+    """The count of each of the 256 types among the ``n`` cells, and the count of
+    cells whose run of the connectivity (``offsets``) is not their shape's point
+    count: one pass over the types and offsets."""
     counts = tack.zeros((256,), tack.i32)
+    bad = tack.zeros((1,), tack.i32)
     if get_backend().supports_workgroups:
         # GPUs run the chunk tables as few threads with spilled tables; their
         # atomics stay.
-        _histogram_types(types, keys, counts)
-        return keys, counts
+        _histogram_types(types, offsets, counts, bad, n)
+        return counts, bad
     chunk = max(_TYPE_CHUNK, -(-n // _TYPE_CHUNKS))
     nchunks = -(-n // chunk)
     chunk_counts = tack.empty((256 * nchunks,), tack.i32)
-    _count_types(types, keys, chunk_counts, n, chunk, nchunks)
+    _count_types(types, offsets, chunk_counts, bad, n, chunk, nchunks)
     _sum_type_counts(chunk_counts, counts, nchunks)
-    return keys, counts
+    return counts, bad
+
+
+#: Cells one thread counts, then lists, of one type: a chunk (as kept cells are
+#: counted, ``algorithms/_extract.py``).
+_SHAPE_CHUNK = tack.constant(256)
 
 
 @tack.kernel
-def _gather_shape(order, start, offsets, connectivity, ids, rows, bad):
-    for c in range(rows.shape[0]):
-        cell = order[start + c]
-        ids[c] = cell
-        begin = offsets[cell]
-        count = offsets[cell + 1] - begin
-        if count != rows.shape[1]:
-            tack.atomic_add(bad, 0, 1)
-        for j in range(rows.shape[1]):
-            rows[c, j] = connectivity[begin + min(j, count - 1)] if count > 0 else 0
+def _count_of_type(types, t, at, n, nchunks):
+    for k in range(nchunks):
+        start = k * _SHAPE_CHUNK
+        found = 0
+        for c in range(start, min(start + _SHAPE_CHUNK, n)):
+            found += 1 if tack.i32(types[c]) == t else 0
+        at[k] = found
 
 
 @tack.kernel
-def _ids_from(order, start, ids):
-    for c in range(ids.shape[0]):
-        ids[c] = order[start + c]
+def _list_of_type(types, t, at, ids, n, nchunks):
+    # Without a branch on the type, which cells in no order of type mispredict: each
+    # cell is written at the slot, and the slot moves on past the chunk's own cells
+    # (the last slot, the next chunk's first, is never written).
+    for k in range(nchunks):
+        slot = at[k]
+        stop = at[k + 1]
+        start = k * _SHAPE_CHUNK
+        for c in range(start, min(start + _SHAPE_CHUNK, n)):
+            if slot < stop:
+                ids[slot] = c
+            slot += 1 if tack.i32(types[c]) == t else 0
+
+
+def _cells_of_type(types, t, count, n, idt):
+    """The ids of the ``count`` cells of type ``t`` among ``n``, in increasing order
+    (``idt``): each chunk of ``_SHAPE_CHUNK`` cells counts its own, the counts are
+    scanned, and each chunk lists its cells from its offset. Nothing is sorted, and
+    nothing is stored a cell but the ids -- not even those where the cells are one
+    run (a file's cells grouped by type, as the M6's are): a ``CountingArray``."""
+    if count == n:
+        return CountingArray(n, dtype=idt)
+    nchunks = -(-n // int(_SHAPE_CHUNK))
+    at = tack.empty((nchunks + 1,), idt)
+    _count_of_type(types, t, at, n, nchunks)
+    exclusive_scan(at, at, nchunks, close=True)
+    ids = tack.empty((count,), idt)
+    _list_of_type(types, t, at, ids, n, nchunks)
+    first, last = int(ids[0]), int(ids[count - 1])
+    if last - first == count - 1:           # increasing: every id between
+        return CountingArray(count, start=first, dtype=idt)
+    return ids
 
 
 @tack.kernel
@@ -829,6 +885,25 @@ class _Topology:
         """A copy on ``target`` (a `tack.Device`), from its arrays copied there."""
         raise NotImplementedError
 
+    def release_locator(self):
+        """Drops the cell locator it keeps, and the face neighbours kept for its walk.
+
+        ``probe``, ``advect``, ``streamlines`` and ``voxelize`` build a
+        `CellLocator` for its cells when given none, and keep it here, for the
+        next call on the same positions: its cell bins, about 6 ids a cell (the
+        boxes too for a curved geometry), counted by ``tack.memory_info``
+        (``CellLocator.nbytes``). It is the one structure a topology keeps for
+        later calls. The next call that needs it builds it again.
+
+        Returns
+        -------
+        _Topology
+            This topology.
+        """
+        for name in ("_locator", "_cell_neighbors"):
+            self.__dict__.pop(name, None)
+        return self
+
     @on_inputs_device
     def point_links(self):
         """Each point's cell corners: ``(offsets, entries)``, CSR by point in
@@ -1132,7 +1207,7 @@ class UnstructuredTopology(_Topology):
             If a check fails, naming each problem.
         """
         _refuse("unstructured topology", self._id_problems())
-        self._groups = None
+        self.release_groups()
         self.groups()                    # the types are shapes, of their point counts
         if self.has_polyhedra:
             _refuse("unstructured topology", self._polyhedral_problems())
@@ -1200,31 +1275,79 @@ class UnstructuredTopology(_Topology):
 
     @on_inputs_device
     def groups(self):
+        """The cells as one ``DomainGroup`` per type present, in increasing type, each
+        its cells in increasing id, with its start in a per-group layout
+        (``start``: the count of cells in earlier groups).
+
+        The cells are read where they are stored, never regrouped or copied: a
+        shape's group is the list of its cells' ids, and its view reads cell
+        ``c``'s point ``j`` at ``connectivity[offsets[ids[c]] + j]``
+        (``views._ListedCells``). The ids are found by counting the types: one pass
+        counts every type (and checks each cell's point count), then each type's
+        cells are counted by chunks and listed from each chunk's offset, nothing
+        sorted. A type's cells in one run -- every cell, or a file's cells grouped
+        by type -- have a ``CountingArray`` of ids, stored nowhere, and cells all of
+        one shape with uniform offsets have the stored connectivity read as rows.
+        The groups are kept on the topology until ``release_groups`` drops them:
+        the one thing they store is the ids of types whose cells are not one run,
+        4 bytes a cell, counted by ``tack.memory_info``.
+
+        Returns
+        -------
+        list of DomainGroup
+            One group per type present: each shape's, then polygons' and
+            polyhedra's (``views._MixedPolyhedra``) by their ids.
+
+        Raises
+        ------
+        ValueError
+            If a type is neither a linear shape, a polygon nor (given their faces)
+            a polyhedron, or a cell's point count is not its shape's.
+        """
         if self._current()._groups is not None:
             return self._groups
         n = self.num_cells
         groups = []
-        bad = tack.zeros((1,), tack.i32)
-        if n and isinstance(self.types, ConstantArray):
-            # One shape: no histogram of the types and no sort; the cells in order.
+        if (n and isinstance(self.types, ConstantArray) and isinstance(self.offsets, CountingArray)
+                and self.offsets.start == 0):
+            # One type, uniform offsets: counted from the arrays' numbers alone.
             t = int(self.types.value.numpy().reshape(-1)[0])
             self._known([t])
-            groups.append(self._gathered(t, CountingArray(n, dtype=self.id_dtype), 0, n, bad))
+            if t in shapes._BY_ID and self.offsets.step != shapes._BY_ID[t].NUM_POINTS:
+                raise ValueError(f"{n} cells have a point count that does not "
+                                 "match their type")
+            groups.append(self._group(t, CountingArray(n, dtype=self.id_dtype), n, 0))
         elif n:
-            keys, counts = _type_counts(self.types, n)
+            counts, bad = _type_counts(self.types, self.offsets, n)
             counts = counts.numpy()
-            present = np.flatnonzero(counts)
-            self._known([int(t) for t in present])
-            order = argsort(keys, index_dtype=self.id_dtype)
-            starts = np.concatenate([[0], np.cumsum(counts)])
+            present = [int(t) for t in np.flatnonzero(counts)]
+            self._known(present)
+            if bad[0]:
+                raise ValueError(f"{bad[0]} cells have a point count that does not "
+                                 "match their type")
+            start = 0
             for t in present:
-                groups.append(self._gathered(int(t), order, int(starts[t]), int(counts[t]),
-                                             bad))
-        if bad[0]:
-            raise ValueError(f"{bad[0]} cells have a point count that does not "
-                             "match their type")
+                count = int(counts[t])
+                ids = _cells_of_type(self.types, t, count, n, self.id_dtype)
+                groups.append(self._group(t, ids, count, start))
+                start += count
         self._groups = self._derived(groups)
         return groups
+
+    def release_groups(self):
+        """Drops the cell groups ``groups`` keeps, their ids by type among them.
+
+        They are counted again on the next call that needs them. Faces, edges and
+        subgroups laid out by the dropped groups are dropped with them.
+
+        Returns
+        -------
+        UnstructuredTopology
+            This topology.
+        """
+        for name in ("_groups", "_faces", "_edges", "_subgroups"):
+            self.__dict__.pop(name, None)
+        return self
 
     def _known(self, present):
         """Refuse cell types that are neither linear shapes, polygons nor, given their
@@ -1281,44 +1404,38 @@ class UnstructuredTopology(_Topology):
         self._num_polyhedral_faces = count
         self.has_polygons = True
 
-    def _gathered(self, t, order, start, count, bad):
-        """The group of the ``count`` cells of type ``t``, ``order[start:start +
-        count]``: their ids, and their point ids gathered into rows; for polyhedra,
-        their ids, which their views read the topology's arrays by."""
+    def _group(self, t, ids, count, start):
+        """The group of the ``count`` cells of type ``t`` whose ids are ``ids``
+        (increasing; a ``CountingArray`` when they are one run), read in place:
+        a shape's through its offsets (``_ListedCells``), or as rows of the stored
+        connectivity when its offsets are uniform; polyhedra's and polygons' through
+        their faces (``_MixedPolyhedra``)."""
         if t in (int(shapes.POLYHEDRON), int(shapes.POLYGON)):
-            cell_ids = tack.empty((count,), self.id_dtype)
-            if count:
-                _ids_from(order, start, cell_ids)
             return DomainGroup(_MixedPolyhedra, shapes.Polyhedron if t == int(
                 shapes.POLYHEDRON) else shapes.Polygon,
                                (self.cell_face_offsets, self.cell_faces, self.cell_face_sides,
                                 self.face_offsets, self.face_points, self.offsets,
-                                self.connectivity, cell_ids, count), count, start)
+                                self.connectivity, ids, count), count, start)
         shape = shapes.shape_class(t)
         k = shape.NUM_POINTS
-        if (isinstance(order, CountingArray) and start == 0 and count == self.num_cells
-                and isinstance(self.offsets, CountingArray) and self.offsets.start == 0
-                and self.offsets.step == k):
+        if (count == self.num_cells and isinstance(self.offsets, CountingArray)
+                and self.offsets.start == 0 and self.offsets.step == k):
             if type(self.connectivity) is Array:
-                # One shape, the cells in order, each k points from k * c: the stored
-                # connectivity is the rows, shared rather than gathered (an imported
-                # mesh's -- VTK's, warp-simdata's -- stays one copy through the filters).
+                # One shape, each cell k points from k * c: the stored connectivity
+                # is the rows, read as such (an imported mesh's -- VTK's,
+                # warp-simdata's -- stays one copy through the filters).
                 rows = self.connectivity.reshape((count, k))
-                cell_ids = tack.arange(count, dtype=self.id_dtype)
-                return DomainGroup(_Cells, shape, (rows, cell_ids, count), count, start)
+                return DomainGroup(_Cells, shape, (rows, ids, count), count, start)
             stored = _offset_stretch(self.connectivity, count * k)
             if stored is not None:
                 # A stretch of a stored array, offset: a piece of a piece set's views.
                 # Its rows are the stretch, read with the offset (``_OffsetCells``).
                 stretch, offset = stored
-                cell_ids = tack.arange(count, dtype=self.id_dtype)
                 return DomainGroup(_OffsetCells, shape,
-                                   (stretch.reshape((count, k)), cell_ids, count, offset),
+                                   (stretch.reshape((count, k)), ids, count, offset),
                                    count, start)
-        cell_ids = tack.empty((count,), self.id_dtype)
-        rows = tack.empty((count, k), self.id_dtype)
-        _gather_shape(order, start, self.offsets, self.connectivity, cell_ids, rows, bad)
-        return DomainGroup(_Cells, shape, (rows, cell_ids, count), count, start)
+        return DomainGroup(_ListedCells, shape, (self.connectivity, ids, count, self.offsets),
+                           count, start)
 
 
 class StructuredTopology(_Topology):

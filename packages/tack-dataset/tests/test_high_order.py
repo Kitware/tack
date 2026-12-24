@@ -22,8 +22,6 @@ import tack.dataset as td
 from tack.dataset import bases, shapes
 from tack.dataset.topology import uniform_cells
 
-pytestmark = pytest.mark.quick
-
 
 @tack.func
 def _cubic(x):

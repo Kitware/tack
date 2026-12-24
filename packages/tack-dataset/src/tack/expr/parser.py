@@ -81,6 +81,7 @@ class _NeedCorners(Exception):
     """A point expression reads a field that needs the cell-corner loop."""
 
 
+_BLANK = re.compile(r"\s*")
 _TOKEN = re.compile(r"""\s*(?:
     (?P<num>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)
   | (?P<name>[A-Za-z_][A-Za-z0-9_]*)
@@ -379,11 +380,11 @@ class _Compiler:
     # --- tokens ---------------------------------------------------------
 
     def _tokenize(self, text):
-        toks, pos = [], 0
-        while text[pos:].strip():
+        toks, pos, end = [], 0, len(text)
+        while (pos := _BLANK.match(text, pos).end()) < end:
             m = _TOKEN.match(text, pos)
             if not m:
-                raise ExprError("unexpected character", len(text) - len(text[pos:].lstrip()), text)
+                raise ExprError("unexpected character", pos, text)
             kind = m.lastgroup
             val = m.group(kind)
             if kind == "name" and val in ("and", "or", "not"):

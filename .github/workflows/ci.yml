@@ -235,6 +235,8 @@ jobs:
         run: |
           uv run --with pytest pytest -q -p no:cacheprovider \
             packages/tack-dataset/tests/test_reference_pages.py \
+            packages/tack-core/tests/test_kernel_api_core.py \
+            packages/tack-dataset/tests/test_kernel_api.py \
             packages/tack-dataset/tests/test_vtk_algorithms.py::test_every_algorithm_has_a_wrapper
 
   # ── Publish ────────────────────────────────────────────────────────

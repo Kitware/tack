@@ -1038,7 +1038,9 @@ build if two of them define the same name.
 
 ### What views offer
 
-[Views](../../visualization/views.md) introduces them.
+[Views](../../visualization/views.md) introduces them. The
+[Kernel API reference](../../reference/kernel-api/index.md) describes each method, with
+an example.
 
 
 Every view supports `for i in view` and `entity_id(i)`, the global id of

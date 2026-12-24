@@ -14,7 +14,6 @@
 #   ids-i64    — the dataset tests again, every topology with 64-bit ids
 #   packaging  — proves a GPU install works without llvmlite
 #   examples   — runs every shipped example (deselected from the suite)
-#   metal      — the suite on an Apple Silicon runner, with a real GPU
 #
 # The runners have no NVIDIA or AMD GPU. That is less limiting than it
 # sounds: the Metal, CUDA, HIP and Level Zero test files each detect their
@@ -24,8 +23,10 @@
 # GPU backends' dispatch path with stubbed bindings all still run. That is
 # the large majority of the suite, in well under a minute.
 #
-# Real CUDA/HIP coverage needs a self-hosted runner with the hardware
-# attached; that would be a fourth job, not a change to these.
+# The GPU backends run on the Frank cluster (CUDA, ROCm and Level Zero),
+# reported on each pull request as "Frank CI (GPU)" (.gitlab-ci.yml). Metal
+# has no runner for now: GitHub's macOS runners were too often unavailable
+# within the time limit; a Mac runner on Frank is to replace them.
 
 name: CI
 
@@ -52,7 +53,7 @@ jobs:
 
   # ── What changed ───────────────────────────────────────────────────
   # The groups a pull request's files need, as outputs the jobs below test:
-  # `code` (every test job, packaging and Metal), `docs`, `examples`. A path
+  # `code` (every test job and packaging), `docs`, `examples`. A path
   # no rule of tools/ci_changes.py names is code. Lint needs no group.
   #
   # Then which test files a pull request's changes reach, from main's latest
@@ -295,13 +296,15 @@ jobs:
   # files are in the quick tier, all but some of test_viskores_datasets.py's
   # tests (the wiki's CI test management plan, step 2).
   tests:
-    name: tests (py${{ matrix.python-version }}, ${{ matrix.shard }}/4)
+    name: tests (py${{ matrix.python-version }}, ${{ matrix.shard }}/5)
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.selected != 'none'
     runs-on: ubuntu-latest
-    # The suite in four shares (conftest's --shard, by test-durations.json), each
+    # The suite in five shares (conftest's --shard, by test-durations.json), each
     # serial: whole, it took 25-35+ min by 2026-10-29 (35 cancelled #212's py3.11
     # run); in three shares, 17-28 min a share by 2026-11-02, after #259 and #260.
+    # In four, evenly dealt, 15-26 min by 2026-12-23, and 30 on a slow runner
+    # (cancelled #731's queue run), with a fifth more tests about to merge.
     timeout-minutes: 30
     env:
       TACK_REQUIRE_CLANG: "1"
@@ -313,7 +316,7 @@ jobs:
         python-version: >-
           ${{ fromJSON(github.event_name == 'pull_request'
           && '["3.13"]' || '["3.11", "3.12", "3.13"]') }}
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
 
     steps:
       - uses: actions/checkout@v7
@@ -376,7 +379,7 @@ jobs:
       # only a run of every test, since a selection's record is partial.
       - name: Run the suite
         env:
-          SHARD: ${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}/5
           RECORD: ${{ matrix.python-version == '3.13' && needs.changes.outputs.selected == 'all' }}
           SELECTION: ${{ needs.changes.outputs.selection }}
         run: |
@@ -577,18 +580,19 @@ jobs:
   # tensor L2 field cell-fastest, so any code still assuming blocks fails here
   # (docs/vis-guide/design/coefficient-layout.md).
   l2-cells:
-    name: dataset tests with L2 cell-fastest (${{ matrix.shard }}/2)
+    name: dataset tests with L2 cell-fastest (${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.selected != 'none'
     runs-on: ubuntu-latest
-    # In two shares (conftest's --shard): whole, on four workers, it ran 13 min by
+    # In three shares (conftest's --shard): whole, on four workers, it ran 13 min by
     # 2026-10-29, and #213's run (more compiled kernels a worker) lost its runner
-    # twice at 15-17 min, with no test failing.
+    # twice at 15-17 min, with no test failing. In two, 10-17 min by 2026-12-23,
+    # and cancelled at 20 three times that day, again with none failing.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
 
     steps:
       - uses: actions/checkout@v7
@@ -613,7 +617,7 @@ jobs:
           SELECTION: ${{ needs.changes.outputs.selection }}
         run: |
           printf '%s\n' "$SELECTION" > "$RUNNER_TEMP/selection.txt"
-          TACK_L2_LAYOUT=cells uv run pytest -q -n 4 --shard ${{ matrix.shard }}/2 \
+          TACK_L2_LAYOUT=cells uv run pytest -q -n 4 --shard ${{ matrix.shard }}/3 \
             --select="$RUNNER_TEMP/selection.txt" packages/tack-dataset/tests
 
   # ── Warp ───────────────────────────────────────────────────────────
@@ -921,84 +925,6 @@ jobs:
       - name: Run every example
         run: uv run pytest -m slow -q -rs
 
-  # ── Metal ──────────────────────────────────────────────────────────
-  # GitHub's macOS runners are Apple Silicon and Metal compute works on
-  # them: the first run reported `backends available: cpu, metal` and
-  # 938 passed / 44 skipped, matching a local Apple Silicon machine
-  # exactly. So this is a real gate, not an experiment — it is the only
-  # job that exercises a GPU backend end to end.
-  #
-  # Metal is required: an unavailable GPU must fail the job before pytest can
-  # quietly omit the hardware cases.
-  metal:
-    name: metal (${{ matrix.shard }}/4)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.selected != 'none'
-    runs-on: macos-latest
-    # The suite in four shares (conftest's --shard), one process each: whole, it
-    # took 42 min of a 45 min limit when macOS runners were short (2026-10-29),
-    # and a third of it 25 of 30 (#216, cancelled while finishing).
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    env:
-      TACK_REQUIRE_CLANG: "1"
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: "**/uv.lock"
-          python-version: "3.13"
-
-      - name: Sync the workspace
-        run: uv sync --extra cpu --extra metal --extra dev
-
-      - name: Check host compiler tooling
-        run: >-
-          uv run pytest -q -s packages/tack-core/tests/test_compiler_tools.py
-          -k test_host_compiler_preflight
-
-      - name: Report which backends this runner has
-        run: |
-          uv run python - <<'EOF'
-          import tack
-          found = []
-          for arch in ("cpu", "metal"):
-              try:
-                  tack.set_default_device(arch)
-              except Exception as e:
-                  print(f"{arch}: unavailable ({type(e).__name__})")
-                  continue
-              found.append(arch)
-          print("backends available:", ", ".join(found) or "none")
-          EOF
-
-      - name: Run the suite with Metal required
-        env:
-          SHARD: ${{ matrix.shard }}/4
-          SELECTION: ${{ needs.changes.outputs.selection }}
-        run: |
-          printf '%s\n' "$SELECTION" > "$RUNNER_TEMP/selection.txt"
-          uv run python - <<'EOF'
-          import os
-          import pytest
-          import tack
-          from tack.runtime.dispatch import get_backend
-          os.environ.pop("TACK_NO_REINIT", None)
-          tack.set_default_device("metal")
-          assert get_backend().name == "metal"
-          print("Required hardware backend: metal", flush=True)
-          raise SystemExit(pytest.main(["-q", "-rs", "-m", "not slow and not timing",
-                                        "--shard", os.environ["SHARD"], "--select="
-                                        + os.path.join(os.environ["RUNNER_TEMP"], "selection.txt")]))
-          EOF
-
   # ── The required check ─────────────────────────────────────────────
   # The one check the main branch's ruleset requires. A job left out by
   # `changes` reports "skipping", which a required check would count as a
@@ -1009,7 +935,7 @@ jobs:
   ci:
     name: CI
     needs: [changes, lint, docs, tests, tests-quick, test-map, timing, ids-i64, l2-cells, warp, vtk-master,
-            mpi, packaging, wheels, examples, metal]
+            mpi, packaging, wheels, examples]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

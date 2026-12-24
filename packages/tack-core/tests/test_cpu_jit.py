@@ -386,3 +386,21 @@ def test_print_in_kernel():
 
     kern(x, out)
     np.testing.assert_allclose(out.numpy(), [2.0, 4.0, 6.0])
+
+
+@pytest.mark.parametrize("name, version, compiled_for", [
+    ("znver1", (20, 1, 8), "x86-64-v3"), ("znver2", (20, 1, 8), "x86-64-v3"),
+    ("znver2", (22, 1, 0), "znver2"), ("znver3", (20, 1, 8), "znver3"),
+    ("skylake-avx512", (20, 1, 8), "skylake-avx512"), ("apple-m1", (20, 1, 8), "apple-m1")])
+def test_zen_1_and_2_are_not_tuned_for_by_llvm_20(monkeypatch, name, version, compiled_for):
+    """LLVM 20 compiles kernels wrongly tuned for Zen 1 or 2 (#794): they go by
+    ``x86-64-v3``, with the host's features, in the disk cache's target too."""
+    from llvmlite import binding as llvm
+
+    from tack.runtime import cpu, cpu_pool
+
+    features = llvm.get_host_cpu_features().flatten()
+    monkeypatch.setattr(llvm, "get_host_cpu_name", lambda: name)
+    monkeypatch.setattr(llvm, "llvm_version_info", version)
+    assert cpu_pool.host_target() == (compiled_for, features)
+    assert f"; {compiled_for}; {features}" in cpu._cache_target()

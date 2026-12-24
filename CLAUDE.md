@@ -80,7 +80,7 @@ generators write the header.
 uv sync --extra cpu --extra dev                             # install everything the tests need
 uv sync --extra cpu --extra dev --extra interop             # ...and VTK and MFEM, which the dataset tests compare against
 uv run pytest packages/tack-core/tests/test_cpu_jit.py        # the files your change touches
-uv run pytest -m quick -n 4                                   # the inner-loop set, 80 s on 4 workers
+uv run pytest -m quick -n 4                                   # the inner-loop set, 5 min on 4 workers
 uv run pytest -n auto                                         # the whole suite across processes
 uv run pytest                                                 # the whole suite, serially (CI's way)
 uv run pytest packages/tack-core/tests/test_hip.py            # run HIP backend tests
@@ -98,15 +98,17 @@ validation round or a merge gate, once per machine, not for iteration.
 2. **`-m quick`**: a module per area of the code (dispatch, the variant
    cache, each backend's main file, templates, the dataset API and its
    algorithms), marked `pytestmark = pytest.mark.quick`
-   at module level; about 1900 tests, ~300 s of test time, 80 s on four
-   workers (a 16-thread Xeon with an RTX 4060 Ti). When a new area gets a
-   test module, mark it quick if it runs in under ten seconds; the heavy
-   modules (polyhedra, implicit, MFEM interop, flow, clip, the sort, the
-   kernel-cache recycle test) stay out so the tier stays quick.
-   `test_dataset_api.py` is the one exception, 180 s of the tier's 300:
-   it is the dataset API's main test and its cost is spread over 169
-   tests at a second each, so it only costs a second or so of wall time
-   per worker.
+   at module level; about 5400 tests, 17 min of test time, 5 min on four
+   workers (an M1 Max). When a new area gets a test module, mark it quick if
+   it runs in under ten seconds; the heavy modules (high orders, polyhedra,
+   implicit, isovolume, MFEM interop, flow, clip, the sort, the kernel-cache
+   recycle test) stay out so the tier stays quick. CI runs it on Python 3.11
+   and 3.12 with a 20-minute limit, which it had nearly reached by 2026-12-23
+   (18.6 min), when ten modules grown past the rule were taken out or cut down.
+   `test_dataset_devices.py` is marked test by test: its sweep of every
+   algorithm is quick on the device without f64 alone, whose own memory domain
+   also catches arrays left on another device; the second device's sweep and
+   the implicit fields' run in the whole suite.
 3. **The whole suite**, with `-n auto` (pytest-xdist, in the `dev` extra):
    6000 tests, 33 minutes of test time, 4:30 on eight workers here, with
    the same counts as the serial run. Tests are handed out one at a time
@@ -121,9 +123,9 @@ validation round or a merge gate, once per machine, not for iteration.
    calls the root conftest's `require_idle` fixture, or better, asserts
    with a tolerance a loaded host passes.
 
-CI's long jobs run in shares across runners (`--shard K/N`, the root conftest's: test files dealt by their seconds in `test-durations.json`, longest first, to the least-loaded share, so every share collects the same suite and they are disjoint; by test count they came out 27 against 14 minutes; refresh the table with `uv run pytest -n auto -q --durations=0 | python tools/test_durations.py`), each share one process as before: the Metal job in four (Metal tests never run under xdist; whole, it reached 42 of its 45 minutes when macOS runners were short, and a third 25 of 30), the Linux `tests` per Python version and `ids-i64` in four (whole, 25-45 minutes by 2026-10-29; in three shares, 17-28 minutes a share once #259 and #260 merged, and `ids-i64`'s 25-minute limit cancelled a third).
+CI's long jobs run in shares across runners (`--shard K/N`, the root conftest's: test files dealt by their seconds in `test-durations.json`, longest first, to the least-loaded share, so every share collects the same suite and they are disjoint; by test count they came out 27 against 14 minutes; refresh the table with `uv run pytest -n auto -q --durations=0 | python tools/test_durations.py`), each share one process as before: the Linux `tests` per Python version in five and `ids-i64` in four (whole, 25-45 minutes by 2026-10-29; `tests` in four, 15-26 minutes a share by 2026-12-23, and 30, its limit, on a slow runner). Add a new test file's seconds to the table, or its share runs long: a file missing there is weighed by its number of tests.
 
-On a pull request, ci.yml's `changes` job says which jobs its files need (`tools/ci_changes.py`, first match wins; a path no rule names is `code`): `code` gates every test job, packaging, wheels and Metal; `docs` (with `code`) the docs job, which also runs the package tests that read its pages (`test_reference_pages.py`, `test_every_algorithm_has_a_wrapper`); `examples` (with `code`) the examples job; lint always runs. Pushes to `main` and `workflow_dispatch` run everything. On a pull request the suite runs in full on 3.13 alone, with VTK and MFEM, and 3.11 and 3.12 run the quick tier without them (`tests-quick`, `-n 4`), so a quick module is what checks another version and the paths a test takes without VTK on a pull request; pushes to `main` run all three in full. A new test that reads a file outside the packages (as `test_threading_benchmark.py` reads `benchmarks/`) needs that path classified as `code`. The shares (Linux and Metal) run `-m "not slow and not timing"`: the `timing` tests (what the scheduler or the OS did; a test that calls `require_idle` takes the marker) run alone in the `timing` job, which runs a failure once more and reports one that then passes as a flake (a warning on the run), not a failure. The last job, `CI`, needs every other and passes when each passed or was skipped; it is the one check the main branch's ruleset requires, so a new job goes in its `needs`.
+On a pull request, ci.yml's `changes` job says which jobs its files need (`tools/ci_changes.py`, first match wins; a path no rule names is `code`): `code` gates every test job, packaging and wheels; `docs` (with `code`) the docs job, which also runs the package tests that read its pages (`test_reference_pages.py`, `test_every_algorithm_has_a_wrapper`); `examples` (with `code`) the examples job; lint always runs. Pushes to `main` and `workflow_dispatch` run everything. On a pull request the suite runs in full on 3.13 alone, with VTK and MFEM, and 3.11 and 3.12 run the quick tier without them (`tests-quick`, `-n 4`), so a quick module is what checks another version and the paths a test takes without VTK on a pull request; pushes to `main` run all three in full. A new test that reads a file outside the packages (as `test_threading_benchmark.py` reads `benchmarks/`) needs that path classified as `code`. The shares (Linux and Metal) run `-m "not slow and not timing"`: the `timing` tests (what the scheduler or the OS did; a test that calls `require_idle` takes the marker) run alone in the `timing` job, which runs a failure once more and reports one that then passes as a flake (a warning on the run), not a failure. The last job, `CI`, needs every other and passes when each passed or was skipped; it is the one check the main branch's ruleset requires, so a new job goes in its `needs`.
 
 `tools/ci_failures.py` (`python3 tools/ci_failures.py --days 14`; the weekly `ci-failures` workflow writes it to its run's summary) lists the tests that failed in CI runs lately, from the failed jobs' logs, and flags those that failed on a push to `main`, passed when the same commit's job ran again, failed on more than one branch, or that the timing job passed on a second try: the flaky ones to fix. Its first run (2026-11-09, 14 days) flagged `test_host_compiler_preflight`, which failed on `main` and passed on a re-run.
 

@@ -88,6 +88,49 @@ def test_cell_gradients_of_vectors_are_vtks(backend, kind):
                                atol=1e-4)
 
 
+#: Each solid shape's corners, by its VTK id.
+_SOLIDS = {
+    "tetrahedra": (10, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]),
+    "hexahedra": (12, [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+                       (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]),
+    "wedges": (13, [(0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, 1), (0, 1, 1), (1, 0, 1)]),
+    "pyramids": (14, [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0.5, 0.5, 1)]),
+}
+
+
+@pytest.mark.parametrize("dtype", [tack.f32, tack.f64], ids=["f32", "f64"])
+@pytest.mark.parametrize("cells", [*_SOLIDS, "all of them"])
+def test_a_linear_field_on_distorted_cells_of_every_shape(backend, cells, dtype):
+    """``2x - 3y + 5z`` has the gradient (2, -3, 5) at every point and cell of
+    separate, distorted cells of each shape, in f32 as in f64. LLVM 20 compiled the
+    wedges' f32 point gradients wrongly for AMD's Zen 2 (#794), and nothing said so."""
+    if dtype == tack.f64 and not tack.get_default_device()._backend.supports_f64:
+        pytest.skip("no f64")
+    kinds = list(_SOLIDS.values()) if cells == "all of them" else [_SOLIDS[cells]]
+    rng = np.random.default_rng(0)
+    points, types, offsets = [], [], [0]
+    for i in range(40):
+        for k, (vtk_id, corners) in enumerate(kinds):
+            points.append(np.array(corners, float) + rng.uniform(-0.12, 0.12, (len(corners), 3))
+                          + (3 * i, 0, 3 * k))
+            types.append(vtk_id)
+            offsets.append(offsets[-1] + len(corners))
+    x = np.concatenate(points).astype(dtype.numpy_dtype)
+    data = td.DataSet(td.UnstructuredTopology(
+        tack.array(np.array(types, np.uint8)), tack.array(np.array(offsets, np.int32)),
+        tack.array(np.arange(len(x), dtype=np.int32)), num_points=len(x)),
+        tack.array(x, tack.vec3(dtype)))
+    exact = np.array([2, -3, 5], x.dtype)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(x @ exact))
+    # Coordinates reach 120: an f32 difference across a cell keeps about 1e-5 of itself.
+    tolerance = 5e-4 if dtype == tack.f32 else 1e-11
+    for at in ("points", "cells"):
+        found = td.gradients(data, "u", at=at).values.numpy()
+        np.testing.assert_allclose(found, np.broadcast_to(exact, found.shape), rtol=0,
+                                   atol=tolerance, err_msg=at)
+
+
+
 def test_a_linear_field_has_its_gradient_everywhere(backend):
     data = _two_hexes_and_a_pyramid()
     x = data.positions()

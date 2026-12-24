@@ -470,8 +470,10 @@ def test_cell_values_onto_a_grids_points_go_by_index(backend, dims, monkeypatch)
             rng.random(grid.num_cells).astype(dtype.numpy_dtype)))
         grid.fields["v"] = td.Field(td.Constant(grid), tack.array(
             rng.random((grid.num_cells, 3)).astype(dtype.numpy_dtype), tack.vec(3, dtype)))
-        ours = {n: td.project(grid, n, td.H1(grid)).values.numpy() for n in ("c", "v")}
-        assert grid.topology._point_links is None
+        with monkeypatch.context() as m:
+            m.setattr(td.StructuredTopology, "point_links",
+                      lambda self: pytest.fail("the point links were built"))
+            ours = {n: td.project(grid, n, td.H1(grid)).values.numpy() for n in ("c", "v")}
         with monkeypatch.context() as m:
             m.delattr(td.StructuredTopology, "point_grids")
             theirs = {n: td.project(grid, n, td.H1(grid)).values.numpy() for n in ("c", "v")}

@@ -59,7 +59,9 @@ def test_derived_entities_and_filters_follow_the_topology(backend):
                                               data.topology.connectivity,
                                               id_dtype=tack.i64), data.geometry.values)
     faces, edges = wide.topology.faces(), wide.topology.edges()
-    assert faces.rows.scalar_dtype == faces.side_face.dtype == edges.rows.scalar_dtype == tack.i64
+    # The faces' rows are computed (a side map): their components are of the ids' type.
+    assert faces.rows.dtype == faces.side_face.dtype == edges.rows.scalar_dtype == tack.i64
+    assert faces.half_sides.scalar_dtype == tack.i64
     narrow_faces = data.topology.faces()
     np.testing.assert_array_equal(faces.rows.numpy(), narrow_faces.rows.numpy())
     np.testing.assert_array_equal(edges.rows.numpy(), data.topology.edges().rows.numpy())

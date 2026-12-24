@@ -51,9 +51,12 @@ def _tets(connectivity, id_dtype=None):
 
 
 def _structure(topology):
-    """What a topology derives, on the host: faces, boundary, point links, cell points."""
+    """What a topology derives, on the host: faces, boundary, point links, cell points.
+    The faces are what they store, their side map: their rows and sides are computed
+    from it and the cells' points as they are read."""
     faces = topology.faces()
-    return ([faces.rows.numpy(), faces.sides.numpy(), faces.boundary().numpy()]
+    return ([faces.side_face.numpy(), faces.half_sides.numpy(), faces.side_info.numpy(),
+             faces.boundary().numpy()]
             + [a.numpy() for a in topology.point_links()]
             + [a.numpy() for a in topology.cell_points()])
 
@@ -81,15 +84,16 @@ def test_writing_a_given_array_is_refused_with_the_remedy(backend):
 def test_derived_structure_is_sealed(backend):
     topology = _tets(tack.array(FIRST))
     faces = topology.faces()
-    derived = [faces.rows, faces.sides, faces.boundary(), *topology.point_links(),
-               *topology.cell_points(), topology.edges().rows]
+    # The faces' stored side map (their rows and sides are computed from it).
+    derived = [faces.side_face, faces.half_sides, faces.side_info, faces.boundary(),
+               *topology.point_links(), *topology.cell_points(), topology.edges().rows]
     # Cells of one type: their ids are a CountingArray, stored nowhere.
     assert isinstance(topology.groups()[0].args[1], tack.arrays.CountingArray)
     for array in derived:
         with pytest.raises((RuntimeError, ValueError), match="sealed"):
             _zero(array._scalar_view())
     # A copy writes; an export is read-only.
-    copy = faces.rows.copy()
+    copy = faces.half_sides.copy()
     copy.fill(0)
     assert not np.from_dlpack(faces.boundary()).flags.writeable
 
@@ -286,7 +290,7 @@ def test_modified_reports_writes_tack_cannot_see():
         topology = _tets(connectivity.read_only())
         first = _structure(topology)
         np.from_dlpack(connectivity)[:] = SECOND           # outside Tack
-        kept = 3                                            # the faces' arrays
+        kept = 4                                            # the faces' arrays
         _same(_structure(topology)[:kept], first[:kept])    # not seen
         topology.connectivity.modified()                    # reported on the view it holds
         _same(_structure(topology), _structure(_tets(SECOND)))

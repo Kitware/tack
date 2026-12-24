@@ -10,6 +10,7 @@ import gc
 
 import numpy as np
 import pytest
+from _explicit_faces import explicit_faces
 
 import tack
 import tack.dataset as td
@@ -17,7 +18,6 @@ from tack import arrays
 from tack.dataset.buckets import bucket_order
 from tack.dataset.topology import (
     Edges,
-    Faces,
     StructuredTopology,
     UnstructuredTopology,
     corner_keys,
@@ -72,7 +72,7 @@ def _derived_links(topology):
 @pytest.mark.parametrize("dims", DIMS_2D + DIMS_3D)
 def test_faces_are_the_general_derivations(dims, id_dtype, mode):
     computed = StructuredTopology(dims, id_dtype=id_dtype).faces()
-    derived = Faces._derive_sorted(StructuredTopology(dims, id_dtype=id_dtype))
+    derived = explicit_faces(StructuredTopology(dims, id_dtype=id_dtype))
     assert computed.num_faces == derived.num_faces
     for name in ("side_face", "side_slot", "side_orientation", "rows", "kinds", "sides"):
         table = getattr(computed, name)
@@ -88,7 +88,7 @@ def test_faces_are_the_general_derivations(dims, id_dtype, mode):
 def test_face_groups_read_the_tables_through_their_ids(dims, mode):
     topology = StructuredTopology(dims)
     faces = topology.faces()
-    derived = Faces._derive_sorted(StructuredTopology(dims))
+    derived = explicit_faces(StructuredTopology(dims))
     groups = faces.groups()
     assert [g.shape for g in groups] == [g.shape for g in derived.groups()]
     (whole,) = [g for g in groups if g.count]
@@ -150,7 +150,7 @@ def test_cell_neighbors_are_the_faces_other_cells(dims, mode):
     data = _image(dims)
     neighbors = td.CellLocator(data).cell_neighbors()
     assert isinstance(neighbors, arrays._Implicit)
-    derived = Faces._derive_sorted(StructuredTopology(dims))
+    derived = explicit_faces(StructuredTopology(dims))
     expected = tack.full((_MAX_FACES * data.num_cells,), -1, tack.i32)
     _face_neighbors(derived.sides, _MAX_FACES, expected)
     _same(neighbors, expected, "neighbors")
@@ -184,7 +184,7 @@ def test_cell_views_compute_their_faces_and_edges(dims, mode):
     faces = tack.empty((n * group.shape.NUM_FACES,), tack.vec3(tack.i64))
     edges = tack.empty((n * group.shape.NUM_EDGES,), tack.vec2(tack.i64))
     _incidence(cells, faces, edges)
-    derived = Faces._derive_sorted(StructuredTopology(dims))
+    derived = explicit_faces(StructuredTopology(dims))
     expected = np.stack([_host(derived.side_face), _host(derived.side_slot),
                          _host(derived.side_orientation)], 1)
     np.testing.assert_array_equal(faces.numpy(), expected)
@@ -265,7 +265,7 @@ def _as_before(data):
     """``data`` with its faces, edges and point links derived and stored, as every
     structured grid's were before they were computed."""
     t = data.topology
-    t._faces = Faces._derive_sorted(t)
+    t._faces = explicit_faces(t)
     t._edges = Edges._derive_sorted(t)
     t._point_links = _derived_links(t)
     return data

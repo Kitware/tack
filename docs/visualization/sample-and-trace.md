@@ -104,6 +104,12 @@ A locator follows the positions. After Tack writes them (a kernel, `fill`,
 bins describe the old mesh. Positions changed through memory shared with
 another library are not seen, so build a new locator then.
 
+The kept locator is the one structure a topology keeps for later calls. Its
+cell bins hold about six cell ids a cell, 1.1 GB on DLR's 46.9M-cell M6 wing,
+and `tack.memory_info()` counts them as it counts every Tack array
+(`locator.nbytes` gives its own). `data.topology.release_locator()` frees it,
+and the next call that needs one builds it again.
+
 `probe` also takes AMR datasets and octrees, as VTK's `vtkAMRResampleFilter`
 and `vtkHyperTreeGridProbeFilter` do ([adaptive data](adaptive-data.md)), and
 datasets in pieces over MPI ranks ([filters over pieces](over-pieces.md)). See

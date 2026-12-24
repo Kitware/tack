@@ -109,8 +109,9 @@ becomes the cell type given as a number (VTK keeps it as a
 
 Every id a topology stores or derives has one integer type,
 `topology.id_dtype` (also `data.id_dtype`): point and cell ids, offsets,
-faces, edges, point links, and the orders and keys that sort them. It is
-`i32` unless the topology:
+faces, edges, point links, and the orders and keys that sort them. (The small
+numbers derived beside them -- a face's kind, a cell's slot and orientation on
+it, an edge's sign -- are bytes, `i8`.) It is `i32` unless the topology:
 
 - is asked for `i64` (`id_dtype=tack.i64`);
 - is built from `i64` fields;

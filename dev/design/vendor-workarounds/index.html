@@ -6401,6 +6401,13 @@ and goes when 7.x support does.</p>
 <td><code>packages/tack-core/pyproject.toml</code> (<code>cpu</code> extra)</td>
 <td>the suite on an AVX-512 host with llvmlite 0.50</td>
 </tr>
+<tr>
+<td>A host LLVM names <code>znver1</code> or <code>znver2</code> is compiled for as <code>x86-64-v3</code>, with its own features.</td>
+<td>LLVM 20.1.8 (llvmlite 0.45 to 0.47) on an EPYC 7402 (Zen 2), 2026-12-23; Zen 1 by its tuning alone, tried on that machine</td>
+<td>f32 point gradients of wedges (<code>gradients._corner_gradients</code>) are wrong at every point, on one thread or many, and nothing is raised (#794). The optimizer, tuned for either CPU, leaves the kernel in a form that code generation above <code>-O0</code> gets wrong, whichever CPU it generates for; tuned for <code>x86-64-v3</code>, <code>x86-64-v2</code>, <code>haswell</code>, <code>skylake</code> or <code>znver3</code> it is right. LLVM 15 (llvmlite 0.44) and 22 (0.48, 0.50) are right with either, so it goes with the cap on llvmlite.</td>
+<td><code>runtime/cpu_pool.py</code> (<code>host_target</code>)</td>
+<td><code>test_cpu_jit.py</code>; <code>test_gradients.py</code>'s linear field, on such a host</td>
+</tr>
 </tbody>
 </table>
 <h2 id="not-workarounds">Not workarounds<a class="headerlink" href="#not-workarounds" title="Permanent link">&para;</a></h2>

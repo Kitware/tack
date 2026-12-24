@@ -14,16 +14,25 @@ Both give their cells as *groups*, one per shape present, which a kernel
 iterates one at a time (``tack.dataset.for_each``). Faces and edges are not
 stored; ``faces()`` and ``edges()`` derive them from any topology by the
 same kernels, through the groups' cell views: every (cell, local face) is
-keyed by its sorted point ids, two stable sorts bring a face's copies
-together, and each run of equal keys is one face. Its first copy is *side
-0* -- the face's points are listed in that cell's outward order -- and a
-second copy, if any, is side 1. Edges are runs of (low, high) point-id
-pairs; each (cell, local edge) records whether it runs low to high.
+keyed by its sorted point ids, placed as a record in the bucket of its lowest
+point (a counting sort), each bucket sorted, and each run of equal keys is one
+face, numbered in the order of the keys. Its first copy is *side 0* -- the
+face's points are listed in that cell's outward order -- and a second copy, if
+any, is side 1. Edges are runs of (low, high) point-id pairs, bucketed by their
+low point the same way; each (cell, local edge) records whether it runs low to
+high. Where buckets are crowded (a point of thousands of faces), stable sorts of
+the keys give the same numbering. Point links are the corners bucketed by point.
+
+What is derived is sized by what is made (counted first), its small numbers --
+kinds, slots, orientations, signs -- a byte each. Faces and edges are kept until
+``release_faces``/``release_edges``; point links and face groups are made for the
+caller and not kept (``docs/design/plans/filters-memory.md``, D3).
 
 Every id a topology stores or derives has its ``id_dtype`` (``tack.dataset.ids``):
 ``i32``, or ``i64`` for a topology too large for it or asked to use it.
 """
 
+import itertools
 import math
 import threading
 import warnings
@@ -43,9 +52,10 @@ from tack.arrays import (
     _metadata,
     size_of,
 )
-from tack.dataset import ids, shapes
+from tack.dataset import _batches, ids, shapes
 from tack.dataset.buckets import (
     _CHUNK,
+    _LARGEST,
     _largest_counts,
     bucket_order,
     key_order,
@@ -359,7 +369,7 @@ def polyhedral_corners(topology):
 def corner_keys(topology, start_of, total):
     """Each (cell, corner) entry's point id, in `corner_layout`'s order."""
     keys = tack.empty((total,), topology.id_dtype)
-    for group in topology.groups():
+    for group in start_of:
         if not group.count:
             continue
         if group.shape.REFERENCE:
@@ -368,6 +378,126 @@ def corner_keys(topology, start_of, total):
             _polyhedral_corner_keys(group.view(), start_of[group],
                                     polyhedral_corners(topology)[0], keys)
     return keys
+
+
+# ── Point links by buckets ──────────────────────────────────────────
+# Each (cell, corner) entry counted under its point and placed in its bucket
+# straight from the cells' views, then each bucket's entries put in increasing
+# order: bucket_order's links, without the corner keys it sorts (an id a corner).
+
+@tack.kernel
+def _corner_bucket_counts(cells, counts, bad, nbuckets):
+    for c in cells:
+        for j in range(cells.NUM_POINTS):
+            p = cells.point_id(c, j)
+            if p >= 0 and p < nbuckets:
+                tack.atomic_add(counts, p, 1)
+            else:
+                tack.atomic_add(bad, 0, 1)
+
+
+@tack.kernel
+def _polyhedral_corner_bucket_counts(cells, counts, bad, nbuckets):
+    for c in cells:
+        for j in range(cells.num_points(c)):
+            p = cells.point_id(c, j)
+            if p >= 0 and p < nbuckets:
+                tack.atomic_add(counts, p, 1)
+            else:
+                tack.atomic_add(bad, 0, 1)
+
+
+@tack.kernel
+def _place_corners(cells, start, starts, fill, entries):
+    for c in cells:
+        first = start + cells.index(c) * cells.NUM_POINTS
+        for j in range(cells.NUM_POINTS):
+            p = cells.point_id(c, j)
+            entries[starts[p] + tack.atomic_add(fill, p, 1)] = first + j
+
+
+@tack.kernel
+def _place_polyhedral_corners(cells, start, corners, starts, fill, entries):
+    for c in cells:
+        first = start + corners[cells.index(c)]
+        for j in range(cells.num_points(c)):
+            p = cells.point_id(c, j)
+            entries[starts[p] + tack.atomic_add(fill, p, 1)] = first + j
+
+
+@tack.kernel
+def _sort_entries(starts, entries, nbuckets):
+    # Each bucket's entries in increasing order, by insertion: a small bucket in
+    # the thread's own array, a larger one in place (at most _LARGEST).
+    for b in range(nbuckets):
+        begin = starts[b]
+        end = starts[b + 1]
+        m = end - begin
+        if m <= 16:
+            local = tack.local_array_like(entries, 16)
+            for i in range(m):
+                local[i] = entries[begin + i]
+            for i in range(1, m):
+                e = local[i]
+                j = i - 1
+                while j >= 0 and e < local[j]:
+                    local[j + 1] = local[j]
+                    j -= 1
+                local[j + 1] = e
+            for i in range(m):
+                entries[begin + i] = local[i]
+        else:
+            for i in range(begin + 1, end):
+                e = entries[i]
+                j = i - 1
+                while j >= begin and e < entries[j]:
+                    entries[j + 1] = entries[j]
+                    j -= 1
+                entries[j + 1] = e
+
+
+def _links_by_buckets(topology):
+    """``(offsets, entries)`` as ``bucket_order`` of the corner keys gives them, the
+    keys never made: the corners counted by point from the cells' views, placed,
+    and each point's entries sorted. ``None`` where a point has more corners than
+    ``_LARGEST`` (one thread insertion-sorts a bucket): the keys and
+    ``bucket_order``'s radix sort take those."""
+    from tack.algorithms.sort import _index_dtype
+
+    # The groups the layout was made of: another thread rebuilding the topology
+    # makes new ones (_current), which the layout does not know.
+    start_of, total = corner_layout(topology)
+    np_ = topology.num_points
+    groups = [g for g in start_of if g.count]
+    indices = _index_dtype(max(total, np_), topology.id_dtype)
+    if not total:
+        return None
+    counts = tack.zeros((np_,), tack.i32)
+    bad = tack.zeros((1,), tack.i32)
+    for group in groups:
+        kernel = (_corner_bucket_counts if group.shape.REFERENCE
+                  else _polyhedral_corner_bucket_counts)
+        kernel(group.view(), counts, bad, np_)
+    if bad[0]:
+        raise ValueError(f"{bad[0]} keys lie outside the {np_} buckets")
+    nchunks = (np_ + _CHUNK - 1) // _CHUNK
+    largest = tack.empty((nchunks,), tack.i32)
+    _largest_counts(counts, largest, _CHUNK, nchunks, np_)
+    if int(largest.numpy().max()) > _LARGEST:
+        return None
+    offsets = tack.empty((np_ + 1,), indices)
+    exclusive_scan(counts, offsets, np_, total=False, close=True)
+    counts.fill(0)                                     # each bucket's fill now
+    entries = tack.empty((total,), indices)
+    for group in groups:
+        if group.shape.REFERENCE:
+            _place_corners(group.view(), start_of[group], offsets, counts, entries)
+        else:
+            _place_polyhedral_corners(group.view(), start_of[group],
+                                      polyhedral_corners(topology)[0], offsets, counts, entries)
+    del counts
+    _sort_entries(offsets, entries, np_)
+    return offsets, entries
 
 
 class _OnItsArrays:
@@ -569,7 +699,6 @@ class _Topology:
 
     _faces = None
     _edges = None
-    _point_links = None
     _groups = None
     _cell_points = None
     #: Where a mixed topology's polyhedra have their corners (`polyhedral_corners`).
@@ -775,13 +904,20 @@ class _Topology:
 
     @on_inputs_device
     def point_links(self):
-        """Each point's cell corners, derived on first use and kept: ``(offsets,
-        entries)``, CSR by point in ``id_dtype``, ``entries`` indexing the (cell,
-        corner) layout of ``corner_layout`` in increasing order. Bucketed by point,
-        as VTK builds its cell links, rather than sorted."""
-        if self._current()._point_links is None:
+        """Each point's cell corners: ``(offsets, entries)``, CSR by point in
+        ``id_dtype``, ``entries`` indexing the (cell, corner) layout of
+        ``corner_layout`` in increasing order. Bucketed by point, as VTK builds
+        its cell links, rather than sorted: the corners are counted and placed
+        from the cells themselves, so nothing but the links is made.
+
+        Derived for the caller and not kept (D1, rule 5): a caller holds them
+        for as long as it needs them. On the M6 wing (47M cells, 232M corners)
+        they take 0.4 s to derive, against seconds for the filters that read
+        them, and would keep 0.9 GB."""
+        found = _links_by_buckets(self._current())
+        if found is None:
             start_of, total = corner_layout(self)
-            groups = [g for g in self.groups() if g.count]
+            groups = [g for g in start_of if g.count]
             connectivity = getattr(self, "connectivity", None)
             if (len(groups) == 1 and isinstance(connectivity, Array)
                     and connectivity.dtype is self.id_dtype and size_of(connectivity) == total):
@@ -791,8 +927,8 @@ class _Topology:
             else:
                 keys = corner_keys(self, start_of, total)
             order, offsets = bucket_order(keys, self.num_points, self.id_dtype)
-            self._point_links = self._derived((offsets, order))
-        return self._point_links
+            found = (offsets, order)
+        return self._derived(found)
 
     @property
     def dimension(self):
@@ -803,7 +939,9 @@ class _Topology:
     def faces(self):
         """The faces (``Faces``): codimension 1 of the cells of the highest
         dimension -- polygons of a 3D mesh, edges of a 2D one. Derived on first
-        use and kept."""
+        use and kept, until `release_faces`: their ids number every field on the
+        faces, and deriving them again costs a mesh's face filter several times
+        its own work (``docs/design/plans/filters-memory.md``, D3)."""
         if self._current()._faces is None:
             if lines_only(self):
                 # Lines declare no faces (a line's would be its end points),
@@ -816,10 +954,38 @@ class _Topology:
 
     @on_inputs_device
     def edges(self):
-        """The edges of every cell (``Edges``), derived on first use and kept."""
+        """The edges of every cell (``Edges``), derived on first use and kept,
+        until `release_edges`, as the faces are."""
         if self._current()._edges is None:
             self._edges = self._derived(Edges._derive(self))
         return self._edges
+
+    def release_faces(self):
+        """Drops the faces ``faces`` keeps.
+
+        They are derived again on the next call that needs them, with the same
+        ids, rows, sides and orientations, so fields on the faces stay valid.
+        Their memory is freed once nothing else holds them (a space on the
+        faces does).
+
+        Returns
+        -------
+        Topology
+            This topology.
+        """
+        self.__dict__.pop("_faces", None)
+        return self
+
+    def release_edges(self):
+        """Drops the edges ``edges`` keeps, as `release_faces` drops the faces.
+
+        Returns
+        -------
+        Topology
+            This topology.
+        """
+        self.__dict__.pop("_edges", None)
+        return self
 
     def groups(self):
         """The cells as one ``DomainGroup`` per shape present, with their start in a
@@ -1305,6 +1471,10 @@ class StructuredTopology(_Topology):
     point_dims = _Fixed("The number of points along each axis.")
     offset = _Fixed("The grid index of its first point in a larger grid, one per axis.")
 
+    # Its point links, computed from a point's index: kept, as they store nothing
+    # (another topology's are derived per call).
+    _point_links = None
+
     def __init__(self, point_dims, id_dtype=None, device=None, offset=None):
         point_dims = tuple(int(d) for d in point_dims)
         if not 1 <= len(point_dims) <= 3 or min(point_dims) < 2:
@@ -1391,6 +1561,11 @@ class StructuredTopology(_Topology):
 
 # A triangle's fourth point in a face's row.
 _NO_POINT = tack.constant(-1, tack.i32)
+
+#: The type of the small numbers derived per face, per edge and per (cell, local
+#: face or edge): a face's kind, a cell's slot and orientation on it, an edge's
+#: sign -- each a few values, a byte rather than four (D1, rule 4).
+_BYTE = tack.i8
 
 
 @tack.func
@@ -1817,22 +1992,6 @@ def _faces_from_runs(order, offsets, rows, kinds, owners, face_rows, face_kinds,
                 orientation[s] = o
 
 
-@tack.kernel
-def _select_kind(face_kinds, kind, flags):
-    for f in range(face_kinds.shape[0]):
-        flags[f] = 1 if face_kinds[f] == kind else 0
-
-
-@tack.kernel
-def _gather_kind(flags, slots, face_rows, face_sides, ids, rows, sides):
-    for f in range(flags.shape[0]):
-        if flags[f] == 1:
-            s = slots[f]
-            ids[s] = f
-            rows[s] = face_rows[f]
-            sides[s] = face_sides[f]
-
-
 # The shapes' corner tables, read on the host for the structured tables.
 _HEXAHEDRON_FACE_CORNERS = shapes._HEXAHEDRON_FACES
 _HEXAHEDRON_EDGE_CORNERS = shapes._HEXAHEDRON_EDGES
@@ -2194,8 +2353,10 @@ class Faces(_OnItsArrays):
     is the face's side 0, else 1) and ``side_orientation``, ``2 * r +
     reflected``: the cell's first point of the face is point ``r`` of the
     face's row, and ``reflected`` is 1 when the cell goes round the face the
-    other way (as side 1 does, its outward normal being opposite). ``groups()`` are the faces by shape,
-    for ``for_each``; ``boundary()`` the faces with one side.
+    other way (as side 1 does, its outward normal being opposite). ``kinds``, ``side_slot``
+    and ``side_orientation`` are bytes (``i8``). ``groups()`` are the faces by shape,
+    for ``for_each``, made per call and reading these arrays in place; ``boundary()``
+    the faces with one side.
 
     A cell face that names a corner twice in a row (a collapsed hexahedron's
     quadrilateral) is the polygon of its distinct corners: its row, kind and
@@ -2255,7 +2416,7 @@ class Faces(_OnItsArrays):
         m = exclusive_scan(flags, slots, nfp) if nfp else 0
         total = shaped + m
         rows = tack.empty((total,), tack.vec(4, idt))
-        kinds = tack.empty((total,), tack.i32)
+        kinds = tack.empty((total,), _BYTE)
         owners = tack.empty((total,), tack.vec(2, idt))
         candidates = tack.empty((max(m, 1),), idt)
         for group, start in zip(cell_groups, starts[:-1]):
@@ -2287,11 +2448,11 @@ class Faces(_OnItsArrays):
         count = nfp + new
         self.num_faces = count
         self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), tack.i32)
+        self.kinds = tack.empty((count,), _BYTE)
         self.sides = tack.empty((count,), tack.vec(4, idt))
         self.side_face = tack.empty((shaped,), idt)
-        self.side_slot = tack.empty((shaped,), tack.i32)
-        self.side_orientation = tack.empty((shaped,), tack.i32)
+        self.side_slot = tack.empty((shaped,), _BYTE)
+        self.side_orientation = tack.empty((shaped,), _BYTE)
         if nfp:
             _polyhedral_face_rows(topology.face_offsets, topology.face_points, sides_in,
                                   self.rows, self.kinds, self.sides)
@@ -2313,7 +2474,6 @@ class Faces(_OnItsArrays):
             raise ValueError(f"{problems[4]} faces are wound into their only cell (side 1 "
                              "with no side 0); tack.dataset.polyhedra.orient turns them "
                              "around")
-        self._groups = None
         self._boundary = None
         return self
 
@@ -2349,7 +2509,7 @@ class Faces(_OnItsArrays):
         if not total:
             return None
         crows = tack.empty((max(m, 1),), tack.vec(4, idt))
-        ckinds = tack.empty((max(m, 1),), tack.i32)
+        ckinds = tack.empty((max(m, 1),), _BYTE)
         candidates = tack.empty((max(m, 1),), idt)
         if m:
             _candidate_rows(flags, slots, topology.face_offsets, topology.face_points, 0,
@@ -2364,10 +2524,11 @@ class Faces(_OnItsArrays):
             _candidate_bucket_counts(crows, counts)
         if not _face_buckets_affordable(counts, np_, total):
             return None
-        bucket_starts = tack.empty((np_ + 1,), idt)
+        wide = ids.at_least(idt, total)
+        bucket_starts = tack.empty((np_ + 1,), wide)
         exclusive_scan(counts, bucket_starts, np_, total=False, close=True)
         counts.fill(0)                                     # each bucket's fill now
-        records = tack.empty((total,), tack.vec(4, idt))
+        records = tack.empty((total,), tack.vec(4, wide))
         for group, start in zip(cell_groups, starts[:-1]):
             if group.count:
                 _place_faces(group.view(), int(start), bucket_starts, counts, records, 0, np_,
@@ -2394,15 +2555,16 @@ class Faces(_OnItsArrays):
         self.topology = topology
         count = nfp + new
         self.num_faces = count
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), tack.i32)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
         self.side_face = tack.empty((shaped,), idt)
-        self.side_slot = tack.empty((shaped,), tack.i32)
-        self.side_orientation = tack.empty((shaped,), tack.i32)
+        self.side_slot = tack.empty((shaped,), _BYTE)
         _assign_mixed_faces(bucket_starts, records, shaped, first, nfp, candidates,
                             self.side_face, self.side_slot, np_)
+        # The records go before the faces' own arrays are made (_derive_bucketed).
         del records, counts, first, bucket_starts, candidates
+        self.rows = tack.empty((count,), tack.vec(4, idt))
+        self.kinds = tack.empty((count,), _BYTE)
+        self.sides = tack.empty((count,), tack.vec(4, idt))
+        self.side_orientation = tack.empty((shaped,), _BYTE)
         if nfp:
             _polyhedral_face_rows(topology.face_offsets, topology.face_points, sides_in,
                                   self.rows, self.kinds, self.sides)
@@ -2434,7 +2596,6 @@ class Faces(_OnItsArrays):
             raise ValueError(f"{problems[4]} faces are wound into their only cell (side 1 "
                              "with no side 0); tack.dataset.polyhedra.orient turns them "
                              "around")
-        self._groups = None
         self._boundary = None
         return self
 
@@ -2465,10 +2626,12 @@ class Faces(_OnItsArrays):
                 _face_bucket_counts(group.view(), counts)
         if not _face_buckets_affordable(counts, np_, total):
             return None
-        bucket_starts = tack.empty((np_ + 1,), idt)
+        # The records and their buckets' offsets hold entries up to ``total``.
+        wide = ids.at_least(idt, total)
+        bucket_starts = tack.empty((np_ + 1,), wide)
         exclusive_scan(counts, bucket_starts, np_, total=False, close=True)
         counts.fill(0)                                     # each bucket's fill now
-        records = tack.empty((total,), tack.vec(4, idt))
+        records = tack.empty((total,), tack.vec(4, wide))
         for group, start in zip(cell_groups, starts[:-1]):
             if group.count:
                 _place_faces(group.view(), int(start), bucket_starts, counts, records, 0, np_,
@@ -2482,18 +2645,20 @@ class Faces(_OnItsArrays):
         self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
         self.id_dtype = idt
         self.num_faces = count
-        self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), tack.i32)
-        self.sides = tack.empty((count,), tack.vec(4, idt))
         self.side_face = tack.empty((total,), idt)
-        self.side_slot = tack.empty((total,), tack.i32)
-        self.side_orientation = tack.empty((total,), tack.i32)
+        self.side_slot = tack.empty((total,), _BYTE)
         too_many = tack.zeros((1,), tack.i32)
         _assign_faces(bucket_starts, records, first, self.side_face, self.side_slot, too_many,
                       np_)
         if too_many[0]:
             raise ValueError(f"{too_many[0]} faces are shared by more than two cells")
+        # The records go before the faces' own arrays are made, so the peak is the
+        # larger of the two, not their sum.
         del records, counts, first, bucket_starts
+        self.rows = tack.empty((count,), tack.vec(4, idt))
+        self.kinds = tack.empty((count,), _BYTE)
+        self.sides = tack.empty((count,), tack.vec(4, idt))
+        self.side_orientation = tack.empty((total,), _BYTE)
         # Rows and sides from the cells, in their order: side 0's first, since
         # side 1's orientation reads its face's row.
         for group, start in zip(cell_groups, starts[:-1]):
@@ -2508,7 +2673,6 @@ class Faces(_OnItsArrays):
         if bad[0]:
             raise ValueError(f"{bad[0]} cell faces do not go round their face's points "
                              "in either direction")
-        self._groups = None
         self._boundary = None
         return self
 
@@ -2528,15 +2692,15 @@ class Faces(_OnItsArrays):
         self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
         self.id_dtype = idt = topology.id_dtype
         rows = tack.empty((total,), tack.vec(4, idt))
-        kinds = tack.empty((total,), tack.i32)
+        kinds = tack.empty((total,), _BYTE)
         owners = tack.empty((total,), tack.vec(2, idt))
         for group, start in zip(cell_groups, starts[:-1]):
             if group.count:
                 _emit_faces(group.view(), int(start), rows, kinds, owners)
 
         self.side_face = tack.empty((total,), idt)
-        self.side_slot = tack.empty((total,), tack.i32)
-        self.side_orientation = tack.empty((total,), tack.i32)
+        self.side_slot = tack.empty((total,), _BYTE)
+        self.side_orientation = tack.empty((total,), _BYTE)
         if total:
             keys = tack.empty((total,), tack.vec(4, idt))
             _face_keys(rows, keys)
@@ -2546,7 +2710,7 @@ class Faces(_OnItsArrays):
             count = 0
         self.num_faces = count
         self.rows = tack.empty((count,), tack.vec(4, idt))
-        self.kinds = tack.empty((count,), tack.i32)
+        self.kinds = tack.empty((count,), _BYTE)
         self.sides = tack.empty((count,), tack.vec(4, idt))
         if count:
             too_many = tack.zeros((1,), tack.i32)
@@ -2559,56 +2723,67 @@ class Faces(_OnItsArrays):
             if bad[0]:
                 raise ValueError(f"{bad[0]} cell faces do not go round their face's points "
                                  "in either direction")
-        self._groups = None
         self._boundary = None
         return self
 
     @on_inputs_device
     def groups(self, subset=None):
         """The faces (or those in ``subset``, a field of face ids) as one
-        ``DomainGroup`` per face shape."""
-        if subset is None and self._groups is not None:
-            return self._groups
+        ``DomainGroup`` per face shape.
+
+        A group lists its faces' ids, and its view reads their rows and sides
+        where the faces keep them (``tack.arrays.Permutation``), nothing copied;
+        a shape every face has lists none (a ``CountingArray``). The groups are
+        made for the call and not kept (D1, rule 5): a face's kind is read
+        once more a shape, a pass the faces' derivation dwarfs."""
         idt = self.id_dtype
-        ids_in = (ids.as_ids(subset, idt) if subset is not None
-                  else tack.arange(self.num_faces, dtype=idt))
-        n = ids_in.shape[0]
-        kinds = _take_scalar(self.kinds, ids_in) if subset is not None else self.kinds
-        rows = _take_vector(self.rows, ids_in) if subset is not None else self.rows
-        sides = _take_vector(self.sides, ids_in) if subset is not None else self.sides
-        groups = []
-        for shape in (shapes.Line, shapes.Triangle, shapes.Quad):
-            flags = tack.empty((n,), tack.i32)
-            slots = tack.empty((n,), idt)
-            if n:
-                _select_kind(kinds, int(shape.ID), flags)
-            count = exclusive_scan(flags, slots, n) if n else 0
-            positions = tack.empty((count,), idt)
-            group_rows = tack.empty((count,), tack.vec(4, idt))
-            group_sides = tack.empty((count,), tack.vec(4, idt))
-            if count:
-                _gather_kind(flags, slots, rows, sides, positions, group_rows, group_sides)
-            face_ids = _take_scalar(ids_in, positions) if count else positions
-            groups.append(DomainGroup(_Faces, shape, (group_rows, face_ids, group_sides, count),
-                                      count, 0))
+        if subset is not None:
+            ids_in = ids.as_ids(subset, idt)
+            n = ids_in.shape[0]
+            kinds = _take_scalar(self.kinds, ids_in)
+        else:
+            ids_in = None
+            n = self.num_faces
+            kinds = self.kinds
+        chunk = _KIND_CHUNK
+        nchunks = max(-(-n // chunk), 1)
+        chunk_counts = tack.zeros((4 * nchunks,), idt)
+        if n:
+            _count_face_kinds(kinds, chunk_counts, n, chunk, nchunks)
+        offsets = tack.empty((4 * nchunks + 1,), idt)
+        exclusive_scan(chunk_counts, offsets, 4 * nchunks, total=False, close=True)
+        del chunk_counts
+        bases = [int(offsets[k * nchunks]) for k in range(5)]
+        counts = [b - a for a, b in itertools.pairwise(bases)]
+        lists = []
+        for count in counts:
+            if count == n and count:
+                # Every face of this kind: they are the ids given, or all of them.
+                lists.append(ids_in if ids_in is not None else CountingArray(n, dtype=idt))
+            else:
+                lists.append(tack.empty((count,), idt))
+        if n and any(isinstance(a, Array) and a is not ids_in and a.shape[0] for a in lists):
+            outputs = [a if isinstance(a, Array) and a is not ids_in and a.shape[0]
+                       else tack.empty((1,), idt) for a in lists]
+            _list_face_kinds(kinds, ids_in if ids_in is not None else offsets,
+                             1 if ids_in is not None else 0, offsets, *outputs, n, chunk,
+                             nchunks, tack.array(bases[:4], idt))
+        del offsets
         topology = getattr(self, "topology", None)
-        if topology is not None and topology.mixed:
-            # Polyhedral faces of more than four points: their points are the
-            # topology's face_points, under their own (stored) ids.
-            flags = tack.empty((n,), tack.i32)
-            slots = tack.empty((n,), idt)
-            if n:
-                _select_kind(kinds, int(shapes.POLYGON), flags)
-            count = exclusive_scan(flags, slots, n) if n else 0
-            if count:
-                positions = tack.empty((count,), idt)
-                _compact_ids(flags, slots, positions)
-                face_ids = _take_scalar(ids_in, positions)
-                groups.append(DomainGroup(_PolygonFaces, shapes.Polygon,
-                                          (topology.face_offsets, topology.face_points,
-                                           face_ids, self.sides, count), count, 0))
-        if subset is None:
-            self._groups = _sealed(groups)
+        groups = []
+        for shape, face_ids, count in zip(_KINDS, lists, counts):
+            if shape is shapes.Polygon:
+                if count and topology is not None and topology.mixed:
+                    # Polyhedral faces of more than four points: their points are the
+                    # topology's face_points, under their own (stored) ids.
+                    groups.append(DomainGroup(_PolygonFaces, shapes.Polygon,
+                                              (topology.face_offsets, topology.face_points,
+                                               face_ids, self.sides, count), count, 0))
+                continue
+            whole = isinstance(face_ids, CountingArray)
+            rows = self.rows if whole else Permutation(face_ids, self.rows)
+            sides = self.sides if whole else Permutation(face_ids, self.sides)
+            groups.append(DomainGroup(_Faces, shape, (rows, face_ids, sides, count), count, 0))
         return groups
 
     @on_inputs_device
@@ -2617,7 +2792,7 @@ class Faces(_OnItsArrays):
         side set."""
         if self._boundary is None:
             n = self.num_faces
-            flags = tack.empty((n,), tack.i32)
+            flags = tack.empty((n,), tack.u8)
             slots = tack.empty((n,), self.id_dtype)
             if n:
                 _one_sided(self.sides, self.rows, self.kinds, flags)
@@ -2627,6 +2802,68 @@ class Faces(_OnItsArrays):
                 _compact_ids(flags, slots, boundary)
             self._boundary = _sealed(boundary)
         return self._boundary
+
+
+# The faces of each kind listed by chunks (as the kept cells are counted): each
+# chunk's faces of every kind counted, the counts scanned kind by kind, then each
+# chunk's ids written in order at its offsets -- two passes over the kinds, with
+# no flag or slot a face.
+_KIND_CHUNK = 256
+
+
+@tack.kernel
+def _count_face_kinds(kinds, chunk_counts, n, chunk, nchunks):
+    # chunk_counts[k * nchunks + c]: chunk c's faces of _KINDS' kind k.
+    for c in range(nchunks):
+        lines = 0
+        triangles = 0
+        quads = 0
+        polygons = 0
+        for i in range(c * chunk, min(c * chunk + chunk, n)):
+            k = kinds[i]
+            if k == shapes.LINE:
+                lines += 1
+            elif k == shapes.TRIANGLE:
+                triangles += 1
+            elif k == shapes.QUAD:
+                quads += 1
+            elif k == shapes.POLYGON:
+                polygons += 1
+        chunk_counts[c] = lines
+        chunk_counts[nchunks + c] = triangles
+        chunk_counts[2 * nchunks + c] = quads
+        chunk_counts[3 * nchunks + c] = polygons
+
+
+@tack.kernel
+def _list_face_kinds(kinds, given, listed, offsets, lines, triangles, quads, polygons, n,
+                     chunk, nchunks, bases):
+    # Each chunk's faces of every kind at its offsets, in order: a face's id, or
+    # the id given at its place (``listed``).
+    for c in range(nchunks):
+        at_line = offsets[c] - bases[0]
+        at_triangle = offsets[nchunks + c] - bases[1]
+        at_quad = offsets[2 * nchunks + c] - bases[2]
+        at_polygon = offsets[3 * nchunks + c] - bases[3]
+        for i in range(c * chunk, min(c * chunk + chunk, n)):
+            k = kinds[i]
+            face = given[i] if listed == 1 else i
+            if k == shapes.LINE:
+                lines[at_line] = face
+                at_line += 1
+            elif k == shapes.TRIANGLE:
+                triangles[at_triangle] = face
+                at_triangle += 1
+            elif k == shapes.QUAD:
+                quads[at_quad] = face
+                at_quad += 1
+            elif k == shapes.POLYGON:
+                polygons[at_polygon] = face
+                at_polygon += 1
+
+
+#: The face kinds a group is made of, in the groups' order.
+_KINDS = (shapes.Line, shapes.Triangle, shapes.Quad, shapes.Polygon)
 
 
 @tack.kernel
@@ -2707,6 +2944,150 @@ def _edges_from_runs(order, offsets, keys, edge_rows, side_edge, at, face_edge, 
                 face_edge[e - at] = r
 
 
+# ── Edges by buckets of records ─────────────────────────────────────
+# As the faces (_derive_bucketed): each (cell, local edge) -- and, beside
+# polyhedra, each polyhedral face's edge -- placed as one record (its high point,
+# its entry) in the bucket of its low point, each bucket sorted by (high, entry),
+# and the runs of equal high points numbered along the buckets: the edges' ids
+# in the order of their (low, high) keys, as the sorted derivation numbers them.
+
+@tack.kernel
+def _edge_bucket_counts(cells, counts):
+    # How many edges of cells each point is the low point of.
+    for c in cells:
+        for e in range(cells.NUM_EDGES):
+            a = cells.point_id(c, cells.edge_corner(e, 0))
+            b = cells.point_id(c, cells.edge_corner(e, 1))
+            tack.atomic_add(counts, min(a, b), 1)
+
+
+@tack.kernel
+def _face_edge_bucket_counts(face_offsets, face_points, counts, n_faces):
+    # The same for the polyhedral faces' edges, edge j from point j to the next.
+    for f in range(n_faces):
+        first = face_offsets[f]
+        n = face_offsets[f + 1] - first
+        for j in range(n):
+            a = face_points[first + j]
+            b = face_points[first + (j + 1 if j + 1 < n else 0)]
+            tack.atomic_add(counts, min(a, b), 1)
+
+
+@tack.kernel
+def _place_edges(cells, start, starts, fill, records, signs, low, high, base):
+    # Each (cell, local edge) whose low point is in [low, high) into that point's
+    # bucket as (high point, entry), at its bucket's start less base; and its sign,
+    # +1 if the cell's local edge runs low to high. A cell with no point in the
+    # range has no edge there (as in _place_faces).
+    for c in cells:
+        least = cells.point_id(c, 0)
+        most = least
+        for j in range(1, cells.NUM_POINTS):
+            least = min(least, cells.point_id(c, j))
+            most = max(most, cells.point_id(c, j))
+        if least < high and most >= low:
+            first = start + cells.index(c) * cells.NUM_EDGES
+            for e in range(cells.NUM_EDGES):
+                a = cells.point_id(c, cells.edge_corner(e, 0))
+                b = cells.point_id(c, cells.edge_corner(e, 1))
+                lo, hi = _order(a, b)
+                if lo >= low and lo < high:
+                    records[starts[lo] - base + tack.atomic_add(fill, lo, 1)] = [hi, first + e]
+                    signs[first + e] = 1 if a < b else -1
+
+
+@tack.kernel
+def _place_face_edges(face_offsets, face_points, at, starts, fill, records, signs, low, high,
+                      base, n_faces):
+    # Each polyhedral face's edge whose low point is in [low, high), its entry from
+    # ``at``, its sign from 0.
+    for f in range(n_faces):
+        first = face_offsets[f]
+        n = face_offsets[f + 1] - first
+        for j in range(n):
+            a = face_points[first + j]
+            b = face_points[first + (j + 1 if j + 1 < n else 0)]
+            lo, hi = _order(a, b)
+            if lo >= low and lo < high:
+                records[starts[lo] - base + tack.atomic_add(fill, lo, 1)] = [hi, at + first + j]
+                signs[first + j] = 1 if a < b else -1
+
+
+@tack.func
+def _before_edge(a, b):
+    # Record a before record b, in one bucket: by high point, then by entry.
+    return 1 if a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]) else 0
+
+
+@tack.kernel
+def _sort_edge_buckets(starts, records, low, high, base):
+    # Each bucket of [low, high) by (high point, entry), by insertion: a small
+    # bucket in the thread's own arrays (as _sort_face_buckets), a larger one in
+    # place. Its records from base.
+    for b in range(low, high):
+        k0 = tack.local_array_like(starts, _SMALL_BUCKET)
+        k1 = tack.local_array_like(starts, _SMALL_BUCKET)
+        order = tack.local_array(tack.u8, _SMALL_BUCKET)
+        begin = starts[b] - base
+        end = starts[b + 1] - base
+        n = end - begin
+        if n <= _SMALL_BUCKET:
+            for i in range(n):
+                r = records[begin + i]
+                k0[i] = r[0]
+                k1[i] = r[1]
+                j = i - 1
+                while j >= 0:
+                    o = order[j]
+                    if _before_edge(r, [k0[o], k1[o]]) == 0:
+                        break
+                    order[j + 1] = o
+                    j -= 1
+                order[j + 1] = tack.u8(i)
+            for i in range(n):
+                o = order[i]
+                records[begin + i] = [k0[o], k1[o]]
+        else:
+            for i in range(begin + 1, end):
+                r = records[i]
+                j = i - 1
+                while j >= begin and _before_edge(r, records[j]) == 1:
+                    records[j + 1] = records[j]
+                    j -= 1
+                records[j + 1] = r
+
+
+@tack.kernel
+def _bucket_edge_counts(starts, records, counts, low, high, base):
+    # Each bucket's edges: its runs of equal high points.
+    for b in range(low, high):
+        k = 0
+        begin = starts[b] - base
+        for i in range(begin, starts[b + 1] - base):
+            if i == begin or records[i][0] != records[i - 1][0]:
+                k += 1
+        counts[b] = k
+
+
+@tack.kernel
+def _assign_edges(starts, records, first, rows, side_edge, face_edge, at, low, high, base):
+    # Each run of equal high points is an edge, numbered from the edges of earlier
+    # buckets: its row (low, high), and each of its entries' edge id -- the shaped
+    # cells' (below ``at``) into side_edge, the polyhedral faces' into face_edge.
+    for b in range(low, high):
+        edge = first[b] - 1
+        begin = starts[b] - base
+        for i in range(begin, starts[b + 1] - base):
+            r = records[i]
+            if i == begin or r[0] != records[i - 1][0]:
+                edge += 1
+                rows[edge] = [b, r[0]]
+            if r[1] < at:
+                side_edge[r[1]] = edge
+            else:
+                face_edge[r[1] - at] = edge
+
+
 _EDGE_TABLES = {}
 
 
@@ -2734,7 +3115,7 @@ class Edges(_OnItsArrays):
     ``num_edges``; per edge: ``rows``, its (low, high) point ids, a 2-vector.
     Per (cell, local edge), in the topology's group layout: ``side_edge``
     (the edge id) and ``side_sign`` (+1 if the cell's local edge runs low to
-    high, -1 if not). ``groups()`` are the edges (or a subset of them), as one
+    high, -1 if not; an ``i8``). ``groups()`` are the edges (or a subset of them), as one
     ``Line`` group.
     """
 
@@ -2745,7 +3126,93 @@ class Edges(_OnItsArrays):
 
             # Computed from indices, stored nowhere (filters-memory.md, D2).
             return StructuredEdges(topology)
-        return cls._derive_sorted(topology)
+        derived = cls._derive_bucketed(topology)
+        return derived if derived is not None else cls._derive_sorted(topology)
+
+    @classmethod
+    def _derive_bucketed(cls, topology):
+        """The edges as ``_derive_sorted`` derives them -- the same ids, rows and
+        signs -- by a counting sort of the records themselves, as the faces'
+        ``_derive_bucketed``: each entry counted under its low point, placed in
+        its bucket once as (high point, entry), each bucket sorted in place, and
+        the runs numbered along the buckets. Its working memory is the records,
+        a pair of ids an entry, against the sort's keys, permutation, sorted keys,
+        run flags and run ids; the edges' arrays are sized by the counts. ``None``
+        where the buckets are crowded (``_face_buckets_affordable``)."""
+        cell_groups = [g for g in topology.groups() if g.shape.NUM_EDGES]
+        starts = np.concatenate([[0], np.cumsum([g.count * g.shape.NUM_EDGES
+                                                 for g in cell_groups])]).astype(int)
+        shaped = int(starts[-1])
+        polyhedral = size_of(topology.face_points) if topology.mixed else 0
+        total = shaped + polyhedral
+        if not total:
+            return None
+        np_ = topology.num_points
+        idt = topology.id_dtype
+        nfp = topology.num_polyhedral_faces if polyhedral else 0
+        counts = tack.zeros((np_,), tack.i32)
+        for group in cell_groups:
+            if group.count:
+                _edge_bucket_counts(group.view(), counts)
+        if polyhedral:
+            _face_edge_bucket_counts(topology.face_offsets, topology.face_points, counts, nfp)
+        if not _face_buckets_affordable(counts, np_, total):
+            return None
+        wide = ids.at_least(idt, total)
+        bucket_starts = tack.empty((np_ + 1,), wide)
+        exclusive_scan(counts, bucket_starts, np_, total=False, close=True)
+        counts.fill(0)                                     # each bucket's fill now
+        signs = tack.empty((shaped,), _BYTE)
+        face_signs = tack.empty((polyhedral,), _BYTE)
+
+        def place(records, lo, hi, base, fill):
+            for group, start in zip(cell_groups, starts[:-1]):
+                if group.count:
+                    _place_edges(group.view(), int(start), bucket_starts, fill, records, signs,
+                                 lo, hi, base)
+            if polyhedral:
+                _place_face_edges(topology.face_offsets, topology.face_points, shaped,
+                                  bucket_starts, fill, records, face_signs, lo, hi, base, nfp)
+            _sort_edge_buckets(bucket_starts, records, lo, hi, base)
+
+        # The records, a pair of ids an entry, whole where they fit the memory
+        # there is, else by ranges of low points (D10): each range's records
+        # placed, sorted and its edges counted; the counts numbered; then each
+        # range placed and sorted again and its edges assigned. The ids are the
+        # same in any number of ranges, since they follow the buckets.
+        batches = _batches.batch_count(total, 2 * wide.numpy_dtype.itemsize)
+        ranges = (_batches.bucket_ranges(bucket_starts, np_, batches) if batches > 1
+                  else [(0, np_, 0, total)])
+        records = None
+        for lo, hi, base, end in ranges:
+            records = tack.empty((end - base,), tack.vec(2, wide))
+            place(records, lo, hi, base, counts)
+            _bucket_edge_counts(bucket_starts, records, counts, lo, hi, base)
+            if len(ranges) > 1:
+                records = None
+                _batches.done(len(ranges))
+        first = counts if idt == tack.i32 else tack.empty((np_,), idt)
+        count = exclusive_scan(counts, first, np_)
+        self = cls()
+        self.group_starts = {g: int(s) for g, s in zip(cell_groups, starts[:-1])}
+        self.id_dtype = idt
+        self.num_edges = count
+        self.rows = tack.empty((count,), tack.vec(2, idt))
+        side_edge = tack.empty((shaped,), idt)
+        face_edge = tack.empty((polyhedral,), idt)
+        fill = None if records is not None else tack.zeros((np_,), tack.i32)
+        for lo, hi, base, end in ranges:
+            if records is None:
+                records = tack.empty((end - base,), tack.vec(2, wide))
+                place(records, lo, hi, base, fill)
+            _assign_edges(bucket_starts, records, first, self.rows, side_edge,
+                          face_edge if polyhedral else side_edge, shaped, lo, hi, base)
+            records = None
+            _batches.done(len(ranges))
+        self.side_edge, self.side_sign = side_edge, signs
+        if polyhedral:
+            self.face_edge, self.face_edge_sign = face_edge, face_signs
+        return self
 
     @classmethod
     def _derive_sorted(cls, topology):
@@ -2765,8 +3232,8 @@ class Edges(_OnItsArrays):
         total = shaped + polyhedral
         keys = tack.empty((total,), tack.vec(2, idt))
         # The shaped cells' entries and the polyhedral faces' in arrays of their own.
-        signs = tack.empty((shaped,), tack.i32)
-        face_signs = tack.empty((polyhedral,), tack.i32)
+        signs = tack.empty((shaped,), _BYTE)
+        face_signs = tack.empty((polyhedral,), _BYTE)
         for group, start in zip(cell_groups, starts[:-1]):
             if group.count:
                 _emit_edges(group.view(), int(start), keys, signs)

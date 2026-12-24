@@ -8,10 +8,13 @@ only the cells that can hold the cut (``_refined``).
 
 A lattice point on a cell's edge, face or corner is shared with the cells around
 it: its id is a node of the equispaced ``H1`` space of order ``level``, numbered
-by entity, so every cell names it alike. Each is evaluated once (a stable sort of
-the ids), so a continuous field and the geometry have one value there, to the
-bit, and cuts through neighbouring cells meet without cracks. No atomics, no
-tolerance.
+by entity, so every cell names it alike, and the points are numbered in the order
+of their ids. A continuous field and the geometry have one value there, to the
+bit, and cuts through neighbouring cells meet without cracks. Where every cell
+holding a point computes the same bits there, each writes it, and the ids used are
+flagged and scanned with nothing stored per cell's node (``_ByKey``); otherwise one
+cell evaluates it, chosen through a stable sort of every cell's ids (``_Entries``).
+No atomics, no tolerance.
 
 The same holds across pieces. A point on an edge or face is computed from that
 entity's own values (a continuous field's trace there), in a frame its corners'
@@ -35,7 +38,7 @@ from tack.algorithms.sort import argsort
 from tack.arrays import ConstantArray, size_of
 from tack.dataset import bases, ids, shapes, views
 from tack.dataset.carry import selected
-from tack.dataset.dataset import Field, for_each
+from tack.dataset.dataset import Field
 from tack.dataset.ghosts import _before
 from tack.dataset.spaces import H1, L2, Constant, Values
 from tack.dataset.topology import UnstructuredTopology, uniform_cells
@@ -46,12 +49,6 @@ __all__ = ['subdivide']
 
 
 # ── Which cells ─────────────────────────────────────────────────────
-
-@tack.kernel
-def _all_cells(cells, flags):
-    for c in cells:
-        flags[cells.entity_id(c)] = 1
-
 
 @tack.kernel
 def _straddling(cells, u, levels, nlevels, flags):
@@ -135,6 +132,123 @@ def _corner_keys(cells, slot_of, corner_of, keys):
                 keys[slot * cells.NUM_POINTS + n] = cells.point_id(c, corner_of[n])
 
 
+# ── Which entry writes a lattice point, and its number ──────────────
+#
+# The kernels that write the refined dataset ask a map (``lat``) for each (cell,
+# node) entry's point (``lat.point``) and whether the entry writes it (``lat.mine``).
+# ``_Entries`` holds both for every entry, from the sort of every entry's key, the
+# evaluating cell chosen by rank. ``_ByKey`` computes them: a point is numbered by its
+# key, and every cell holding it writes it, which gives the same bits wherever each
+# cell's value there is the same (``_shared``); nothing is stored for an entry.
+
+@tack.device_class
+class _Corners:
+    """Level 1: an entry's key is its corner's point id."""
+
+    def __init__(self, corner_of):
+        self.corner_of = corner_of
+
+    @tack.func
+    def key(self, cells, c, n):
+        return cells.point_id(c, self.corner_of[n])
+
+
+@tack.device_class
+class _Nodes:
+    """Above level 1: an entry's key is its node of the equispaced ``H1`` space of the
+    lattice's order (``t``, its view for the cells' group; ``node_of``, as
+    ``_lattice_keys`` takes it)."""
+
+    def __init__(self, t, node_of):
+        self.t = t
+        self.node_of = node_of
+
+    @tack.func
+    def key(self, cells, c, n):
+        return self.t.dof_index(c, self.node_of[n])
+
+
+@tack.device_class
+class _ByKey:
+    """Each point the number of its key among the keys used (``numbers``, their
+    exclusive scan), every entry holding it its writer."""
+
+    def __init__(self, keys, numbers):
+        self.keys = keys
+        self.numbers = numbers
+
+    @tack.func
+    def point(self, cells, c, slot, n):
+        return self.numbers[self.keys.key(cells, c, n)]
+
+    @tack.func
+    def mine(self, slot, n):
+        return 1
+
+
+@tack.device_class
+class _Own:
+    """An ``L2`` geometry: each entry its own point, numbered in entry order."""
+
+    def __init__(self, per_cell):
+        self.per_cell = per_cell
+
+    @tack.func
+    def point(self, cells, c, slot, n):
+        return slot * self.per_cell + n
+
+    @tack.func
+    def mine(self, slot, n):
+        return 1
+
+
+@tack.device_class
+class _Entries:
+    """Every entry's point (``rank``) and whether it evaluates it (``first``), from the
+    sort of the entries' keys."""
+
+    def __init__(self, first, rank, per_cell):
+        self.first = first
+        self.rank = rank
+        self.per_cell = per_cell
+
+    @tack.func
+    def point(self, cells, c, slot, n):
+        return self.rank[slot * self.per_cell + n]
+
+    @tack.func
+    def mine(self, slot, n):
+        return self.first[slot * self.per_cell + n]
+
+
+@tack.device_class
+class _EverySlot:
+    """``slot_of`` and ``chosen`` when every cell is refined: cell ``e`` is slot ``e``,
+    an i64 as the stored maps' (a slot times the sub-cells' entries may pass 2^31)."""
+
+    @tack.func
+    def __getitem__(self, k):
+        return tack.i64(k)
+
+
+@tack.kernel
+def _mark_used(cells, keys, slot_of, per_cell, used):
+    # The keys the refined cells hold: 1 (cells sharing a point write the same 1).
+    for c in cells:
+        if slot_of[cells.entity_id(c)] >= 0:
+            for n in range(per_cell):
+                used[keys.key(cells, c, n)] = 1
+
+
+@tack.kernel
+def _keys_of_points(numbers, points, out):
+    # Each point's key: where the scan of the used keys steps.
+    for k in range(numbers.shape[0]):
+        after = points if k + 1 == numbers.shape[0] else numbers[k + 1]
+        if after != numbers[k]:
+            out[numbers[k]] = k
+
+
 @tack.kernel
 def _run_starts(keys, order, starts):
     # starts[i]: whether sorted position i begins a run of one lattice point's ids.
@@ -198,7 +312,7 @@ def _id_ranks(gids, chosen, out):
 
 
 @tack.kernel
-def _lattice_marks(cells, slot_of, per_cell, node_kind, node_entity, first, rank,
+def _lattice_marks(cells, slot_of, per_cell, node_kind, node_entity, lat,
                    point_marks, cell_marks, out):
     # A lattice point's ghost mark, as carry gives a point it makes: a corner its
     # point's; inside an input edge or quad face, its first corner by position's
@@ -209,15 +323,15 @@ def _lattice_marks(cells, slot_of, per_cell, node_kind, node_entity, first, rank
         slot = slot_of[e]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
-                if first[k] == 1:
+                if lat.mine(slot, n) == 1:
+                    at = lat.point(cells, c, slot, n)
                     kind = node_kind[n]
                     m = node_entity[n]
                     if kind == 0:
-                        out[rank[k]] = point_marks[cells.point_id(c, m)]
+                        out[at] = point_marks[cells.point_id(c, m)]
                     elif kind == 3:
                         cm = cell_marks[e]
-                        out[rank[k]] = (cm & 1) | (2 if (cm & 32) != 0 else 0)
+                        out[at] = (cm & 1) | (2 if (cm & 32) != 0 else 0)
                     else:
                         s = cells.edge_corner(m, 0)
                         count = 2
@@ -228,21 +342,21 @@ def _lattice_marks(cells, slot_of, per_cell, node_kind, node_entity, first, rank
                             t = cells.edge_corner(m, j) if kind == 1 else cells.face_corner(m, j)
                             if _before(cells.corner_position(c, t), cells.corner_position(c, s)):
                                 s = t
-                        out[rank[k]] = point_marks[cells.point_id(c, s)] & 1
+                        out[at] = point_marks[cells.point_id(c, s)] & 1
 
 
 @tack.kernel
-def _seam_marks(cells, slot_of, per_cell, node_kind, node_entity, first, rank, elsewhere,
+def _seam_marks(cells, slot_of, per_cell, node_kind, node_entity, lat, elsewhere,
                 out):
     # A lattice corner on a point another part owns: 1.
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
-                if first[k] == 1 and node_kind[n] == 0:
+                if lat.mine(slot, n) == 1 and node_kind[n] == 0:
+                    at = lat.point(cells, c, slot, n)
                     if elsewhere[cells.point_id(c, node_entity[n])] == 1:
-                        out[rank[k]] = 1
+                        out[at] = 1
 
 
 @tack.kernel
@@ -268,33 +382,33 @@ def _lattice_point(n, dimension, steps, ijk):
 
 
 @tack.kernel
-def _positions(cells, slot_of, per_cell, ijk, steps, corner_at, first, rank, out):
+def _positions(cells, slot_of, per_cell, ijk, steps, corner_at, lat, out):
     # A lattice corner is the cell's corner, its stored position to the bit.
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
-                if first[k] == 1:
+                if lat.mine(slot, n) == 1:
+                    at = lat.point(cells, c, slot, n)
                     if corner_at[n] >= 0:
-                        out[rank[k]] = cells.corner_position(c, corner_at[n])
+                        out[at] = cells.corner_position(c, corner_at[n])
                     else:
-                        out[rank[k]] = cells.position(c, _lattice_point(n, cells.DIMENSION,
+                        out[at] = cells.position(c, _lattice_point(n, cells.DIMENSION,
                                                                        steps, ijk))
 
 
 @tack.kernel
-def _values(cells, u, slot_of, per_cell, ijk, steps, corner_at, first, rank, out):
+def _values(cells, u, slot_of, per_cell, ijk, steps, corner_at, lat, out):
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
-                if first[k] == 1:
+                if lat.mine(slot, n) == 1:
+                    at = lat.point(cells, c, slot, n)
                     if corner_at[n] >= 0:
-                        out[rank[k]] = u.corner_value(c, corner_at[n])
+                        out[at] = u.corner_value(c, corner_at[n])
                     else:
-                        out[rank[k]] = u.value(c, _lattice_point(n, cells.DIMENSION, steps, ijk))
+                        out[at] = u.value(c, _lattice_point(n, cells.DIMENSION, steps, ijk))
 
 
 # ── Shared lattice points from their edge's or face's own data ───────
@@ -355,16 +469,16 @@ def _face_steps(cells, c, f, a, b, level):
 
 @tack.kernel
 def _trace_values(cells, u, slot_of, per_cell, level, steps, node_kind, node_entity, node_a,
-                  node_b, first, rank, edge_nodes, face_nodes, view_of, nodes, weights, q, bern,
+                  node_b, lat, edge_nodes, face_nodes, view_of, nodes, weights, q, bern,
                   out):
     # An H1 field at the lattice points on edges and faces, from their own values.
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
                 kind = node_kind[n]
-                if first[k] == 1 and (kind == 1 or kind == 2):
+                if lat.mine(slot, n) == 1 and (kind == 1 or kind == 2):
+                    at = lat.point(cells, c, slot, n)
                     m = node_entity[n]
                     if kind == 1:
                         s, flip = _edge_step(cells, c, m, node_a[n], level)
@@ -376,7 +490,7 @@ def _trace_values(cells, u, slot_of, per_cell, level, steps, node_kind, node_ent
                             j = q - 1 - jp if flip == 1 else jp
                             total += u.dof(c, view_of[edge_nodes[m * q + j]]) * \
                                 _axis(t, jp, nodes, weights, q, bern)
-                        out[rank[k]] = total
+                        out[at] = total
                     else:
                         sa, sb, ka, kb, kd = _face_steps(cells, c, m, node_a[n], node_b[n],
                                                          level)
@@ -397,27 +511,27 @@ def _trace_values(cells, u, slot_of, per_cell, level, steps, node_kind, node_ent
                             total += u.dof(c, view_of[face_nodes[m * q * q + fa + q * fb]]) \
                                 * (_axis(ta, jp, nodes, weights, q, bern)
                                    * _axis(tb, kp, nodes, weights, q, bern))
-                        out[rank[k]] = total
+                        out[at] = total
 
 
 @tack.kernel
 def _trace_straight(cells, slot_of, per_cell, level, steps, node_kind, node_entity, node_a,
-                    node_b, first, rank, out):
+                    node_b, lat, out):
     # A straight geometry at the lattice points on edges and faces: along the edge
     # from its first corner, bilinear over the face in its frame.
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
                 kind = node_kind[n]
-                if first[k] == 1 and (kind == 1 or kind == 2):
+                if lat.mine(slot, n) == 1 and (kind == 1 or kind == 2):
+                    at = lat.point(cells, c, slot, n)
                     m = node_entity[n]
                     if kind == 1:
                         s, flip = _edge_step(cells, c, m, node_a[n], level)
                         xa = cells.corner_position(c, cells.edge_corner(m, 1 if flip == 1 else 0))
                         xb = cells.corner_position(c, cells.edge_corner(m, 0 if flip == 1 else 1))
-                        out[rank[k]] = xa + steps[s] * (xb - xa)
+                        out[at] = xa + steps[s] * (xb - xa)
                     else:
                         sa, sb, ka, kb, kd = _face_steps(cells, c, m, node_a[n], node_b[n],
                                                          level)
@@ -427,21 +541,21 @@ def _trace_straight(cells, slot_of, per_cell, level, steps, node_kind, node_enti
                         xb = cells.corner_position(c, cells.face_corner(m, kb))
                         xc = cells.corner_position(c, cells.face_corner(m, (ka + 2) % 4))
                         xd = cells.corner_position(c, cells.face_corner(m, kd))
-                        out[rank[k]] = (xa + ta * (1.0 - tb) * (xb - xa) + ta * tb * (xc - xa)
+                        out[at] = (xa + ta * (1.0 - tb) * (xb - xa) + ta * tb * (xc - xa)
                                         + (1.0 - ta) * tb * (xd - xa))
 
 
 @tack.kernel
 def _trace_curved(cells, slot_of, per_cell, level, steps, node_kind, node_entity, node_a,
-                  node_b, first, rank, edge_nodes, face_nodes, q, bern, out):
+                  node_b, lat, edge_nodes, face_nodes, q, bern, out):
     # A curved (tensor) geometry the same way, from its own nodes on the entity.
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
                 kind = node_kind[n]
-                if first[k] == 1 and (kind == 1 or kind == 2):
+                if lat.mine(slot, n) == 1 and (kind == 1 or kind == 2):
+                    at = lat.point(cells, c, slot, n)
                     m = node_entity[n]
                     if kind == 1:
                         s, flip = _edge_step(cells, c, m, node_a[n], level)
@@ -453,7 +567,7 @@ def _trace_curved(cells, slot_of, per_cell, level, steps, node_kind, node_entity
                             j = q - 1 - jp if flip == 1 else jp
                             x += cells.get(cells.dof_index(c, edge_nodes[m * q + j])) * \
                                 _axis(t, jp, cells.basis_nodes, cells.basis_weights, q, bern)
-                        out[rank[k]] = x
+                        out[at] = x
                     else:
                         sa, sb, ka, kb, kd = _face_steps(cells, c, m, node_a[n], node_b[n],
                                                          level)
@@ -475,7 +589,7 @@ def _trace_curved(cells, slot_of, per_cell, level, steps, node_kind, node_entity
                             x += cells.get(cells.dof_index(c, face_nodes[m * q * q + fa + q * fb])) \
                                 * (_axis(ta, jp, cells.basis_nodes, cells.basis_weights, q, bern)
                                    * _axis(tb, kp, cells.basis_nodes, cells.basis_weights, q, bern))
-                        out[rank[k]] = x
+                        out[at] = x
 
 
 # ── Simplices: Freudenthal's sub-cells and triangle faces' traces ─────
@@ -540,7 +654,7 @@ def _face_weights(ka, kb, kc, a, b, level):
 
 @tack.kernel
 def _trace_simplex_values(cells, u, slot_of, per_cell, level, steps, node_kind, node_entity,
-                          node_a, node_b, first, rank, edge_nodes, face_nodes, stride, view_of,
+                          node_a, node_b, lat, edge_nodes, face_nodes, stride, view_of,
                           nodes, weights, q, bern, out):
     # An H1 field at the lattice points on a simplex's edges and triangle faces, from
     # their own values: an edge as _trace_values does it, a face in its corners'
@@ -549,9 +663,9 @@ def _trace_simplex_values(cells, u, slot_of, per_cell, level, steps, node_kind, 
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
                 kind = node_kind[n]
-                if first[k] == 1 and (kind == 1 or kind == 2):
+                if lat.mine(slot, n) == 1 and (kind == 1 or kind == 2):
+                    at = lat.point(cells, c, slot, n)
                     m = node_entity[n]
                     if kind == 1:
                         s, flip = _edge_step(cells, c, m, node_a[n], level)
@@ -563,7 +677,7 @@ def _trace_simplex_values(cells, u, slot_of, per_cell, level, steps, node_kind, 
                             j = q - 1 - jp if flip == 1 else jp
                             total += u.dof(c, view_of[edge_nodes[m * q + j]]) * \
                                 _axis(t, jp, nodes, weights, q, bern)
-                        out[rank[k]] = total
+                        out[at] = total
                     elif cells.face_num_points(m) == 4:
                         # A wedge's quad face, as _trace_values evaluates one.
                         sa, sb, ka, kb, kd = _face_steps(cells, c, m, node_a[n], node_b[n],
@@ -585,7 +699,7 @@ def _trace_simplex_values(cells, u, slot_of, per_cell, level, steps, node_kind, 
                             total += u.dof(c, view_of[face_nodes[m * stride + fa + q * fb]]) \
                                 * (_axis(ta, jp, nodes, weights, q, bern)
                                    * _axis(tb, kp, nodes, weights, q, bern))
-                        out[rank[k]] = total
+                        out[at] = total
                     else:
                         p = q - 1
                         per_face = stride
@@ -611,12 +725,12 @@ def _trace_simplex_values(cells, u, slot_of, per_cell, level, steps, node_kind, 
                                     started = 1
                                 else:
                                     total += term
-                        out[rank[k]] = total
+                        out[at] = total
 
 
 @tack.kernel
 def _trace_simplex_curved(cells, slot_of, per_cell, level, steps, node_kind, node_entity,
-                          node_a, node_b, first, rank, edge_nodes, face_nodes, stride, view_of,
+                          node_a, node_b, lat, edge_nodes, face_nodes, stride, view_of,
                           nodes, weights, q, bern, out):
     # A curved simplex geometry (order 2's quadratic, or 3 and up) at the lattice
     # points on edges and triangle faces, from its own nodes there, as
@@ -625,9 +739,9 @@ def _trace_simplex_curved(cells, slot_of, per_cell, level, steps, node_kind, nod
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
                 kind = node_kind[n]
-                if first[k] == 1 and (kind == 1 or kind == 2):
+                if lat.mine(slot, n) == 1 and (kind == 1 or kind == 2):
+                    at = lat.point(cells, c, slot, n)
                     m = node_entity[n]
                     if kind == 1:
                         s, flip = _edge_step(cells, c, m, node_a[n], level)
@@ -639,7 +753,7 @@ def _trace_simplex_curved(cells, slot_of, per_cell, level, steps, node_kind, nod
                             j = q - 1 - jp if flip == 1 else jp
                             x += cells.get(cells.dof_index(c, view_of[edge_nodes[m * q + j]])) * \
                                 _axis(t, jp, nodes, weights, q, bern)
-                        out[rank[k]] = x
+                        out[at] = x
                     elif cells.face_num_points(m) == 4:
                         sa, sb, ka, kb, kd = _face_steps(cells, c, m, node_a[n], node_b[n],
                                                          level)
@@ -661,7 +775,7 @@ def _trace_simplex_curved(cells, slot_of, per_cell, level, steps, node_kind, nod
                                 m * stride + fa + q * fb]])) * (
                                 _axis(ta, jp, nodes, weights, q, bern)
                                 * _axis(tb, kp, nodes, weights, q, bern))
-                        out[rank[k]] = x
+                        out[at] = x
                     else:
                         p = q - 1
                         per_face = stride
@@ -686,27 +800,27 @@ def _trace_simplex_curved(cells, slot_of, per_cell, level, steps, node_kind, nod
                                     started = 1
                                 else:
                                     x += term
-                        out[rank[k]] = x
+                        out[at] = x
 
 
 @tack.kernel
 def _trace_simplex_straight(cells, slot_of, per_cell, level, steps, node_kind, node_entity,
-                            node_a, node_b, first, rank, out):
+                            node_a, node_b, lat, out):
     # A straight geometry at the lattice points on a simplex's edges and triangle faces:
     # along the edge from its first corner, over the face in its corners' order.
     for c in cells:
         slot = slot_of[cells.entity_id(c)]
         if slot >= 0:
             for n in range(per_cell):
-                k = slot * per_cell + n
                 kind = node_kind[n]
-                if first[k] == 1 and (kind == 1 or kind == 2):
+                if lat.mine(slot, n) == 1 and (kind == 1 or kind == 2):
+                    at = lat.point(cells, c, slot, n)
                     m = node_entity[n]
                     if kind == 1:
                         s, flip = _edge_step(cells, c, m, node_a[n], level)
                         xa = cells.corner_position(c, cells.edge_corner(m, 1 if flip == 1 else 0))
                         xb = cells.corner_position(c, cells.edge_corner(m, 0 if flip == 1 else 1))
-                        out[rank[k]] = xa + steps[s] * (xb - xa)
+                        out[at] = xa + steps[s] * (xb - xa)
                     elif cells.face_num_points(m) == 4:
                         sa, sb, ka, kb, kd = _face_steps(cells, c, m, node_a[n], node_b[n],
                                                          level)
@@ -716,19 +830,19 @@ def _trace_simplex_straight(cells, slot_of, per_cell, level, steps, node_kind, n
                         xb = cells.corner_position(c, cells.face_corner(m, kb))
                         xc = cells.corner_position(c, cells.face_corner(m, (ka + 2) % 4))
                         xd = cells.corner_position(c, cells.face_corner(m, kd))
-                        out[rank[k]] = (xa + ta * (1.0 - tb) * (xb - xa) + ta * tb * (xc - xa)
+                        out[at] = (xa + ta * (1.0 - tb) * (xb - xa) + ta * tb * (xc - xa)
                                         + (1.0 - ta) * tb * (xd - xa))
                     else:
                         ka, kb, kc = _triangle_order(cells, c, m)
                         wa, wb, wc = _face_weights(ka, kb, kc, node_a[n], node_b[n], level)
                         xa = cells.corner_position(c, cells.face_corner(m, ka))
-                        out[rank[k]] = (xa + steps[wb] * (cells.corner_position(
+                        out[at] = (xa + steps[wb] * (cells.corner_position(
                             c, cells.face_corner(m, kb)) - xa) + steps[wc] * (
                             cells.corner_position(c, cells.face_corner(m, kc)) - xa))
 
 
 @tack.kernel
-def _sub_simplices(cells, slot_of, per_cell, subs, sub, table, rank, conn, parent):
+def _sub_simplices(cells, slot_of, per_cell, subs, sub, table, lat, conn, parent):
     # Each refined simplex's level^d sub-simplices (bases.simplex_subdivision).
     for c in cells:
         e = cells.entity_id(c)
@@ -737,11 +851,12 @@ def _sub_simplices(cells, slot_of, per_cell, subs, sub, table, rank, conn, paren
             for k in range(subs):
                 parent[slot * subs + k] = e
                 for v in range(sub):
-                    conn[(slot * subs + k) * sub + v] = rank[slot * per_cell + table[k * sub + v]]
+                    conn[(slot * subs + k) * sub + v] = lat.point(cells, c, slot,
+                                                                  table[k * sub + v])
 
 
 @tack.kernel
-def _sub_pyramids(cells, slot_of, per_cell, subs, size, table, rank, conn, parent):
+def _sub_pyramids(cells, slot_of, per_cell, subs, size, table, lat, conn, parent):
     # Each refined pyramid's sub-cells (bases.pyramid_subdivision), size entries a cell.
     for c in cells:
         e = cells.entity_id(c)
@@ -750,7 +865,7 @@ def _sub_pyramids(cells, slot_of, per_cell, subs, size, table, rank, conn, paren
             for k in range(subs):
                 parent[slot * subs + k] = e
             for v in range(size):
-                conn[slot * size + v] = rank[slot * per_cell + table[v]]
+                conn[slot * size + v] = lat.point(cells, c, slot, table[v])
 
 
 @tack.kernel
@@ -765,7 +880,7 @@ def _pattern_rows(pattern_types, pattern_starts, per, size, n, types, offsets):
 
 
 @tack.kernel
-def _tensor_values(cells, u, slot_of, per_cell, ijk, steps, corner_at, first, rank, out):
+def _tensor_values(cells, u, slot_of, per_cell, ijk, steps, corner_at, lat, out):
     # _values for a scalar field in a tensor basis: the cell's values gathered once,
     # not once a lattice point, then the same sum (the same bits).
     for c in cells:
@@ -774,17 +889,17 @@ def _tensor_values(cells, u, slot_of, per_cell, ijk, steps, corner_at, first, ra
             coeffs = tack.local_array_like(u.basis_nodes, (u.ORDER + 1) ** u.DIMENSION)
             u.dofs_into(c, coeffs)
             for n in range(per_cell):
-                k = slot * per_cell + n
-                if first[k] == 1:
+                if lat.mine(slot, n) == 1:
+                    at = lat.point(cells, c, slot, n)
                     if corner_at[n] >= 0:
-                        out[rank[k]] = u.corner_value(c, corner_at[n])
+                        out[at] = u.corner_value(c, corner_at[n])
                     else:
-                        out[rank[k]] = u.value_from(coeffs, _lattice_point(
+                        out[at] = u.value_from(coeffs, _lattice_point(
                             n, cells.DIMENSION, steps, ijk))
 
 
 @tack.kernel
-def _sub_cells(cells, slot_of, per_cell, level, rank, sub, conn, parent):
+def _sub_cells(cells, slot_of, per_cell, level, lat, sub, conn, parent):
     # Each refined cell's level^d sub-cells, in its frame: corners in VTK's order
     # of the cell's shape (a hexahedron's, a quad's, a line's).
     for c in cells:
@@ -810,7 +925,7 @@ def _sub_cells(cells, slot_of, per_cell, level, rank, sub, conn, parent):
                         b = 0
                         h = 0
                     node = a + q * (b + q * h)
-                    conn[out + corner] = rank[slot * per_cell + node]
+                    conn[out + corner] = lat.point(cells, c, slot, node)
 
 
 # ── The refined dataset ─────────────────────────────────────────────
@@ -904,10 +1019,10 @@ def default_level(data, *fields):
 
 
 def _refined(data, flags, level, fields, elsewhere=None, cut=None):
-    """The cells ``flags`` marks, cut into ``level`` steps along each axis: an
-    unstructured linear dataset of their sub-cells, its geometry and ``fields`` (a
-    dict of names to fields) evaluated at the lattice points (``H1`` and ``L2`` fields
-    of any order; an ``L2`` field is evaluated from one cell at a shared point, the
+    """The cells ``flags`` marks (``None``: every cell), cut into ``level`` steps along
+    each axis: an unstructured linear dataset of their sub-cells, its geometry and
+    ``fields`` (a dict of names to fields) evaluated at the lattice points (``H1`` and
+    ``L2`` fields of any order; an ``L2`` field is evaluated from one cell at a shared point, the
     one every piece chooses alike, so its jumps are not kept), cell fields taken
     from each sub-cell's parent. ``elsewhere`` (i32 per point, optional) flags
     points another part owns: the refined dataset's point field ``SEAM`` is 1 at
@@ -930,35 +1045,76 @@ def _refined(data, flags, level, fields, elsewhere=None, cut=None):
                                              dimension, families[0])
         return refined, parent
     parts = [_refined_family(data, _family_flags(data, flags, family), level, fields,
-                             elsewhere, None, dimension, family) for family in families]
+                             elsewhere, None, dimension, family, joined=True)
+             for family in families]
     return _joined(data, parts)
 
 
-def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_family):
-    """The cells ``flags`` marks, cut into ``level`` steps along each axis: an
-    unstructured linear dataset of their sub-cells, its geometry and ``fields`` (a
-    dict of names to fields) evaluated at the lattice points (``H1`` and ``L2`` fields of any order;
-    an ``L2`` field is evaluated from one cell at a shared point, the one every piece
-    chooses alike, so its jumps are not kept), cell fields taken from each sub-cell's parent.
-    ``elsewhere`` (i32 per point, optional) flags points another part owns: the
-    refined dataset's point field ``SEAM`` is 1 at the lattice corners on them, 0
-    elsewhere. ``cut``, ``(name, levels)``, makes a cut of field ``name`` at
-    ``levels`` put its crossings at the field's roots (``_crossings``).
-    Cells of ``cell_family`` alone (``_refined`` joins the families). Returns
-    ``(refined, parent, keys)``: ``parent`` each sub-cell's cell, ``keys`` each
-    point's lattice id (shared by every family holding it)."""
+def _shared(data, fields, level, cell_family):
+    """Whether every refined cell holding a lattice point gives it the same bits, so
+    that each may write it (``_ByKey``): a corner is its stored position, ghost mark
+    and ``H1`` values; a point on an edge or face is computed from that entity's own
+    data (``_trace_*``, ``_lattice_marks``), alike in every cell holding it, for the
+    geometry and ``H1`` fields on every family but the pyramid (which has no
+    traces); a point inside a cell has one cell. Not so for an ``L2`` field or
+    another evaluated one, whose value at a shared point is its evaluating cell's,
+    nor for a geometry that is not ``H1`` above level 1."""
+    for field in fields.values():
+        space = field.space
+        if isinstance(space, L2) or (not isinstance(space, H1) and space.evaluated):
+            return False
+    if level == 1:
+        return True
+    geometry = data.geometry.space
+    return cell_family != "pyramid" and isinstance(geometry, H1) and geometry.order >= 1
+
+
+#: Whether ``_refined_family`` numbers shared lattice points by key where it may
+#: (``_shared``); off, every entry's key is sorted, as contour's crossings need. For
+#: tests.
+_BY_KEY = True
+
+
+def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_family,
+                    joined=False):
+    """The cells ``flags`` marks (``None``: every cell), cut into ``level`` steps along
+    each axis: an unstructured linear dataset of their sub-cells, its geometry and
+    ``fields`` (a dict of names to fields) evaluated at the lattice points (``H1``
+    and ``L2`` fields of any order; an ``L2`` field is evaluated from one cell at a
+    shared point, the one every piece chooses alike, so its jumps are not kept),
+    cell fields taken from each sub-cell's parent. ``elsewhere`` (i32 per point,
+    optional) flags points another part owns: the refined dataset's point field
+    ``SEAM`` is 1 at the lattice corners on them, 0 elsewhere. ``cut``, ``(name,
+    levels)``, makes a cut of field ``name`` at ``levels`` put its crossings at the
+    field's roots (``_crossings``). Cells of ``cell_family`` alone (``_refined``
+    joins the families). Returns ``(refined, parent, keys)``: ``parent`` each
+    sub-cell's cell, ``keys`` (with ``joined``; else None) each point's lattice id
+    (shared by every family holding it).
+
+    The points are numbered in the order of their keys, one of three ways with the
+    same numbers. An ``L2`` geometry's are each entry's own. Where every cell holding
+    a point gives it the same bits (``_shared``), the keys used are flagged, a byte a
+    key, and their scan numbers them (``_ByKey``): nothing is stored per entry, and
+    nothing sorted. Otherwise, and for a cut's crossings, every entry's key is sorted
+    and each point evaluated by the cell of lowest rank holding it (``_Entries``)."""
     from math import comb
 
     pyramid = cell_family == "pyramid"      # cut into pyramids and tetrahedra
     simplex = cell_family in ("simplex", "wedge")   # table-driven sub-cells
     topology = data.topology
     n = data.num_cells
-    slots = tack.empty((n,), tack.i64)
-    count = exclusive_scan(flags, slots, n) if n else 0
-    slot_of = tack.empty((n,), tack.i64)
-    chosen = tack.empty((max(count, 1),), tack.i64)
-    if n:
-        _place_chosen(flags, slots, slot_of, chosen)
+    if flags is None:
+        # Every cell, each its own slot: nothing stored a cell.
+        count = n
+        slot_of = chosen = _EverySlot()
+    else:
+        slots = tack.empty((n,), tack.i64)
+        count = exclusive_scan(flags, slots, n) if n else 0
+        slot_of = tack.empty((n,), tack.i64)
+        chosen = tack.empty((max(count, 1),), tack.i64)
+        if n:
+            _place_chosen(flags, slots, slot_of, chosen)
+        del slots
     per_cell = {"simplex": comb(level + dimension, dimension),
                 "wedge": comb(level + 2, 2) * (level + 1)}.get(cell_family,
                                                                (level + 1) ** dimension)
@@ -968,52 +1124,86 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
         sub_types, sub_rows = bases.pyramid_subdivision(level)
         per_cell, subs, sub = len(bases.pyramid_lattice(level)), len(sub_types), len(sub_rows)
     total = count * per_cell
-    keys = tack.empty((total,), tack.i64)
-    if count:
-        if isinstance(data.geometry.space, L2):
-            # A discontinuous geometry: cells that share points in the topology need
-            # not meet in space (a periodic mesh's seam, a mesh displaced by a DG
-            # field), so each cell's lattice is its own.
-            _own_keys(keys)
-        elif level == 1 and pyramid:
-            corner_of = tack.array(np.arange(5, dtype=np.int32))
-            for group in topology.groups():
-                if group.count and group.shape is shapes.Pyramid:
-                    _corner_keys(group.view(), slot_of, corner_of, keys)
-        elif level == 1:
-            corner_of = tack.array(np.asarray(bases.dof_tables(
-                next(g.shape for g in topology.groups()
-                     if g.count and _family(g.shape) == cell_family), 1)[1], np.int32))
-            for group in topology.groups():
-                if group.count and _family(group.shape) == cell_family:
-                    _corner_keys(group.view(), slot_of, corner_of, keys)
-        else:
-            space = H1(data, order=level, basis="equispaced")
-            lattice = Field(space, ConstantArray(0.0, space.size, dtype=data.dtype))
-            for group in data.launch_groups("cells", [lattice]):
-                if group.count and _family(group.shape) == cell_family:
-                    # A pyramid's lattice is its H1 nodes of that order, in order (at
-                    # level 2 the first 14 of the 18).
-                    node_of = tack.array(np.arange(per_cell, dtype=np.int32) if pyramid
-                                         else bases.view_order(group.shape, level))
-                    _lattice_keys(data.domain_view("cells", group), lattice.view(group),
-                                  slot_of, per_cell, node_of, keys)
-    by_key = argsort(keys) if total else tack.empty((0,), tack.i64)
-    first = tack.zeros((total,), tack.i32)
-    numbers = tack.empty((total,), tack.i64)
-    rank = tack.empty((total,), tack.i64)
-    starts = tack.empty((total,), tack.i32)
-    ranks = None
-    points = 0
-    if total:
-        _run_starts(keys, by_key, starts)
-        points = exclusive_scan(starts, numbers, total)
-        _ranks(by_key, starts, numbers, rank)
-        ranks = _cell_ranks(data, slot_of, chosen, count)
-        _evaluators(by_key, starts, per_cell, ranks, first)
+    own = isinstance(data.geometry.space, L2)
+    # The keys: a lattice point's id, shared by every cell holding it.
+    lattice = corner_of = None
+    if level == 1:
+        corner_of = tack.array(np.arange(5, dtype=np.int32) if pyramid else np.asarray(
+            bases.dof_tables(next(g.shape for g in topology.groups()
+                                  if g.count and _family(g.shape) == cell_family), 1)[1],
+            np.int32)) if count else None
+    else:
+        space = H1(data, order=level, basis="equispaced")
+        lattice = Field(space, ConstantArray(0.0, space.size, dtype=data.dtype))
+    node_tables = {}
+
+    def node_of(shape):
+        # A pyramid's lattice is its H1 nodes of that order, in order (at level 2 the
+        # first 14 of the 18).
+        if shape not in node_tables:
+            node_tables[shape] = tack.array(np.arange(per_cell, dtype=np.int32) if pyramid
+                                            else bases.view_order(shape, level))
+        return node_tables[shape]
+
+    def keys_of(group):
+        return _Corners(corner_of) if level == 1 else \
+            _Nodes(lattice.view(group), node_of(group.shape))
+
+    span = data.num_points if level == 1 else lattice.space.size
+    by_key = first = numbers = rank = starts = ranks = keys = None
+    if own and cut is None:
+        # A discontinuous geometry: cells that share points in the topology need not
+        # meet in space (a periodic mesh's seam, a mesh displaced by a DG field), so
+        # each cell's lattice is its own.
+        points = total
+        own_points = _Own(per_cell)
+        lat_of = lambda group: own_points
+    elif (cut is None and not own and _BY_KEY and _shared(data, fields, level, cell_family)
+          and span <= 4 * max(total, 1)):
+        used = tack.zeros((span,), tack.u8)
+        for group in data.launch_groups("cells", []):
+            if count and group.count and _family(group.shape) == cell_family:
+                _mark_used(data.domain_view("cells", group), keys_of(group), slot_of,
+                           per_cell, used)
+        point_of = tack.empty((span,), ids.at_least(tack.i32, span))
+        points = exclusive_scan(used, point_of, span) if span else 0
+        del used
+        # A group of another family (whose cells have no slot) reads none: any map.
+        lat_of = lambda group: (_ByKey(keys_of(group), point_of)
+                                if _family(group.shape) == cell_family else _Own(per_cell))
+    else:
+        keys = tack.empty((total,), tack.i64)
+        if count:
+            if own:
+                _own_keys(keys)
+            elif level == 1:
+                for group in topology.groups():
+                    if group.count and _family(group.shape) == cell_family:
+                        _corner_keys(group.view(), slot_of, corner_of, keys)
+            else:
+                for group in data.launch_groups("cells", [lattice]):
+                    if group.count and _family(group.shape) == cell_family:
+                        _lattice_keys(data.domain_view("cells", group), lattice.view(group),
+                                      slot_of, per_cell, node_of(group.shape), keys)
+        by_key = argsort(keys) if total else tack.empty((0,), tack.i64)
+        first = tack.zeros((total,), tack.i32)
+        numbers = tack.empty((total,), tack.i64)
+        rank = tack.empty((total,), tack.i64)
+        starts = tack.empty((total,), tack.i32)
+        points = 0
+        if total:
+            _run_starts(keys, by_key, starts)
+            points = exclusive_scan(starts, numbers, total)
+            _ranks(by_key, starts, numbers, rank)
+            ranks = _cell_ranks(data, slot_of, chosen, count)
+            _evaluators(by_key, starts, per_cell, ranks, first)
+        entries = _Entries(first, rank, per_cell)
+        lat_of = lambda group: entries
+
     geometry = tack.empty((points,), tack.vec(3, data.dtype))
     size = sub if pyramid else subs * sub            # connectivity a cell
-    idt = ids.at_least(data.id_dtype, max(points, count * size))
+    # 12 ids a cell, as UnstructuredTopology sizes them: given i32 past that, it refused.
+    idt = ids.at_least(data.id_dtype, max(points, count * size, 12 * count * subs))
     conn = tack.empty((count * size,), idt)
     parent = tack.empty((count * subs,), data.id_dtype)
     steps = tack.empty((level + 1,), data.dtype)
@@ -1039,24 +1229,26 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
             if group.count and _family(group.shape) == cell_family:
                 cells = data.domain_view("cells", group)
                 _positions(cells, slot_of, per_cell, ijk[group.root], steps,
-                           corner_at[group.root], first, rank, geometry)
+                           corner_at[group.root], lat_of(group), geometry)
                 if pyramid:
                     # Positions, at the lattice's nodes; no entity traces (each point
                     # is evaluated once, by the cell every piece chooses alike).
                     _sub_pyramids(cells, slot_of, per_cell, subs, size,
-                                  tack.array(np.asarray(sub_rows)), rank, conn, parent)
+                                  tack.array(np.asarray(sub_rows)), lat_of(group), conn,
+                                  parent)
                     continue
-                lattice = _lattice_tables(group.shape, level)
+                tables = _lattice_tables(group.shape, level)
+                lat = lat_of(group)
                 order = data.geometry.space.order if isinstance(data.geometry.space, H1) else 0
                 if simplex:
                     if order == 1:
                         _trace_simplex_straight(cells, slot_of, per_cell, level, steps,
-                                                *lattice, first, rank, geometry)
+                                                *tables, lat, geometry)
                     elif order >= 2:
                         edge_nodes, face_nodes = _entity_tables(group.shape, order)
                         family = data.geometry.space.basis or "equispaced"
                         _trace_simplex_curved(
-                            cells, slot_of, per_cell, level, steps, *lattice, first, rank,
+                            cells, slot_of, per_cell, level, steps, *tables, lat,
                             edge_nodes, face_nodes, _face_stride(group.shape, order),
                             tack.array(bases.view_index(
                                 group.shape, order,
@@ -1067,26 +1259,26 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
                     table = tack.array(np.ascontiguousarray(
                         bases.wedge_subdivision(level) if cell_family == "wedge" else
                         bases.simplex_subdivision(group.shape, level)).reshape(-1))
-                    _sub_simplices(cells, slot_of, per_cell, subs, sub, table, rank, conn,
+                    _sub_simplices(cells, slot_of, per_cell, subs, sub, table, lat, conn,
                                    parent)
                     continue
                 if order == 1:
-                    _trace_straight(cells, slot_of, per_cell, level, steps, *lattice, first, rank,
+                    _trace_straight(cells, slot_of, per_cell, level, steps, *tables, lat,
                                     geometry)
                 elif order >= 2:
                     edge_nodes, face_nodes = _entity_tables(group.shape, order)
-                    _trace_curved(cells, slot_of, per_cell, level, steps, *lattice, first, rank,
+                    _trace_curved(cells, slot_of, per_cell, level, steps, *tables, lat,
                                   edge_nodes, face_nodes, order + 1,
                                   int(data.geometry.space.basis == bases.BERNSTEIN), geometry)
-                _sub_cells(cells, slot_of, per_cell, level, rank, sub, conn, parent)
+                _sub_cells(cells, slot_of, per_cell, level, lat, sub, conn, parent)
     if pyramid:
         types = tack.empty((count * subs,), tack.u8)
         offsets = tack.empty((count * subs + 1,), idt)
-        starts = np.concatenate([[0], np.cumsum(np.where(np.asarray(sub_types)
+        pattern = np.concatenate([[0], np.cumsum(np.where(np.asarray(sub_types)
                                                           == int(shapes.PYRAMID), 5, 4))])
         if count:
             _pattern_rows(tack.array(np.asarray(sub_types, np.uint8)),
-                          tack.array(starts[:-1].astype(np.int64)), subs, size, count,
+                          tack.array(pattern[:-1].astype(np.int64)), subs, size, count,
                           types, offsets)
         else:
             offsets.fill(0)                  # no cells: _pattern_rows writes no end
@@ -1110,7 +1302,7 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
                               and not arrays.width_of(field.values)
                               and out.dtype == u.basis_nodes.dtype else _values)
                     kernel(cells, u, slot_of, per_cell, ijk[group.root], steps,
-                           corner_at[group.root], first, rank, out)
+                           corner_at[group.root], lat_of(group), out)
                     if isinstance(field.space, H1) and simplex:
                         # A continuous field's shared points from their entities' values.
                         order = field.space.order
@@ -1118,7 +1310,7 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
                         family = field.space.basis or "equispaced"
                         _trace_simplex_values(
                             cells, u, slot_of, per_cell, level, steps,
-                            *_lattice_tables(group.shape, level), first, rank, edge_nodes,
+                            *_lattice_tables(group.shape, level), lat_of(group), edge_nodes,
                             face_nodes, _face_stride(group.shape, order),
                             tack.array(bases.view_index(group.shape, order,
                                                         field.space._any_order(group.shape))),
@@ -1131,7 +1323,7 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
                         edge_nodes, face_nodes = _entity_tables(group.shape, order)
                         family = field.space.basis or "gauss_lobatto"
                         _trace_values(cells, u, slot_of, per_cell, level, steps,
-                                      *_lattice_tables(group.shape, level), first, rank,
+                                      *_lattice_tables(group.shape, level), lat_of(group),
                                       edge_nodes, face_nodes,
                                       tack.array(bases.view_index(
                                           group.shape, order,
@@ -1146,11 +1338,11 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
     if data._ghosts_lost:
         refined._ghosts_lost = data._ghosts_lost
     elif data.ghosts is not None:
-        refined.ghosts = _refined_marks(data, slot_of, per_cell, level, first, rank, parent,
+        refined.ghosts = _refined_marks(data, slot_of, per_cell, level, lat_of, parent,
                                         points)
     if elsewhere is not None:
         refined.fields[SEAM] = _seam(data, refined, elsewhere, slot_of, per_cell, level,
-                                     first, rank)
+                                     lat_of)
     for name, values in point_fields.items():
         refined.fields[name] = Field(H1(refined), values, fields[name].unit)
     for name, field in fields.items():
@@ -1166,10 +1358,20 @@ def _refined_family(data, flags, level, fields, elsewhere, cut, dimension, cell_
         refined._crossings = Crossings(data, level, by_key, starts, numbers, points,
                                        per_cell, chosen, ranks, fields[name],
                                        refined.fields[name].values, levels, sources)
+    if not joined:
+        return refined, parent, None
     point_keys = tack.empty((points,), tack.i64)
-    if total:
-        _point_keys(keys, first, rank, point_keys)
+    if keys is not None:
+        if total:
+            _point_keys(keys, first, rank, point_keys)
+    elif own:
+        if points:
+            _own_keys(point_keys)
+    elif points:
+        _keys_of_points(point_of, points, point_keys)
     return refined, parent, point_keys
+
+
 
 
 @tack.kernel
@@ -1187,8 +1389,10 @@ def _keep_flags(cells, flags, out):
 
 
 def _family_flags(data, flags, family):
-    """``flags`` on the cells of ``family``, 0 on the others."""
+    """``flags`` (``None``: every cell) on the cells of ``family``, 0 on the others."""
     out = tack.zeros((data.num_cells,), tack.i32)
+    if flags is None:
+        flags = ConstantArray(1, data.num_cells, dtype=tack.i32)
     for group in data.launch_groups("cells", []):
         if group.count and _family(group.shape) == family:
             _keep_flags(data.domain_view("cells", group), flags, out)
@@ -1251,7 +1455,7 @@ def _joined(data, parts):
     cells = [part[0].num_cells for part in parts]
     conns = [part[0].topology.connectivity for part in parts]
     sizes = [size_of(c) for c in conns]
-    idt = ids.at_least(data.id_dtype, max(points, sum(sizes)))
+    idt = ids.at_least(data.id_dtype, max(points, sum(sizes), 12 * sum(cells)))
     connectivity = tack.empty((sum(sizes),), idt)
     types = tack.empty((sum(cells),), tack.u8)
     offsets = tack.empty((sum(cells) + 1,), idt)
@@ -1319,9 +1523,10 @@ def _element(values):
     return dtype if not width or width == 1 else tack.vec(width, dtype)
 
 
-def _refined_marks(data, slot_of, per_cell, level, first, rank, parent, points):
+def _refined_marks(data, slot_of, per_cell, level, lat_of, parent, points):
     """The refined dataset's ghost marks: a sub-cell its parent's, a lattice point by
-    the rules ``carry`` gives points it makes (``_lattice_marks``)."""
+    the rules ``carry`` gives points it makes (``_lattice_marks``; ``lat_of``, a group's
+    map of entries to points)."""
     from tack.dataset.ghosts import Ghosts
 
     ghosts = data.ghosts
@@ -1337,7 +1542,7 @@ def _refined_marks(data, slot_of, per_cell, level, first, rank, parent, points):
             if group.count:
                 kind, entity, _, _, _ = bases.dof_tables(group.shape, level)
                 _lattice_marks(data.domain_view("cells", group), slot_of, per_cell,
-                               tack.array(kind), tack.array(entity), first, rank,
+                               tack.array(kind), tack.array(entity), lat_of(group),
                                ghosts.points, cell_marks, points_out)
     return Ghosts(cells=cells_out, points=points_out)
 
@@ -1346,7 +1551,7 @@ def _refined_marks(data, slot_of, per_cell, level, first, rank, parent, points):
 SEAM = "__seam__"
 
 
-def _seam(data, refined, elsewhere, slot_of, per_cell, level, first, rank):
+def _seam(data, refined, elsewhere, slot_of, per_cell, level, lat_of):
     """A point field of ``refined``: 1 at the lattice corners on points ``elsewhere``
     flags, 0 elsewhere (in the geometry's type, so a filter carries it)."""
     out = tack.zeros((refined.num_points,), data.dtype)
@@ -1355,7 +1560,8 @@ def _seam(data, refined, elsewhere, slot_of, per_cell, level, first, rank):
             kind, entity, _, _, _ = bases.dof_tables(group.shape, level)
             _seam_marks(data.domain_view("cells", group), slot_of, per_cell,
                         tack.array(np.asarray(kind, np.int32)),
-                        tack.array(np.asarray(entity, np.int32)), first, rank, elsewhere, out)
+                        tack.array(np.asarray(entity, np.int32)), lat_of(group), elsewhere,
+                        out)
     return Field(H1(refined), out)
 
 
@@ -1458,10 +1664,7 @@ def subdivide(data, level=None, fields=None, level_field=False):
         else int(level)
     if level < 1:
         raise ValueError(f"subdivide's level is at least 1, not {level}")
-    flags = tack.empty((data.num_cells,), tack.i32)
-    if data.num_cells:
-        for_each(_all_cells, data, "cells", flags)
-    refined, _ = _refined(data, flags, level, {name: data.fields[name] for name in names})
+    refined, _ = _refined(data, None, level, {name: data.fields[name] for name in names})
     return refined
 
 
@@ -1581,14 +1784,31 @@ def split_by_range(data, field, lower, upper, subdivision, tolerance, fields, cu
     return PartitionedDataSet([_keep_cells(data, whole, fields), part])
 
 
+def _subdivided_size(box, level, keys):
+    """``(points, cells)`` of ``subdivide(box, level, keys)`` for an image box: a cell
+    makes level^d sub-cells, and every node of the lattice's ``H1`` space is a point
+    (every point of an image is some cell's)."""
+    if not box.num_cells:
+        return 0, 0
+    if level is None:
+        level = default_level(box, *(box.fields[name] for name in selected(box, keys)))
+    level = max(int(level), 1)          # subdivide refuses the rest
+    points = box.num_points if level == 1 else \
+        H1(box, order=level, basis="equispaced").size
+    return points, box.num_cells * level ** box.topology.dimension
+
+
 def _subdivided_hierarchy(amr, level, fields, level_field):
     """``subdivide`` of each of the hierarchy's boxes, joined box after box
     (``box_set.appended``: one frame, the boxes' marks), each new cell's level a cell
     field ``level`` on request; one dataset a rank, a rank without boxes an empty one
-    made as the others' are (``box_set.like_others``). The boxes are cut inside
-    ``partitioned.agree``, which also gathers each rank's layout: an error on one rank
-    (a field another rank's boxes have) is raised on every rank, none left waiting."""
-    from tack.dataset.box_set import appended, field_keys, layout_of, like_others
+    made as the others' are (``box_set.like_others``). The joined dataset is sized
+    first (``_subdivided_size``) and each box's written into it as it is made
+    (``box_set.Appending``), so no more than one box's is held beside it. The boxes
+    are cut inside ``partitioned.agree``, which also gathers each rank's layout: an
+    error on one rank (a field another rank's boxes have) is raised on every rank,
+    none left waiting."""
+    from tack.dataset.box_set import Appending, field_keys, layout_of, like_others
     from tack.dataset.dataset import Field
     from tack.dataset.partitioned import PartitionedDataSet, agree
     from tack.dataset.spaces import Constant
@@ -1600,14 +1820,16 @@ def _subdivided_hierarchy(amr, level, fields, level_field):
         if level_field and any("level" in box.fields for _, box in amr):
             raise ValueError("level_field adds a cell field 'level', which the boxes have "
                              "already: rename theirs, or leave level_field off")
-        pieces = []
+        sizes = [_subdivided_size(box, level, keys) for _, box in amr]
+        out = Appending(sum(s[0] for s in sizes), sum(s[1] for s in sizes))
         for box_level, box in amr:
             piece = subdivide(box, level, keys)
             if level_field:
                 piece.fields["level"] = Field(Constant(piece), tack.full(
                     (piece.num_cells,), box_level, tack.i32, device=piece.device))
-            pieces.append(piece)
-        made["out"] = appended(pieces)
+            out.add(piece)
+            del piece
+        made["out"] = out.finish()
         return layout_of(made["out"])
 
     layouts = agree(amr.world, cut)

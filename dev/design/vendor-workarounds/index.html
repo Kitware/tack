@@ -6264,11 +6264,18 @@ end: they follow from the contract, and no vendor fix would remove them.</p>
 <td><code>test_hip_comgr.py</code></td>
 </tr>
 <tr>
-<td>Where comgr cannot find a header the preamble includes, Tack warns once and compiles through hipRTC for the rest of the process.</td>
-<td>ROCm 7.0.2 on an MI300X host (mustafar-rocm, 2026-12-06), where another ROCm's alternatives pointed <code>/opt/rocm-7.0.2/llvm</code> at clang 23</td>
-<td>comgr (clang 20) looks for <code>__clang_hip_runtime_wrapper.h</code> under <code>&lt;ROCm&gt;/llvm/lib/clang/20/include</code>, which was not there; hipRTC's header is built in and was unaffected. Without the switch, every kernel was a failed comgr compile, then hipRTC, then a false entry in <code>_comgr_refused</code>. The warning names the remedy: <code>LLVM_PATH=&lt;ROCm&gt;/lib/llvm</code> or <code>ROCM_PATH=&lt;ROCm&gt;</code> points comgr at its own clang (checked there 2026-12-15).</td>
-<td><code>hip_comgr.HeadersNotFound</code>, <code>hip_comgr._turn_off</code></td>
-<td><code>test_hip_comgr.py</code> (<code>test_missing_headers_warn_once_and_switch_to_hiprtc</code>)</td>
+<td>Where comgr cannot find a header the preamble includes, Tack names clang's header directory beside the loaded comgr (<code>&lt;ROCm&gt;/lib/llvm/lib/clang/&lt;version&gt;</code>, <code>-resource-dir</code>) and compiles again; where that is not to be found, it warns once and compiles through hipRTC for the rest of the process.</td>
+<td>ROCm 7.2.4's image (<code>rocm/dev-ubuntu-24.04:7.2.4</code>) on an MI210 (gfx90a, 2026-12-24); ROCm 7.0.2 on an MI300X host (mustafar-rocm, 2026-12-06), where another ROCm's alternatives pointed <code>/opt/rocm-7.0.2/llvm</code> at clang 23</td>
+<td>clang's <code>__clang_hip_runtime_wrapper.h</code> is on disk, not built in as hipRTC's header is. 7.2.4's comgr does not find it though it is in place, and <code>ROCM_PATH</code> does not help; on the MI300X host comgr (clang 20) looked under a clang 23. Without the switch, every kernel was a failed comgr compile, then hipRTC, then a false entry in <code>_comgr_refused</code>. The warning names the remedy left, <code>LLVM_PATH=&lt;ROCm&gt;/lib/llvm</code>.</td>
+<td><code>hip_comgr._find_resource_dir</code>, <code>hip_comgr.HeadersNotFound</code>, <code>hip_comgr._turn_off</code></td>
+<td><code>test_hip_comgr.py</code> (<code>test_comgr_is_shown_the_headers_it_lost</code>, <code>test_missing_headers_warn_once_and_switch_to_hiprtc</code>)</td>
+</tr>
+<tr>
+<td>A source goes to hipRTC without its <code>#include &lt;hip/hip_runtime.h&gt;</code>.</td>
+<td>ROCm 7.2.4's image on an MI210 (2026-12-24)</td>
+<td>hipRTC includes the runtime's header itself (<code>hiprtc_runtime.h</code>), and 7.2.4's finds no file of that name: "fatal error: 'hip/hip_runtime.h' file not found" for every kernel. The line is left blank, so that diagnostics keep their line numbers.</td>
+<td><code>hip_backend._compile_with_hiprtc</code></td>
+<td><code>test_hip_comgr.py</code>, on ROCm 7.2</td>
 </tr>
 <tr>
 <td><code>AMD_COMGR_CACHE</code> is set to 0 when <code>hip_backend</code> is imported, unless set already.</td>

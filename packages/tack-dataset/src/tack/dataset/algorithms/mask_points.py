@@ -3,8 +3,7 @@
 
 """``mask_points``: every ``stride``-th point (0, stride, 2 * stride, ...) as vertex cells, as Viskores' ``MaskPoints``."""
 
-import tack
-from tack.dataset.algorithms._extract import _every, _select_points
+from tack.dataset.algorithms._extract import _Every, _select_points
 from tack.runtime.dispatch import on_inputs_device
 
 __all__ = ['mask_points']
@@ -56,7 +55,4 @@ def mask_points(data, stride, fields=None, level=None, level_field=False):
 def _stride_flags(data, stride):
     if int(stride) < 1:
         raise ValueError(f"stride must be at least 1, not {stride!r}")
-    flags = tack.empty((data.num_points,), tack.i32)
-    if data.num_points:
-        _every(flags, int(stride))
-    return flags
+    return _Every(int(stride), data.num_points)

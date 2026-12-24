@@ -72,12 +72,12 @@ def remove_ghosts(data, fields=None):
     ghosts = data.ghosts
     if ghosts is None or ghosts.cells is None:
         return data
-    keep = tack.empty((data.num_cells,), tack.i32)
+    keep = tack.empty((data.num_cells,), tack.u8)
     if data.num_cells:
         _unmarked(ghosts.cells, Ghosts.SKIPPED_CELLS, keep)
     owned = None
     if ghosts.points is not None:
-        owned = tack.empty((data.num_points,), tack.i32)
+        owned = tack.empty((data.num_points,), tack.u8)
         if data.num_points:
             _unmarked(ghosts.points, Ghosts.DUPLICATEPOINT, owned)
     if isinstance(data.topology, StructuredTopology):

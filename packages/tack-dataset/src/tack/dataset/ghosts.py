@@ -30,8 +30,7 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.algorithms.scan import exclusive_scan
-from tack.arrays import materialize, size_of
+from tack.arrays import _Implicit, _metadata, materialize, size_of
 from tack.runtime.dispatch import (
     as_device,
     backend_of,
@@ -250,10 +249,19 @@ class Ghosts:
         return f"Ghosts({', '.join(parts)})"
 
 
-@tack.kernel
-def _keep(marks, skipped, flags):
-    for i in range(flags.shape[0]):
-        flags[i] = 1 if (marks[i] & skipped) == 0 else 0
+@tack.device_class
+class _Owned(_Implicit):
+    """1 for an entry ``marks`` leaves owned (none of the bits ``skipped``), else 0:
+    a flag an entry, read from the marks where they are, stored nowhere."""
+
+    def __init__(self, marks, skipped):
+        self.marks = marks
+        self.skipped = int(skipped)
+        _metadata(self, size_of(marks), None, tack.i32)
+
+    @tack.func
+    def get(self, i):
+        return 1 if (tack.i32(self.marks[i]) & self.skipped) == 0 else 0
 
 
 @tack.kernel
@@ -273,13 +281,6 @@ def _keep_cells(marks, skipped, per_cell, flags):
         keep = 1 if (marks[c] & skipped) == 0 else 0
         for k in range(per_cell):
             flags[k * n + c] = keep
-
-
-@tack.kernel
-def _kept(flags, slots, ids):
-    for i in range(flags.shape[0]):
-        if flags[i] == 1:
-            ids[slots[i]] = i
 
 
 def refuse_lost(data, space):
@@ -357,28 +358,27 @@ def owned_values(data, field):
                                   "not decided yet; this dataset has ghost marks")
     if marks is None:
         return values
-    flags = tack.empty((n,), tack.i32)
     if isinstance(space, L2):
+        # Several values a cell: a byte a value.
+        flags = tack.empty((n,), tack.u8)
         if marks.shape[0] and space.layout == "cells":
             _keep_cells(marks, skipped, space.size // marks.shape[0], flags)
         elif marks.shape[0]:
             _keep_blocks(marks, skipped, space.offsets, flags)
-    elif n:
-        _keep(marks, skipped, flags)
+    else:
+        flags = _Owned(marks, skipped)
     ids = _flagged_ids(flags, n, data.id_dtype)
     return values if ids is None else _take(values, ids)
 
 
 def _flagged_ids(flags, n, id_dtype):
-    """The indices of ``flags`` that are 1, in order, or None where all ``n`` are."""
-    slots = tack.empty((n,), id_dtype)
-    count = exclusive_scan(flags, slots, n) if n else 0
-    if count == n:
-        return None
-    ids = tack.empty((count,), id_dtype)
-    if count:
-        _kept(flags, slots, ids)
-    return ids
+    """The indices of ``flags`` (stored or implicit) that are 1, in order, or None
+    where all ``n`` are: counted by chunks first, so only a count a chunk and the
+    ids are stored (`_extract._count_flags`), nothing an entry."""
+    from tack.dataset.algorithms._extract import _count_flags, _write_flags
+
+    at, count = _count_flags(flags, n, id_dtype)
+    return None if count == n else _write_flags(flags, n, at, count, id_dtype)
 
 
 @on_inputs_device
@@ -388,11 +388,7 @@ def owned_ids(marks, skipped, id_dtype):
     ``SKIPPED_POINTS``), in order; None where it leaves all of them. What
     `owned_values` takes, for a caller with several arrays on the same entries
     (values and their weights) or with marks of its own (an AMR level's)."""
-    n = marks.shape[0]
-    flags = tack.empty((n,), tack.i32)
-    if n:
-        _keep(marks, skipped, flags)
-    return _flagged_ids(flags, n, id_dtype)
+    return _flagged_ids(_Owned(marks, skipped), marks.shape[0], id_dtype)
 
 
 # ── What filters make: the marks carried ────────────────────────────
@@ -767,7 +763,7 @@ def visible(data, *arguments):
     ghosts = data.ghosts
     if ghosts is None or not _has(ghosts.cells, Ghosts.MASKED_CELLS):
         return (data, *arguments) if arguments else data
-    from tack.dataset.algorithms._extract import _keep_cells
+    from tack.dataset.algorithms._extract import _all_cells, _keep_cells
 
     names = {}
     for k, argument in enumerate(arguments):
@@ -780,9 +776,7 @@ def visible(data, *arguments):
     if names:
         source = DataSet(data.topology, data.geometry, fields={**data.fields, **names},
                          sets=dict(data.sets), ghosts=data.ghosts, **data._frame())
-    keep = tack.empty((data.num_cells,), tack.i32)
-    keep.fill(1)
-    out = _keep_cells(source, keep)
+    out = _keep_cells(source, _all_cells(data))
     if not arguments:
         return out
     carried = {id(a): out.fields.pop(name) for name, a in names.items() if name in out.fields}

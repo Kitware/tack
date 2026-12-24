@@ -42,3 +42,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [AMR box sets over per-box arrays](box-set-tables.md) | [#583](https://github.com/Kitware/tack/issues/583) | Proposed |
 | [Octrees: filters, distributed forests and rendering](octrees.md) | [#498](https://github.com/Kitware/tack/issues/498) | Proposed |
 | [AMR filters' working memory](amr-filters-memory.md) | [#718](https://github.com/Kitware/tack/issues/718) | Proposed |
+| [The enriched order-2 basis (VTK's F2)](enriched-basis.md) | [#666](https://github.com/Kitware/tack/issues/666) | Proposed |

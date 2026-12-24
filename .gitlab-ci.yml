@@ -115,7 +115,7 @@ test:frank-cuda:
 # (intel-ocloc) in the image, and the GPU driver from the host; it has no extra,
 # so none is synced. The user-space driver is Intel's current one, from the PPA
 # that the runner mothra takes its own from: with Ubuntu 24.04's (23.43, of
-# 2023), 4 of 6 runs gave wrong values, in other tests each time (2026-12-24).
+# 2023), 4 of 12 runs gave wrong values, in other tests each time (2026-12-24).
 test:frank-level-zero:
   extends: [.gpu-test]
   tags:

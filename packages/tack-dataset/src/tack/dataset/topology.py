@@ -883,6 +883,25 @@ class _Topology:
         """A copy on ``target`` (a `tack.Device`), from its arrays copied there."""
         raise NotImplementedError
 
+    def release_locator(self):
+        """Drops the cell locator it keeps, and the face neighbours kept for its walk.
+
+        ``probe``, ``advect``, ``streamlines`` and ``voxelize`` build a
+        `CellLocator` for its cells when given none, and keep it here, for the
+        next call on the same positions: its cell bins, about 6 ids a cell (the
+        boxes too for a curved geometry), counted by ``tack.memory_info``
+        (``CellLocator.nbytes``). It is the one structure a topology keeps for
+        later calls. The next call that needs it builds it again.
+
+        Returns
+        -------
+        _Topology
+            This topology.
+        """
+        for name in ("_locator", "_cell_neighbors"):
+            self.__dict__.pop(name, None)
+        return self
+
     @on_inputs_device
     def point_links(self):
         """Each point's cell corners: ``(offsets, entries)``, CSR by point in

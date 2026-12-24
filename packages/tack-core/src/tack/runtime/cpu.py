@@ -847,10 +847,10 @@ _PARALLEL_FILL_MIN_BYTES = 256 << 10
 
 
 def _create_target_machine():
-    """Create a target machine for the host CPU with full feature support."""
+    """Create a target machine for the host CPU with full feature support
+    (`cpu_pool.host_target`)."""
     target = llvm.Target.from_default_triple()
-    cpu = llvm.get_host_cpu_name()
-    features = llvm.get_host_cpu_features().flatten()
+    cpu, features = cpu_pool.host_target()
     return target.create_target_machine(cpu=cpu, features=features, opt=3)
 
 
@@ -917,11 +917,11 @@ def _load_kernel(engine, func_ptr, ir_func: ir.IRFunction) -> CompiledKernel:
 
 
 def _cache_target() -> str:
-    """What the object code depends on: LLVM, the target and the host CPU."""
+    """What the object code depends on: LLVM, the target and the CPU compiled for."""
     import llvmlite
+    cpu, features = cpu_pool.host_target()
     return (f"llvmlite {llvmlite.__version__}; llvm {llvm.llvm_version_info}; "
-            f"{llvm.get_process_triple()}; {llvm.get_host_cpu_name()}; "
-            f"{llvm.get_host_cpu_features().flatten()}")
+            f"{llvm.get_process_triple()}; {cpu}; {features}")
 
 
 def _linux_core_count() -> int | None:

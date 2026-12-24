@@ -480,3 +480,49 @@ def test_cell_values_onto_a_grids_points_go_by_index(backend, dims, monkeypatch)
         for n in ours:
             assert ours[n].dtype == theirs[n].dtype
             assert np.array_equal(ours[n].view(np.uint8), theirs[n].view(np.uint8)), (dims, n)
+
+
+@pytest.mark.parametrize("mesh", ["tetrahedra", "hexahedra and polyhedra", "polyhedra"])
+def test_onto_points_reads_each_corner_where_the_links_do(mesh, monkeypatch, f64_backend):
+    """Onto the points, each cell's value at each corner is read where the point links
+    read it, not stored a value a corner (#720): the same bits as stored, of cell
+    data and of a discontinuous field, on a mesh of one shape, with polyhedra beside
+    the shapes, and of polyhedra alone (each entry's cell found from its entry)."""
+    import importlib
+
+    from test_mixed_cells import _located
+
+    module = importlib.import_module("tack.dataset.algorithms.project")
+    shaped, mixed, every, _, _ = _located(distorted=True)
+    data = {"tetrahedra": td.tetrahedralize(shaped), "hexahedra and polyhedra": mixed,
+            "polyhedra": every}[mesh]
+    c = np.cos(np.arange(data.num_cells, dtype=float))
+    data.fields["c"] = td.Field(td.Constant(data), tack.array(np.c_[c, c * c, -c],
+                                                              tack.vec3(tack.f64)))
+    names = ["c"]
+    if mesh == "tetrahedra":
+        data.fields["l"] = td.interpolate(data, _bilinear, td.L2(data, order=1),
+                                          dtype=tack.f64)
+        names.append("l")
+    for name in names:
+        ours = td.project(data, name, td.H1(data)).values.numpy()
+        with monkeypatch.context() as m:
+            m.setattr(module, "_corner_contributions_read", lambda *args: None)
+            if mesh == "polyhedra":
+                m.setattr(module, "Permutation", lambda owners, values: _stored(owners, values))
+            theirs = td.project(data, name, td.H1(data)).values.numpy()
+        assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8)), (mesh, name)
+
+
+@tack.func
+def _bilinear(x):
+    return x[0] * x[1] + x[2] * x[2]
+
+
+def _stored(owners, values):
+    """Each entry's cell's value, stored a value an entry."""
+    from tack.arrays import materialize
+
+    rows = np.asarray(materialize(values).numpy())
+    at = np.asarray(materialize(owners).numpy()).astype(np.int64)
+    return tack.array(rows[at], tack.vec3(tack.f64) if rows.ndim == 2 else tack.f64)

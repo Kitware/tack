@@ -6,6 +6,7 @@ quantities derived from them, against VTK's vtkGradientFilter and
 vtkCellDerivatives."""
 
 import importlib
+import re
 
 import numpy as np
 import pytest
@@ -395,3 +396,287 @@ def test_a_vectors_cell_gradients_are_its_components_bit_for_bit(make):
         data.fields[f"u{k}"] = td.Field(td.H1(data), tack.array(np.ascontiguousarray(u[:, k])))
         np.testing.assert_array_equal(whole[:, 3 * k:3 * k + 3],
                                       td.gradients(data, f"u{k}").values.numpy())
+
+
+# ── Point gradients computed where the links read them (#720, D5) ───
+
+def _stored(data, name, monkeypatch):
+    """Gradients of ``name`` at the points through every corner's gradient stored first
+    (`_corner_rows`, `_at_points`): the path a field whose space splits a shape's cells
+    still takes, and every field's before D5."""
+    module = importlib.import_module("tack.dataset.algorithms.gradients")
+    with monkeypatch.context() as m:
+        m.setattr(module, "_corner_means", lambda *args: None)
+        m.setattr(module, "_grid_corners", lambda data, field: False)
+        return td.gradients(data, name, at="points").values.numpy()
+
+
+def _with_fields(data, dtype=np.float64):
+    x = data.positions().astype(np.float64)
+    s = np.sin(x[:, 0]) * x[:, 1] + x[:, 2] ** 2 + 0.3 * np.cos(3 * x[:, 1])
+    v = np.c_[np.sin(x[:, 1]) * x[:, 2], x[:, 0] * x[:, 2] - x[:, 1] ** 3,
+              np.cos(x[:, 0] + x[:, 2])]
+    data.fields["s"] = td.Field(td.H1(data), tack.array(s.astype(dtype)))
+    data.fields["v"] = td.Field(td.H1(data), tack.array(
+        np.ascontiguousarray(v.astype(dtype)), tack.vec3(tack.f32 if dtype == np.float32
+                                                         else tack.f64)))
+    return data
+
+
+def _curvilinear(dims=(7, 6, 5), bad=False, dtype=tack.f64):
+    grid = td.uniform_grid(dims, dtype=tack.f64)
+    x = grid.positions().copy()
+    x = x + 0.12 * np.c_[np.sin(2 * x[:, 1]), np.cos(x[:, -1]), np.sin(x[:, 0])]
+    if bad and len(dims) == 3:
+        nx, ny = dims[0], dims[1]
+        x[1] = x[0] + (x[2] - x[0]) * 0.5            # a corner on a straight edge: flat
+        x[2 * nx * ny + 2 * nx + 3] += [1.6, 1.4, 1.2]  # a cell folded over
+    elif bad:
+        x[dims[0] + 1] = x[dims[0]]                    # an edge of no length: no area
+    return td.DataSet(grid.topology, x.astype(dtype.numpy_dtype), dtype=dtype)
+
+
+def _pole(flat=False, n=300, id_dtype=tack.i32):
+    """``n`` tetrahedra round one pole, which has more links than a thread sums alone
+    (segment_reduce's chunks); with ``flat``, one tetrahedron of no volume."""
+    angles = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    points = np.vstack([[0, 0, 1.0], [0, 0, -0.2], np.c_[np.cos(angles), np.sin(angles),
+                                                         np.zeros(n)]])
+    if flat:
+        points[3] = points[2]
+    connectivity = np.ravel([[0, 2 + i, 2 + (i + 1) % n, 1] for i in range(n)])
+    topology = td.UnstructuredTopology(np.full(n, 10, np.uint8), np.arange(0, 4 * n + 1, 4),
+                                       connectivity, num_points=len(points),
+                                       id_dtype=id_dtype)
+    return td.DataSet(topology, points)
+
+
+#: Each linear shape's corners, by VTK's cell type.
+_CORNERS = {
+    1: [[0, 0, 0]], 3: [[0, 0, 0], [1, 0, 0]], 5: [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+    8: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+    9: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+    10: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    11: [[i, j, k] for k in (0, 1) for j in (0, 1) for i in (0, 1)],
+    12: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+         [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+    13: [[0, 0, 0], [0, 1, 0], [1, 0, 0], [0, 0, 1], [0, 1, 1], [1, 0, 1]],
+    14: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0.5, 0.5, 1]]}
+
+
+def _cells_of(types, rounds=3, moved=0.08, flat=False, dtype=tack.f64, id_dtype=tack.i32):
+    """``rounds`` of a cell of each of ``types`` in turn, their corners moved about by up
+    to ``moved`` (0.6 folds cells over), all round one point by their first corners, so
+    it has links of every shape; with ``flat``, the first solid of each shape has its
+    first four points on one."""
+    rng = np.random.default_rng(3)
+    points, connectivity, offsets = [np.zeros((1, 3))], [], [0]
+    count = 1
+    for turn in range(rounds):
+        for kind in types:
+            x = np.array(_CORNERS[kind], float) * [1.0, 1.1, 0.9]
+            x = x + rng.uniform(-moved, moved, x.shape)
+            if flat and turn == 0 and kind >= 10:
+                x[:4] = x[0]
+            connectivity += [0, *range(count, count + len(x) - 1)]
+            offsets.append(len(connectivity))
+            points.append((x - x[0])[1:])
+            count += len(x) - 1
+    topology = td.UnstructuredTopology(np.tile(np.array(types, np.uint8), rounds),
+                                       np.array(offsets), np.array(connectivity),
+                                       num_points=count, id_dtype=id_dtype)
+    return td.DataSet(topology, np.vstack(points).astype(dtype.numpy_dtype), dtype=dtype)
+
+
+def _mixed_pole(flat=False, n=300):
+    """Tetrahedra, pyramids and wedges by turns, ``n`` of each round one point, whose links
+    of three shapes the chunks sum; with ``flat``, one tetrahedron of no volume."""
+    rng = np.random.default_rng(5)
+    points, connectivity, types, offsets = [[0.0, 0.0, 0.0]], [], [], [0]
+    for turn in range(n):
+        for kind in (10, 14, 13):
+            x = np.array(_CORNERS[kind], float)
+            x = x + rng.uniform(-0.08, 0.08, x.shape)
+            x -= x[0]
+            if flat and turn == n // 2 and kind == 10:
+                x[3] = x[2]
+            connectivity += [0, *range(len(points), len(points) + len(x) - 1)]
+            points += x[1:].tolist()
+            types.append(kind)
+            offsets.append(len(connectivity))
+    topology = td.UnstructuredTopology(np.array(types, np.uint8), np.array(offsets),
+                                       np.array(connectivity), num_points=len(points))
+    return td.DataSet(topology, np.array(points))
+
+
+def _computed_makes():
+    from test_dataset_api import _two_hexes_and_a_pyramid
+    from test_mixed_cells import _located
+
+    def located(which):
+        return lambda: _located(distorted=True)[which]
+
+    def i64(make):
+        def made():
+            data = make()
+            t = data.topology
+            topology = td.UnstructuredTopology(
+                np.asarray(t.types.numpy(), np.uint8), np.asarray(t.offsets.numpy(), np.int64),
+                np.asarray(t.connectivity.numpy(), np.int64), num_points=t.num_points,
+                id_dtype=tack.i64)
+            return td.DataSet(topology, data.positions())
+        return made
+
+    tetrahedra = lambda: td.tetrahedralize(_curvilinear((5, 4, 4)))
+    return {
+        "turned image": lambda: td.uniform_grid((6, 5, 4), direction=[[0, -1, 0], [1, 0, 0],
+                                                                      [0, 0, 1]]),
+        "image 2D": lambda: td.uniform_grid((7, 6), spacing=(0.3, 1.7)),
+        "curvilinear": _curvilinear,
+        "curvilinear f32": lambda: _curvilinear(dtype=tack.f32),
+        "curvilinear flat and folded": lambda: _curvilinear(bad=True),
+        "curvilinear 2D, no area": lambda: _curvilinear((7, 6), bad=True),
+        "tetrahedra": tetrahedra,
+        "tetrahedra i64": i64(tetrahedra),
+        "hexahedra": located(0),
+        "hexahedra i64": i64(located(0)),
+        "tangled": _tangled,
+        "pole": _pole,
+        "pole with a flat tetrahedron": lambda: _pole(flat=True),
+        "hexahedra and a pyramid": _two_hexes_and_a_pyramid,
+        "hexahedra and polyhedra": located(1),
+        **{f"cells of type {kind}": lambda kind=kind: _cells_of([kind]) for kind in _CORNERS},
+        "solids": lambda: _cells_of([13, 10, 14, 12]),
+        "solids f32": lambda: _cells_of([13, 10, 14, 12], dtype=tack.f32),
+        "solids i64": lambda: _cells_of([13, 10, 14, 12], id_dtype=tack.i64),
+        "solids, flat ones among them": lambda: _cells_of([13, 10, 14, 12], flat=True),
+        "solids, folded ones among them": lambda: _cells_of([13, 10, 14, 12], 8, 0.6),
+        "tetrahedra, wedges": lambda: _cells_of([13, 10]),
+        "every shape": lambda: _cells_of(list(_CORNERS)),
+        "every shape, folded and flat": lambda: _cells_of(list(_CORNERS), 8, 0.6, flat=True),
+        "a pole of three shapes": _mixed_pole,
+        "a pole of three shapes, one cell flat": lambda: _mixed_pole(flat=True),
+        "a pole over two levels of chunks": lambda: _mixed_pole(n=22000),
+    }
+
+
+@pytest.mark.parametrize("make", list(_computed_makes()))
+def test_point_gradients_computed_are_the_stored_corners_bit_for_bit(make, monkeypatch,
+                                                                    f64_backend):
+    """Each point's gradient is its cells' gradients at it averaged, each corner's
+    computed where the point links read it, nothing stored by corner: the same bits as
+    through every corner's gradient stored first, scalar and vector, on grids,
+    meshes of one shape and of several (whose sums keep the links' order), with flat
+    and folded corners, cells of no volume or area, and a point of more links than
+    a thread sums alone."""
+    data = _computed_makes()[make]()
+    dtype = np.float32 if data.dtype == tack.f32 else np.float64
+    data = _with_fields(data, dtype)
+    for name in ("s", "v"):
+        ours = td.gradients(data, name, at="points").values.numpy()
+        theirs = _stored(data, name, monkeypatch)
+        assert ours.dtype == theirs.dtype
+        assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8)), (make, name)
+        again = td.gradients(data, name, at="points").values.numpy()
+        assert np.array_equal(ours.view(np.uint8), again.view(np.uint8))
+
+
+@pytest.mark.parametrize("make", ["curvilinear f32", "solids f32",
+                                  "pole with a flat tetrahedron",
+                                  "a pole of three shapes, one cell flat"])
+def test_point_gradients_of_f64_fields_on_f32_positions_are_the_stored_corners(
+        make, monkeypatch, f64_backend):
+    """A gradient is in the positions' type and summed in it, whatever the field's: a
+    corner's is computed in f64 for an f64 field and rounded before the sum."""
+    data = _with_fields(_computed_makes()[make](), np.float64)
+    assert data.dtype == tack.f32
+    for name in ("s", "v"):
+        ours = td.gradients(data, name, at="points").values.numpy()
+        theirs = _stored(data, name, monkeypatch)
+        assert ours.dtype == theirs.dtype == np.float32
+        assert np.array_equal(ours.view(np.uint8), theirs.view(np.uint8)), (make, name)
+
+
+@pytest.mark.parametrize("make", ["tetrahedra, wedges", "solids, folded ones among them",
+                                  "hexahedra and polyhedra",
+                                  "a pole of three shapes, one cell flat"])
+def test_a_large_meshs_shapes_in_one_launch_are_a_launch_a_shapes_bit_for_bit(
+        make, monkeypatch, f64_backend):
+    """A large mesh's shapes are summed in one launch (``_CHAINED``), a small one's in a
+    launch each, which compiles less: the same bits."""
+    module = importlib.import_module("tack.dataset.algorithms.gradients")
+    data = _with_fields(_computed_makes()[make]())      # f64 fields, on f32 positions too
+    for name in ("s", "v"):
+        in_turn = td.gradients(data, name, at="points").values.numpy()
+        with monkeypatch.context() as m:
+            m.setattr(module, "_CHAINED", 0)
+            chained = td.gradients(data, name, at="points").values.numpy()
+        assert np.array_equal(in_turn.view(np.uint8), chained.view(np.uint8)), name
+        stored = _stored(data, name, monkeypatch)
+        assert np.array_equal(in_turn.view(np.uint8), stored.view(np.uint8)), name
+
+
+def _compiled(monkeypatch, capsys, run):
+    """The names of the kernels ``run`` compiles, one a variant."""
+    from tack.runtime import compile_log
+
+    capsys.readouterr()
+    monkeypatch.setattr(compile_log, "enabled", True)
+    try:
+        run()
+    finally:
+        monkeypatch.setattr(compile_log, "enabled", False)
+    return re.findall(r"compiled kernel=(\S+)", capsys.readouterr().err)
+
+
+def test_a_new_mix_of_shapes_compiles_nothing_its_shapes_have(monkeypatch, capsys, f64_backend):
+    """A mesh's shapes are summed by a kernel each, so a mix of shapes seen before, one at
+    a time, compiles nothing (#782: one kernel a mix took 1 to 6 s each)."""
+    def run(types):
+        data = _with_fields(_cells_of(types))
+        data.topology.point_links()
+        return lambda: [td.gradients(data, name, at="points") for name in ("s", "v")]
+
+    for kind in (10, 12, 13):
+        run([kind])()
+    for types in ([10, 13], [12, 10], [13, 12, 10]):
+        assert _compiled(monkeypatch, capsys, run(types)) == []
+
+
+@pytest.mark.parametrize("make", ["curvilinear", "solids", "a pole of three shapes"])
+def test_point_gradients_computed_in_debug_mode_are_plains(make, f64_backend):
+    """Debug mode's bounds checks pass over the corners computed as they are read (a
+    flagged mesh, so the settling reads them too), and change nothing."""
+    data = _with_fields({"curvilinear": lambda: _curvilinear(bad=True),
+                         "solids": lambda: _cells_of([13, 10, 14, 12], flat=True),
+                         "a pole of three shapes": lambda: _mixed_pole(flat=True)}[make]())
+    plain = [td.gradients(data, n, at="points").values.numpy() for n in ("s", "v")]
+    was = tack.runtime.dispatch.debug_enabled()
+    tack.set_debug(True)
+    try:
+        checked = [td.gradients(data, n, at="points").values.numpy() for n in ("s", "v")]
+    finally:
+        tack.set_debug(was)
+    for a, b in zip(plain, checked):
+        assert np.array_equal(a.view(np.uint8), b.view(np.uint8))
+
+
+@pytest.mark.parametrize("make", ["curvilinear", "tetrahedra"])
+def test_point_gradients_need_no_more_than_their_output(make, f64_backend):
+    """Nothing is stored by corner (9 values a corner of a vector field's, 9.3 GB on a
+    320^3 image): the peak is the output, a byte a cell for the cells' flags and, on
+    a mesh, an i32 a point for segment_reduce's long points, once the links and the
+    shape groups exist (kept on the topology, D3's)."""
+    data = _curvilinear((24, 22, 20)) if make == "curvilinear" else \
+        td.tetrahedralize(_curvilinear((14, 12, 10)))
+    data = _with_fields(data)
+    td.gradients(data, "v", at="points")
+    allowed = data.num_points * 9 * np.dtype(data.dtype.numpy_dtype).itemsize + data.num_cells
+    if make == "tetrahedra":
+        allowed += 4 * data.num_points
+    live = tack.memory_info().live
+    tack.reset_peak_memory()
+    out = td.gradients(data, "v", at="points")
+    peak = tack.memory_info().peak - live
+    assert peak <= allowed + 4096, (peak, allowed)
+    del out

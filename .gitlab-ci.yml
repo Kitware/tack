@@ -82,16 +82,8 @@ test:frank-rocm:
         HIP_PYTHON: "7.0.2.*"
       - ROCM: "7.1.1"
         HIP_PYTHON: "7.1.1.*"
-
-# ROCm 7.2: hipRTC fails with "'hip/hip_runtime.h' file not found" on every
-# kernel (7.2.0 and 7.2.4 alike), a Tack/ROCm 7.2 incompatibility to fix, so it
-# reports without failing the pipeline until then.
-test:frank-rocm-7.2:
-  extends: [.rocm]
-  allow_failure: true
-  variables:
-    ROCM: "7.2.4"
-    HIP_PYTHON: "7.2.2.*"
+      - ROCM: "7.2.4"
+        HIP_PYTHON: "7.2.2.*"
 
 # NVIDIA GPU (CUDA), on the two architectures CUDA 13 supports that most users
 # have: an A100 (sm_80, driver R580, CUDA 13.0) and an H100 (sm_90). An image
@@ -121,7 +113,9 @@ test:frank-cuda:
 # Intel GPU (oneAPI Level Zero), pinned to an Arc A770; intel-data-center-max-1100
 # is the other part. The backend needs libze_loader (libze1) and libocloc
 # (intel-ocloc) in the image, and the GPU driver from the host; it has no extra,
-# so none is synced.
+# so none is synced. The user-space driver is Intel's current one, from the PPA
+# that the runner mothra takes its own from: with Ubuntu 24.04's (23.43, of
+# 2023), 4 of 12 runs gave wrong values, in other tests each time (2026-12-24).
 test:frank-level-zero:
   extends: [.gpu-test]
   tags:
@@ -133,7 +127,9 @@ test:frank-level-zero:
     BACKEND: level_zero
     EXTRA: ""
   before_script:
-    - apt-get update && apt-get install -y --no-install-recommends
+    - apt-get update && apt-get install -y --no-install-recommends software-properties-common
+    - add-apt-repository -y ppa:kobuk-team/intel-graphics
+    - apt-get install -y --no-install-recommends
         intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc clinfo
     - dpkg-query -W intel-opencl-icd libze1 libze-intel-gpu1 intel-ocloc
     - clinfo -l

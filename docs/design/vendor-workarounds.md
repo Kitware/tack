@@ -86,7 +86,39 @@ and goes when 7.x support does.
 |---|---|---|---|---|
 | The native assembly parser is initialized before the thread pool is built. | llvmlite on Apple silicon | The pool program uses inline asm (`yield`); without the parser LLVM aborts the process instead of raising. | `runtime/cpu_pool.py` (`_target_machine`) | `test_cpu_pool.py` |
 | `tack-core[cpu]` requires `llvmlite<0.48`, the last built on LLVM 20. | llvmlite 0.48 to 0.50 (LLVM 22.1, PyPI's builds, with LLVM's assertions on) on a Xeon Platinum 8568Y+ (Emerald Rapids), 2026-12-15; 0.50 came in with PyMFEM's numba 0.68 in a synced venv, and 0.49 fails alike | Compiling `subdivide._straddling` (contour by tolerance and of order 3) and kernels of `test_degenerate_inputs` aborts the process in the loop vectorizer ("VPlan cost model and legacy cost model disagreed"), with AVX-512 on or off, and with the vectorizer turned off in the pipeline options. `cell_quality`'s min edge is wrong for 16 of 60 hexahedra where the vectorizer uses gathers (`+prefer-no-gather` fixes that one). Compiling for `x86-64-v3` avoids both but `structured_locator`'s rotated case then fails, as it does for `haswell`, `x86-64-v2` and `x86-64`; 0.46 and 0.47 (LLVM 20.1) pass with either target. The Mac (arm64) passes on 0.50. LLVM 23 fixes all three (22.1.8 still miscompiles the gathers; #681), so the cap goes once a llvmlite built on LLVM 23 is out (numba/llvmlite#1522), after the CPU tests pass with it on an AVX-512 host. | `packages/tack-core/pyproject.toml` (`cpu` extra) | the suite on an AVX-512 host with llvmlite 0.50 |
-| A host LLVM names `znver1` or `znver2` is compiled for as `x86-64-v3`, with its own features. | LLVM 20.1.8 (llvmlite 0.45 to 0.47) on an EPYC 7402 (Zen 2), 2026-12-23; Zen 1 by its tuning alone, tried on that machine | f32 point gradients of wedges (`gradients._corner_gradients`) are wrong at every point, on one thread or many, and nothing is raised (#794). The optimizer, tuned for either CPU, leaves the kernel in a form that code generation above `-O0` gets wrong, whichever CPU it generates for; tuned for `x86-64-v3`, `x86-64-v2`, `haswell`, `skylake` or `znver3` it is right. LLVM 15 (llvmlite 0.44) and 22 (0.48, 0.50) are right with either, so it goes with the cap on llvmlite. | `runtime/cpu_pool.py` (`host_target`) | `test_cpu_jit.py`; `test_gradients.py`'s linear field, on such a host |
+| On x86, every scalar float the optimized IR takes out of a vector (`extractelement`, a bit cast to a float, `llvm.vector.reduce`) goes through `llvm.arithmetic.fence` before code generation, and so does every float vector whose length is no power of two, with the vectors taken out of it. `TACK_NO_ELEMENT_FENCE=1` turns it off; the disk cache's target says which. | LLVM's register coalescer ([llvm-project #240874](https://github.com/llvm/llvm-project/issues/240874), open; a fix is proposed in #242583), in LLVM 15.0.7, 20.1.8 and 22.1 (llvmlite 0.44, 0.46, 0.50), whatever x86-64 CPU the code is for; 2026-12-23 | A vector live together with its own element 0 may come back from a spill with zeros for its other elements, and nothing is raised: see below. | `runtime/cpu.py` (`_fence_elements`) | `test_element_fence.py`: with the fence taken out, `test_a_spilled_vector_keeps_its_elements` fails on x86-64 and `test_only_whole_vectors_are_spilled` on any host, until LLVM has the fix |
+| A host LLVM names `znver1` or `znver2` is compiled for as `x86-64-v3`, with its own features. | LLVM 20.1.8 (llvmlite 0.45 to 0.47) on an EPYC 7402 (Zen 2), 2026-12-23; Zen 1 by its tuning alone, tried on that machine | f32 point gradients of wedges (`gradients._corner_gradients`) were wrong at every point (#794), by the coalescer bug above: tuned for either CPU, the optimizer leaves the vectors and elements of that kernel as the bug needs them. LLVM 15 and 22 have the bug too and were right on this kernel by chance. The fence above covers this kernel as well; this row stays as a second guard for the CPUs known to have met it. | `runtime/cpu_pool.py` (`host_target`) | `test_cpu_jit.py`; `test_gradients.py`'s linear field, on such a host |
+
+### Vectors cut to their first element
+
+An xmm register holds a `<2 x float>` or `<2 x double>` whole, or one scalar float,
+and LLVM moves either with the same register copy. Its register coalescer
+(`JoinVals::followCopyChain`) follows those copies to see whether two registers hold
+one value, and passes through scalar ones: a vector and its element 0, kept as a
+scalar, count as the same, so it may drop the vector's copy and take the scalar's
+register for both. Moved about in registers the other elements survive. Spilled, a
+scalar's register saves 4 or 8 bytes, and the vector reloaded from them has zeros
+above its element 0.
+
+Kernels have the form after the optimizer packs scalars into vectors (a loop that
+carries a point as a vector and its `x` as a scalar), and need every register taken
+for the spill. Which kernels are hit changes with the LLVM version, the CPU tuned for
+and the order of the blocks, so no list of CPUs or kernels guards against it.
+
+A fence is not a copy to the coalescer, so an element that has passed one is never
+taken for its vector. It emits no instruction and changes no value; it goes in after
+the optimizer, and keeps code generation from folding the element into what reads it.
+On a Xeon E5-2650, 20 kernels and filters are 0.3% slower with it on average, first
+calls take as long, and `gradients` at points, the one clearly slower, loses 3 to 5%.
+A vector whose length is no power of two (the optimizer joins loop variables into
+`<10 x double>`, say) is carried from block to block as scalars that code generation
+takes out itself, so it is fenced whole, where it is made.
+Code generation also moves scalars through vector registers of its own (scalar `min`
+and `max`), which the fence does not reach; nothing reads past element 0 there.
+
+Turning the coalescer off (`-join-liveintervals=false`) is a guard too, but it is an
+option of the whole process, Numba's code included, and on that Xeon it slowed them by
+5% on average and `gradients` at cells by 59%.
 
 ## Not workarounds
 

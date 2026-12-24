@@ -54,6 +54,7 @@ import itertools
 import math
 import os
 import platform
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -869,6 +870,94 @@ def _optimize_module(mod, target_machine):
     pm.run(mod, pb)
 
 
+#: A value LLVM's IR takes out of a vector, or makes of an integer's bits, as a scalar
+#: float: what defines it, and the scalar's type.
+_SCALAR = re.compile(
+    r"""^(\s*)(%(?:[-\w.$]+|"[^"\n]*"))\ =\ (
+        extractelement\ <\d+\ x\ (half|float|double)>\ [^\n]*
+      | bitcast\ (?:<\d+\ x\ [^\n>]*>|i\d+)\ [^\n]*\ to\ (half|float|double)\b(?!\*)[^\n]*
+      | (?:tail\ )?call\ [^\n]*?\b(half|float|double)\ @llvm\.vector\.reduce\.[^\n]*)$""",
+    re.MULTILINE | re.VERBOSE)
+#: A shuffle of float vectors, with the counts it reads and gives; any other
+#: instruction but a phi that gives a float vector (its first type, or a cast's last).
+_SHUFFLE = re.compile(
+    r"""^(\s*)(%(?:[-\w.$]+|"[^"\n]*"))\ =\ (
+        shufflevector\ <(\d+)\ x\ (half|float|double)>\ [^\n]*,\ <(\d+)\ x\ i32>[^\n]*)$""",
+    re.MULTILINE | re.VERBOSE)
+_VECTOR = re.compile(
+    r"""^(\s*)(%(?:[-\w.$]+|"[^"\n]*"))\ =\ (
+        (?!phi|shufflevector|extractelement|[fi]cmp|bitcast|[su]itofp|fp|getelementptr)
+        (?:select\ [^\n<]*<\d+\ x\ i1>\ [^\n<]*|[^\n<@(]*)<(\d+)\ x\ (half|float|double)>(?!\*)[^\n]*
+      | (?:bitcast|[su]itofp|fpext|fptrunc)\ [^\n]*\ to\ <(\d+)\ x\ (half|float|double)>(?!\*)[^\n]*)$""",
+    re.MULTILINE | re.VERBOSE)
+_BITS = {"half": "f16", "float": "f32", "double": "f64"}
+
+
+def _split_up(length: int) -> bool:
+    """Whether code generation may carry a vector of ``length`` floats from block to
+    block as that many scalars."""
+    return length == 1 or length & (length - 1) != 0
+
+
+def _fence_elements(text: str) -> str | None:
+    """Optimized LLVM IR with every scalar float taken out of a vector passed through
+    ``llvm.arithmetic.fence``; None where there is none.
+
+    LLVM's register coalescer takes a vector and its element 0 held as a scalar for
+    the same value, both being in an xmm register, and may keep the scalar for the two.
+    If that register is spilled, only the element is, and the vector comes back with
+    zeros for its other elements, without an error (llvm-project #240874, in LLVM 15
+    to 22 on any x86 CPU; #794). It finds the two alike by following register copies,
+    and a fence is not a copy. It emits no instruction and changes no value; it only
+    keeps the element from being folded into what reads it. It comes after the
+    optimizer, which it would hinder.
+
+    A vector whose length is no power of two (the optimizer joins loop variables into
+    ``<10 x double>``, say) is one that code generation carries from block to block as
+    scalars, taking them out itself, so it is fenced where it is made, as is a vector
+    taken out of one. See docs/design/vendor-workarounds.md."""
+    declared, count = {}, itertools.count()
+
+    def fenced(match, dtype, mangled):
+        indent, name, value = match.group(1, 2, 3)
+        fence = f"@llvm.arithmetic.fence.{mangled}"
+        declared[fence] = dtype
+        whole = f"%tack.unfenced.{next(count)}"
+        return f"{indent}{whole} = {value}\n{indent}{name} = call {dtype} {fence}({dtype} {whole})"
+
+    def vector(match, length, dtype):
+        return fenced(match, f"<{length} x {dtype}>", f"v{length}{_BITS[dtype]}")
+
+    def shuffle(match):
+        if _split_up(int(match[4])) or _split_up(int(match[6])):
+            return vector(match, match[6], match[5])
+        return match[0]
+
+    def other(match):
+        length, dtype = (match[4], match[5]) if match[4] else (match[6], match[7])
+        return vector(match, length, dtype) if _split_up(int(length)) else match[0]
+
+    def scalar(match):
+        dtype = match[4] or match[5] or match[6]
+        return fenced(match, dtype, _BITS[dtype])
+
+    # One pass a kind of instruction: none matches the calls another has put in.
+    text = _VECTOR.sub(other, text)
+    text = _SHUFFLE.sub(shuffle, text)
+    text = _SCALAR.sub(scalar, text)
+    if not declared:
+        return None
+    return text + "".join(f"\ndeclare {t} {fence}({t})\n" for fence, t in sorted(declared.items()))
+
+
+def _fences_elements() -> bool:
+    """Whether kernels are compiled with `_fence_elements`: on x86, unless
+    ``TACK_NO_ELEMENT_FENCE`` is set."""
+    from tack.runtime.dispatch import env_flag
+    return (llvm.get_process_triple().split("-")[0] in ("x86_64", "amd64", "i386", "i686")
+            and not env_flag("TACK_NO_ELEMENT_FENCE"))
+
+
 def _compile_kernel(ir_func: ir.IRFunction) -> CompiledKernel:
     """JIT-compile a Tack IR function to native code via llvmlite."""
     # Generate LLVM IR
@@ -883,6 +972,10 @@ def _compile_kernel(ir_func: ir.IRFunction) -> CompiledKernel:
 
     # Run optimization passes (loop vectorization, unrolling, etc.)
     _optimize_module(mod, _create_target_machine())
+    if _fences_elements():
+        fenced = _fence_elements(str(mod))
+        if fenced is not None:
+            mod = llvm.parse_assembly(fenced)
 
     # Its code joins a shared engine (cpu_pool.shared_jit) under a name no other
     # module there has: kernels of one name would otherwise share an address.
@@ -921,7 +1014,8 @@ def _cache_target() -> str:
     import llvmlite
     cpu, features = cpu_pool.host_target()
     return (f"llvmlite {llvmlite.__version__}; llvm {llvm.llvm_version_info}; "
-            f"{llvm.get_process_triple()}; {cpu}; {features}")
+            f"{llvm.get_process_triple()}; {cpu}; {features}"
+            + ("; elements fenced" if _fences_elements() else ""))
 
 
 def _linux_core_count() -> int | None:

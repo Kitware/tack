@@ -167,6 +167,7 @@ def test_cells_in_runs_of_a_type_keep_no_ids(mode):
     its ids a ``CountingArray`` from the run's first, nothing stored."""
     data = _in_runs(_shapes())
     tack.sync()
+    gc.collect()                            # earlier tests' arrays in reference cycles
     before = tack.memory_info().live
     groups = _check_groups(data.topology)
     for group in groups:
@@ -207,6 +208,7 @@ def test_one_shape_with_offsets_of_its_own_is_read_in_place(mode, types):
                                                                                    np.uint8)
     topology = td.UnstructuredTopology(kinds, tets.offsets, tets.connectivity,
                                        num_points=tets.num_points)
+    gc.collect()                            # earlier tests' arrays in reference cycles
     before = tack.memory_info().live
     (group,) = _check_groups(topology)
     assert group.kind is views._ListedCells

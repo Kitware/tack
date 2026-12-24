@@ -82,16 +82,8 @@ test:frank-rocm:
         HIP_PYTHON: "7.0.2.*"
       - ROCM: "7.1.1"
         HIP_PYTHON: "7.1.1.*"
-
-# ROCm 7.2: hipRTC fails with "'hip/hip_runtime.h' file not found" on every
-# kernel (7.2.0 and 7.2.4 alike), a Tack/ROCm 7.2 incompatibility to fix, so it
-# reports without failing the pipeline until then.
-test:frank-rocm-7.2:
-  extends: [.rocm]
-  allow_failure: true
-  variables:
-    ROCM: "7.2.4"
-    HIP_PYTHON: "7.2.2.*"
+      - ROCM: "7.2.4"
+        HIP_PYTHON: "7.2.2.*"
 
 # NVIDIA GPU (CUDA), on the two architectures CUDA 13 supports that most users
 # have: an A100 (sm_80, driver R580, CUDA 13.0) and an H100 (sm_90). An image

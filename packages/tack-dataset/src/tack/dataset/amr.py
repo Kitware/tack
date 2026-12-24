@@ -342,6 +342,28 @@ class AMRDataSet:
         out.levels = tuple(PartitionedDataSet(pieces, self.world) for pieces in levels)
         return out
 
+    def release_search(self):
+        """Frees the search structures ``probe`` and the box lookups keep.
+
+        The first ``probe`` finds cells through every level's lattice and keeps
+        that search on the hierarchy for the calls after it; the filters that look
+        boxes up (``ghost_cells``, ``contour``, ``average_down``,
+        ``extract_surface``, ``project`` and others) keep a table of every rank's
+        boxes, one a device (about 2 MB a rank for AMR-Wind's 15,598 boxes).
+        ``tack.memory_info`` counts them. The next such call makes them again.
+        Over ranks, a rank may release them alone. ``project``'s tables of the
+        faces between boxes, made by every rank together, stay, with the table of
+        boxes they read.
+
+        Returns
+        -------
+        AMRDataSet
+            This hierarchy.
+        """
+        for name in ("_lattice_search", "_box_tables"):
+            self.__dict__.pop(name, None)
+        return self
+
     # -- what filters see ------------------------------------------------
 
     def _check_call(self, name):
@@ -723,20 +745,27 @@ def _kept(given, counts, mask):
     return whole
 
 
-def _box_bins(boxes, lo, hi, d):
+def _box_bins(boxes, lo, hi, d, most=None):
     """Bins of a uniform grid over a level's cell-index box ``[lo, hi)``, each the
     boxes of ``boxes`` (``(n, 2, 3)``, ``[lo, hi)``) that meet it, closed, in index
     order: ``(size, dims, offsets, ids)``, a bin's cells along each axis (the
     largest box's), the bins along each axis, and bin ``b``'s boxes
     ``ids[offsets[b]:offsets[b + 1]]``. A bin is at least as large as any box, so
     a box meets at most two bins along an axis, and the bins reach one past the
-    domain, so a closed box's upper corner has a bin."""
+    domain, so a closed box's upper corner has a bin. With ``most``, at most that
+    many bins (or two along each axis): a bin's size doubles along the axis of
+    the most bins until they are, so boxes far apart do not make a grid of empty
+    bins between them."""
     n = len(boxes)
     size = np.ones(3, np.int64)
     if n:
         size[:d] = np.maximum((boxes[:, 1, :d] - boxes[:, 0, :d]).max(axis=0), 1)
     dims = np.ones(3, np.int64)
     dims[:d] = (hi[:d] - lo[:d]) // size[:d] + 2
+    while most is not None and int(np.prod(dims)) > most and (dims[:d] > 2).any():
+        axis = int(np.argmax(dims[:d]))
+        size[axis] *= 2
+        dims[axis] = (hi[axis] - lo[axis]) // size[axis] + 2
     first = (boxes[:, 0, :] - lo) // size
     last = (boxes[:, 1, :] - lo) // size
     first[:, d:], last[:, d:] = 0, 0

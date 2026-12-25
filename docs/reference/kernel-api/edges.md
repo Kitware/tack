@@ -38,8 +38,10 @@ work as a cell's: [`position`][kernel_api.Cells.position],
 [`geometry_jacobian`][kernel_api.Cells.geometry_jacobian],
 [`parametric_center`][kernel_api.Cells.parametric_center],
 [`parametric_point`][kernel_api.Cells.parametric_point],
-[`shape_function`][kernel_api.Cells.shape_function] and
-[`shape_gradient`][kernel_api.Cells.shape_gradient]. On a curved mesh they follow the
+[`shape_function`][kernel_api.Cells.shape_function],
+[`shape_gradient`][kernel_api.Cells.shape_gradient],
+[`interpolate`][kernel_api.Cells.interpolate] and
+[`is_inside`][kernel_api.Cells.is_inside]. On a curved mesh they follow the
 straight line between the edge's ends.
 
 ## Reference

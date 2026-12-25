@@ -42,8 +42,10 @@ A face with a shape (a triangle, a quad or a line) also has the shape's constant
 [`geometry_jacobian`][kernel_api.Cells.geometry_jacobian],
 [`parametric_center`][kernel_api.Cells.parametric_center],
 [`parametric_point`][kernel_api.Cells.parametric_point],
-[`shape_function`][kernel_api.Cells.shape_function] and
-[`shape_gradient`][kernel_api.Cells.shape_gradient].
+[`shape_function`][kernel_api.Cells.shape_function],
+[`shape_gradient`][kernel_api.Cells.shape_gradient],
+[`interpolate`][kernel_api.Cells.interpolate] and
+[`is_inside`][kernel_api.Cells.is_inside].
 
 !!! note
     On a curved mesh, a face's `position` and `geometry_jacobian` use the face's

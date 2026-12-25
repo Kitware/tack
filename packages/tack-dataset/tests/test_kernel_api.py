@@ -58,7 +58,7 @@ INTERNAL = {
 #: they are. Document one, or move it to INTERNAL.
 UNDECIDED = {
     "cell_point", "curved_to_parametric", "face_point", "geometry_curvature", "index",
-    "interpolate", "interpolate_point", "is_inside", "jacobian", "locate", "nearest_point",
+    "interpolate_point", "jacobian", "locate", "nearest_point",
     "quadratic_function", "quadratic_gradient", "quadratic_hessian", "quadratic_node",
     "shape_hessian", "winding_number", "world_to_parametric",
 }
@@ -222,6 +222,8 @@ EXPECTED = {
     "parametric_point": [1, 1],
     "shape_function": [0.5, 1 / 3],
     "shape_gradient": [1, 1],
+    "interpolate": [0.5, 2],
+    "is_inside": [1, 0],
     "num_faces": [6, 5],
     "side_num_points": [24, 18],
     "side_point_id": [7, 8],
@@ -264,11 +266,37 @@ def test_each_example_gives_what_it_says(name, tmp_path):
     np.testing.assert_allclose(out.numpy(), EXPECTED[name], rtol=1e-6)
 
 
+@tack.kernel
+def _inside(cells, points, tol, out):
+    for c in cells:
+        for p in range(len(points)):
+            out[p] = 1 if cells.is_inside(points[p], tol) else 0
+
+
+@pytest.mark.parametrize("mesh, inside", [
+    ("line", lambda p: p[:, 0] <= 1),
+    ("triangles", lambda p: p[:, 0] + p[:, 1] <= 1),
+    ("image 2D", lambda p: p[:, :2].max(1) <= 1),
+    ("tetrahedra", lambda p: p.sum(1) <= 1),
+    ("image 3D", lambda p: p.max(1) <= 1),
+    ("pyramid", lambda p: p.max(1) <= 1),
+])
+def test_is_inside_looks_at_the_shapes_own_coordinates(mesh, inside):
+    points = np.random.default_rng(2).random((200, 3)).astype(np.float32) * 1.5
+    out = tack.empty((200,), tack.i32)
+    td.for_each(_inside, MESHES[mesh](), "cells", tack.array(points, tack.vec3()), 0.0, out)
+    np.testing.assert_array_equal(out.numpy(), inside(points))
+    edge = tack.array(np.array([[-0.01, 0, 0]], np.float32), tack.vec3())
+    for tol, expected in ((0.0, 0), (0.02, 1)):
+        td.for_each(_inside, MESHES[mesh](), "cells", edge, tol, out)
+        assert out.numpy()[0] == expected
+
+
 # ── Faces, edges, fields and nodes ──────────────────────────────────
 
 #: Methods of a shape that a face or an edge has too; its page links to the cells' entries.
 SHAPE = {"position", "geometry_jacobian", "parametric_center", "parametric_point",
-         "shape_function", "shape_gradient"}
+         "shape_function", "shape_gradient", "interpolate", "is_inside"}
 
 #: Methods of field and node views that only Tack's own algorithms call.
 INTERNAL_FIELD = {

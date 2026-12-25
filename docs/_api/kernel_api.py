@@ -414,6 +414,79 @@ class Cells:
         ```
         """
 
+    def interpolate(self, values, pc):
+        """Interpolates corner values that the kernel has computed.
+
+        Available on cells with a shape.
+
+        Use it for a quantity you do not have as a field: compute it at each corner, keep
+        it in a local array, and take its value at any point of the cell. It is linear,
+        with the weights of ``shape_function``. For a field, use the field view's
+        ``value``.
+
+        Parameters
+        ----------
+        values : local array of a floating-point type
+            One number for each corner, in the order of ``point_id``.
+        pc : vec3
+            The parametric coordinates.
+
+        Returns
+        -------
+        float
+            The value.
+
+        Examples
+        --------
+        The square of x, computed at the corners and interpolated to each cell's centre:
+
+        ```python
+        @tack.kernel
+        def example(cells, out):
+            for c in cells:
+                squares = tack.local_array(tack.f32, cells.NUM_POINTS)
+                for j in range(cells.NUM_POINTS):
+                    x = cells.corner_position(c, j)[0]
+                    squares[j] = x * x
+                pc = cells.parametric_center()
+                out[cells.entity_id(c)] = cells.interpolate(squares, pc)
+        ```
+        """
+
+    def is_inside(self, pc, tol):
+        """Tells whether parametric coordinates are inside the cell's shape.
+
+        Available on cells with a shape.
+
+        A 2D shape does not look at the third coordinate, and a line looks only at the
+        first.
+
+        Parameters
+        ----------
+        pc : vec3
+            The parametric coordinates.
+        tol : float
+            How far outside still counts as inside, in parametric units. Give 0.0 for the
+            shape itself, with its boundary.
+
+        Returns
+        -------
+        int
+            1 or 0, for an ``if`` or a value.
+
+        Examples
+        --------
+        Whether a point is in each cell's shape. It is in a hexahedron, not in a wedge:
+
+        ```python
+        @tack.kernel
+        def example(cells, out):
+            for c in cells:
+                pc = tack.vec3(0.6, 0.6, 0.5)
+                out[cells.entity_id(c)] = 1 if cells.is_inside(pc, 0.0) else 0
+        ```
+        """
+
     def shape_gradient(self, j, pc):
         """Computes the parametric gradient of a corner's weight.
 
@@ -2972,7 +3045,8 @@ PAGES = {
         "Geometry": ("Cells.corner_position", "Cells.point_position", "Cells.position",
                      "Cells.geometry_jacobian"),
         "The reference element": ("Cells.parametric_center", "Cells.parametric_point",
-                                  "Cells.shape_function", "Cells.shape_gradient"),
+                                  "Cells.shape_function", "Cells.shape_gradient",
+                                  "Cells.interpolate", "Cells.is_inside"),
         "Walk the cell's faces": ("Cells.num_faces", "Cells.side_num_points",
                                   "Cells.side_point_id", "Cells.side_position"),
         "Find the dataset's faces and edges": (

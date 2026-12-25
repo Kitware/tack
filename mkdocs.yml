@@ -18,6 +18,7 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 # The Griffe extension the API pages load (mkdocstrings, below), not a page.
 exclude_docs: |
+  _api/
   _ext/
   _writing/
 
@@ -68,9 +69,10 @@ theme:
         icon: material/weather-sunny
         name: Switch to light mode
 
-# Writes the deprecations page's table from Tack's registry.
+# Writes the deprecations page's table from Tack's registry, and the Kernel API pages.
 hooks:
   - docs/_ext/deprecations.py
+  - docs/_ext/kernel_api.py
 
 markdown_extensions:
   - admonition
@@ -102,6 +104,8 @@ plugins:
             - packages/tack-core/src
             - packages/tack-dataset/src
             - packages/tack-rendering/src
+            # The Kernel API's descriptions of views (docs/_ext/kernel_api.py).
+            - docs/_api
           options:
             # tack-dataset's tack.dataset, tack.interop and tack.expr, under tack-core's tack.
             extensions:
@@ -214,6 +218,18 @@ nav:
               - Gallery: vis-guide/gallery.md
               - MFEM gallery: vis-guide/mfem-gallery.md
   - Reference:
+      - Kernel API:
+          - reference/kernel-api/index.md
+          - Language: reference/kernel-api/language.md
+          - Math: reference/kernel-api/math.md
+          - Vectors and matrices: reference/kernel-api/vectors.md
+          - Atomics and workgroups: reference/kernel-api/parallel.md
+          - Random numbers: reference/kernel-api/random.md
+          - Cells: reference/kernel-api/cells.md
+          - Faces: reference/kernel-api/faces.md
+          - Edges: reference/kernel-api/edges.md
+          - Fields: reference/kernel-api/fields.md
+          - Nodes: reference/kernel-api/nodes.md
       - Core:
           - Runtime API: contracts/runtime-api.md
           - API summary: reference/api.md

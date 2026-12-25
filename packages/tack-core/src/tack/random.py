@@ -60,6 +60,20 @@ def advance(state):
     -------
     u32
         The next state, which is also the 32 random bits ``state`` stands for.
+
+    Examples
+    --------
+    The 32 random bits after each seed, scaled to ``[0, 1)``:
+
+    ```python
+    from tack import random
+
+    @tack.kernel
+    def example(out, frame):
+        for i in range(len(out)):
+            state = random.seed(i, frame)
+            out[i] = tack.f32(random.advance(state) >> 8) / 16777216.0
+    ```
     """
     x = tack.u32(state) * MULTIPLIER + INCREMENT
     word = ((x >> ((x >> S28) + S4)) ^ x) * MIX
@@ -81,6 +95,21 @@ def seed(index, stream):
     -------
     u32
         The state.
+
+    Examples
+    --------
+    One number for each element, new ones for each ``frame``:
+
+    ```python
+    from tack import random
+
+    @tack.kernel
+    def example(out, frame):
+        for i in range(len(out)):
+            state = random.seed(i, frame)
+            value, state = random.uniform(state)
+            out[i] = value
+    ```
     """
     return advance(tack.u32(index) ^ advance(tack.u32(stream)))
 
@@ -100,6 +129,22 @@ def uniform(state):
         The draw.
     state : u32
         The next state.
+
+    Examples
+    --------
+    The mean of two draws, the second from the state the first returned:
+
+    ```python
+    from tack import random
+
+    @tack.kernel
+    def example(out, frame):
+        for i in range(len(out)):
+            state = random.seed(i, frame)
+            a, state = random.uniform(state)
+            b, state = random.uniform(state)
+            out[i] = 0.5 * (a + b)
+    ```
     """
     return tack.f32(state >> S8) * SCALE, advance(state)
 
@@ -119,6 +164,21 @@ def normal(state):
         The draw.
     state : u32
         The next state; the draw uses two states.
+
+    Examples
+    --------
+    Numbers with mean 10 and standard deviation 2:
+
+    ```python
+    from tack import random
+
+    @tack.kernel
+    def example(out, frame):
+        for i in range(len(out)):
+            state = random.seed(i, frame)
+            z, state = random.normal(state)
+            out[i] = 10.0 + 2.0 * z
+    ```
     """
     u1 = 1.0 - tack.f32(state >> S8) * SCALE              # in (0, 1], so log is finite
     state = advance(state)
@@ -141,6 +201,21 @@ def direction2(state):
         The direction.
     state : u32
         The next state.
+
+    Examples
+    --------
+    The length of each vector drawn, 1:
+
+    ```python
+    from tack import random
+
+    @tack.kernel
+    def example(out, frame):
+        for i in range(len(out)):
+            state = random.seed(i, frame)
+            d, state = random.direction2(state)
+            out[i] = d.norm()
+    ```
     """
     a = TWO_PI * tack.f32(state >> S8) * SCALE
     return tack.vec2(cos(a), sin(a)), advance(state)
@@ -161,6 +236,21 @@ def direction3(state):
         The direction.
     state : u32
         The next state; the draw uses two states.
+
+    Examples
+    --------
+    The height of points spread evenly on a sphere:
+
+    ```python
+    from tack import random
+
+    @tack.kernel
+    def example(out, frame):
+        for i in range(len(out)):
+            state = random.seed(i, frame)
+            d, state = random.direction3(state)
+            out[i] = d.z
+    ```
     """
     a = TWO_PI * tack.f32(state >> S8) * SCALE
     state = advance(state)
@@ -172,6 +262,18 @@ def direction3(state):
 # NumPy mirrors: the same functions over arrays of states, for references.
 
 def np_advance(state):
+    """Advances generator states by one step on the host, as `advance`.
+
+    Parameters
+    ----------
+    state : array_like of u32
+        The current states.
+
+    Returns
+    -------
+    numpy.ndarray
+        The next states.
+    """
     x = np.asarray(state).astype(np.uint32)
     with np.errstate(over="ignore"):
         x = x * np.uint32(MULTIPLIER) + np.uint32(INCREMENT)
@@ -180,6 +282,20 @@ def np_advance(state):
 
 
 def np_seed(index, stream):
+    """Makes the states of many elements on the host, as `seed`.
+
+    Parameters
+    ----------
+    index : array_like of int
+        The elements.
+    stream : array_like of int
+        The stream, one for all or one an element.
+
+    Returns
+    -------
+    numpy.ndarray
+        The states.
+    """
     return np_advance(np.asarray(index).astype(np.uint32) ^ np_advance(stream))
 
 
@@ -188,10 +304,38 @@ def _bits_to_unit(state):
 
 
 def np_uniform(state):
+    """Draws the numbers `uniform` draws, to the bit, on the host.
+
+    Parameters
+    ----------
+    state : array_like of u32
+        The current states.
+
+    Returns
+    -------
+    value : numpy.ndarray
+        The draws, f32 in ``[0, 1)``.
+    state : numpy.ndarray
+        The next states.
+    """
     return _bits_to_unit(state), np_advance(state)
 
 
 def np_normal(state):
+    """Draws the numbers `normal` draws, to rounding, on the host.
+
+    Parameters
+    ----------
+    state : array_like of u32
+        The current states.
+
+    Returns
+    -------
+    value : numpy.ndarray
+        The draws, f32.
+    state : numpy.ndarray
+        The next states.
+    """
     f = np.float32
     u1 = f(1.0) - _bits_to_unit(state)
     state = np_advance(state)
@@ -200,11 +344,39 @@ def np_normal(state):
 
 
 def np_direction2(state):
+    """Draws the vectors `direction2` draws, to rounding, on the host.
+
+    Parameters
+    ----------
+    state : array_like of u32
+        The current states.
+
+    Returns
+    -------
+    value : numpy.ndarray
+        Unit vectors, one a row.
+    state : numpy.ndarray
+        The next states.
+    """
     a = np.float32(TWO_PI) * _bits_to_unit(state)
     return np.stack([np.cos(a), np.sin(a)], axis=-1).astype(np.float32), np_advance(state)
 
 
 def np_direction3(state):
+    """Draws the vectors `direction3` draws, to rounding, on the host.
+
+    Parameters
+    ----------
+    state : array_like of u32
+        The current states.
+
+    Returns
+    -------
+    value : numpy.ndarray
+        Unit vectors, one a row.
+    state : numpy.ndarray
+        The next states.
+    """
     f = np.float32
     a = f(TWO_PI) * _bits_to_unit(state)
     state = np_advance(state)

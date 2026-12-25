@@ -1361,6 +1361,38 @@ class Field:
         ```
         """
 
+    def value_range(self, c):
+        """Gives two numbers that the field stays between over the whole cell.
+
+        Available on ``H1`` and ``L2`` fields on a shape, and ``Constant`` fields.
+
+        A higher-order field can go beyond its corner values inside a cell. This bound
+        holds there too, so use it to find the cells a contour may cross. It may be wider
+        than the field's own range. The field must be a scalar.
+
+        Parameters
+        ----------
+        c : int or index vector
+            The cell, as the loop over the domain's view gives it.
+
+        Returns
+        -------
+        low, high : float
+            The lower and the upper bound.
+
+        Examples
+        --------
+        1 for each cell where the field may be 2, and 0 for the others:
+
+        ```python
+        @tack.kernel
+        def example(cells, u, out):
+            for c in cells:
+                low, high = u.value_range(c)
+                out[cells.entity_id(c)] = 1 if low <= 2.0 <= high else 0
+        ```
+        """
+
     def parametric_gradient(self, c, pc):
         """Computes the derivative of a scalar field by parametric coordinates.
 
@@ -2959,7 +2991,8 @@ PAGES = {
         "Geometry": ("Edges.corner_position",),
     },
     "fields": {
-        "Values": ("Field.value", "Field.corner_value", "Field.at"),
+        "Values": ("Field.value", "Field.corner_value", "Field.value_range",
+                   "Field.at"),
         "Degrees of freedom": ("Field.dof", "Field.dof_index", "Field.node_parametric"),
         "Derivatives": ("Field.parametric_gradient",
                         "see tack.dataset.world_gradient",

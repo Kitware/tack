@@ -372,11 +372,8 @@ Import these from `tack.algorithms`; they are defined in
 
 Usable only inside a `@tack.kernel`, on backends with workgroups (not CPU).
 
-::: tack.block_sum
-
-::: tack.block_min
-
-::: tack.block_max
+The [Kernel API](kernel-api/parallel.md) describes `tack.block_sum`, `tack.block_min` and
+`tack.block_max`.
 
 ## Communication between blocks
 

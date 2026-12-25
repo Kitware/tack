@@ -1406,8 +1406,9 @@ def subdivide(data, level=None, fields=None, level_field=False):
 
     It gives a curved or high-order dataset as a linear one, as VTK's
     ``vtkCellGridToUnstructuredGrid`` gives one (for export, rendering, or a
-    filter that takes only linear cells): linear hexahedra, quads or lines,
-    ``level`` steps along each parametric axis. A lattice point shared by
+    filter that takes only linear cells): each cell cut in ``level`` steps along
+    each parametric axis, into cells of its own shape (pixels into quads, voxels
+    into hexahedra, a pyramid into pyramids and tetrahedra). A lattice point shared by
     cells is one point, its value computed once (on an ``L2`` geometry each
     cell's points are its own). ``H1`` and ``L2`` fields become point data (an
     ``L2`` field's value at a shared point from one of its cells); cell fields
@@ -1420,7 +1421,8 @@ def subdivide(data, level=None, fields=None, level_field=False):
     Parameters
     ----------
     data : DataSet or AMRDataSet
-        The dataset, of segments, quads, pixels, hexahedra or voxels.
+        The dataset, of lines, triangles, quads, pixels, tetrahedra, hexahedra,
+        voxels, wedges or pyramids, all of one dimension.
     level : int, optional
         The steps along each axis, at least 1; by default the largest order
         of the geometry and fields. Of an ``AMRDataSet`` too it is the

@@ -277,7 +277,7 @@ INTERNAL_FIELD = {
 }
 
 #: As UNDECIDED, for field views.
-UNDECIDED_FIELD = {"flatness", "parametric_hessian", "parametric_jet", "value_range"}
+UNDECIDED_FIELD = {"flatness", "parametric_hessian", "parametric_jet"}
 
 SPACES = {
     "H1": lambda d: td.H1(d),
@@ -372,6 +372,29 @@ def test_a_field_view_has_the_methods_its_page_says(mesh):
                 assert int(view.NODES) > 0, where
 
 
+@tack.kernel
+def _outside(cells, u, n, wrong):
+    for c in cells:
+        low, high = u.value_range(c)
+        count = 0
+        for i, j, k in tack.ndindex(n, n, n):
+            pc = tack.vec3(float(i), float(j), float(k)) / float(n - 1)
+            value = u.value(c, pc)
+            if value < low - 1e-4 or value > high + 1e-4:
+                count += 1
+        wrong[cells.entity_id(c)] = count
+
+
+@pytest.mark.parametrize("name", ["H1", "H1, order 2", "H1, order 3", "L2, order 2", "Constant"])
+def test_value_range_holds_the_field_inside_the_cell(name):
+    data = _pair()
+    space = SPACES[name](data)
+    values = np.random.default_rng(5).random(space.size).astype(np.float32)
+    wrong = tack.full((data.num_cells,), -1, tack.i32)
+    td.for_each(_outside, data, "cells", td.Field(space, tack.array(values)), 9, wrong)
+    assert not wrong.numpy().any()
+
+
 @pytest.mark.parametrize("name, nodes", [("H1", 8), ("H1, order 2", 27), ("H1, order 3", 64),
                                          ("L2, order 2", 27), ("Constant", 1)])
 def test_nodes_is_the_number_of_stored_values_of_a_cell(name, nodes):
@@ -462,7 +485,7 @@ def _fill(nodes, values):
 
 
 @pytest.mark.parametrize("name", ["value", "corner_value", "parametric_gradient", "dof",
-                                  "dof_index", "node_parametric"])
+                                  "dof_index", "node_parametric", "value_range"])
 @pytest.mark.parametrize("space", ["H1", "H1, order 2", "L2, order 1", "Constant"])
 def test_each_field_example_gives_what_it_says(name, space, tmp_path):
     data = _pair()
@@ -479,7 +502,8 @@ def test_each_field_example_gives_what_it_says(name, space, tmp_path):
         return
     expected = {"value": [1.5, 2.5], "corner_value": [1.5, 2.5] if flat else [3, 4],
                 "parametric_gradient": [0, 0] if flat else [1, 1], "dof": [1.5, 2.5],
-                "node_parametric": [count / 2] * 2}[name]
+                "node_parametric": [count / 2] * 2,
+                "value_range": [0, 0] if flat else [1, 1]}[name]
     np.testing.assert_allclose(out.numpy(), expected, rtol=1e-5)
 
 

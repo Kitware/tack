@@ -1,7 +1,7 @@
 # Kernel language contract (draft)
 
-This is the draft contract for compiler hardening, updated for the 0.8.0
-release on 2026-12-06.
+This is the draft contract for compiler hardening, updated for the 0.9.0
+release on 2027-01-06.
 It defines the intended portable kernel model, identifies known violations,
 and separates decisions still open for discussion. It is **not a claim that
 the current implementation satisfies every requirement below**. The baseline

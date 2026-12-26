@@ -21,6 +21,11 @@ ZERO_V = "tack.vec3(0.0, 0.0, 0.0)"
 ZERO_M = "(0.0 * tack.identity(3))"
 
 
+# At a point, a field's derivative differs from cell to cell; coords and constants have one.
+POINT_GRADIENT = ("a point derivative reads only coords and constants; a field's point gradient "
+                  "needs averaging over cells (td.gradients(at='points'))")
+
+
 def _zero(t):
     return ZERO_V if t == S else ZERO_M
 
@@ -28,10 +33,11 @@ def _zero(t):
 class Derivative:
     """Compiles one argument's tokens into the parent compiler's kernel."""
 
-    def __init__(self, parent, toks):
+    def __init__(self, parent, toks, pointwise=False):
         self.p = parent
         self.toks = toks
         self.k = 0
+        self.pointwise = pointwise
         parent.uses_derivatives = True
 
     # --- helpers --------------------------------------------------------
@@ -63,6 +69,10 @@ class Derivative:
 
     def need(self, got, want, pos):
         self.p.need(got, want, pos)
+
+    def per(self, top, length):
+        """Divided by a length or a square root."""
+        return f"{top} / {length}"
 
     def sum(self, terms, t):
         terms = [term for term in terms if term is not None]
@@ -122,6 +132,10 @@ class Derivative:
 
     def name(self, val, pos):
         p = self.p
+        if val in p.texts:
+            return self.named(val)
+        if val in p.parameters:
+            return (*p.name(val, pos), None)
         if p.has_field(val):
             return self.field(val, pos)
         if val in ("iHat", "jHat", "kHat", "pi", "true", "false"):
@@ -143,9 +157,15 @@ class Derivative:
             return self.emit(f"{a}[{k}]", S), S, (self.d(f"ad.row({J}, {k})") if J else None)
         raise self.failure(f"unknown name '{val}'", pos)
 
+    def named(self, name):
+        """An expression before this one, compiled again with its derivative, once for each kind of it."""
+        return self.p.again(name, type(self).__name__, lambda toks: type(self)(self.p, toks, self.pointwise).parse())
+
     def field(self, name, pos):
         p = self.p
         field = p.lookup(name, pos)
+        if self.pointwise and not isinstance(field.space, P.td.Constant):
+            self.error(POINT_GRADIENT, pos)
         value, t = p.field(name, pos)
         kind = P._kind(field)
         if t == P.M:
@@ -233,7 +253,7 @@ class Derivative:
                 "asin": f"1.0 / sqrt(1.0 - {x} * {x})", "atan": f"1.0 / (1.0 + {x} * {x})",
                 "cos": f"-sin({x})", "cosh": f"sinh({x})", "exp": v, "ln": f"1.0 / {x}",
                 "log": f"1.0 / {x}", "log10": f"1.0 / ({x} * 2.302585092994046)", "sin": f"cos({x})",
-                "sinh": f"cosh({x})", "sqrt": f"0.5 / {v}", "tan": f"1.0 / (cos({x}) * cos({x}))",
+                "sinh": f"cosh({x})", "sqrt": self.per("0.5", v), "tan": f"1.0 / (cos({x}) * cos({x}))",
                 "tanh": f"1.0 - {v} * {v}",
             }.get(fn)
             if factor is None or g[0] is None:
@@ -244,16 +264,20 @@ class Derivative:
             v = self.emit(f"{fn}({c[0]}, {c[1]})", S)
             if g[0] is None and g[1] is None:
                 return v, S, None
-            m = self.emit(f"tack.select({c[0]} {'<=' if fn == 'min' else '>='} {c[1]}, 1.0, 0.0)", S)
-            return v, S, self.sum([f"{m} * {g[0]}" if g[0] else None,
-                                   f"(1.0 - {m}) * {g[1]}" if g[1] else None], S)
+            pick = f"{c[0]} {'<=' if fn == 'min' else '>='} {c[1]}"
+            return v, S, self.d(f"tack.select({pick}, {g[0] or ZERO_V}, {g[1] or ZERO_V})")
+        if fn == "mod":
+            check(S, S)
+            v = self.emit(f"{c[0]} % {c[1]}", S)
+            n = self.emit(f"floor(({c[0]} - {v}) / {c[1]} + 0.5)", S)
+            return v, S, self.sum([g[0], f"-{n} * {g[1]}" if g[1] else None], S)
         if fn == "atan2":
             check(S, S)
             y, x = c
             v = self.emit(f"atan2({y}, {x})", S)
             r = self.emit(f"{x} * {x} + {y} * {y}", S)
-            return v, S, self.sum([f"{x} * {g[0]} / {r}" if g[0] else None,
-                                   f"-{y} * {g[1]} / {r}" if g[1] else None], S)
+            return v, S, self.sum([self.per(f"{x} * {g[0]}", r) if g[0] else None,
+                                   self.per(f"-{y} * {g[1]}", r) if g[1] else None], S)
         if fn == "pow":
             check(S, S)
             return self.power(c[0], g[0], c[1], g[1])
@@ -262,7 +286,7 @@ class Derivative:
             x, J = c[0], g[0]
             if fn == "mag":
                 v = self.emit(f"{x}.norm()", S)
-                return v, S, (self.d(f"({J}.transpose() @ {x}) / {v}") if J else None)
+                return v, S, (self.d(self.per(f"({J}.transpose() @ {x})", v)) if J else None)
             if fn == "mag2":
                 v = self.emit(f"{x}.norm_sqr()", S)
                 return v, S, (self.d(f"2.0 * ({J}.transpose() @ {x})") if J else None)
@@ -289,11 +313,8 @@ class Derivative:
             if all(x is None for x in g):
                 return v, S, None
             # The derivative of whichever of lo, x and hi the value is.
-            top = self.emit(f"tack.select(max({c[1]}, {c[0]}) >= {c[2]}, 1.0, 0.0)", S)
-            above = self.emit(f"(1.0 - {top}) * tack.select({c[1]} > {c[0]}, 1.0, 0.0)", S)
-            return v, S, self.sum([f"(1.0 - {top} - {above}) * {g[0]}" if g[0] else None,
-                                   f"{above} * {g[1]}" if g[1] else None,
-                                   f"{top} * {g[2]}" if g[2] else None], S)
+            inside = f"tack.select({c[1]} > {c[0]}, {g[1] or ZERO_V}, {g[0] or ZERO_V})"
+            return v, S, self.d(f"tack.select(max({c[1]}, {c[0]}) >= {c[2]}, {g[2] or ZERO_V}, {inside})")
         if fn == "not":
             check(S)
             return self.emit(f"tack.select({c[0]} == 0.0, 1.0, 0.0)", S), S, None
@@ -305,6 +326,9 @@ class Derivative:
         """grad, div or curl of an expression inside a derivative: its value from the
         expression's gradients, its derivative from their Hessians."""
         from ._second import argument_tokens, hessian_of, vector_second
+        if self.pointwise:
+            self.error(f"{fn}() inside a point derivative is a second derivative, which is taken in "
+                       "cell and node expressions", pos)
         inner, self.k = argument_tokens(self.toks, self.k, self.error, pos, fn)
         if fn == "grad":
             _, g, H = hessian_of(self.p, inner, pos)
@@ -337,8 +361,9 @@ class Derivative:
 
     def power(self, a, da, b, db):
         v = self.emit(f"{a} ** {b}", S)
-        return v, S, self.sum([f"{b} * {a} ** ({b} - 1.0) * {da}" if da else None,
-                               f"{v} * log({a}) * {db}" if db else None], S)
+        # 0, not 0 times infinity, where the exponent or the value is 0.
+        return v, S, self.sum([f"tack.select({b} == 0.0, 0.0, {b} * {a} ** ({b} - 1.0)) * {da}" if da else None,
+                               f"tack.select({v} == 0.0, 0.0, {v} * log({a})) * {db}" if db else None], S)
 
     def infix(self, tok, left):
         _, op, pos = tok
@@ -407,9 +432,8 @@ class Derivative:
         if op == "^":
             return self.power(a, da, b, db)
         if op == "%":
-            q = self.emit(f"{a} / {b}", S)
-            n = self.emit(f"(floor({q}) if {q} >= 0.0 else ceil({q}))", S)
-            v = self.emit(f"{a} - {b} * {n}", S)
+            v = self.emit(P._fmod(a, b), S)
+            n = self.emit(f"floor(({a} - {v}) / {b} + 0.5)", S)
             return v, S, self.sum([da, f"-{n} * {db}" if db else None], S)
         if op in P._COMPARE:
             return self.emit(f"tack.select({a} {P._COMPARE[op]} {b}, 1.0, 0.0)", S), S, None
@@ -425,9 +449,8 @@ class Derivative:
         v = self.emit(f"tack.select({c[0]} != 0.0, {a[0]}, {b[0]})", t)
         if a[2] is None and b[2] is None:
             return v, t, None
-        m = self.emit(f"tack.select({c[0]} != 0.0, 1.0, 0.0)", S)
-        return v, t, self.sum([f"{m} * {a[2]}" if a[2] else None,
-                               f"(1.0 - {m}) * {b[2]}" if b[2] else None], t)
+        # The branch taken gives the derivative; the other's may be NaN, as sqrt(-a)'s is where a > 0.
+        return v, t, self.d(f"tack.select({c[0]} != 0.0, {a[2] or _zero(t)}, {b[2] or _zero(t)})")
 
 
 def compile_argument(parent, fn, pos):
@@ -447,9 +470,10 @@ def compile_argument(parent, fn, pos):
         i += 1
     inner = [*toks[open_index + 1:i], ("end", "", toks[i][2])]
     parent.k = i + 1
+    if parent.mode in ("corners", "pointloop"):
+        return Derivative(parent, inner, pointwise=True).parse()
     if parent.mode not in ("cells", "nodes"):
-        parent.error(f"{fn}() is for cell and node expressions; a point gradient needs "
-                     "averaging over cells (td.gradients(at='points'))", pos)
+        parent.error(f"{fn}() is for cell, node and point expressions", pos)
     parent.pc(pos)
     return Derivative(parent, inner).parse()
 

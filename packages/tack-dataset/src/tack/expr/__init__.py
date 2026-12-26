@@ -4,6 +4,7 @@
 """Field expressions for Tack: VTK calculator syntax over tack.dataset fields, and the same
 expressions written with Python operators on td.Fields."""
 
+from ._reverse import compile_vjp
 from .dictionary import Entry, FieldDictionary, cgns
 from .lazy import Expression, field
 from .ops import (
@@ -32,6 +33,7 @@ from .ops import (
     mag2,
     maximum,
     minimum,
+    mod,
     neighbor,
     norm,
     outer,
@@ -77,6 +79,7 @@ __all__ = [
     "clear_cache",
     "compile_expression",
     "compile_many",
+    "compile_vjp",
     "conj",
     "coords",
     "cross",
@@ -102,6 +105,7 @@ __all__ = [
     "mag2",
     "maximum",
     "minimum",
+    "mod",
     "neighbor",
     "norm",
     "outer",

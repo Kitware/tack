@@ -14,6 +14,7 @@ from . import parser as P
 
 S, V = P.S, P.V
 ZV = "tack.vec3(0.0, 0.0, 0.0)"
+ZM = "(0.0 * tack.identity(3))"
 
 
 class Vec:
@@ -47,6 +48,16 @@ class Second:
         H = self.total([a[2], f"-({b[2]})" if (b[2] and sign == "-") else b[2]])
         return (self.e(f"{a[0]} {sign} {b[0]}"), g, H)
 
+    def per(self, top, length):
+        """Divided by a length or a square root."""
+        return f"{top} / {length}"
+
+    def negated(self, a):
+        return (self.e(f"-{a[0]}"), *(self.e(f"-{d}") if d else None for d in a[1:]))
+
+    def constant(self, a):
+        return a[1] is None
+
     def mul(self, a, b):
         g = self.total([f"{a[0]} * {b[1]}" if b[1] else None, f"{b[0]} * {a[1]}" if a[1] else None])
         H = self.total([f"{a[0]} * {b[2]}" if b[2] else None, f"{b[0]} * {a[2]}" if a[2] else None,
@@ -68,10 +79,10 @@ class Second:
         return self.chain(v, b, f"-{v} * {v}", f"2.0 * {v} * {v} * {v}")
 
     def blend(self, m, a, b):
-        """select with a 0/1 mask: m a + (1 - m) b."""
-        v = self.e(f"{m} * {a[0]} + (1.0 - {m}) * {b[0]}")
-        g = self.total([f"{m} * {a[1]}" if a[1] else None, f"(1.0 - {m}) * {b[1]}" if b[1] else None])
-        H = self.total([f"{m} * {a[2]}" if a[2] else None, f"(1.0 - {m}) * {b[2]}" if b[2] else None])
+        """a where the 0/1 mask m is 1, else b, with the derivatives of the one taken."""
+        v = self.e(f"tack.select({m} != 0.0, {a[0]}, {b[0]})")
+        g = self.e(f"tack.select({m} != 0.0, {a[1] or ZV}, {b[1] or ZV})") if (a[1] or b[1]) else None
+        H = self.e(f"tack.select({m} != 0.0, {a[2] or ZM}, {b[2] or ZM})") if (a[2] or b[2]) else None
         return (v, g, H)
 
     def vec(self, comps):
@@ -145,14 +156,16 @@ class Second:
             if val == "+":
                 return a
             if val == "-":
-                neg = lambda s: (self.e(f"-{s[0]}"), self.e(f"-{s[1]}") if s[1] else None,
-                                 self.e(f"-{s[2]}") if s[2] else None)
-                return self.vec([neg(c) for c in a.comps]) if self.is_vec(a) else neg(a)
+                return self.vec([self.negated(c) for c in a.comps]) if self.is_vec(a) else self.negated(a)
             return self.const(self.e(f"tack.select({self.scalar(a, pos)[0]} == 0.0, 1.0, 0.0)"))
         raise self.p.failure("the expression ends too early" if kind == "end" else f"unexpected '{val}'", pos)
 
     def name(self, val, pos):
         p = self.p
+        if val in p.texts:
+            return self.named(val)
+        if val in p.parameters:
+            return self.const(p.name(val, pos)[0])
         if p.has_field(val):
             return self.field(val, pos)
         if val in ("pi", "true", "false"):
@@ -250,7 +263,7 @@ class Second:
             c = x[0]
             v = self.e(f"{P._UNARY_S[fn]}({c})")
             d = {
-                "sqrt": (f"0.5 / {v}", f"-0.25 / ({v} * {v} * {v})"),
+                "sqrt": (self.per("0.5", v), f"-0.25 / ({v} * {v} * {v})"),
                 "exp": (v, v),
                 "ln": (f"1.0 / {c}", f"-1.0 / ({c} * {c})"),
                 "log": (f"1.0 / {c}", f"-1.0 / ({c} * {c})"),
@@ -266,7 +279,13 @@ class Second:
                 "acos": (f"-1.0 / sqrt(1.0 - {c} * {c})", f"-{c} / ((1.0 - {c} * {c}) * sqrt(1.0 - {c} * {c}))"),
                 "abs": (f"tm.sign({c})", None),
             }.get(fn)
-            return self.chain(v, x, *d) if d else (v, None, None)
+            return self.chain(v, x, *d) if d else self.const(v)
+        if fn == "mod":
+            want(2)
+            x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)
+            v = self.e(f"{x[0]} % {y[0]}")
+            n = self.e(f"floor(({x[0]} - {v}) / {y[0]} + 0.5)")
+            return (v, *self.add(x, self.mul(y, self.const(n)), "-")[1:])
         if fn in ("min", "max"):
             want(2)
             x, y = self.scalar(a[0], pos), self.scalar(a[1], pos)
@@ -274,15 +293,7 @@ class Second:
             return self.blend(m, x, y)
         if fn == "atan2":
             want(2)
-            y, x = self.scalar(a[0], pos), self.scalar(a[1], pos)
-            # atan2(y, x) = 2 atan(y / (r + x)), finite at x = 0 off the branch cut
-            r2 = self.add(self.mul(x, x), self.mul(y, y))
-            s = self.e(f"sqrt({r2[0]})")
-            r = self.chain(s, r2, f"0.5 / {s}", f"-0.25 / ({s} * {s} * {s})")
-            q = self.mul(y, self.recip(self.add(r, x)))
-            c = q[0]
-            return self.chain(self.e(f"atan2({y[0]}, {x[0]})"), q, f"2.0 / (1.0 + {c} * {c})",
-                              f"-4.0 * {c} / ((1.0 + {c} * {c}) * (1.0 + {c} * {c}))")
+            return self.atan2(self.scalar(a[0], pos), self.scalar(a[1], pos))
         if fn == "pow":
             want(2)
             return self.power(self.scalar(a[0], pos), self.scalar(a[1], pos))
@@ -291,8 +302,8 @@ class Second:
             lo, x, hi = (self.scalar(t, pos) for t in a)
             # the derivatives of whichever of lo, x and hi the value is
             low = self.blend(self.e(f"tack.select({x[0]} > {lo[0]}, 1.0, 0.0)"), x, lo)
-            _, g, H = self.blend(self.e(f"tack.select({low[0]} >= {hi[0]}, 1.0, 0.0)"), hi, low)
-            return (self.e(f"min(max({x[0]}, {lo[0]}), {hi[0]})"), g, H)
+            _, *moving = self.blend(self.e(f"tack.select({low[0]} >= {hi[0]}, 1.0, 0.0)"), hi, low)
+            return (self.e(f"min(max({x[0]}, {lo[0]}), {hi[0]})"), *moving)
         if fn in ("dot", "mag2", "mag", "norm", "cross"):
             if fn == "dot":
                 want(2)
@@ -310,7 +321,7 @@ class Second:
             if fn == "mag2":
                 return m2
             v = self.e(f"sqrt({m2[0]})")
-            m = self.chain(v, m2, f"0.5 / {v}", f"-0.25 / ({v} * {v} * {v})")
+            m = self.chain(v, m2, self.per("0.5", v), f"-0.25 / ({v} * {v} * {v})")
             if fn == "mag":
                 return m
             r = self.recip(m)
@@ -323,6 +334,22 @@ class Second:
             return self.const(self.e(f"tack.select({self.scalar(a[0], pos)[0]} == 0.0, 1.0, 0.0)"))
         raise p.failure(f"unknown function '{fn}'", pos)
 
+    def atan2(self, y, x):
+        # atan2(y, x) = 2 atan(y / (r + x)), finite at x = 0 off the branch cut
+        r2 = self.add(self.mul(x, x), self.mul(y, y))
+        s = self.e(f"sqrt({r2[0]})")
+        r = self.chain(s, r2, f"0.5 / {s}", f"-0.25 / ({s} * {s} * {s})")
+        q = self.mul(y, self.recip(self.add(r, x)))
+        c = q[0]
+        return self.chain(self.e(f"atan2({y[0]}, {x[0]})"), q, f"2.0 / (1.0 + {c} * {c})",
+                          f"-4.0 * {c} / ((1.0 + {c} * {c}) * (1.0 + {c} * {c}))")
+    def named(self, name):
+        """An expression before this one, compiled again with its derivatives, once for each kind of them."""
+        return self.p.again(name, type(self).__name__, self.like)
+
+    def like(self, toks):
+        return type(self)(self.p, toks).parse()
+
     def sum(self, terms):
         r = terms[0]
         for t in terms[1:]:
@@ -330,10 +357,11 @@ class Second:
         return r
 
     def power(self, a, b):
-        if b[1] is None:
+        if self.constant(b):
             e = b[0]
             v = self.e(f"{a[0]} ** {e}")
-            return self.chain(v, a, f"{e} * {a[0]} ** ({e} - 1.0)", f"{e} * ({e} - 1.0) * {a[0]} ** ({e} - 2.0)")
+            return self.chain(v, a, f"tack.select({e} == 0.0, 0.0, {e} * {a[0]} ** ({e} - 1.0))",
+                              f"tack.select({e} * ({e} - 1.0) == 0.0, 0.0, {e} * ({e} - 1.0) * {a[0]} ** ({e} - 2.0))")
         la = self.chain(self.e(f"log({a[0]})"), a, f"1.0 / {a[0]}", f"-1.0 / ({a[0]} * {a[0]})")
         x = self.mul(b, la)
         v = self.e(f"exp({x[0]})")
@@ -377,9 +405,9 @@ class Second:
         if op == "^":
             return self.power(a, b)
         if op == "%":
-            q = self.e(f"{a[0]} / {b[0]}")
-            n = self.e(f"(floor({q}) if {q} >= 0.0 else ceil({q}))")
-            return self.add(a, self.mul(b, self.const(n)), "-")
+            v = self.e(P._fmod(a[0], b[0]))
+            n = self.e(f"floor(({a[0]} - {v}) / {b[0]} + 0.5)")
+            return (v, *self.add(a, self.mul(b, self.const(n)), "-")[1:])
         if op in P._COMPARE:
             return self.const(self.e(f"tack.select({a[0]} {P._COMPARE[op]} {b[0]}, 1.0, 0.0)"))
         if op in ("and", "&&", "&"):

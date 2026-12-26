@@ -139,7 +139,7 @@ def test_pieces_with_a_ghost_layer_give_the_wholes_particles(make):
 
 def test_a_particle_pushed_into_a_sliver_between_pieces_goes_on():
     """Pieces whose shared faces are not one surface (a hexahedron's bilinear face
-    against a polyhedron's fanned one, in a split reading) leave slivers no piece
+    against a polyhedron's fanned one) leave slivers no piece
     holds. A particle pushed just out of one piece into such a sliver goes on
     from where the push would have ended going the way to the boundary again,
     if a piece holds that, with that move in its time, its path's length and its

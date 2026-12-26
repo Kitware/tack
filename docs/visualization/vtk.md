@@ -615,7 +615,6 @@ offers a type and then its properties.
 | Option | Does | Use it for |
 |---|---|---|
 | `polyhedral="all"` | reads every cell as a polyhedron of its faces | a mesh to treat as polyhedra throughout, or an algorithm that does not take polyhedra beside shaped cells yet |
-| `polyhedral="split"` | gives a `PartitionedDataSet` of two pieces over the same points: the shaped cells, and the polyhedra | nothing new: [deprecated](../reference/deprecations.md) since 0.8 and removed in 0.9, now that the default reading keeps the shaped cells shaped in one topology |
 | `merge_points=True` (or a tolerance) | merges coincident points before anything else is read | a mesh written per processor and put together without merging, such as OpenFOAM's `foamToVTK` of a decomposed case |
 | `orient=True` | turns inside-out cells outward, and repairs inconsistently wound polyhedra | meshes from converters that write cells in the reverse of VTK's order |
 | `id_dtype` | the topology's id type; by default `i32`, unless the grid is too large for it | choosing the id width yourself |

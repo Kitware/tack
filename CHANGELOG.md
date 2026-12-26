@@ -3,6 +3,999 @@
 All notable changes to Tack are recorded here. Rules cited by name live in
 [`docs/reference/language-contract.md`](docs/reference/language-contract.md).
 
+## 0.9.0 — 2027-01-06
+
+The headline: AMR hierarchies go through Tack's filters. `AMRDataSet.box_set()`
+is a hierarchy as one set of image boxes, with its ghost layer where asked, and
+over it these take a hierarchy whole, most of them over MPI ranks too:
+`contour` (of a cell field, without cracks between levels) and `slice`,
+`gradients` and `finite_differences` across box faces, `upwind_flux`,
+`net_flux`, `divergence` and `perot`, `integrate` and `project`,
+`connected_components`, `streamlines` and `advect`, `tetrahedralize`,
+`subdivide` and the masks. `tack.io.amrex.read_plotfile` reads AMReX plotfiles
+straight into a hierarchy, and `tack.io.openpmd.read_series` openPMD meshes and
+particles.
+
+A third package on PyPI, `tack-rendering` (`tack.rendering`), renders volumes by
+a Tack kernel on every backend, AMR hierarchies spread over MPI ranks included.
+Tack's filters run in ParaView through `tack.interop.paraview`, whose `describe`
+gives the same panel facts to any other application.
+
+Memory: `tack.memory_info` reports what Tack's arrays hold on a device. CUDA,
+HIP and Level Zero spill to host memory when an allocation fails, or before a
+budget set with `tack.set_memory_budget` is passed. `tack.ArrayTable` passes
+many arrays to a kernel as one argument, `tack.arrays.Window` is a block of a
+larger grid, and `Array.on(device)` and `tack.run_on(device)` read and run
+across devices. Many filters, meshes' derived faces, edges and links, and the
+cell locator work in less memory.
+
+The data model guards its structure: what a topology derives, and the arrays it
+keeps as given, are read-only, so a write that would corrupt it is refused with
+the remedy. Higher orders gain pyramids of order 2 and up, in `H1` and `L2`, and
+`from_nodal` for values at a producer's own nodes. Also new:
+`tack.dataset.Trajectories` for particles over many steps, periodic boxes with
+open axes, `PartitionedDataSet.to_device`, `stop_when` to stop a running
+algorithm, `TACK_LOG_COMPILES`, a reference of everything a kernel can call, and
+an agent guide in the wheels.
+
+Wrong values fixed: on x86 CPUs, an LLVM bug could cut a vector to its first
+element, without an error (seen in f32 point gradients of wedges on AMD's Zen 1
+and Zen 2); kernels are now compiled so that it cannot. HIP compiles
+through comgr, about four times faster, and works with ROCm 7.2.
+
+Seven changes break code written for 0.8, and they lead the Changed section. Six
+are the data model's guards: a topology's derived structure is sealed, the
+arrays it keeps as given are handed over read-only, its attributes cannot be
+reassigned, an array sent through `Blocks.exchange` becomes read-only to its
+sender, a `World` transport's `_exchange` takes `keep`, and `update_ghosts`
+refuses a field over a read-only array. The seventh removes what 0.8
+deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
+`import tack_expr`.
+
+### Added
+
+- `tack.expr` scales vectors with mixed component units and converts corresponding
+  components when adding or subtracting them. A unit mismatch identifies the
+  component that failed.
+- Pyramids of order 2: VTK's 18-node pyramid (corners, edge middles, the base's
+  centre and the triangle faces' centroids), whose functions hold every
+  quadratic. `H1(data, order=2)` and `L2(data, order=2)` take meshes with
+  pyramids, beside other shapes, and a geometry of order 2 curves them. An
+  `H1` field keeps a value at a triangle face's centre where its other side
+  is a pyramid or nothing; beside a tetrahedron or a wedge, which have no node
+  there, the pyramid takes the quadratic's value of the face's corners and
+  edges, so the field is continuous across the face. Bounds,
+  probes, gradients, integrals, `extract_surface` (with #418's `L2` traces),
+  and the cuts (`contour`, `slice`, `clip`, `threshold`, `subdivide`, at
+  subdivision 1 or 2, into 6 pyramids and 4 tetrahedra) apply to them (#422).
+- VTK cell grids: pyramids' `HGRAD C2`, the shape's or a field's, is read node
+  by node into Tack's order 2, and written back as `C2`. It was left out.
+- Pyramids of order 3 and up, `H1` and `L2`: Bergot, Cohen and Duruflé's space
+  (VTK's modal `G` pyramid's), which holds every polynomial of that degree and
+  contains the order-2 pyramid's, its values at the pyramid's lattice
+  (equispaced; the default above order 2 on meshes with pyramids), `H1`'s shared
+  by entity with tetrahedra, hexahedra and wedges. Probes, integrals, gradients,
+  bounds, `project` and `jump` take it, and the cuts subdivide pyramids at any
+  level: layer by layer into upright and upside-down pyramids and tetrahedra
+  (#422).
+- VTK cell grids: pyramids' `HGRAD G` attributes of any order, per cell, are read
+  into Tack's pyramid of that order (resampled by VTK, exactly). They were left
+  out.
+- `connected_components(surface, feature_angle=)` splits a surface at its sharp
+  edges, as CMB's "split face" split a model's faces: cells join only through
+  shared edges where their normals are less than the angle apart, whatever the
+  cells' winding. `min_size` counts the points each region's cells use, so a
+  point on a split edge counts toward every region there. The VTK wrapper
+  takes `feature_angle` too.
+- `TACK_LOG_COMPILES=1`: every call that makes a new kernel variant writes one
+  line to stderr naming what about the call made it new (an argument's type,
+  a dimension the code bakes in such as a row stride, a device class's
+  constant, or a class defined afresh), whether it was built or loaded from
+  the disk cache, how many variants the kernel holds, and the host time of
+  each stage. Calls that find their variant write nothing, and the warm
+  dispatch path is unchanged (#325).
+- An AMR hierarchy's box set: `AMRDataSet.box_set()` gives the hierarchy's image
+  boxes as one `DataSet` over a new `BoxSetTopology`, every box's cells and points
+  end to end, the fields and marks joined, refined cells masked, positions implicit,
+  so any filter runs over every box in one launch. `threshold`, `magnitude` and
+  `cell_centers` take an `AMRDataSet` and run over it, giving what they give box by
+  box, joined in the boxes' order: on AMR-Wind's 183M cells over 15,598 boxes, a
+  threshold takes 0.43 s against 13.6 s box by box on the CPU, 0.85 s against 86 s
+  on Metal. Over MPI ranks each rank's box set holds its own boxes.
+- What filters of an AMR hierarchy give back: `AMRDataSet.with_field(name, field)`
+  puts a field of the hierarchy's box set (as `magnitude` or `cell_centers` of the
+  hierarchy give it) on every box, each box's share a view of the field's array, in
+  148 ms over AMR-Wind's 15,598 boxes; `level_field=True` gives each cell `threshold`
+  makes its level, as a cell field `level`; `level=k` takes one level's boxes. Also
+  on `amr.box_set(level=, level_field=)`.
+  `amr.box_set(level=k, refined=True)` takes a level with the cells a finer level
+  covers unmasked, to compare it with the finer data.
+- `contour`, `slice` and `slice_plane` take an AMR hierarchy: each group of
+  same-shaped boxes of its box set is stacked into one structured grid, the layers
+  between boxes hidden, so flying edges runs on it; a slice leaves out the boxes its
+  plane cannot cut. Each box's surface is what box by box gives. On AMR-Wind, a
+  contour of the projected vorticity takes 1.0 s against 21 s box by box (the same
+  21.8M triangles), a slice through the middle 0.14 s against 15.5 s. `level=` and
+  `level_field=` as for `threshold`; over MPI ranks, one dataset a rank.
+  The fields carried are read where they are, not copied (with six point fields on
+  AMR-Wind, a peak of 1.3 GB above the input instead of 5.9).
+- `project` takes an AMR hierarchy: over its box set, cell values go to points by
+  index (each point the mean of its box's cells around it, with no point links)
+  and point values to cells by their corners' mean, each box's own, bit for bit;
+  the target space is a space's class (`td.H1`) or a space of the box set. With
+  `with_field` and `contour`, a hierarchy's cell field contours in three calls.
+- `gradients` (at the cells) and `flow_quantities` take an AMR hierarchy, over its
+  box set: each box's own, bit for bit. With `project` across box faces, an AMR
+  code's velocity on the cells gives its vorticity in three calls, with no seams
+  between sibling boxes. A cell field itself, and gradients at the points, are
+  refused, naming the remedy.
+- `gradients` at the points of a 3D AMR hierarchy's point data, across box faces
+  within each level: a point's cells are found in its level, a sibling's cell (on
+  another MPI rank through a halo of its points) giving its gradient at the point
+  as the sibling computes it, so boxes sharing a point give it one gradient. Inside
+  a box, each box's own, bit for bit; scalar and vector fields.
+- More filters take an AMR hierarchy, over its box set, each checked to give
+  what it gives box by box: `dot`, `cross`, `log_values`, `implicit_values`,
+  `point_elevation`, `values_at_centers`, `cell_geometry` and `cell_quality` (a
+  field an entity, bit for bit, `level=` for one level), and `clip`, `isovolume`
+  and `extract_surface` (one dataset of the boxes' cells, `level_field=True` for
+  each cell's level). `extract_surface` of a 3D hierarchy is the hierarchy's
+  boundary, not the faces between sibling boxes or around refined regions
+  (AMR-Wind: 0.39M faces of the boxes' 36.7M, in 1.9 s); `each_box=True` gives
+  every box's surface. A box set's surface is found by index, a group of
+  same-shaped boxes at a time.
+- `streamlines` and `advect` take an `AMRDataSet` of image boxes in one process:
+  the particles go through every level at once, each step's velocity the finest
+  box's at that point (as VTK's `vtkAMRInterpolatedVelocityField`), in one launch
+  with no handoff from box to box. AMR-Wind's 1000 streamlines of 200 RK4 steps
+  over its 15,598 boxes: 0.36 s on 8 CPU threads (VTK's `vtkStreamTracer`, one
+  thread, 1.02 s; the boxes as pieces, 63.6 s with #555).
+- A third package, tack-rendering (`tack.rendering`): volume rendering by a Tack
+  kernel on every backend. `AMRRenderer` renders an `AMRDataSet`'s cell field by
+  tent basis functions across levels, continuous where boxes and levels meet;
+  `VolumeRenderer` and `march` render any device class with
+  `sample(p, first, stop)`. Empty space is skipped by macrocells and divided
+  macrocells; a frame's depth buffer ends the rays; `region` renders one box of
+  the volume, a fragment to composite. Views are world-to-clip matrices
+  (`perspective`, `vtk_view`); nothing imports VTK. `import tack` reaches
+  `tack.rendering`, and names the package when it is not installed.
+- `tack.dataset.Transformed`, an implicit function evaluated at positions moved
+  by an affine map, and `tack.dataset.SelectionLoop`, the prism over a closed
+  loop of points (VTK's `vtkImplicitSelectionLoop`). The VTK algorithms take
+  VTK's implicit functions with a linear transform (`SetTransform`) and
+  `vtkImplicitSelectionLoop` (#347).
+- `tetrahedralize`, `subdivide`, `mask` and `mask_points` take an AMR hierarchy:
+  `tetrahedralize` over its box set, each box's hexahedra in 5 by their parity in
+  the box's level as the box alone splits them; `subdivide` box by box, joined;
+  `mask` and `mask_points` every n-th cell or point of the box set (of each rank's,
+  over MPI), not of each box.
+- `gradients` at the points of a 2D hierarchy's point data, across box faces, as
+  in 3D.
+- `integrate` takes an AMR hierarchy, over its box set: each region counted once,
+  at its finest level, the ranks' sums added over MPI (AMR-Wind: 0.18 s against
+  3.2 s for its boxes as pieces). `extract_cells` (by the box set's cell ids),
+  `extract_points` and `extract_geometry` take one too.
+- `finite_differences` takes an AMR hierarchy: over its box set grown by
+  `order // 2` ghost cells, so the stencils cross box faces instead of turning
+  one-sided there, each box's points (cells) as the box grown by `ghost_cells`
+  gives them (AMR-Wind: order 2 in 2.6 s, order 4 in 3.1 s, against 9.4 and 50 s
+  box by box).
+- `AMRDataSet.box_set(layers=n)`: the hierarchy's ghost layer as one box set,
+  `ghost_cells`' boxes end to end, without a dataset a box (AMR-Wind: 1.7 s
+  against 3.2 s).
+- `PartitionedDataSet.to_device(device)`: a rank's unstructured pieces as one set on
+  the device, each piece made of its views (positions, fields, marks and cell types a
+  stretch of the set's; offsets and connectivity the set's less where the piece's
+  corners and points start, read in place; types and offsets implicit where the cells
+  are of one shape), so the device holds the mesh once and `advect` and `streamlines`
+  use the set as it is; a piece's cells read the set's rows with an offset (with
+  cells of several shapes, the set's rows by shape, gathered once), so a filter on a
+  piece gathers no rows of its own. Other pieces move one by one, as before. The blunt fin on
+  Metal: 76 MiB on the device in all, where moving the pieces and building the set
+  took 160. A move keeps fields of one name in different spaces, implicit fields,
+  each piece's id width and which ghost marks it has; an L2 field takes the layout
+  its device chooses.
+- `streamlines` and `advect` of an `AMRDataSet` spread over MPI ranks: each rank
+  advects through its own boxes and a halo of parts of the other ranks' boxes
+  (within the reach of a step's stages at the largest velocity component of every
+  rank's values, received in one exchange), searching every rank's boxes by the
+  levels' lattices, and `Routing` sends each particle to the rank of the finest
+  leaf holding it. A whole step ending in the halo hands the particle on, and a
+  point on a face between sibling boxes takes the first cell in lattice order, so
+  a path is one process's: on 2 and 3 ranks the test hierarchy's paths are one
+  process's bit for bit, however its boxes are dealt, and AMR-Wind's 1000 paths
+  all are. `advect` returns each particle on the rank owning the leaf it ends in,
+  and goes on from what it returned, as in one process.
+- `tack.rendering.AMRRenderer` renders a hierarchy spread over MPI ranks: each rank
+  renders its region of a kd-tree of the domain from the boxes that reach it
+  (received once, when the renderer is made), and the ranks composite by direct
+  send over `tack.communication` (`tack.rendering._ranks`, written for any
+  renderer of regions). `render` gives the picture on rank 0. On 2 and 3 ranks
+  the test hierarchy's pictures are within 0.0021 of one process's.
+- Over MPI ranks, `AMRRenderer(..., balance=(table, lo, hi))` and
+  `rebalance(table, lo, hi)` cut the regions by the cells a transfer function shows,
+  each by its size squared, and `rebalance(measured=True)` by each rank's last
+  march. AMR-Wind at 1280x800 on 4 ranks: frames 224 ms balanced by cells, 134 ms
+  for the table, 110 ms after a measured step (the slowest march 204, 119, 94 ms).
+- `tack.dataset.Trajectories`: particles a simulation gives step by step, each
+  with an id, joined by id into a polyline per particle through the steps, as
+  VTK's `vtkTemporalPathLineFilter`, on the device and across ranks: every point
+  of a particle is sorted to one rank, so particles moving between ranks keep
+  one trajectory. Ids of any integer type (AMReX's `idcpu`), copies in a step
+  counted once, lines split at jumps (periodic boundaries), selections, and each
+  line's points consecutive for `segment_reduce` over the line offsets (#605).
+- `contour` of an `AMRDataSet`'s cell field no longer cracks between levels (#557):
+  it contours the hierarchy's dual mesh (Wald 2020), whose points are the cells'
+  centres with their values, joined across boxes and levels, making only the dual
+  cells its values cross. The surface is a manifold: a crossing is made a point only
+  where its value equals the level, so no triangle lands in a face two dual cells
+  share (#560). It gave an empty surface before. `dual_grid(amr)` gives the whole
+  dual mesh. One process, image boxes in 3D, every device.
+- `contour` of an `AMRDataSet`'s cell field and `dual_grid` run over MPI ranks
+  (#557, step 2): each rank makes the dual cells of its own cells, through a halo of
+  the other ranks' boxes next to its own, received in one exchange, so the ranks'
+  surfaces together are one process's, each dual cell on one rank and a crossing on
+  a rank boundary on both ranks' surfaces. A rank with no boxes takes part and
+  gives an empty surface.
+- `tack.memory_info(device)`: the bytes Tack's arrays hold on a device (live,
+  peak, copies), its caches, the driver's free and total, and whether its memory
+  is the host's; `tack.reset_peak_memory` and `with tack.memory_peak() as peak:`
+  for a block's peak (#469, the device-memory plan's step 1).
+- `Array.on(device)`: an array's values on another device, read-only, through a
+  copy Tack keeps with the allocation, counted on that device and made again
+  after the array is written; on Apple silicon the CPU reads a Metal array's own
+  memory. `to_device` copies on the device from a current copy, and
+  `Array.touch()` counts a write Tack did not see (step 2).
+- `with tack.run_on(device):` runs every launch in the block on `device`,
+  reading arrays (and device classes' arrays) on other devices through their
+  copies; new arrays are made on `device` (step 3).
+- `Field.from_components` exposes scalar and vector quantities from a packed
+  array as fields sharing its storage, each with its own unit and optional kind.
+- Fields and dataset geometry accept ordered component units, including
+  `("m", "m", "s")` for survey coordinates. `Field.component` selects a
+  column with its unit, and `convert` accepts a target unit per axis.
+- `tack.algorithms.histogram(..., weights=)`: each bin's sum of an f32 or f64
+  weight per element, made in f64 wherever the device has it (f32 otherwise),
+  the same bits on every backend (blocks summed in element order, then pairwise in
+  a fixed tree, without atomics) (#582).
+- `tack.io.amrex.read_plotfile` reads AMReX plotfiles directly into a Tack
+  `AMRDataSet`, with field selection, level selection and distributed reads.
+  `tack.interop.vtk.amrex.TackAMReXReader` exposes the same reader to VTK
+  pipelines as a `vtkTackAMRDataSet` on builds with `vtkPythonDataObject`.
+- `tack.io.openpmd.read_series` reads Cartesian and thetaMode meshes, refinement
+  levels and particle species. `TackOpenPMDReader` exposes the native mesh as a
+  `vtkTackAMRDataSet`. Both openPMD and AMReX readers accept `mode="particles"`
+  to read point clouds by species, with one named entry per species in VTK.
+  Native openPMD mesh and particle fields carry their record's SI unit.
+- `tack.ArrayTable(arrays)`: many 1-D arrays allocated apart, of one element
+  type, passed to a kernel as one argument and read as `table[b, k]`
+  (element `k` of array `b`), with no copy and one compiled kernel for any
+  number of arrays. Debug mode checks both indices; a write through a table
+  is refused; the CPU's alias check counts a table's arrays as read. A table
+  also holds windows of larger grids (`tack.arrays.Window`), read as
+  `table[b, k]` or `table[b, i, j, k]`, and vectors whose components are stored
+  apart (`tack.arrays.Components`), as an AMReX FAB holds them. On the CPU,
+  CUDA, HIP, Level Zero and Metal (not Warp); the box-set tables plan (#583).
+- `tack.arrays.Window(base, shape, start, size)`: a block of a larger grid's
+  values, such as a simulation patch's own cells inside its ghost layers.
+- Spilling to host memory on CUDA, HIP and Level Zero (#387, the device-memory
+  plan's steps 4-6): when an allocation fails, Tack frees the device memory of
+  the arrays it used least recently, keeping their values in host memory, and
+  tries again; a launch that uses one restores it. Host reads and writes of a
+  spilled array use its host memory. Not on integrated GPUs; `TACK_SPILL=0`
+  turns it off.
+- `tack.set_memory_budget(limit, device)`: spill before Tack's arrays pass a
+  budget, in bytes or as a fraction of the device's free memory. Past it, where
+  nothing more can be spilled (and on devices that do not spill), the
+  allocation is made and counted.
+- `tack.memory_info` reports `spilled`, `spills`, `restores`, `budget` and
+  `over_budget`; `reset_peak_memory` zeroes the counts.
+- `tack.dataset.from_nodal` reads an `L2` field from values at a producer's own
+  nodes (a DG solver's solution points), given per shape and order as
+  parametric coordinates, into Tack's `L2` space of the same polynomials:
+  exact, on hexahedra, tetrahedra, wedges and pyramids (Bergot's space, in the
+  18-node space at order 2), as well as segments, triangles and quads, with an
+  order per cell. `to_nodal` gives a field's values back at those nodes, and
+  `tack.dataset.nodal.nodal_modes` the orthogonal modes the matrices are built
+  from. Hexahedra already at Gauss-Legendre points keep the producer's array.
+- `tack.dataset.bases.l2_nodes`: where an `L2` space holds a cell's values, per
+  shape, order and family.
+- `L2` with an order per cell takes pyramids of order 2 and up.
+- `vtk_to_dataset` reads more of VTK's cell types in a `vtkUnstructuredGrid`:
+  poly vertices (`VTK_POLY_VERTEX`) as vertices and triangle strips
+  (`VTK_TRIANGLE_STRIP`) as triangles, which take their cell's data; pentagonal
+  and hexagonal prisms (`VTK_PENTAGONAL_PRISM`, `VTK_HEXAGONAL_PRISM`) as
+  polyhedra; and convex point sets (`VTK_CONVEX_POINT_SET`) as the tetrahedra
+  VTK interpolates them on. They were refused (#346).
+- `connected_components` of an `AMRDataSet` over MPI ranks (#580, step 2): each rank
+  labels its own boxes, a contact with another rank's cell is answered by that rank
+  with its region there, and the regions that meet are joined, numbered as one process
+  numbers the same boxes in the same order; `min_size` and `within` work as on one
+  rank. AMR-Wind's vortex cores (183M cells, 7,631 regions) on two ranks sharing an
+  RTX 4060 Ti: 0.60 s, against 0.47 s in one process.
+- `connected_components` of an `AMRDataSet` (#580, step 1): two visible
+  cells are connected where they touch, at a face, an edge or a corner, within a level
+  or between levels, at any refinement ratio (a fine cell against a coarse face shares
+  no point with it at a ratio of 4, which joining boxes at shared points missed). It
+  gives the hierarchy's box set with `region` on its cells and points, regions
+  numbered by their lowest cell in the hierarchy's order; `min_size` counts a region's
+  finest-level cells, so a region's size is its volume; `within=(field, lower, upper)`
+  labels only the cells in a range, a threshold's regions in one call. AMR-Wind's
+  vortex cores (`mag_vorticity` >= 0.5, 11M of 183M cells): 7,631 regions in 0.86 s
+  on an RTX 4060 Ti.
+- `Array.read_only()`: a view of the same memory that cannot write it, nor can
+  any view made from it, while the array it was made from writes as before.
+- A topology notices writes to the arrays it was given (through a writable
+  original kept by their owner, a solver rewriting its mesh in place between
+  steps): it derives its faces, edges, links and groups again when next asked,
+  and checks the new ids in debug mode. A space laid out by the old structure
+  (`H1` above order 1, `L2` above order 0, `HDiv`, `HCurl`, values on faces or
+  edges), or a set of faces or edges, is refused until made again; what is kept
+  with the mesh (`cell_geometry`, `face_geometry`, `surface_normals`) is made
+  again. A read-only view given to a topology that has to convert it (another id
+  type) warns: the topology keeps a copy, which the owner's writes do not reach
+  (#323).
+- `Array.modified()` reports a write made outside Tack (through memory shared
+  by DLPack or `array_from_ptr`), on the array or any view of it, read-only
+  ones included: what Tack derived from it is made again (#323).
+- A periodic box may leave axes open: `None` for a side, or for both of an axis's
+  corners (`periodic=(None, None, span)` wraps z alone), in `PointLocator`,
+  `connected_components`, `ghost_points`, `halo_catalog`, `outliers`,
+  `point_normals` and the SPH algorithms. Along an open axis the bins cover the
+  points, as without a box.
+- An AMR hierarchy's box set has faces (#580, step 3): each box's own, numbered by
+  index (its x faces, then y, then z, x fastest), a face two sibling boxes share in
+  both, every normal along +x, +y or +z. Nothing is derived: `face_geometry` and
+  `face_centers` of a box set are implicit arrays computed from each box's image, so
+  `net_flux`, `divergence` and `perot` of a field on the faces give each box's
+  answer over every box at once. AMR-Wind's 183M cells have 570M faces; on an RTX
+  4060 Ti `divergence` takes 23 ms. A coarse cell beside a finer level uses its own
+  faces (the reflux is step 4). The faces' `rows`, `kinds`, `sides`, `groups()` and
+  `boundary()` are computed from a face's number too, so `jump`, `traces`,
+  `upwind_flux`, kernels over faces and `extract_surface(faces=...)` take a box set,
+  as they did before its faces were numbered by index.
+- `upwind_flux`, `net_flux`, `divergence` and `perot` take an AMR hierarchy (#580,
+  step 4), over its box set's faces. `upwind_flux` reads each face's cells across
+  box faces through the hierarchy's ghost layer, so the two copies of a face sibling
+  boxes share agree, over MPI ranks too. `net_flux`, `divergence` and `perot` reflux
+  by default (`reflux=False` to turn it off): a coarse face against a finer level
+  takes the sum of the fine faces over it (their mean for `perot`), so what leaves
+  the fine region enters the coarse cell. The reflux takes properly nested levels,
+  as AMReX makes them, without ghost layers, on one rank. `face_geometry` and
+  `face_centers` take a hierarchy too. On AMR-Wind (183M cells) on an RTX 4060 Ti
+  the reflux costs 84 ms.
+- `TackAlgorithm.input_field(data, name=None)`: a subclass's own `compute` gets the
+  field the user chose for one of its `FIELDS`, from the parameter or VTK's
+  `SetInputArrayToProcess`, as a `Field`.
+- `tack.dataset.stop_when(should_stop)` lets a caller stop a running algorithm
+  from another thread, as an interface does when its user changes a parameter
+  again: `advect` and `streamlines` call `should_stop()` between their GPU
+  launches and between their rounds over pieces, and raise `tack.dataset.Stopped`
+  once it says so. Over MPI ranks the decision is collective, so every rank
+  stops at the same round. `check_stop()` and `stopping()` let a filter of one's
+  own look too. Tack's VTK algorithms stop this way when VTK's abort flag is set
+  on them or upstream (`SetAbortExecute`, `SetAbortExecuteAndUpdateTime`), and
+  between the pieces of a partitioned dataset in one process, as they do under a
+  `stop_when` around the pipeline's update, leaving an aborted output that VTK
+  runs again on the next update. A temporal `Advection` (and
+  `Pathlines`, `Streaklines`) update is not stopped part way.
+- **Tack's filters in ParaView, at one go.** `tack.interop.paraview` makes a
+  ParaView proxy, `Tack<Name>`, of every VTK algorithm wrapper but
+  `Interpolate`, `Composite` and `SlicePlane` (82 filters), from the wrapper's
+  parameters and a panel of ParaView's names, widgets and defaults: ParaView's
+  implicit functions with their widgets for Clip, Slice, Extract Cells By
+  Region, Extract Points and Implicit Values, its Transform for Transform,
+  Resample To Image's sampling grid for Deposit and Voxelize, Contour's
+  several isosurfaces, Threshold's methods, and a Device property. It imports
+  no ParaView; `packages/tack-dataset/paraview/Tack.py` is a plugin that loads
+  them all, in a ParaView started with an environment holding Tack.
+- **`tack.interop.paraview.describe(wrapper)`** gives the same panel facts to
+  another application that edits the filters without ParaView: each
+  parameter's kind, label, documentation, default, menu, field, range, list,
+  whether it is advanced or hidden, the panel's order and the devices found.
+- **`Parameter(accepts=, choices=)`**: a VTK algorithm's parameter names the
+  VTK class of the objects it takes (the implicit-function parameters take
+  `vtkImplicitFunction`) and its few values, for an application that edits it.
+- An agent guide in the wheels: `tack/_guide/` (overview, kernels, arrays) in
+  tack-core and `tack/dataset/_guide/` (datasets, filters, vtk) in tack-dataset,
+  short Markdown topics for an AI agent writing Tack code without the repository or
+  the docs site. Their examples run in the tests (`test_agent_guide_core.py`,
+  `test_agent_guide_dataset.py`) and in `docs/examples/validate.py`.
+- `release_locator()` on a topology frees the cell locator it keeps for `probe`,
+  `advect`, `streamlines` and `voxelize` (and the face neighbours kept for
+  `neighbors=True`); the next call that needs one builds it again.
+  `CellLocator.nbytes` gives what a locator keeps, which `tack.memory_info` counts.
+- `UnstructuredTopology.release_groups()` drops the cell ids by type that `groups()`
+  keeps, with the faces, edges and subgroups laid out by them; they are counted again
+  when next needed.
+- `release_faces()` and `release_edges()` on every topology drop the faces and edges
+  it keeps; they are derived again, with the same ids, on the next call that needs
+  them (#720, the filters' memory plan's D3).
+- Reference: a **Kernel API** section with everything a kernel can call: the
+  language's own functions, math, vectors and matrices, atomics and workgroups,
+  random numbers, and the methods of the views of cells, faces, edges, fields and
+  nodes. `value_range`, which bounds a field over a cell, and a cell's `interpolate`
+  and `is_inside` are now public. Each entry has its arguments and, except for
+  the elementary math functions, an example that the tests run.
+- Examples in the docstrings of the functions kernels call (`tack.atomic_add`,
+  `tack.local_array`, `tack.math`, `tack.random` and others), and docstrings for
+  `tack.random`'s NumPy mirrors.
+
+### Changed
+
+- **Breaking:** what a topology derives (faces, edges, point links, cell
+  groups and points, a space's tables, an octree's tree) and the ids its
+  constructor converts are sealed: no array over that memory writes, from the
+  host or in a kernel, and DLPack 1.0 exports of it are flagged read-only. A
+  copy writes (#323).
+- **Breaking:** an array given to a topology's constructor and kept as given is
+  handed over: read-only to whoever holds it, so writing it afterwards is
+  refused, naming the remedy (write a copy, or give the topology
+  `a.read_only()` and keep `a`). Fields' values are not handed over (#323).
+- **Breaking:** an array sent through `Blocks.exchange` becomes read-only to
+  its sender, on every transport; a receiver on the sender's rank gets a new
+  array over the same memory. `exchange(..., keep=True)` keeps the sender's
+  arrays writable, to send from one buffer step after step, and copies for a
+  same-rank receiver instead (#323).
+- **Breaking:** a `World` (`tack.communication`'s transport) takes
+  `_exchange(messages, rank_of, device_of, keep)`: a transport of one's own
+  must accept `keep`, whether a same-rank receiver gets a copy (#323).
+- **Breaking:** `update_ghosts` refuses a field over a read-only array, whose
+  ghosts are its owner's to refresh (#323).
+- **Breaking:** a topology's attributes (`types`, `offsets`, `connectivity`,
+  `num_points`, `num_cells`, `id_dtype`, `point_dims`, the polyhedral, polygon
+  and polyline arrays) are read-only properties: reassigning one raises
+  `AttributeError` (#323).
+- **Breaking:** what 0.8 deprecated for removal in 0.9 is removed:
+  `vtk_to_dataset(..., polyhedral="split")` (the default reads the polyhedra beside
+  the shaped cells in one `UnstructuredTopology`), `polyhedral=True` and `False`
+  (`"all"` and the default), and `import tack_expr` (`import tack.expr`).
+- On a structured grid, `project` of cell values to points and `gradients` at the
+  points (straight hexahedra of an image without a direction matrix, or of a
+  rectilinear grid) take a point's cells as its neighbours by index, rather than
+  through the point links and, for gradients, a gradient at every corner of
+  every cell. The results are the same, bit for bit, with none of that memory.
+  A 256³ image, warm: `project` 49 to 14 ms, `gradients` at points 437 to 278 ms
+  with peak memory 6.3 to 1.2 GiB.
+- `extract_surface` of a structured grid with hidden or refined cells finds
+  each cell's open faces by index, rather than deriving every face of the grid
+  (about three a cell): the same surface, array for array. A 256³ image with a
+  tenth of its cells hidden: the first call 824 to 654 ms, peak memory 5.1 to
+  2.2 GiB (later calls were already quick, the derived faces kept). Fields on
+  faces still take the derived faces.
+- HIP kernels compile through comgr, the library under hipRTC, with a
+  header of Tack's own instead of hipRTC's: the same machine code in about a
+  quarter of the time (median 84 ms against 307 over the HIP test suite's
+  kernels on an MI210 host). Kernels that sample textures still compile
+  through hipRTC; `TACK_HIP_COMPILER=hiprtc` sends every kernel there.
+  Tack sets `AMD_COMGR_CACHE=0` unless it is set already.
+- Where comgr cannot find clang's headers (`<ROCm>/llvm` pointing at another
+  ROCm's LLVM), the HIP backend warns once and compiles through hipRTC.
+- `probe` and `voxelize` of an AMR hierarchy of image boxes in one process find
+  each point's cell by arithmetic on the levels' lattices, in one launch, and read
+  the fields from the levels' arrays, instead of probing box by box through
+  `tack.communication.Routing` (#358). The results are the same, bit for bit.
+  200K points over 2,808 boxes: 4.2 s to 19 ms on the CPU (one grid of the same
+  cells: 6 ms); 2M points over VTK's Enzo hierarchy (8 levels): 370 to 63 ms (its
+  level 0 alone: 48 ms). Ghost layers, other box geometry, boxes on several
+  devices and MPI ranks go box by box as before.
+- `entropy` of an AMR hierarchy takes each level's extrema and histogram as one
+  array per device, as `statistics` takes its moments, instead of a box at a
+  time. The counts are the same (the same value without weights, the same to
+  rounding with them). AMR-Wind's 15,598 boxes on the CPU: 6.0 s to 0.40 s, and
+  7.5 s to 1.5 s with volume weights.
+- `average_down` of cells finds the fine cells under each coarse cell a row of a
+  box at a time, and only for the cells the hierarchy marks refined, trying the
+  fine box of the last fine cell first. The result is the same, bit for bit.
+  AMR-Wind's 15,598 boxes on the CPU: 7.3 s to 1.6 s.
+- A filter that does not take an `AMRDataSet` refuses one by its name, saying which
+  filters do and how to run it on the box set or box by box, instead of failing with
+  an `AttributeError`. Tack-core's `on_inputs_device` asks a first argument whose
+  class has `_check_call(obj, name)` before running a function.
+- `project` of an AMR hierarchy's cell values to points reads across box faces
+  within each level: a point's cells outside its own box are read in the sibling
+  box of the same level holding them (over MPI ranks, through a halo one cell
+  deep), so boxes that share a point give it one value and a contour of the
+  projected field has no seams along box faces. Where every cell around a point is
+  in its level, the value is a ghost layer's projection's, bit for bit, without
+  copying the siblings' cells; at a coarse-fine face, the mean of the level's own.
+- Under MPI, the kernel cache's default is `write` for a launch of at most 64 ranks
+  (`SMALL_MPI_JOB`) when there is no bundle: rank 0 stores the kernels it
+  compiles and the other ranks look them up, so a small job's second run starts
+  warm. Before, every MPI run without a bundle compiled every kernel (AMR-Wind's
+  streamlines on 2 ranks: a first call of 2.2 s against 0.69 s warm). A bundle,
+  when there is one, is still read, and a larger launch, or one whose size no
+  launcher tells (PMIx alone; under `srun --mpi=pmix` Slurm's step tells it),
+  still compiles in memory without one, its ranks never looking in the cache
+  directory for its mode, and `load_bundle(comm=...)`'s receiving ranks take the
+  reader's mode with the bytes. `TACK_CACHE` keeps a mode given.
+  `disk_cache.settings()` and `describe()` report the mode of the cache a process
+  is using (a bundle packed since does not change it), and
+  `python -m tack.cache --dir DIR info` the mode for `DIR`.
+- On Metal, a host access of an array (`numpy()`, indexing, `fill`, an upload)
+  waits only for the queued launches that use its memory, not for every launch
+  queued: a thread's small uploads no longer wait for another thread's long
+  launches, and a new array waits for nothing. A launch's error surfaces at a
+  host access of any array it used (though a later launch using the array
+  succeeded), or at `tack.sync()` and `tack.sync_async()`; not at a host access
+  of a later array given the same memory from the pool. A reduction waits for
+  the launches using its array, whichever device queued them, and a launch on
+  another thread that writes the array afterwards waits for the reduction.
+- On Metal, each thread launches on a command queue of its own, so one thread's
+  launches run beside another's instead of in line behind them; a launch that
+  uses an array another thread's queued launches use waits for them first,
+  without holding up other threads' launches, and `tack.sync()` waits for every
+  thread's. The buffer pool gives a thread a
+  buffer another thread's queued launches still use only when it has no other.
+  A thread that ends leaves its launches to the device, which commits them and
+  lets their resources go.
+- `average_down` sums an extensive cell field (`Field.kind.extent`) onto the
+  coarse cells it covers, where it averaged it, integers included (a count stays
+  exact; an integer field that is not extensive is still refused), and refuses an
+  extensive point field: the coarse points take the fine points' values at their
+  places, which loses the amounts between (#467).
+- `clip` (and `isovolume`, which clips twice) reads each cell's corner values once,
+  and a cell whose corners all lie strictly on one side of the value takes its
+  case at once, before the test for corners at the value: the same output, 15 to
+  25% faster on images, tetrahedra and masked grids.
+- Whether a dataset's marks hold a bit (hidden or refined cells, which every
+  filter asks) is kept with the marks until they change, rather than asked of
+  every mark on every call.
+- `cell_geometry` and `cell_quality` measure a straight hexahedron that is a box
+  along the axes as a box, wherever it is held (an image, a rectilinear grid, an
+  AMR box set or unstructured hexahedra): the volume its edges' product and the
+  centroid its middle, the scaled Jacobian and Jacobian ratio exactly 1, the
+  condition number and edge lengths from its edges, each taken so that it does
+  not overflow or underflow where the result fits. The results differ from before
+  by rounding alone; on AMR-Wind's 183M cells, 3.0 s to 0.14 s and 2.6 s to 0.12 s.
+- `gradients` at the cells of a 3-vector field computes its three components in
+  one pass (the same values, half the time).
+- An AMR hierarchy keeps its box set's joined fields and marks, so a filter of the
+  hierarchy no longer joins them again (0.2 s a call on AMR-Wind) while its boxes
+  hold the same fields. A copied join is made again after any write Tack makes
+  to the copy or the boxes' values. Sharing either through DLPack or importing
+  storage with `vtk_to_dataset(copy=False)` also causes the join to be rebuilt.
+- `extract_surface` of a structured grid with hidden or refined cells (an AMR
+  box set's groups) counts and writes its faces a batch of cells at a time on the
+  CPU, not a cell at a time: the same faces, on AMR-Wind's box set 1.56 s to
+  1.22 s.
+- `AMRDataSet.with_field` no longer waits for the device's queued work.
+- `advect` and `streamlines` over a `PartitionedDataSet` advect a rank's pieces of
+  unstructured cells as one mesh: particles cross them inside one launch, and rounds
+  are left for crossings between ranks. Nothing is merged (a point two pieces share
+  stays two points): on the CPU the set reads the pieces' arrays in place, implicit
+  over them, and on a GPU it copies them once into one allocation each; the set is
+  rebuilt when geometry or ghost marks change, including writes through shared
+  memory. Without ghost cells the paths through a rank's pieces are now the whole
+  mesh's, where they differed by about a step at each crossing. Each output piece
+  holds the particles and stretches that end or start in it, so a stretch may run
+  on through the rank's other pieces. Particle positions stay relative to the mesh
+  origin across routing rounds, including on meshes with a nonzero origin. The
+  blunt fin in water (1.3M hexahedra in 6 pieces), 1000
+  streamlines of 2000 steps on 8 CPU threads: 338 to 130 ms in one process (110 copied), 267 to
+  161 ms on 2 ranks.
+- The API reference's docstrings are numpy style: every public function and
+  class documents its parameters with their types, its result and what it
+  raises, with edge cases in a Notes section.
+- `clip` on structured grids of quads or hexahedra and on AMR box sets now
+  numbers crossing points by grid edge. It preserves the general clipper's
+  point and cell order. On a 160³ image clipped by a plane, warm CPU time fell
+  from 74 ms to 41 ms. GPUs emit cut hexahedra in groups according to how many
+  pieces they produce. `isovolume` uses the same path for its first clip.
+- tack-dataset requires tack-core's CPU backend (`tack-core[cpu]`): the default
+  device is the CPU, and `vtk_to_dataset`, the sources and the readers make their
+  datasets on it, so `pip install 'tack-core[cuda]' tack-dataset` gave a dataset
+  user no CPU device and a failing first call (#538). tack-core alone stays
+  installable with a GPU extra and no llvmlite.
+- With tack-dataset or tack-rendering not installed, the attribute
+  (`tack.dataset`, `tack.rendering`, ...) raises `ModuleNotFoundError`, with the
+  install hint, rather than `AttributeError`, so `from tack import dataset` can
+  say it too: `hasattr(tack, "dataset")` and `getattr(tack, "dataset", None)`
+  raise it as well. Ask `importlib.util.find_spec("tack.dataset")` instead (#539).
+- `vtk_to_dataset` of an unstructured grid stops its checks for inside-out cells
+  and collapsed hexahedra once their kernels find none, as in nearly every mesh,
+  and reads a grid of one cell type without spreading its type to every cell.
+  1M tetrahedra on the CPU (two threads, M1 Max): 5.6 to 3.8 ms; 10k hexahedra
+  0.45 to 0.40 ms. The rest of the time since 0.6 (3.2 and 0.27 ms) is those
+  checks' one pass over the cells (#528).
+- `vtk_to_dataset` reads polyhedra through VTK's oriented face arrays
+  (`GetOrientedPolyhedronFaces`, VTK 9.8) where VTK has them, on the host and
+  on a device: a face two polyhedra share may be stored once, the second cell
+  listing it as `-(n+1)`, face `n` reversed. VTK master's deprecated getters
+  are no longer called, so reading polyhedra raises no `DeprecationWarning`.
+  VTK 9.7's per-cell copies are read as before; `dataset_to_vtk` still writes a
+  copy a cell, which every VTK reads (#523).
+- `contour` of an `AMRDataSet`'s cell field makes the centres and values of the
+  dual mesh's points the surface's dual cells use, not every cell's, and keeps
+  its counts, starts and corners in 32 bits where they fit (#557, step 3): on
+  AMR-Wind (183M cells) its peak above the input goes from 7.0 to 4.4 GiB, the dual
+  mesh's own from 2.8 to 1.8 GiB, and it takes 0.56 s rather than 0.7 to 1.0 s on
+  an RTX 4060 Ti.
+- `streamlines`, `advect` and the advection filters on Metal finish their last
+  4,096 moving particles (or all of them, when there are that few) in one CPU
+  launch under `tack.run_on`, reading the mesh, its field and its locator in
+  Metal's memory, without copies (#451). AhmedML (21.5M cells, M1 Max): 200
+  seeds 1.8 s to 0.04 s, 2,000 seeds 4.3 s to 0.24 s, 20,000 seeds 5.9 s to 3.4 s.
+- AMR `statistics` reduces floating-point fields in chunks on devices with f64.
+  It reads ghost marks alongside the values and usually needs one pass.
+  Merging chunks retains small differences on top of a large common offset. On
+  AMR-Wind’s 160 million owned cells, both unweighted and volume-weighted
+  statistics ran about 2.5 times faster on an M1 Max CPU. Integer fields and
+  devices without f64 keep the two-pass reduction (#487).
+- Weighted `entropy` bins its values with the weighted histogram on their own
+  device; it copied values and weights to the host. A 7.2M-point wavelet on the
+  CPU: 72 to 12 ms; AMR-Wind's weighted entropy (183M cells) on an RTX 4060 Ti,
+  4.8 to 0.34 s, the same value to nine digits (#582).
+- The AMReX reader refuses RZ and spherical plotfiles (the header's coordinate
+  system 1 or 2), which it read as Cartesian; and by default reads 16 data files at
+  once a node, shared among the node's MPI ranks, where it read 16 a rank (1,024 a
+  node at 64 ranks, which a parallel file system's metadata server feels). A given
+  `threads` is still each rank's.
+- Both AMReX reader modes honor the per-rank I/O thread limit. Particle chunks
+  from a file share one open handle and write directly to their output slices.
+  The VTK reader exposes the limit through `SetNumberOfThreads`. Mesh reads
+  group adjacent field components and reuse their host storage for CPU fields.
+- The AMReX and openPMD readers deal boxes to MPI ranks by space by default
+  (`read_plotfile(partition="space")`): a kd-tree of the domain balanced by cells,
+  each rank the boxes of every level whose centres lie in its region, and the
+  openPMD reader deals a refined series' chunks of every level together and cuts a
+  single level into one block a rank. On AMR-Wind (15,598 boxes), a rank's halo of
+  neighbouring boxes at 16 ranks is 104% of its own cells, against 565% dealt in file
+  order (`partition="file"`, still available) and 242% by slabs.
+- The volume renderer over ranks cuts its regions from whole boxes, the regions the
+  readers deal by (`tack.dataset._kd`, shared by both), so a hierarchy they read
+  moves 2-4 times less to the renderer: on AMR-Wind 55% of its cells at 16 ranks,
+  against 143% dealt in file order. Balanced for a transfer function, the regions
+  still spread each box's weight over its volume.
+- `merge_pieces` gathers each piece's owned cells' points, through its global
+  point ids, on the piece's device, and joins the pieces' cells as they come
+  where they arrive in the merged order, where it gathered and reordered
+  them on the host. 16M hexahedra in four pieces: 1.84 to 0.50 s, where VTK's
+  `vtkMergeBlocks` takes 0.87 s (#313).
+- A box set of boxes whose values are separate arrays (a simulation's patches,
+  arrays shared box by box) reads them through a table of their addresses rather
+  than joining them by a copy, whose memory it no longer needs: on AMR-Wind the
+  first `box_set` went from 3.1 s and 2.7 GiB to 0.46 s and 10 MiB on CUDA, where
+  the copy left `threshold` out of memory. So do boxes whose fields are windows
+  of a simulation's grown arrays (FABs), read in place without their ghost
+  cells. `tack.arrays.materialize` passes such a table through.
+- `isovolume` of structured grids of hexahedra or quads and of AMR box sets clips
+  in one pass rather than twice. Each cell is clipped at the end of the range its
+  corners call for, through both ends' tables, and only the cells that cross the
+  whole range are clipped again, at the upper end. Grids with duplicate ghost
+  points or cells use the two clips to preserve ownership. The output is the two clips'
+  cell for cell and bit for bit, in another order, carried once. On AMR-Wind's
+  box set (183M cells) it took 3.7 s and 8.7 GB against the two clips' 9.2 s and
+  13.2 GB, less than one clip (4.6 s); on a 384³ image 0.83 s against 3.1 s on the
+  CPU and 82 ms against 265 ms on an RTX 4060 Ti (#573).
+- On CUDA, `release_memory` (which a failed allocation calls before trying
+  again) trims the device's memory pool, so a large allocation can use what
+  the pool kept in smaller pieces.
+- The HIP backend's warning that comgr cannot find clang's headers names the
+  remedy, with the ROCm the loaded comgr came from: `LLVM_PATH=<ROCm>/lib/llvm`,
+  or `ROCM_PATH=<ROCm>`, points comgr at its own LLVM where another ROCm's
+  packages have redirected `<ROCm>/llvm`.
+- `vtk_to_dataset(..., polyhedral="all")` reads a grid as the default reading
+  does, the shapes beside the polyhedra, and then makes every cell a polyhedron
+  (`as_polyhedra`): the shapes' faces come from their tables on the device and
+  only the polyhedra's are matched, rather than every cell's faces matched on the
+  host. The cells and their faces are the same; a cell type Tack has no shape for
+  (VTK's pentagonal and hexagonal prisms) is still read by VTK's face tables.
+  `merge_points` of polyhedra matches only the faces one cell holds (and the
+  faces with a cell on each side that a copy could land on, which it refuses as a
+  third cell), by kernels on the device, and
+  each cell's distinct points (`cell_points()`, which `CellLocator` needs) are
+  sorted cell by cell. Reading the AhmedML volume whole as polyhedra (21.5M
+  cells), merging its points and locating its cells took 65.9 s on a 16-thread
+  Xeon and now take 14.2 s (VTK's merge alone, `vtkStaticCleanUnstructuredGrid`,
+  26 s); on its RTX 4060 Ti 3.8 s, where the locator ran out of memory before
+  (#312).
+- `contour` takes an integer field (a mask, labels), contoured as values of the
+  geometry's floating type, as VTK's contour filters take one: a mask of zeros
+  and ones at 0.5 is the surface between them. It raised `TypeError`. Every
+  path takes one: the shape path, flying edges, polyhedra, lines and vertices,
+  subdivision, a box set and a hierarchy's point field (by its boxes) and cell
+  field (by its dual mesh).
+- `PointLocator` (and every algorithm taking `periodic`) refuses a periodic box
+  more than eight times the points' extent along an axis, naming the axis to
+  leave open. Its bins tile the box, so a box of +-1e4 about data 20 across put
+  200k points in a handful of bins: `connected_components` with a radius took
+  4.7 s where a box the data's size took 0.03 s.
+- Importing `tack.dataset` loads algorithm implementations on first use, reducing startup time for applications that only need the dataset types.
+- `extract_cells`, `threshold`, `mask`, `extract_geometry` and the other filters that
+  keep whole cells count the kept cells first, by chunks of 256 cells, and write them
+  by chunk at their offsets: what they hold besides their output is a byte a cell
+  and a byte a point, not ids for every cell and point (#720, the filters' memory
+  plan's D6). Hidden and refined cells are left out as the flags are read, with no
+  copy; `mask`'s flags are computed where they are read, and the others' are stored
+  as bytes. Outputs are the same, bit for bit; of an AMR hierarchy whose boxes are
+  of several shapes, the kept cells' types and offsets are now implicit, as for one
+  shape. On a 320³ image, `extract_cells` of 1,000 cells peaks at 67 MB (783 before),
+  `threshold` at 457 (1,172) and `mask` at 620 (1,368); on AMR-Wind, a rank's
+  `extract_cells` and `threshold` at 102 MB (1,335 and 1,153).
+- `extract_points`, `mask_points` and `threshold_points` gather the kept points the
+  same way, with no id per point.
+- A structured grid's (an image's, a rectilinear or curvilinear grid's) faces,
+  edges, point links, cells' points and cell neighbours are computed from indices
+  where they are read, as implicit arrays, and none of them is stored or kept on
+  the topology. Face and edge ids, rows, sides, slots and orientations are numbered
+  as before, so face and edge fields, and every filter's results, are unchanged.
+  On a 320³ image, `boundary_faces` peaked at 6.3 GB and left 5.6 GB on the
+  dataset, now 3 MB and nothing; `face_centers` 11.5 GB and 8.9 GB, now its 1.1 GB
+  output and nothing; `edge_lengths` 4.1 GB and 3.7 GB, now its output and
+  nothing; and none is slower.
+- `Faces.boundary()` of a structured grid is made on each call rather than kept,
+  so `boundary_faces` on one gives the same ids in a new array.
+- `average_down` finds the coarse cells and points a finer level covers from the
+  boxes alone, a pair of a coarse box and a finer box over it at a time, and sums
+  each coarse cell's fine values where they are, writing the coarse value at once
+  (the AMR filters' memory plan, #718, D6). It makes no table an entry per fine
+  cell, and no weighted copies of the values or measures: only the fine values
+  another device or rank holds are staged and sent. Boxes whose values are each
+  their own array are read through an `ArrayTable` and written a box at a time,
+  not copied. Outputs are the same, bit for bit. On AMR-Wind (183M cells, 4 ranks
+  of 8 CPU threads) a rank's peak goes from 1,496-1,814 MB to 39-66 MB, and the
+  call takes 2.4 s (0.9 s warm) rather than 9.7 s (7.0 s).
+- `extract_surface` of a 3D AMR hierarchy decides which faces are on the hierarchy's
+  boundary from the boxes and the cells' marks before it reads any field, and
+  carries the fields once, for the faces and points it keeps: nothing is made for
+  the faces between boxes or against another level (#718, the AMR filters' memory
+  plan's D13). The output is the same, bit for bit, in one process and over MPI
+  ranks. On AMR-Wind over 4 ranks, a rank's call with every field peaks at 4 to 8 MB
+  (1,135 to 1,313 before) for an output of 3 to 6 MB, and takes 1.9 to 2.1 s warm
+  (2.4 to 3.2); with no fields, at 21 to 24 MB (810 to 937), 18 of them the box
+  tables the first call leaves on the hierarchy, as before.
+- `finite_differences` and `upwind_flux` of an `AMRDataSet` read a stencil's (a
+  face's) neighbours outside its box where they are, a sibling's or the coarser
+  level's, by the rules `ghost_cells` fills ghosts with, through one neighbour
+  reader (`tack.dataset._neighbours`), rather than on a box set grown by ghost
+  layers (#718, D5): the same values, bit for bit, without the grown copy of the
+  field and its fill's bookkeeping. Over MPI ranks they read a halo of the one
+  field, received once. On AMR-Wind over 4 ranks a rank's peak goes from 2.4-2.8
+  GB to 0.57-0.62 GB, for a 0.52 GB result; once compiled, `finite_differences`
+  (order 2) takes 2.3-2.5 s rather than 6.6 s, `upwind_flux` 2.6-2.8 s rather
+  than 5.7-5.8 s.
+- `ghost_cells` of an `AMRDataSet` keeps its fill's bookkeeping (each ghost's
+  target, source and place, and the compaction's flags) in 32-bit integers where
+  every place fits, and frees the per-entry arrays once compacted: on AMR-Wind
+  over 4 ranks a rank's peak goes from 2.7-3.0 to 1.9-2.1 GB, and the grown
+  hierarchy (with the fills it keeps for `update_ghosts`) from 2.4-2.6 to 1.8-1.9
+  GB.
+- `entropy` reads the values a dataset or an AMR level owns where they are, with
+  the ghost marks beside them: its extrema are taken by chunks and its histogram
+  skips what the marks leave out, with no flag, id or copy an entry (the AMR
+  filters' memory plan's D9, #718). Weighted bins go through the owned ids, now
+  sized by their count. `owned_ids` and `owned_values` read the marks in place and
+  count the owned entries by chunks first, storing only the ids. Image boxes'
+  `weights="volume"` (entropy's and `statistics`') are a value a box, not one a
+  cell. `extract_points` evaluates its implicit function into a byte a point,
+  rather than storing the function's value at every point and then a flag.
+  Outputs are the same, bit for bit. On AMR-Wind (4 ranks), a rank's `entropy`
+  peaks at 0.4 MB (447 before; 165 ms, 740 before), weighted by volume at 148 MB
+  (602), and `extract_points` of a sphere at 58 MB (247).
+- The cell locator keeps half as much and builds in a fifth of the memory (#720, the
+  filters' memory plan's D7). Its cell bins are built by counting, each leaf's cells
+  in increasing id, with nothing stored per entry but the cell, and nothing per
+  cell: a cell's box is read from its points where it is needed rather than kept
+  (only a curved geometry's boxes are kept). Results are the same, bit for bit. On
+  DLR's M6 wing (46.9M cells, on the CPU), the locator keeps 1,083 MB rather than
+  2,156; its build peaks at 1,111 MB rather than 5,590; `streamlines` and `advect`
+  peak at 1,111 MB rather than 5,590, `voxelize` at 1,404 rather than 5,783, and a
+  first `probe` of 100,000 points at 365 MB rather than 1,437, leaving nothing
+  rather than 1,073. Searches run within 2% of the time they took, `voxelize`
+  within 5%, and the build takes 4.8 s rather than 4.2.
+- An unstructured mesh's cells are read where they are stored, by shape, never sorted
+  or copied (#720, the filters' memory plan's D4): `groups()` finds each type's cells
+  by counting the types, by chunks, and lists their ids in increasing order; a shape's
+  view reads a cell's points through the topology's own offsets and connectivity. Only
+  the ids of types whose cells are not in one run are stored (4 bytes a cell); a mesh
+  whose cells are grouped by type, or all of one type, stores nothing. Outputs are the
+  same, bit for bit. On DLR's M6 wing (46.9M tetrahedra and wedges), the filters that
+  left 1,117 MB of gathered rows and ids on the topology leave nothing, and their peaks
+  fall by as much and the 750 MB sort: `contour` from 1,689 MB to 208, `slice` 1,751 to
+  265, `threshold` 1,689 to 161, `extract_cells` 1,736 to 146, `gradients` 1,689 to 563,
+  `cell_quality` 2,627 to 1,125, `clip` 3,605 to 2,488. Grouping takes 17 ms rather
+  than 88, and the filters run as fast as before, warm.
+- A mesh's faces, edges and point links are derived in less memory (#720, D3), the
+  same ids, rows, sides, orientations and links as before, element for element:
+  - the small numbers derived per face and per (cell, local face or edge) --
+    `kinds`, `side_slot`, `side_orientation`, `side_sign` -- are `i8`, not `i32`;
+  - edges are matched by buckets of their low points, as faces are, in place of a
+    sort of every key; where their records would not fit the memory there is (the
+    device's budget or free memory), they are made by ranges of points;
+  - a face group lists its faces' ids, by chunks, and reads their rows and sides in
+    place, made for each call rather than copied and kept;
+  - point links are counted from the cells, without a key a corner, and derived for
+    each call, not kept.
+
+  On the M6 wing (47M cells), deriving the faces peaks at 4.5 GB and keeps 4.5 (9.3
+  and 6.0 before), the edges 5.0 and 2.2 (12.2 and 3.2), the point links 1.0 and
+  nothing (1.9 and 0.9); `face_geometry` peaks at 6.5 GB (12.6) and leaves 6.1
+  (11.2), `face_centers` 6.1 and 4.5 (12.2 and 9.6), `edge_lengths` 5.0 and 2.2
+  (12.2 and 3.2). The edges derive in 1.5-1.9 s (2.0-2.3); a face group takes 0.1 s
+  a call, where the copies took 1.1 s once.
+- `integrate` stores no weight for every corner: the points' weights it sums point
+  data by are computed by batches of a million points where the sums read them,
+  and dropped (#720's D8). A point's weight is the sum, in its point links' order,
+  of what its cells' corners give it: on a structured grid from the corners of the
+  cells around a batch's points, found by index, on a mesh summed on over
+  stretches of cells. Polyhedra and polygons still store their corners. The cells'
+  measures are `cell_geometry`'s, kept with the mesh as before, and read in place
+  with no masked copy; an `AMRDataSet`'s box set, made for each call, computes its
+  measures by batches instead and keeps nothing (#718's D7). The results are the
+  same, bit for bit. A point vector's integral peaks at 531 MB rather than 1.6 GB
+  on a 320³ image (the cells' geometry kept, 495 MB, included) and at 0.8 rather
+  than 1.8 GB on the M6 wing; cell data integrates in half the time (0.06 to
+  0.02 s on both); on AMR-Wind every field's integrals peak at 5 MB a rank rather
+  than 920 MB. Point data takes about a tenth longer on the image and a fifth on
+  the M6 (0.90 to 1.01 s, 2.80 to 3.36 s).
+
+### Fixed
+
+- `connected_components` of pieces with ghost layers and `min_size` counted a
+  point at the piece whose ghost-layer copy is lowest, where it may touch none of
+  the region's cells, and so lost points of a region beside a ghost layer's
+  edge: each copy's duplicate mark now goes to its partners, so a point counts
+  where it is held unmarked.
+- A polyhedron with no kernel (tangled, inside out, or with a face whose own fan
+  folds over, which no point inside sees whole) held no points: a point inside
+  one was found in a neighbour or nowhere, and a particle reaching one stopped,
+  with a warning. Such a cell now holds a point by its winding number (the
+  solid angles of its face triangles), and point data there is interpolated by
+  mean value coordinates, which are exact for a linear field, as VTK's
+  `vtkPolyhedron` interpolates. Probes, `CellLocator.find`, `advect` and
+  streamlines take it. A polyhedron with no volume still holds no points. Of
+  AhmedML's 21.5M cells 12 have no kernel when read as polyhedra; the default
+  reading reads 10 of them as polyhedra and the other two as shapes (#334).
+- Routing points over many blocks (`tack.communication.Routing`, under `probe`,
+  `advect` and `streamlines` over pieces, and ghost exchange by positions) no
+  longer costs time per box or per block for every block that asks:
+  - the blocks' boxes are binned once a call and every block's points tested
+    against them at once; it looped in Python over every rank's boxes for each
+    block that asked (about 0.8 s a block over AMR-Wind's 15,598 boxes, 60 ms
+    over 1,000), every round of a particle trace, however many ranks shared the
+    blocks;
+  - a block that receives nothing no longer scans every block's points to shape
+    its empty result.
+- `advect` and `streamlines` over pieces skip the pieces holding no particles in
+  a round: no messages, no empty particle states. AMR-Wind's 1000 streamlines of
+  200 steps over its boxes as pieces: 63.6 s, where they ran past 40 minutes.
+- `Routing` no longer drops a point on the upper face of the blocks' boxes when
+  they reach far below it (from -1e12, say): the grid's upper corner, found as
+  its origin plus its extent, rounded below the face.
+- Gradients at points and projections to points of an AMR hierarchy with ghost
+  layers (`ghost_cells`) read each box's stored values from its own corner, not
+  its grown one, so values across box faces were other points' (in 3D every
+  point's gradient was wrong), and over MPI ranks read around each box's own
+  extent rather than its grown one: they are now the one grid's.
+- `box_set(level_field=True)` of boxes that have a field `level` refuses it,
+  naming the clash, where it replaced theirs. A filter of a hierarchy over MPI
+  ranks finds the clash, and the fields a rank without boxes makes, from what the
+  boxes have when it runs, not when their box set was first made.
+- A hierarchy whose boxes have a point field and a cell field of one name runs
+  over MPI ranks: what a box set tells other ranks of its fields could not be sent.
+  A rank without boxes makes both of two such `Values` fields, and either may be
+  asked for.
+- AMR filters report missing or ambiguous field names and inconsistent field
+  layouts on every MPI rank before starting a halo exchange. Empty ranks honor
+  concrete field spaces, including `H1`, `Constant`, and point or cell `Values`.
+- `amr.box_set(fields=...)` accepts a single-pass iterator on first and cached calls.
+- `AMRDataSet.with_field` replacing a field by name replaces every field of the
+  name, on a rank without boxes too.
+- A hierarchy's box set places a box with an origin of its own where it is, in
+  the set's frame: filters over it (`mask`, `tetrahedralize`, the cuts) put such a
+  box over the first's.
+- `extract_points` of an `AMRDataSet` with `level_field=True` gives each vertex its
+  box's level as a cell field `level`, as `mask_points` does; it gave none (#599).
+  Both find each kept point's box on the device.
+- On the MI300X (gfx942) with ROCm 7.0 or 7.1, kernels the compiler
+  miscompiled no longer fault: high-order wedge gradients and point probes
+  stopped with HIP error 700. Tack turns off the one compiler pass at fault
+  (`SeparateConstOffsetFromGEP`) on gfx942 before ROCm 7.2.
+- With tack-core installed alone, `import tack.dataset`, `from tack import
+  dataset` and their submodules (and `tack.interop`, `tack.expr`,
+  `tack.rendering`) say which package to install, as the attribute did, through a
+  finder tack-core puts last on `sys.meta_path` (#539).
+  `importlib.util.find_spec("tack.dataset")` still gives `None` for a package
+  not installed.
+- A CUDA variant is stored in the disk cache under the target of what it holds:
+  PTX where the driver refused its CUBIN and it fell back (#384), or a CUBIN
+  compiled before another thread's refusal switched the backend to PTX. A lookup
+  tries the CUBIN's target, then PTX's, so a later process whose driver refuses
+  CUBINs too loads the PTX without compiling (#524). Backends give the targets a
+  variant may be found under (`cache_targets`) and the target of a compiled one
+  (`artifact_target`).
+- `extract_surface` keeps a 3D mesh's `H1` fields and curved geometry of any
+  order at their order and basis on the surface, each face's nodes copied from
+  its cell's, as `vtkUnstructuredGridGeometryFilter` keeps a higher-order
+  cell's faces. Above order 2 they came out at order 1, with only the corners'
+  values (#418), and an order-2 field lost its basis.
+- `extract_surface` keeps a higher-order field's kind, and a higher-order field
+  whose name another field shares is on the surface once, at its order, not
+  also at order 1.
+- A unit derived from a logarithmic unit (`dB`, `B`, `Np`) raised to a power or
+  multiplied by another, as a gradient of a field in decibels makes, is unknown
+  (`None`). It raised unyt's `InvalidUnitOperation` (#619).
+- VTK examples fall back to actors on builds missing the views API used for rendering.
+  The CPU guide validator runs Markdown examples that import VTK when passed `--vtk`
+  and reports them as skipped otherwise.
+- `ghost_cells` of an AMR hierarchy over MPI ranks took four times as long as
+  in one process: making a fill's plan found the distinct sources other ranks
+  hold with NumPy's unique of rows, which sorts rows as opaque values (12 s for
+  11.6M sources on one of two ranks). It packs each source into one integer
+  first. On AMR-Wind's 15,598 boxes, 14.2 to 3.3 s on 2 ranks and 15.4 to
+  4.0 s on 4.
+- `ghost_cells` of unstructured pieces sorted the identities of every point
+  of a piece several times a round, to drop the points a piece already has.
+  It keeps only the other pieces' identities its shared points carry; an
+  identity naming the piece itself is always one of its points. It offers
+  only the cells near points another piece shares, not those along the whole
+  mesh's outer surface, and finds them, pairs the pieces' copies of a point
+  and assembles the grown pieces on the pieces' device, where it copied every
+  piece to the host. 16M hexahedra in four pieces: 14.2 to 1.0 s on an M1
+  Max's CPU (VTK's `vtkGhostCellsGenerator`: 2.3-2.5 s), 50.4 to 1.8 s on an
+  RTX 4060 Ti (#313).
+- HIP could deadlock when a garbage collection ran inside its buffer cache
+  (`BufferCache.take`, `give` or `clear`) and collected an array, whose buffer
+  went back to the cache on the same thread while it held its lock; such a
+  buffer is now kept once the lock is released (seen in illyad's HIP quick
+  tier).
+- `tack-core[cpu]` requires `llvmlite<0.48`, the last built on LLVM 20.
+  llvmlite 0.48 to 0.50 (LLVM 22.1; 0.50 is the newest on PyPI and what PyMFEM's
+  numba 0.68 brings in) aborted the process while compiling contour kernels on
+  recent x86 CPUs and computed `cell_quality` wrongly where it vectorized with
+  gathers.
+  A numba release that needs llvmlite 0.48 or later can't be installed beside it
+  (with PyMFEM, numba resolves to 0.65.1). The cap goes once a llvmlite built on
+  LLVM 23, which fixes both, is out.
+- `vtk_to_dataset` read linear pyramids beside order-2 cells with a zero on
+  each triangle face two pyramids share, in the geometry and in every point
+  field.
+- `vtk_to_dataset` gave each vertex of a `vtkPolyData`'s poly vertex, and each
+  triangle of its strips, the cell's global id; the cell global ids are now
+  dropped where a cell splits.
+- `vtk_to_dataset` gave the triangles of a `vtkPolyData`'s strips, and the
+  vertices of its poly vertices, wrong values of a `vtkBitArray` cell field:
+  it gathered the array's packed bytes, not its bits.
+- `vtk_to_dataset` refused linear pyramids beside quad8, hex20 and wedge15
+  cells (serendipity has no pyramids): the grid reads into the full order-2
+  space.
+- `vtk_to_dataset` read a cell grid's curved tetrahedra and wedges in VTK's
+  enriched `F2` basis into Tack's complete order 2, losing their bubbles
+  without a word: such a shape is refused, as the 19-node pyramid's was.
+- A set's flags, and the cells' subgroups by a set, follow its ids when they
+  are written or reassigned; they stayed on the old members (#323).
+- A locator's cell neighbours are kept by the topology, not the locator, so a
+  locator made again for moved points no longer derives them again. They now
+  stay as long as the topology does, after every locator is gone: six ids a
+  cell, 1.1 GB on the M6 wing's 46.9M cells (#323).
+- `ghost_cells` of an AMR hierarchy marks hidden (`HIDDENCELL`, `HIDDENPOINT`) a
+  ghost whose source is: a sibling's or the coarser level's hidden cell, or for a
+  point any hidden point it is interpolated from. Its mark said only that it was a
+  ghost, so a filter reading the ghost layer took a hidden cell's value.
+- **A `vtkPlane`'s `Offset` and `AxisAligned`** are kept where a VTK wrapper
+  takes it as an implicit function (they were ignored), and ParaView's
+  `vtkPVBox` and `vtkPVCylinder` convert as the `vtkBox` and `vtkCylinder`
+  they are.
+- **A VTK wrapper whose new field takes the field's name** (`ValuesAtCenters`,
+  `Project`) takes the name of the field `SetInputArrayToProcess` chose,
+  instead of asking for one.
+- On AMD's Zen 1 and Zen 2 CPUs (EPYC 7001 and 7002, Ryzen 1000 to 3000), the CPU
+  backend compiles for `x86-64-v3` with the host's features rather than tuning for
+  the CPU, which LLVM 20 gets wrong: `gradients` at the points of wedges in f32 was
+  wrong there, without an error (#794). Kernels stored in the disk cache are
+  compiled again on those CPUs.
+- HIP: kernels compile with ROCm 7.2, whose comgr does not find clang's headers and
+  whose hipRTC does not find `hip/hip_runtime.h`; every kernel failed with "file not
+  found". Tack names the headers' directory itself.
+- On x86 CPUs, kernels are compiled so that an LLVM bug cannot cut a vector to its
+  first element when it is spilled, which gave wrong values without an error
+  (llvm-project #240874; f32 point gradients of wedges on AMD's Zen 1 and Zen 2 were
+  the case known, #794). Kernels stored in the disk cache are compiled again.
+  `TACK_NO_ELEMENT_FENCE=1` turns it off.
+- Dataset API reference: `H1`'s argument for higher orders on triangles,
+  tetrahedra and wedges is `basis="equispaced"`, not `nodes=`.
+
 ## 0.8.0 — 2026-12-06
 
 The headline: Tack is two packages on PyPI, `tack-core` and `tack-dataset`

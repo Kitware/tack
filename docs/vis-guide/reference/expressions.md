@@ -15,8 +15,7 @@ speed = fx.evaluate("mag(velocity)", data, at="points")            # text
 q = fx.evaluate(fx.qcrit(fx.ref("velocity")), data, at="cells")      # Python
 ```
 
-It began as the package `tack-expr`, imported as `tack_expr`. That name still
-imports `tack.expr`, with a `tack.TackDeprecationWarning`, until 0.9.
+It began as the package `tack-expr`, imported as `tack_expr`, a name removed in 0.9.
 
 ## The syntax
 

@@ -225,10 +225,9 @@ meshes this way, in one process and across MPI ranks.
 - **`polyhedral="all"`** gives the old readings: a `PolyhedralTopology` of a
   grid with polyhedra, a `PolygonalTopology` of one with polygons. The VTK
   algorithm wrappers keep the all-polyhedra reading for polyhedra.
-- **`polyhedral="split"`** is deprecated since 0.8, to be removed in 0.9
-  (`tack.dataset._deprecations.SPLIT`). `polyhedral=True` and `False`, one
-  option spelled two ways once `"split"` came, are deprecated for `"all"` and
-  the default (`POLYHEDRAL_FLAG`).
+- **`polyhedral="split"`** was deprecated in 0.8 and removed in 0.9, and so were
+  `polyhedral=True` and `False`, one option spelled two ways once `"split"`
+  came, for `"all"` and the default.
 - **`dataset_to_vtk`** writes `SetPolyhedralCells`, with each face copied per
   cell and reversed for side 1.
 

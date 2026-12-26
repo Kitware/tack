@@ -13,10 +13,7 @@ faces), and a face a hexahedron and a polyhedron share one face with both.
 `polyhedral="all"` reads every cell as a polyhedron instead, a
 `PolyhedralTopology`. A CFD mesh of 21M hexahedra and 508K polyhedra reads in
 about 10 seconds this way, with `merge_points` and `orient`; as polyhedra
-throughout, in 35. `polyhedral="split"`, two pieces over the same points, is
-[deprecated](../../reference/deprecations.md): the pieces' surfaces differ where
-a hexahedron and a polyhedron share a face that is not planar, leaving slivers
-no piece holds.
+throughout, in 35.
 
 A mesh written per processor and put together without merging (OpenFOAM's
 `foamToVTK` of a decomposed case) repeats every point on a processor

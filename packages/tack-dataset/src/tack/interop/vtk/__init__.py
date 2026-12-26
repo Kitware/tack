@@ -807,7 +807,7 @@ def _warn_inside_out(inverted, stacklevel):
                   stacklevel=stacklevel + 1)
 
 
-def _oriented_connectivity(grid, orient, cells=None):
+def _oriented_connectivity(grid, orient):
     """The grid's connectivity with its inside-out cells turned outward, or ``None``
     where there is nothing to change. A cell is inside out when its corners are in
     the reverse of VTK's order for its shape (as some converters write prisms): the
@@ -815,16 +815,10 @@ def _oriented_connectivity(grid, orient, cells=None):
     hexahedron, wedge and pyramid -- and so is its volume summed over its faces,
     computed for those alone; a tangled cell, negative at some corners but not
     inside out, is left. Without ``orient`` they are counted in a warning that
-    names ``orient=True``, and nothing changes. ``cells`` (ids) limits the check to
-    those cells."""
+    names ``orient=True``, and nothing changes."""
     import numpy as np
 
-    # Every cell (``cells`` None) is read as VTK holds it, not through an index array.
-    every = cells is None
-    chosen = None if every else np.asarray(cells, np.int64)
     types = np.asarray(grid.cell_types)
-    if not every:
-        types = types[chosen] if chosen.size else np.zeros(0, np.uint8)
     kinds = [k for k in _ORIENTATION if (types == k).any()] if types.size else []
     if not kinds:
         return None
@@ -834,12 +828,12 @@ def _oriented_connectivity(grid, orient, cells=None):
     x = _vtk_points(grid)
     if x.dtype not in (np.float32, np.float64):
         x = x.astype(np.float64)
-    flagged = _suspects(np.asarray(grid.cell_types), offsets, connectivity, x)
+    flagged = _suspects(types, offsets, connectivity, x)
     if flagged is None:
         return None
     inverted = {}
     for kind in kinds:
-        cells = np.flatnonzero(types == kind) if every else chosen[types == kind]
+        cells = np.flatnonzero(types == kind)
         corners = int(offsets[cells[0] + 1] - offsets[cells[0]])
         suspect = cells[flagged[cells]]
         if not suspect.size:
@@ -913,7 +907,7 @@ def _listed_rings(loc_offsets, loc_faces, face_offsets, face_points, members):
     return count, sizes, face_points[at]
 
 
-def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
+def _polyhedral_topology(grid, orient=False, id_dtype=None):
     """A ``vtkUnstructuredGrid`` as a ``PolyhedralTopology``, every cell a polyhedron.
 
     A polyhedron's faces are the ones it lists (``_polyhedron_arrays``, a shared
@@ -924,31 +918,27 @@ def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
     its cell side 0, and a second copy -- which must go round the other way -- is
     side 1. Read on the host in whole-array steps: a polyhedron's faces gathered by
     ranges, every other cell type's through its class's face table applied to all
-    its cells at once (``_face_tables``). ``cells`` (ids, in order) takes those cells
-    alone, over all of the grid's points.
+    its cells at once (``_face_tables``).
     """
     import numpy as np
 
     from tack.dataset import PolyhedralTopology
     from tack.dataset.polyhedra import _ranges
 
-    chosen = (np.arange(grid.number_of_cells, dtype=np.int64) if cells is None
-              else np.asarray(cells, np.int64))
-    n = chosen.size
-    types = np.asarray(grid.cell_types)[chosen] if n else np.zeros(0, np.uint8)
+    n = grid.number_of_cells
+    types = np.asarray(grid.cell_types) if n else np.zeros(0, np.uint8)
     stored = grid.GetCells()
     offsets = np.asarray(stored.offsets_array).astype(np.int64)
     # Point ids in 32 bits where they fit: the face lists are the largest arrays.
     ids = np.int32 if grid.number_of_points < 2**31 else np.int64
-    connectivity = _oriented_connectivity(grid, orient, cells=chosen)
+    connectivity = _oriented_connectivity(grid, orient)
     if connectivity is None:
         connectivity = np.asarray(stored.connectivity_array)
     faces_of = np.zeros(n, np.int64)                       # each cell's ring count
     listed_parts = []                                      # polyhedra: (cells, count, sizes, points)
     fixed_parts = []                                       # one shape: (cells, face sizes, block)
     for kind in np.unique(types):
-        local = np.flatnonzero(types == kind)              # among the chosen cells
-        members = chosen[local]                            # the grid's ids
+        members = np.flatnonzero(types == kind)
         if kind == 42:                                     # VTK_POLYHEDRON: its own faces
             locations, faces = _polyhedron_arrays(grid)
             count, sizes, points = _listed_rings(
@@ -957,8 +947,8 @@ def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
                 np.asarray(faces.offsets_array).astype(np.int64),
                 np.asarray(faces.connectivity_array), members)
             points = points.astype(ids)
-            faces_of[local] = count
-            listed_parts.append((local, count, sizes, points))
+            faces_of[members] = count
+            listed_parts.append((members, count, sizes, points))
         else:
             # A cell type's faces read from its corners by columns, a block of one
             # row a cell: no index arrays as long as all the ring points.
@@ -967,24 +957,24 @@ def _polyhedral_topology(grid, orient=False, id_dtype=None, cells=None):
             column = [connectivity[offsets[members] + k].astype(ids) for k in range(corners)]
             block = np.stack([column[i] for table in tables for i in table], axis=1)
             del column
-            faces_of[local] = len(tables)
-            fixed_parts.append((local, [len(table) for table in tables], block))
+            faces_of[members] = len(tables)
+            fixed_parts.append((members, [len(table) for table in tables], block))
     cell_offsets = np.concatenate([[0], np.cumsum(faces_of)]).astype(np.int64)
     ring_sizes = np.zeros(int(cell_offsets[-1]), np.int64)
-    for local, count, sizes, _ in listed_parts:
-        ring_sizes[_ranges(cell_offsets[local], count)] = sizes
-    for local, face_sizes, _ in fixed_parts:
-        ring_sizes[cell_offsets[local][:, None] + np.arange(len(face_sizes))] = face_sizes
+    for members, count, sizes, _ in listed_parts:
+        ring_sizes[_ranges(cell_offsets[members], count)] = sizes
+    for members, face_sizes, _ in fixed_parts:
+        ring_sizes[cell_offsets[members][:, None] + np.arange(len(face_sizes))] = face_sizes
     ring_offsets = np.concatenate([[0], np.cumsum(ring_sizes)]).astype(np.int64)
     del ring_sizes
     ring_points = np.zeros(int(ring_offsets[-1]), ids)
-    for local, count, sizes, points in listed_parts:
-        rings = _ranges(cell_offsets[local], count)
+    for members, count, sizes, points in listed_parts:
+        rings = _ranges(cell_offsets[members], count)
         ring_points[_ranges(ring_offsets[rings], sizes)] = points
-    for local, _, block in fixed_parts:
-        starts = ring_offsets[cell_offsets[local]]         # each cell's first ring point
+    for members, _, block in fixed_parts:
+        starts = ring_offsets[cell_offsets[members]]         # each cell's first ring point
         width = np.arange(block.shape[1])
-        for i in range(0, local.size, _CELLS_AT_ONCE):     # bounded index arrays
+        for i in range(0, members.size, _CELLS_AT_ONCE):     # bounded index arrays
             ring_points[starts[i:i + _CELLS_AT_ONCE, None] + width] = block[i:i + _CELLS_AT_ONCE]
     del fixed_parts, listed_parts
     try:
@@ -1174,86 +1164,6 @@ def _face_tables(kind, corners, first):
     return tables
 
 
-def _split_polyhedra(grid, options):
-    """``vtk_to_dataset(grid, polyhedral="split")``: a ``PartitionedDataSet`` of the
-    grid's shaped cells (an ``UnstructuredTopology``) and its polyhedra (a
-    ``PolyhedralTopology``), both over all of the grid's points, so a mesh mixing
-    them is read without making every hexahedron a polyhedron. The pieces share
-    their positions and point fields (one array each); the shaped cells' piece
-    reads VTK's points and point data as they are (with ``copy=False``, without
-    copying), and takes its cells' rows of the cell data. A point is owned by the
-    shaped cells' piece if one of its cells uses it, else by the polyhedra's: the
-    other piece marks it ``DUPLICATEPOINT``, so reductions count it once, and a
-    point's global id is its index (VTK's ``GlobalIds`` where it has them), a
-    cell's its id in the grid. A grid of one kind gives one piece."""
-    import numpy as np
-    from vtkmodules.vtkCommonCore import vtkUnsignedCharArray
-    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkCellData, vtkUnstructuredGrid
-
-    from tack.dataset import H1, Constant, DataSet, Field, PartitionedDataSet
-    from tack.dataset.ghosts import Ghosts
-    from tack.dataset.global_ids import GlobalIds
-    from tack.dataset.polyhedra import _ranges
-
-    whole = {**options, "polyhedral": None}
-    types = np.asarray(grid.cell_types)
-    polyhedra = np.flatnonzero(types == 42)
-    shaped = np.flatnonzero(types != 42)
-    if not polyhedra.size or not shaped.size:
-        # One kind: one piece, its polyhedra a PolyhedralTopology as the split's are.
-        return PartitionedDataSet([_vtk_to_dataset(grid, **{**whole,
-                                                            "polyhedral": bool(polyhedra.size)})])
-    stored = grid.GetCells()
-    offsets = np.asarray(stored.offsets_array).astype(np.int64)
-    connectivity = np.asarray(stored.connectivity_array)
-    sizes = offsets[shaped + 1] - offsets[shaped]
-    corners = connectivity[_ranges(offsets[shaped], sizes)]
-    part = vtkUnstructuredGrid()
-    part.SetPoints(grid.GetPoints())
-    part.GetPointData().ShallowCopy(grid.GetPointData())
-    part.GetFieldData().ShallowCopy(grid.GetFieldData())
-    kinds = types[shaped]
-    part.cells = (int(kinds[0]) if (kinds == kinds[0]).all() else vtkUnsignedCharArray(kinds),
-                  vtkCellArray(offsets=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64),
-                               connectivity=corners))
-    _take_cell_data(grid.GetCellData(), part.GetCellData(), shaped)
-    first = _vtk_to_dataset(part, **{**whole, "polyhedral": False})
-
-    topology = _polyhedral_topology(grid, orient=options["orient"],
-                                    id_dtype=options["id_dtype"], cells=polyhedra)
-    # The point fields are the shaped piece's arrays; a cell field may share a point
-    # field's name, as VTK's arrays do (two fields of one name in two spaces).
-    fields = [(name, Field(H1(topology), f.values, f.unit))
-              for name, f in first.fields.entries() if isinstance(f.space, H1)]
-    rows = vtkCellData()
-    _take_cell_data(grid.GetCellData(), rows, polyhedra)
-    share = not options["copy"]
-    fields += list(_attributes_to_fields(rows, Constant(topology), options["dtype"],
-                                         share).items())
-
-    # Ownership: the shaped cells' points are theirs, the rest the polyhedra's.
-    n = grid.number_of_points
-    by_shapes = np.zeros(n, bool)
-    by_shapes[corners] = True
-    held = (first.ghosts.points.numpy() if first.ghosts is not None
-            and first.ghosts.points is not None else np.zeros(n, np.uint8))
-    elsewhere = np.uint8(Ghosts.DUPLICATEPOINT)
-    first_cells = first.ghosts.cells if first.ghosts is not None else None
-    first.ghosts = Ghosts(cells=first_cells,
-                          points=tack.array(held | np.where(by_shapes, 0, elsewhere).astype(np.uint8)))
-    marks = _ghost_marks(rows, share)
-    second_ghosts = Ghosts(cells=marks, points=tack.array(
-        held | np.where(by_shapes, elsewhere, 0).astype(np.uint8)))
-    points = (first.global_ids.points if first.global_ids is not None
-              and first.global_ids.points is not None else tack.arange(n, dtype=tack.i64))
-    first.global_ids = GlobalIds(cells=tack.array(shaped, tack.i64), points=points)
-    second = DataSet(topology, Field(H1(topology), first.geometry.values, first.unit),
-                     fields=fields, ghosts=second_ghosts,
-                     global_ids=GlobalIds(cells=tack.array(polyhedra, tack.i64), points=points),
-                     origin=first.origin, unit=first.unit)
-    return PartitionedDataSet([first, second])
-
-
 class _DefaultFloat:
     """``vtk_to_dataset``'s default ``dtype``, the default float type when it is
     called (``dtype=None`` already means VTK's own types)."""
@@ -1322,9 +1232,7 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
         ``PolyhedralTopology``, every cell a polyhedron of its faces (read as
         the default does, then ``tack.dataset.as_polyhedra``), and a
         grid of polygons as a ``PolygonalTopology``, its triangles and quads
-        polygons too; ``"split"`` (deprecated since 0.8, removed in 0.9) gives
-        a ``PartitionedDataSet``: its shaped cells one piece, its polyhedra
-        another, over the same points.
+        polygons too.
     orient : bool, optional
         Whether to turn inside-out cells outward, and repair inconsistently
         wound polyhedra where faces still disagree once the shaped cells are
@@ -1351,8 +1259,7 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
         as ``tack.dataset.merge_points`` would after: a mesh written per
         processor (OpenFOAM's, put together without merging) repeats every
         point on a processor boundary, and reading the merged grid matches
-        its faces once, orients its cells and, with ``polyhedral="split"``,
-        decides which piece owns each shared point, all on the merged points.
+        its faces once and orients its cells, all on the merged points.
     world : tack.communication.World or mpi4py communicator, optional
         The ranks converting a ``vtkOverlappingAMR`` together; by default
         VTK's (``world()``).
@@ -1412,8 +1319,6 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     degenerate Exodus and Patran hexahedra) become those shapes: a wedge
     ``[a, b, c, c, d, e, f, f]`` (in any rotation), a pyramid
     ``[a, b, c, d, e, e, e, e]``, a tetrahedron ``[a, b, c, c, d, d, d, d]``.
-    ``polyhedral=True`` and ``False``, ``"all"`` and the default spelled as a
-    flag, are deprecated.
 
     A ``vtkPolyData`` is taken as the unstructured grid of its cells in VTK's
     order -- verts (a poly vertex as its vertices), lines, polygons (of three
@@ -1477,13 +1382,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     """
     from tack.runtime.dispatch import get_backend
 
-    if polyhedral is True or polyhedral is False:
-        from tack.dataset._deprecations import POLYHEDRAL_FLAG
-
-        POLYHEDRAL_FLAG.warn()
-        polyhedral = "all" if polyhedral else None
-    if polyhedral not in (None, "all", "split"):
-        raise ValueError(f'polyhedral is None, "all" or "split", not {polyhedral!r}')
+    if polyhedral not in (None, "all"):
+        raise ValueError(f'polyhedral is None or "all", not {polyhedral!r}')
     if dtype is _DEFAULT_FLOAT:
         dtype = tack.get_default_float()
     if dtype is None and not get_backend().supports_f64:
@@ -2114,15 +2014,6 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
         types = _from_vtk(grid.cell_types, tack.u8)
         present = ({int(types.value.numpy().reshape(-1)[0])} if isinstance(types, ConstantArray)
                    else _present_types(np.asarray(types)))
-        if polyhedral == "split":
-            from tack.dataset._deprecations import SPLIT
-
-            SPLIT.warn()
-            return _split_polyhedra(grid, options)
-        if polyhedral == "all":
-            polyhedral = True
-        elif isinstance(polyhedral, str):
-            raise ValueError(f"polyhedral is None, True, 'all' or 'split', not {polyhedral!r}")
         # Without it, polyhedra are read beside the shaped cells, as VTK holds them.
         from tack.interop.vtk import _lagrange
 

@@ -85,20 +85,3 @@ def test_expr_loads_on_first_use():
 
     assert callable(tack.expr.evaluate)
     assert tack._ELSEWHERE["expr"] == "tack-dataset"
-
-
-def test_tack_expr_is_tack_expr_under_its_old_name():
-    """``tack_expr``, the expressions' package before 0.8, imports ``tack.expr`` with a
-    deprecation warning at the importing line, until 0.9."""
-    import importlib
-    import sys
-
-    import tack
-    import tack.expr
-
-    sys.modules.pop("tack_expr", None)
-    with pytest.warns(tack.TackDeprecationWarning, match="use import tack.expr") as caught:
-        old = importlib.import_module("tack_expr")
-    assert old is tack.expr
-    assert caught[0].filename != str(pathlib.Path(sys.modules["tack.expr"].__file__).parents[2]
-                                     / "tack_expr" / "__init__.py")

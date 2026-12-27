@@ -30,6 +30,7 @@ Textures are not in the preamble: a source that samples one goes to hipRTC
 """
 
 import ctypes
+import glob
 import hashlib
 import os
 import re
@@ -254,6 +255,8 @@ class _Comgr:
 _lock = threading.Lock()
 _comgr = None
 _loaded = False
+_missing_header = None  # Why a loaded comgr was disabled, if it was.
+_resource_dir = ()       # The option naming clang's headers, once comgr lost them.
 
 
 def _load():
@@ -278,12 +281,52 @@ def comgr():
     return _comgr
 
 
+def _rocm_root(maps="/proc/self/maps"):
+    """The ROCm directory of the comgr this process loaded (``/opt/rocm-7.0.2``
+    for ``/opt/rocm-7.0.2/lib/libamd_comgr.so.3``), or None where it cannot tell."""
+    try:
+        with open(maps) as f:
+            for line in f:
+                path = line.rsplit(None, 1)[-1] if line.strip() else ""
+                if os.path.basename(path).startswith("libamd_comgr.so"):
+                    lib = os.path.dirname(path)
+                    if os.path.basename(lib) in ("lib", "lib64"):
+                        return os.path.dirname(lib)
+    except OSError:
+        pass
+    return None
+
+
+def _find_resource_dir():
+    """The option that points clang at the headers beside the comgr this process
+    loaded (``<ROCm>/lib/llvm/lib/clang/<version>``): empty where there are none,
+    or several to choose from, since they have to be of comgr's own clang."""
+    root = _rocm_root()
+    if root is None:
+        return ()
+    found = glob.glob(os.path.join(glob.escape(root), "lib", "llvm", "lib", "clang", "*",
+                                   "include", "__clang_hip_runtime_wrapper.h"))
+    if len(found) != 1:
+        return ()
+    return (b"-resource-dir=" + os.fsencode(os.path.dirname(os.path.dirname(found[0]))),)
+
+
+def remedy():
+    """How to point comgr at its own LLVM: the environment to set before the
+    process starts, with the ROCm comgr came from where it can be found."""
+    root = _rocm_root()
+    if root is None:
+        return "LLVM_PATH=<ROCm>/lib/llvm (of the ROCm comgr comes from)"
+    return f"LLVM_PATH={root}/lib/llvm"
+
+
 def _turn_off(header):
     """Compile through hipRTC for the rest of the process, saying why once."""
-    global _comgr, _loaded
+    global _comgr, _loaded, _missing_header
     with _lock:
         if _comgr is None:
             return
+        _missing_header = header
         _comgr, _loaded = None, True
     warnings.warn(
         f"Tack's HIP backend: comgr cannot find {header!r}, which Tack's "
@@ -291,8 +334,10 @@ def _turn_off(header):
         "<ROCm>/llvm/lib/clang/<version>/include; it is missing where "
         "<ROCm>/llvm is not the LLVM that comgr was built with). Kernels "
         "compile through hipRTC from now on: the same code, but about four "
-        "times as slow to compile. TACK_HIP_COMPILER=hiprtc chooses hipRTC "
-        "without this warning.", RuntimeWarning, stacklevel=2)
+        "times as slow to compile. To use comgr, point it at its own LLVM "
+        f"before starting the process: {remedy()}. "
+        "TACK_HIP_COMPILER=hiprtc chooses hipRTC without this warning.",
+        RuntimeWarning, stacklevel=2)
 
 
 def needs_hiprtc(source):
@@ -304,13 +349,18 @@ def compile_source(source, name, isa, options=()):
     """A code object for ``isa`` (``amdgcn-amd-amdhsa--`` and a gcnArchName)
     from HIP C ``source``. Raises `CompileError` with comgr's log for a
     source it refuses, RuntimeError for anything else. Where clang cannot
-    find a header the preamble includes, warns, turns comgr off for the
-    process (`comgr` returns None from then on) and raises `HeadersNotFound`."""
+    find a header the preamble includes, names the directory beside comgr that
+    has them (`_find_resource_dir`), for this compile and every later one. If
+    that does not help, warns, turns comgr off for the process (`comgr` returns
+    None from then on) and raises `HeadersNotFound`."""
+    global _resource_dir
     lib = comgr()
     if lib is None:
         raise RuntimeError("comgr is not available")
     isa = isa.encode() if isinstance(isa, str) else isa
-    all_options = list(OPTIONS) + [o.encode() if isinstance(o, str) else o for o in options]
+    given = [o.encode() if isinstance(o, str) else o for o in options]
+    resource_dir = _resource_dir
+    all_options = [*OPTIONS, *resource_dir, *given]
     sets = [_Handle() for _ in range(3)]
     made = []
     try:
@@ -332,6 +382,10 @@ def compile_source(source, name, isa, options=()):
             missing = _MISSING_HEADER.search(e.log)
             if missing is None:
                 raise
+            if not resource_dir:
+                _resource_dir = _find_resource_dir()
+                if _resource_dir:
+                    return compile_source(source, name, isa, options)
             _turn_off(missing.group(1))
             raise HeadersNotFound(e.log) from None
         lib.action(_LINK_RELOCATABLE_TO_EXECUTABLE, isa, [], relocatable, executable)

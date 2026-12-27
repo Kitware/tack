@@ -1,6 +1,6 @@
 # Mutation rules, stage 1
 
-**Status: accepted.** Issue [#323](https://github.com/Kitware/tack/issues/323),
+**Status: done.** Issue [#323](https://github.com/Kitware/tack/issues/323),
 2026-11-10. Accepted in [#417](https://github.com/Kitware/tack/pull/417),
 merged 2026-11-22. Berk Geveci has said yes to every recommendation (D1–D6). Revised
 2026-11-16 after Jeff Lee's review, for in-situ use: a caller's own structure
@@ -9,7 +9,9 @@ is handed over, not sealed (D2), writes Tack cannot see have an explicit call
 stated (D1). Jeff Lee approved it on 2026-11-21; his second review's points
 are in: which constructors hand arrays over and fixed sizes (D2), spaces made
 before a rebuild refused (D2), `modified()` on a read-only view and the
-ghosts of a protected field (D4), and an in-situ loop test (Order).
+ghosts of a protected field (D4), and an in-situ loop test (Order). Carried
+out in steps 1–3 on 2026-12-14; the progress note under Order says what
+changed on the way.
 
 ## Summary
 
@@ -369,3 +371,29 @@ Each step is its own pull request, linking this plan:
    `Array.modified()`.
 3. D5, sent arrays, with `keep=True`.
 4. This plan's status: done, with what changed on the way.
+
+**Progress.** Step 1 is done (2026-12-14). Two things changed on the way:
+
+- A topology a filter or reader makes hands its arrays over, as a caller's
+  are, rather than sealing them: a constructor cannot tell a filter's new
+  arrays from a solver's. What it converts or copies, and everything it
+  derives, is sealed as planned.
+- The topology watches the storage of every array it was given that is not
+  sealed (`_Topology._watched`), and any write to one makes it derive its
+  structure again and count a new `_structure`, which spaces compare. This
+  holds even when nothing had been derived yet.
+
+Step 2 is done too (2026-12-14), as planned: a set's flags and the
+subgroups by a set key on its ids' revision (`Set._membership`), the cell
+neighbours moved to the topology, `Array.modified()` counts on the shared
+storage (refused on sealed storage, which nothing may write), and
+`update_ghosts` refuses a read-only field. Subdivision's crossings need
+nothing: they carry fields by identity only within one filter call, so no
+write can come between.
+
+Step 3 is done (2026-12-14), as planned: `Blocks.exchange` hands every sent
+array over (`SENT_REMEDY` names `keep=True`), and every transport's same-rank
+delivery goes through `_world._delivered` (a new array over the sent memory,
+or a copy with `keep=True`). The threaded test world waits at a barrier
+before returning, so no sender hands an array over before every receiver has
+taken it, as MPI's waits do.

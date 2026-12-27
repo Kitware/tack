@@ -281,6 +281,9 @@ def update_ghosts(data, *fields):
     TypeError
         If a field is not one ``update_ghosts`` refreshes, or does not hold a
         Tack array to write in place.
+    ValueError
+        If a field holds a read-only array (``Array.read_only``): a solver's
+        values, whose ghosts its own exchange refreshes.
     """
     from tack.dataset.amr import AMRDataSet
 
@@ -331,6 +334,12 @@ def _gather_updated(fields, blocks, pieces, by_kind, higher, placed):
             if not isinstance(field.values, tack.Array):
                 raise TypeError(f"update_ghosts writes the values in place; {name!r} holds "
                                 f"a {type(field.values).__name__}, not a Tack array")
+            if not field.values._writable:
+                raise ValueError(
+                    f"update_ghosts writes the values in place; {name!r} holds a read-only "
+                    "array (a solver's values wrapped over u.read_only(), say), whose ghosts "
+                    "are its owner's to refresh, by its own halo exchange. Wrap a field "
+                    "Tack should update over a writable array")
             if kind in ("nodes", "blocks"):
                 if name not in higher:
                     higher.append(name)

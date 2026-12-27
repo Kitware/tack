@@ -63,10 +63,14 @@ def upwind_flux(data, field, velocity):
 
     Parameters
     ----------
-    data : DataSet
-        The dataset.
+    data : DataSet or AMRDataSet
+        The dataset. Of an ``AMRDataSet``, the fluxes are on its box set's
+        faces (``amr.box_set()``), each face's two cells read in the box set
+        grown by one ghost layer, a sibling's value or the coarser level's
+        cell's, so the two copies of a face two sibling boxes share agree.
     field : Field or str or tuple
-        The field carried, or its key.
+        The field carried, or its key; of an ``AMRDataSet``, the name of a cell
+        field of its boxes.
     velocity : sequence of float or quantity
         The constant velocity, three numbers (with a unit, or unknown).
 
@@ -74,7 +78,17 @@ def upwind_flux(data, field, velocity):
     -------
     Field
         The fluxes out of each face's side 0, a field on faces.
+
+    Raises
+    ------
+    TypeError
+        Of an ``AMRDataSet``, if ``field`` is not the name of a field on its
+        boxes' cells.
     """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        return _hierarchy_flux(data, field, velocity)
     field = _field(data, field)
     normals, areas = face_geometry(data)
     out = _like(field.values, data.topology.faces().num_faces)
@@ -93,6 +107,27 @@ def upwind_flux(data, field, velocity):
         for_each(_upwind, data, "faces", traces(data, field), normals.values, areas.values,
                  vx, vy, vz, out)
     # (v . n) area u: a velocity given as a bare number leaves it unknown.
+    area = units.derived((data.unit, data.topology.dimension - 1))
+    return Field(Values(data, "faces", oriented=True), out,
+                 units.named(units.derived(field.unit, speed, area)))
+
+
+def _hierarchy_flux(amr, name, velocity):
+    """``upwind_flux`` of an ``AMRDataSet``: on its box set's faces, each face's cells
+    read across box faces (``_amr_fluxes.hierarchy_upwind``)."""
+    from tack.dataset.algorithms._amr_fluxes import hierarchy_upwind
+    from tack.dataset.box_set import box_set
+
+    if not isinstance(name, str):
+        raise TypeError(f"upwind_flux of an AMRDataSet takes the name of a cell field of "
+                        f"its boxes, not {name!r}")
+    data = box_set(amr, [name], _collective=True)
+    field = _field(data, name)
+    if not _on_cells(data, field):
+        raise TypeError(f"upwind_flux of an AMRDataSet carries a cell field; {name!r} is "
+                        f"on {field.space!r}")
+    velocity, speed = units.number_and_unit(velocity)
+    out = hierarchy_upwind(amr, data, name, [float(v) for v in velocity])
     area = units.derived((data.unit, data.topology.dimension - 1))
     return Field(Values(data, "faces", oriented=True), out,
                  units.named(units.derived(field.unit, speed, area)))

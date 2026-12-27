@@ -14,7 +14,7 @@ from test_dataset_api import _scalars
 
 import tack
 import tack.dataset as td
-from tack.dataset.algorithms.cell_geometry import _line_geometry
+from tack.dataset.algorithms.cell_geometry import _Chain, _measured
 
 try:
     import vtkmodules.all as vtk
@@ -149,7 +149,7 @@ def test_subgroups_select_their_cells(backend):
     lengths = tack.empty((data.num_cells,))
     centroids = tack.empty((data.num_cells,), tack.vec(3, tack.f32))
     for group in groups:
-        _line_geometry(data.domain_view("cells", group), lengths, centroids)
+        _measured(data.domain_view("cells", group), _Chain(), lengths, centroids)
     np.testing.assert_allclose(lengths.numpy(), _chain_lengths(), rtol=1e-6)
 
 

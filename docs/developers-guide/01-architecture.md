@@ -115,11 +115,15 @@ packages/
                 algorithms/      # contour, clip, threshold, gradients, ... (one per file)
             interop/             # External framework interop
                 vtk.py           # VTK ↔ Tack zero-copy exchange
+    tack-rendering/                   # Volume rendering by a Tack kernel
+        src/tack/
+            rendering/           # AMRRenderer, VolumeRenderer, the march
 ```
 
-Both packages share the `tack` namespace via `pkgutil.extend_path`;
-`tack-dataset` depends on `tack-core`. The path tracer that was `tack-rendering`
-is archived under `archive/tack-rendering` until the dataset API settles.
+The packages share the `tack` namespace via `pkgutil.extend_path`;
+`tack-dataset` depends on `tack-core`, and `tack-rendering` on `tack-dataset`.
+An earlier path tracer, unrelated to today's `tack-rendering`, is archived
+under `archive/tack-rendering`.
 
 ## Code Size
 

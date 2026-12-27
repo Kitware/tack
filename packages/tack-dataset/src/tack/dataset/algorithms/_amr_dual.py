@@ -628,8 +628,14 @@ def dual_mesh(amr, names, crossing=None):
         else:
             name, levels = crossing
             element = known["fields"][name][0]
+            u = values[name]
+            if element.numpy_dtype.kind in "iu":
+                # An integer field (a mask, labels) crosses as values of the geometry's
+                # type, as contour cuts it: read through a cast, not copied.
+                element = dtype
+                u = arrays.Cast(u, dtype)
             levels = tack.array(np.asarray(levels, element.numpy_dtype).reshape(-1), element)
-            test = (1, values[name], levels, int(levels.shape[0]))
+            test = (1, u, levels, int(levels.shape[0]))
         by_cell = device.type != "cpu" if _CELL_LAUNCH is None else bool(_CELL_LAUNCH)
 
         def duals(*args):

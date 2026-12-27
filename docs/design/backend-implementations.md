@@ -103,6 +103,9 @@ NumPy storage, first touched by the kernel that writes it.
 - `_optimize_module()` runs the new pass manager's O3 pipeline
   (`create_pipeline_tuning_options(3)`) with loop vectorization, SLP
   vectorization, loop unrolling and loop interleaving enabled.
+- On x86, `_fence_elements()` then fences the scalars the optimized IR takes out
+  of vectors, against an LLVM bug that cuts spilled vectors
+  ([Vendor workarounds](vendor-workarounds.md#vectors-cut-to-their-first-element)).
 - The code joins a shared MCJIT engine (`cpu_pool.shared_jit`, a new one
   every `MODULES_PER_ENGINE` (32) modules), under an entry name made unique
   (`unique_name`: the process's random tag and a serial number), since
@@ -366,12 +369,23 @@ clang's resource directory on disk, which comgr finds at
 needs nothing there. Where that directory is not comgr's own, the include
 fails: on an MI300X host with ROCm 7.0.2 (comgr built with clang 20), a
 second ROCm's packages had pointed `/opt/rocm-7.0.2/llvm` at their clang 23,
-and every compile failed on the include. A header the preamble cannot find
+and every compile failed on the include. In ROCm 7.2.4's image it fails with
+everything in place. So on the first such failure `hip_comgr` looks for the
+header beside the comgr it loaded (`_find_resource_dir`:
+`<ROCm>/lib/llvm/lib/clang/<version>`, where there is exactly one) and names
+that directory with `-resource-dir`, then and in every later compile. Where
+that does not help, a header the preamble cannot find
 (`hip_comgr.HeadersNotFound`) is not the source's fault, so it is not
 recorded as a refusal: `hip_comgr` warns once and turns comgr off for the
 process, and every kernel from then on compiles through hipRTC, four times
 slower but the same code. `TACK_HIP_COMPILER=hiprtc` chooses that without
-the warning. The disk
+the warning. comgr's own environment variable points it back at its LLVM:
+with `LLVM_PATH=<ROCm>/lib/llvm` set before the process started, comgr found
+the header and compiled every kernel (7.0.2 on the MI300X, 2026-12-15; 7.2.4
+on an MI210, 2026-12-24), and the warning names it, with the ROCm the loaded
+comgr came from (`hip_comgr.remedy`, from `/proc/self/maps`). `ROCM_PATH=<ROCm>`
+did as well on 7.0.2, not on 7.2.4. hipRTC itself is given the source without
+`#include <hip/hip_runtime.h>`, which 7.2.4's cannot find and none needs. The disk
 cache's target names comgr's version and `hip_comgr.FINGERPRINT`, a hash
 of the preamble and its options, beside hipRTC's version.
 

@@ -109,8 +109,9 @@ becomes the cell type given as a number (VTK keeps it as a
 
 Every id a topology stores or derives has one integer type,
 `topology.id_dtype` (also `data.id_dtype`): point and cell ids, offsets,
-faces, edges, point links, and the orders and keys that sort them. It is
-`i32` unless the topology:
+faces, edges, point links, and the orders and keys that sort them. (The small
+numbers derived beside them -- a face's kind, a cell's slot and orientation on
+it, an edge's sign -- are bytes, `i8`.) It is `i32` unless the topology:
 
 - is asked for `i64` (`id_dtype=tack.i64`);
 - is built from `i64` fields;
@@ -197,11 +198,60 @@ checks every topology's ids when it is made -- before a polygonal or
 polyline topology derives anything from them -- along with every kernel's
 array accesses.
 
+### Structure is read-only once built
+
+What a topology derives -- faces, edges, point links, cell groups, cell
+points, a space's tables -- and what its constructor converts (ids given on
+the host or in another type) is **sealed**: no array over that memory
+writes, from the host or in a kernel, and a copy (`a.copy()`) does. A
+topology's attributes (`connectivity`, `num_points`, `point_dims`, ...)
+cannot be reassigned.
+
+The arrays a caller gives a topology are kept as given, without a copy, and
+**handed over**: the objects become read-only to whoever holds them, so
+writing `connectivity` after building a topology from it is refused, with
+the remedy, rather than leaving its faces stale. A solver that writes its
+mesh in place between steps gives the topology a read-only view and keeps
+the writable original. The topology notices the writes: it derives its
+structure again when next asked, and a space laid out by the old structure
+(`H1` above order 1, `L2` above order 0, `HDiv`, `HCurl`, values on faces or
+edges), or a set of faces or edges, is refused until made again; spaces and
+sets on points and cells go on.
+
+```python
+import numpy as np
+
+import tack
+import tack.dataset as td
+
+tack.set_default_device("cpu")
+connectivity = tack.array(np.array([0, 1, 2, 3, 1, 2, 3, 4], np.int32))
+topology = td.UnstructuredTopology(np.full(2, 10, np.uint8), np.array([0, 4, 8]),
+                                   connectivity.read_only(), num_points=8)
+assert topology.faces().num_faces == 7          # sharing the face (1, 2, 3)
+tack.copyto(connectivity, np.array([0, 1, 2, 3, 4, 5, 6, 7], np.int32))
+assert topology.faces().num_faces == 8          # apart, after the solver's write
+```
+
+Arrays over the same memory made before the topology (a `reshape` kept from
+earlier) are not handed over and still write; the topology notices those
+writes too. Writes made outside Tack (through memory shared by DLPack) are
+not seen until reported: `a.modified()`, on the array or any view of it.
+
+Values (positions, field values, a set's ids) stay writable, and what is
+derived from them follows their writes: a cell locator serves only the
+positions it was made from, a set's flags and the cells' subgroups by it
+follow its ids, written or reassigned. A locator's cell neighbours depend on
+the cells alone, so the topology keeps them, and a locator made again for
+moved points finds them made. A field over a read-only view keeps a script
+from writing a simulation's values; `update_ghosts` refuses it, its ghosts
+being the simulation's own exchange's to refresh.
+
 ## Spaces
 
 | Space | Values | Interpolated | Topologies |
 |---|---|---|---|
-| `H1(data, order=1)` | one per point, shared by the cells around it; order 2 adds one per edge and quad face; order `p` (`basis=`) `p - 1` per edge, `(p - 1)^2` per quad face, `(p - 1)^d` per cell | yes, continuous | order 1 on all; order 2 on tetrahedra, hexahedra, voxels, wedges, triangles, quads and pixels; any order on segments, quads, pixels, hexahedra and voxels, and on triangles, tetrahedra and wedges with `nodes="equispaced"` (`(p - 1)(p - 2)/2` per triangle face, `(p - 1)(p - 2)(p - 3)/6` per tetrahedron, `(p - 1)^2 (p - 2)/2` per wedge) |
+| `H1(data, order=1)` | one per point, shared by the cells around it; order 2 adds one per edge and quad face; order `p` (`basis=`) `p - 1` per edge, `(p - 1)^2` per quad face, `(p - 1)^d` per cell | yes, continuous | order 1 on all; order 2 on tetrahedra, hexahedra, voxels, wedges, triangles, quads and pixels; any order on segments, quads, pixels, hexahedra and voxels, and on triangles, tetrahedra and wedges with `basis="equispaced"`, the default there, or `"bernstein"` (`(p - 1)(p - 2)/2` per triangle face, `(p - 1)(p - 2)(p - 3)/6` per tetrahedron, `(p - 1)^2 (p - 2)/2` per wedge) |
 | `L2(data, order=1)` | each cell's own copies: order 1 one per corner, order 0 one per cell; `order` may be an array, one order per cell (0 to 15, in one `basis`, values in blocks); a tensor basis' values in blocks or cell-fastest (`layout=`, by device by default) | yes, discontinuous | shape-based |
 | `Constant(data)` | one per cell | yes, constant in the cell | all |
 | `Values(data, on, oriented=False)` | one per point, edge, face or cell: data about the entity, with no basis | no | all |
@@ -505,8 +555,12 @@ given one.
 `PointLocator(..., periodic=box)` takes a periodic box in world coordinates (a
 side, the box from zero; three sides; or `(lower, upper)` corners), as a
 cosmology simulation's: the bins tile the box exactly, points outside it wrap
-in, and every distance is to a point's nearest image. A search radius must stay
-under half the box (`check_radius`). The point filters below take `periodic=`
+in, and every distance is to a point's nearest image. `None` for a side, or for
+both of an axis's corners, leaves that axis open (`(None, None, span)` wraps z
+alone), binned over the points as without a box; a periodic side more than
+eight times the points' extent along it is refused, naming the axis to leave
+open. A search radius must stay under half the smallest periodic side
+(`check_radius`). The point filters below take `periodic=`
 and pass it on; without one, nothing changes (it is compiled out).
 
 ### Point cloud filters
@@ -984,7 +1038,9 @@ build if two of them define the same name.
 
 ### What views offer
 
-[Views](../../visualization/views.md) introduces them.
+[Views](../../visualization/views.md) introduces them. The
+[Kernel API reference](../../reference/kernel-api/index.md) describes each method, with
+an example.
 
 
 Every view supports `for i in view` and `entity_id(i)`, the global id of

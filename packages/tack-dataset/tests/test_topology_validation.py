@@ -69,8 +69,10 @@ def test_validate_says_what_is_wrong_and_how_often(backend):
     with pytest.raises(ValueError, match="neither 0 nor 1"):
         td.PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces,
                               two).validate()
-    lines = td.PolylineTopology([0, 2, 4], [0, 1, 1, 2], num_points=3)
-    lines.line_points = tack.array(np.array([0, 1, 1, 5], np.int32))
+    # An owner writing the ids it kept (it gave the topology a read-only view).
+    points = tack.array(np.array([0, 1, 1, 2], np.int64))
+    lines = td.PolylineTopology([0, 2, 4], points.read_only(), num_points=3)
+    tack.copyto(points, np.array([0, 1, 1, 5], np.int64))
     with pytest.raises(ValueError, match="entries of line_points are outside"):
         lines.validate()
 

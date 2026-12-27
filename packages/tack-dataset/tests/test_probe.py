@@ -314,23 +314,23 @@ def test_a_geometry_of_the_same_positions_keeps_the_locators_bins(backend):
     again = td.probe(copy, query)
     rebound = topology._locator
     assert rebound is not kept and rebound.serves(copy) and not rebound.serves(data)
-    assert rebound.lo is kept.lo and rebound.cell_bins() is bins
+    assert rebound.box is kept.box and rebound.cell_bins() is bins
     np.testing.assert_array_equal(again.fields["x"].values.numpy(), first.fields["x"].values.numpy())
 
     moved = td.DataSet(topology, tack.array(x + np.float32(1.0), tack.vec3(tack.f32)))
     moved.fields["x"] = data.fields["x"]
     td.probe(moved, query)
-    assert topology._locator.lo is not kept.lo                    # other positions: built
+    assert topology._locator.box is not kept.box                  # other positions: built
 
     positions = copy.geometry.values
     td.probe(copy, query)                                         # rebound to the copy again
-    assert topology._locator.lo is not kept.lo
+    assert topology._locator.box is not kept.box
     shared = topology._locator
     _shift_x(positions, 10.0)                                     # its positions written
     other = td.DataSet(topology, tack.array(x, tack.vec3(tack.f32)))
     other.fields["x"] = data.fields["x"]
     td.probe(other, query)
-    assert topology._locator.lo is not shared.lo                  # stale: built anew
+    assert topology._locator.box is not shared.box                # stale: built anew
 
 def test_probe_preserves_f64_point_coordinates(f64_backend):
     source = td.uniform_grid((2, 2, 2), dtype=tack.f64)
@@ -491,7 +491,7 @@ def test_the_grid_spans_the_boxes_exactly(backend, threads, blocks, monkeypatch)
     monkeypatch.setattr(L, "_BOUNDS_BLOCKS", blocks)
     data = td.tetrahedralize(td.wavelet(4))
     loc = td.CellLocator(data)
-    lo, hi = loc.lo.numpy(), loc.hi.numpy()
+    lo, hi = (b.numpy() for b in loc._made_boxes())
     np.testing.assert_array_equal(loc.origin, lo.min(axis=0).astype(float))
     np.testing.assert_array_equal(loc.origin + loc.dims / loc.inverse,
                                   loc.origin + (hi.max(axis=0).astype(float) - loc.origin))

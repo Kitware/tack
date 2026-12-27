@@ -327,10 +327,12 @@ what it gives box by box:
   `cell_geometry`, `cell_quality`, `project`, `gradients`, `flow_quantities`.
   Each gives a field on the box set, which `amr.with_field` puts on the boxes.
 - **Finite differences:** `finite_differences` of point or cell data, orders 2, 4
-  and 6, first and second derivatives, over the box set grown by `order // 2`
-  ghost cells (`amr.box_set(layers=n)`, the hierarchy's ghost layer as one box
-  set), so the stencils cross box faces instead of turning one-sided there: each
-  box's points as the box grown by `ghost_cells` gives them.
+  and 6, first and second derivatives, each box's points (cells) as the box grown
+  by `order // 2` ghost cells (`ghost_cells`) gives them, so the stencils cross box
+  faces instead of turning one-sided there. No grown box set is made: a stencil
+  reads a neighbour outside its box where it is, a sibling's or the coarser
+  level's, by the rules `ghost_cells` fills ghosts with (over MPI ranks, from a
+  halo of the one field).
 - **Integrals:** `integrate`, each region counted once, at its finest level (the
   box set masks refined cells); over MPI ranks the ranks' sums added.
 - **New geometry:** `threshold`, `contour`, `slice`, `slice_plane`, `clip`,
@@ -346,6 +348,41 @@ what it gives box by box:
   - `subdivide` cuts each box as it is alone and joins the results, box after box.
   - `mask` and `mask_points` take every n-th cell or point of the box set, its
     boxes' end to end (of each rank's set, over MPI), not every n-th of each box.
+
+**Faces.** A box set's faces are each box's own, numbered by index: each box's
+x faces, then its y faces, then its z faces, x fastest, the boxes end to end. A
+face two sibling boxes share is in both, as AMReX keeps fluxes per box. Every
+normal is along +x, +y or +z, so a face's side 0 is the cell below it. Nothing
+is derived: `face_geometry` and `face_centers` give implicit arrays computed from
+each box's image, and `net_flux`, `divergence` and `perot` of a field on the faces
+(`td.Values(data, "faces")`) give each box's answer.
+The faces' points, sides and shapes are computed from a face's number too, so the
+filters written for any mesh's faces (`jump`, `upwind_flux`, a kernel over
+`"faces"`, `extract_surface(faces=...)`) take a box set; a boundary face's one cell
+is its side 0, as on any mesh, even on a box's lower boundary.
+
+Given the hierarchy itself, they work across boxes and levels:
+
+- **`upwind_flux(amr, name, velocity)`** reads each face's two cells across box
+  faces, from a sibling or the coarser level, where they are (as
+  `finite_differences` reads its neighbours), so the two copies of a face siblings
+  share agree.
+- **The reflux.** `net_flux`, `divergence` and `perot` of the hierarchy replace a
+  coarse face against a finer level with the fine faces over it: their sum, so what
+  leaves the fine region enters the coarse cell, or for `perot` their mean.
+  `reflux=False` gives each box's own faces.
+- **Requirements.** The reflux needs properly nested levels, as AMReX makes them,
+  fine boxes on their coarse cells' lattice (each coarse face whole fine faces), no
+  ghost layers (the hierarchy `ghost_cells` was given, not its result), and one MPI
+  rank. A hierarchy of one level has nothing to reflux, over ranks too.
+
+```python
+flux = td.upwind_flux(amr, "temperature", (8.0, 2.0, 0.5))
+div = td.divergence(amr, flux)                   # refluxed
+```
+
+AMR-Wind's 183M cells have 570M faces. On an RTX 4060 Ti, `divergence` of a flux on
+them takes 23 ms box by box and 165 ms refluxed.
 
 `statistics`, `entropy`, `probe`, `voxelize`, `streamlines`, `advect`,
 `ghost_cells`, `update_ghosts` and `average_down` their own way. Any other

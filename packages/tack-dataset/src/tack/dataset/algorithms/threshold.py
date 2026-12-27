@@ -150,11 +150,11 @@ def threshold(data, field, lower, upper, all_points=True, fields=None, subdivisi
 
 
 def _threshold_flags(data, field, lower, upper, all_points):
-    """Each cell's 1 or 0: whether ``threshold`` keeps it."""
+    """Each cell's 1 or 0 (``u8``): whether ``threshold`` keeps it."""
     field = _field(data, field)
     if not getattr(data.topology, "reference_cells", True) and not data.topology.mixed:
         return _polyhedral_flags(data, field, lower, upper, all_points)
-    keep = tack.empty((data.num_cells,), tack.i32)
+    keep = tack.empty((data.num_cells,), tack.u8)
     values = None
     for group in data.launch_groups("cells", [field]):
         if not group.count:
@@ -203,7 +203,7 @@ def _polyhedral_flags(data, field, lower, upper, all_points):
     by_cells = isinstance(field.space, Constant)
     values = arrays.materialize(field.values)
     n = data.num_cells
-    keep = tack.empty((n,), tack.i32)
+    keep = tack.empty((n,), tack.u8)
     for group in data.launch_groups("cells", []):
         if group.count:
             _polyhedral_keep(data.domain_view("cells", group), values, lower, upper,

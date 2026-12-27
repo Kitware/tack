@@ -40,7 +40,7 @@ flowchart TB
 - **`World`** (`_world.py`) is the transport. `World()` is this process alone.
   `World(comm)` spans the ranks of an mpi4py communicator. It has two private
   operations: `_allgather(value)` gathers a small Python value from every
-  rank, and `_exchange(messages, rank_of, device_of)` delivers messages.
+  rank, and `_exchange(messages, rank_of, device_of, keep)` delivers messages.
 - **`Blocks`** (`_blocks.py`) holds this rank's blocks, one per device given.
   A block is a unit of work on one device with a global id. Global ids are
   contiguous by rank: `_starts` comes from the gathered block counts, and
@@ -129,11 +129,18 @@ data, because `numpy()` and DLPack export complete the queued launches. Every
 receive has completed before `exchange` returns. Algorithms never think about
 either.
 
-**Sent arrays may arrive as themselves.** In one process, `World._exchange`
-moves each array with `Array.to_device`, which returns the array itself when
-the destination's device can address its memory. So a message's arrays belong
-to the receiver afterwards, and a sender must not write to what it sent. This
-saves a copy on every exchange between blocks of one device.
+**Sent arrays may arrive over the sender's memory.** In one process,
+`World._exchange` delivers each array through `_delivered`: a copy on the
+destination's device, or, where that device addresses the sent memory, a new
+array over it with the sent array's writability. So a message's arrays belong
+to the receiver afterwards, and `Blocks.exchange` makes each sent array
+read-only to its sender (`tack.arrays._hand_over`, on the one object; the
+mutation-rules plan's D5). This saves a copy on every exchange between blocks
+of one device. `keep=True` leaves the sender's arrays writable and copies for
+a same-rank receiver instead. Across ranks `exchange` waits for every request
+before returning, so the receiver has its own memory and the sender may write
+its buffer again either way; a transport must deliver same-rank messages
+through `_delivered`, before any sender's `exchange` returns.
 
 **Two transports behind one interface.** Algorithms are written and tested in
 one process first. MPI swaps the transport and reruns the same tests. The

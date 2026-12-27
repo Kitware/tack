@@ -38,6 +38,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.dataset import units
+from tack.dataset._stop import _unchecked
 from tack.dataset.dataset import DataSet, Field, field_name, is_field_key
 from tack.dataset.partitioned import PartitionedDataSet
 
@@ -715,7 +716,10 @@ class Advection:
             raise ValueError(f"the steps' times do not increase: {self._last} then {t1}")
         self._release(data, t1)
         if self._previous is not None:
-            self._advance(self._previous, data, self._last, t1)
+            # Not stopped part way (stop_when): it moves the particles in place, and
+            # over pieces its rounds are collective.
+            with _unchecked():
+                self._advance(self._previous, data, self._last, t1)
         self._previous = _kept_dataset(data, self.field, self.copy)
         self._last = t1
         return self._particles(data)

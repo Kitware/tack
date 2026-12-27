@@ -20,7 +20,7 @@ this page explains how the implementation meets them and what that costs.
 | `dtype` | A `ScalarType` (`tack.f32`, `tack.u8`, ...) |
 | `shape` | A tuple of dimensions; what kernels and `numpy()` see |
 | `_buffer` | The `DeviceBuffer` that owns, or refers to, the storage |
-| `_writable` | Whether the storage may be written: by `tack.copyto()` and `fill()` on the host, and by kernel stores and atomics |
+| `_writable` | Whether this array object may write the storage: by `tack.copyto()` and `fill()` on the host, and by kernel stores and atomics. It belongs to the one object (`a.read_only()` makes one that may not, over the same memory); `DeviceBuffer.sealed` is the storage's own |
 
 Everything that touches memory goes through the buffer. `DeviceBuffer` is a
 small abstract interface — `from_numpy()`, `to_numpy()`, `read_range()`,
@@ -216,6 +216,17 @@ and raises `ValueError` before the launch when one of them is bound to a
 read-only array. The warm-path cost is about 0.15 µs. Generated code itself
 does not enforce read-only access; the dispatch check is complete because
 a store the analysis cannot trace makes every array count as written.
+
+`_writable` is per object: another array over the same memory may write.
+`DeviceBuffer.sealed` is the storage's: set once (`tack.arrays._seal`) and
+never cleared, read by views from their root, it makes every array over the
+storage refuse writes, whenever it was made. `tack.dataset` seals the
+structure it builds (a topology's converted ids, its derived faces, edges,
+links and groups, a space's tables, an octree's tree) and hands a caller's
+arrays over instead (`tack.arrays._hand_over`: the objects given become
+read-only, with a message naming `read_only()`), so a seal never locks a
+caller out of its own memory. The same two checks read both, one attribute
+more per written array (the mutation-rules plan, #323).
 
 ### Memory-space validation
 
@@ -608,8 +619,8 @@ would avoid the per-dispatch check, has not been tried.
 | Fresh allocation | Contents unspecified until written; `tack.zeros`, `ones`, `full` fill | `tack.Array`, `Array.fill` | — |
 | Queued launches | An array outlives the queued launches that use it; memory handed outside Tack completes its launches before they return | stream-ordered or deferred frees, `DeviceBuffer.share()` | — |
 | Host transfer shape | `copyto` input must have the `numpy()` shape or broadcast to it | `tack.copyto` | `ValueError` |
-| Read-only host writes | `copyto`/`fill` refused when `_writable` is false | `Array._check_writable` | `RuntimeError` |
-| Read-only kernel writes | A read-only array bound to a parameter the kernel may store to is refused, on every dispatch | `check_writable_arrays` | `ValueError` |
+| Read-only host writes | `copyto`/`fill` refused when `_writable` is false or the storage is sealed | `Array._check_writable` | `RuntimeError` |
+| Read-only kernel writes | A read-only array, or one over sealed storage, bound to a parameter the kernel may store to is refused, on every dispatch | `check_writable_arrays` | `ValueError` |
 | Pointer kind | Pointers must be device addresses where the backend distinguishes | `array_from_ptr` | `TypeError` (not an address), `ValueError` (wrong space) |
 | Dead CUDA context | Buffer refuses to touch its memory | `CUDABuffer._live` | `RuntimeError` |
 | Atomic alignment | Natural alignment, checked on every dispatch | `check_atomic_alignment` | `ValueError` |

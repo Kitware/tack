@@ -85,8 +85,9 @@ Every array you receive for block `g` is on `blocks.device(g)` too. In one
 process with blocks on two GPUs, a message from a block on `cuda:0` to a
 block on `cuda:1` arrives as a copy on `cuda:1`. Where the destination's
 device can already address the sender's memory, as two blocks on one CPU can,
-the receiver gets the sent array itself. So a sender must not write to an
-array after sending it.
+the receiver gets an array over the sent memory, and the sent array becomes
+read-only to its sender; `exchange(..., keep=True)` keeps it writable and
+copies instead.
 
 One process can drive several GPUs this way:
 

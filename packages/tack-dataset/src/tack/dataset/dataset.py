@@ -95,6 +95,7 @@ class Field:
         if not isinstance(space, Space):
             raise TypeError(f"a field's space is a Space on a topology, not {space!r}")
         views.storage(values)                       # refuses what is not an array
+        space._current()                            # refuses a space of an old layout
         if arrays.size_of(values) != space.size:
             raise ValueError(f"{space!r} holds {space.size} values, not "
                              f"{arrays.size_of(values)}")
@@ -290,7 +291,7 @@ def _space_parts(field, group, space_mixin=None, corners_only=False):
     """The mixins and attributes that read ``field`` for ``group``: its space's (or
     ``space_mixin``, for the geometry), an addressing mixin for values shared by
     points, and its storage's."""
-    space = field.space
+    space = field.space._current()
     values = field.values
     if isinstance(space, H1) and space.basis == bases.SERENDIPITY:
         from tack.dataset._serendipity import full_values
@@ -327,7 +328,33 @@ def _space_parts(field, group, space_mixin=None, corners_only=False):
     for name, value in layout.items():
         # The geometry's L2 offsets sit beside the domain view's own names.
         attributes["point_offsets" if space_mixin and name == "offsets" else name] = value
+    if not space_mixin:
+        _grid_incidence(group, space.topology, mixins, attributes)
     return mixins, attributes
+
+
+def _grid_incidence(group, topology, mixins, attributes):
+    """A structured grid's cells find their faces and edges from their (i, j, k) and
+    the view's own sizes (``views._GridHexFaces``, ``_GridQuadFaces``,
+    ``_GridHexEdges``, ``_GridQuadEdges``) rather than through the per-(cell, local
+    face or edge) tables, which on a grid are computed too, each entry divided back
+    into its cell (``_structured_incidence``): in place of the table mixins in
+    ``mixins``, and of their tables in ``attributes``. A domain view's and a field
+    view's alike, so a high-order or vector-space field reads its faces and edges as
+    the cells do, with nothing more to pass a kernel."""
+    if not issubclass(group.kind, (views._StructuredQuads, views._StructuredHexahedra)):
+        return
+    solid = issubclass(group.kind, views._StructuredHexahedra)
+    if views._FaceIncidence in mixins and hasattr(topology.faces(), "face_grid"):
+        mixins[mixins.index(views._FaceIncidence)] = (views._GridHexFaces if solid
+                                                      else views._GridQuadFaces)
+        for name in ("side_face", "side_slot", "side_orientation", "face_start"):
+            attributes.pop(name, None)
+    if views._EdgeIncidence in mixins and hasattr(topology.edges(), "edge_grid"):
+        mixins[mixins.index(views._EdgeIncidence)] = (views._GridHexEdges if solid
+                                                      else views._GridQuadEdges)
+        for name in ("side_edge", "side_sign", "edge_start"):
+            attributes.pop(name, None)
 
 
 def _derivative_mixins(field, group, mixins, attributes):
@@ -1454,7 +1481,13 @@ class DataSet:
             # A subgroup's index(c) is its position in the topology's group, so
             # it shares that group's incidence.
             # The cells the faces were derived from: those of the top dimension.
-            if faces is not None and group.root in getattr(faces, "group_starts", {}):
+            from tack.dataset._box_faces import BoxSetFaces
+
+            if faces is not None and isinstance(faces, BoxSetFaces):
+                # A box set's faces, numbered by index: a cell's from its index.
+                mixins.extend((faces.incidence_mixin, views._FaceWalk))
+                attributes.update(face_start=faces.face_start)
+            elif faces is not None and group.root in getattr(faces, "group_starts", {}):
                 mixins.extend((views._FaceIncidence, views._FaceWalk))
                 attributes.update(side_face=faces.side_face, side_slot=faces.side_slot,
                                   side_orientation=faces.side_orientation,
@@ -1469,6 +1502,7 @@ class DataSet:
                 mixins.append(views._EdgeIncidence)
                 attributes.update(side_edge=edges.side_edge, side_sign=edges.side_sign,
                                   edge_start=edges.group_starts[group.root])
+            _grid_incidence(group, self.topology, mixins, attributes)
         # A key that shapes the kernel -- a size bucket's cap -- brings its mixin.
         for key, value in group.keys.items():
             if hasattr(key, "domain_mixin"):
@@ -1868,10 +1902,14 @@ def _subgroups(group, spaces):
     and kept on the topology, since the spaces' keys are fixed when they are made.
     A subgroup's cells are gathered into rows, ids and positions sorted by key,
     shared by all the subgroups; each is a slice of them."""
-    cache = spaces[0].topology.__dict__.setdefault("_subgroups", {})
+    cache = spaces[0].topology._current().__dict__.setdefault("_subgroups", {})
     cache_key = (group, spaces)
-    if cache_key in cache:
-        return cache[cache_key]
+    # A set's membership is a value, which may be written: the subgroups by it are
+    # made again when it has been (`Set._membership`).
+    tokens = tuple(s._membership() if hasattr(s, "_membership") else None for s in spaces)
+    kept = cache.get(cache_key)
+    if kept is not None and kept[0] == tokens:
+        return kept[1]
     if len(spaces) > 7:
         raise NotImplementedError("at most 7 spaces that vary per cell in one launch")
     n = group.count
@@ -1898,7 +1936,7 @@ def _subgroups(group, spaces):
                 group.kind._selected, group.shape, (*group.args[:-1], count, perm, first),
                 count, group.start, parent=group,
                 keys=_decode(int(sorted_keys[first]), spaces)))
-        cache[cache_key] = subgroups
+        cache[cache_key] = (tokens, subgroups)
         return subgroups
     rank = tack.empty((n,), idt)
     _invert(perm, rank)
@@ -1913,7 +1951,7 @@ def _subgroups(group, spaces):
                                            (rows, cell_ids, count, positions, first), count,
                                            group.start, parent=group,
                                            keys=_decode(int(sorted_keys[first]), spaces)))
-    cache[cache_key] = subgroups
+    cache[cache_key] = (tokens, subgroups)
     return subgroups
 
 

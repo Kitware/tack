@@ -23,7 +23,10 @@ import tack
 from tack.codegen.reductions import array_reduction_source
 from tack.runtime import dispatch, hip_comgr
 
-hip_backend = pytest.importorskip("tack.runtime.hip_backend")
+try:
+    from tack.runtime import hip_backend
+except ImportError:
+    hip_backend = None
 
 pytestmark = pytest.mark.quick
 
@@ -44,28 +47,38 @@ def hip_device():
 
 
 @functools.cache
-def _missing_headers(isa):
-    """comgr's diagnostics where it cannot find clang's headers, else None."""
-    if hip_comgr.comgr() is None:
-        return None
+def _probe_headers(isa):
+    """Try one compile per ISA. A missing header disables comgr for the process."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
             hip_comgr.compile_source(EMPTY, "empty", isa)
-        except hip_comgr.HeadersNotFound as e:
-            return e.log
-    return None
+        except hip_comgr.HeadersNotFound:
+            pass  # compile_source recorded the header before raising.
+
+
+def _require_comgr(isa):
+    if hip_comgr.comgr() is not None:
+        _probe_headers(isa)
+    header = hip_comgr._missing_header
+    if header is not None:
+        pytest.fail(f"comgr is installed but cannot find {header!r}, so every kernel "
+                    "compiles through hipRTC. Point comgr at its own LLVM with "
+                    f"{hip_comgr.remedy()}, or test hipRTC alone with "
+                    "TACK_HIP_COMPILER=hiprtc.", pytrace=False)
+    if hip_comgr.comgr() is None:
+        pytest.skip("comgr is not available")
 
 
 @pytest.fixture
 def hip(hip_device):
-    """The HIP backend, where comgr compiles with Tack's header."""
-    log = _missing_headers(hip_device._isa)
-    if log:
-        header = hip_comgr._MISSING_HEADER.search(log).group(1)
-        pytest.skip(f"comgr cannot find {header!r}; kernels compile through hipRTC here")
-    if hip_comgr.comgr() is None:
-        pytest.skip("comgr is not available")
+    """The HIP backend, where comgr compiles with Tack's header.
+
+    Skips where comgr is not installed, or ``TACK_HIP_COMPILER=hiprtc`` turns
+    it off. Fails where comgr is installed but cannot find clang's headers:
+    every kernel then compiles through hipRTC, four times slower, and a skip
+    here hid that on an MI300X host whose ``<ROCm>/llvm`` was another ROCm's."""
+    _require_comgr(hip_device._isa)
     return hip_device
 
 
@@ -247,6 +260,8 @@ def test_the_devices_options_reach_either_compiler(monkeypatch):
     """The options `_compile_options` gives a device (on gfx942 before ROCm 7.2, the
     GEP splitting pass turned off) reach comgr, and hipRTC for a source comgr refuses
     or a texture kernel: both compilers miscompile there."""
+    if hip_backend is None:
+        pytest.skip("HIP bindings unavailable")
     options = hip_backend._compile_options("gfx942:sramecc+:xnack-", 70002000)
     assert options[-2:] == [b"-mllvm", b"-disable-separate-const-offset-from-gep"]
     seen = []
@@ -274,12 +289,103 @@ def test_the_devices_options_reach_either_compiler(monkeypatch):
                     ("hiprtc", options)]
 
 
+def test_previous_missing_header_fails_the_comgr_check(monkeypatch):
+    monkeypatch.setattr(hip_comgr, "_comgr", object())
+    monkeypatch.setattr(hip_comgr, "_loaded", True)
+    monkeypatch.setattr(hip_comgr, "_missing_header", None)
+    with pytest.warns(RuntimeWarning, match="__clang_hip_runtime_wrapper.h"):
+        hip_comgr._turn_off("__clang_hip_runtime_wrapper.h")
+    with pytest.raises(pytest.fail.Exception, match="__clang_hip_runtime_wrapper.h.*LLVM_PATH"):
+        _require_comgr("gfx942")
+
+
+def test_the_remedy_names_the_rocm_comgr_came_from(tmp_path, monkeypatch):
+    maps = tmp_path / "maps"
+    maps.write_text(
+        "7f00-7f01 r-xp 00000000 08:01 1 /usr/lib/x86_64-linux-gnu/libc.so.6\n"
+        "7f02-7f03 r-xp 00000000 08:01 2 /opt/rocm-7.0.2/lib/libamd_comgr.so.3.0\n"
+        "7f04-7f05 rw-p 00000000 00:00 0\n")
+    assert hip_comgr._rocm_root(str(maps)) == "/opt/rocm-7.0.2"
+    assert hip_comgr._rocm_root(str(tmp_path / "missing")) is None
+    monkeypatch.setattr(hip_comgr, "_rocm_root", lambda: "/opt/rocm-7.0.2")
+    assert hip_comgr.remedy() == "LLVM_PATH=/opt/rocm-7.0.2/lib/llvm"
+    monkeypatch.setattr(hip_comgr, "_rocm_root", lambda: None)
+    assert "LLVM_PATH=<ROCm>/lib/llvm" in hip_comgr.remedy()
+
+
+def _headers(root, *versions):
+    """A ROCm at ``root`` with clang's HIP wrapper for each of ``versions``."""
+    for version in versions:
+        include = root / "lib/llvm/lib/clang" / version / "include"
+        include.mkdir(parents=True)
+        (include / "__clang_hip_runtime_wrapper.h").touch()
+
+
+def test_clangs_headers_are_found_beside_comgr(tmp_path, monkeypatch):
+    monkeypatch.setattr(hip_comgr, "_rocm_root", lambda: str(tmp_path))
+    assert hip_comgr._find_resource_dir() == ()
+    _headers(tmp_path, "22")
+    assert hip_comgr._find_resource_dir() == (
+        f"-resource-dir={tmp_path}/lib/llvm/lib/clang/22".encode(),)
+    _headers(tmp_path, "23")                 # which of them is comgr's is not known
+    assert hip_comgr._find_resource_dir() == ()
+    monkeypatch.setattr(hip_comgr, "_rocm_root", lambda: None)
+    assert hip_comgr._find_resource_dir() == ()
+
+
+class _LostHeaders:
+    """A comgr that finds clang's headers only where an option names them."""
+
+    def __init__(self):
+        self.compiles = []
+
+    def action(self, kind, isa, options, inputs, result):
+        if kind != hip_comgr._COMPILE_SOURCE_TO_RELOCATABLE:
+            return
+        self.compiles.append(options)
+        if not any(o.startswith(b"-resource-dir=") for o in options):
+            raise hip_comgr.CompileError(
+                "/tmp/include/hip/hip_runtime.h:2:10: fatal error: "
+                "'__clang_hip_runtime_wrapper.h' file not found")
+
+    def read(self, data_set, kind):
+        return b"code"
+
+    def __getattr__(self, name):
+        return lambda *args: hip_comgr._SUCCESS
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_comgr_is_shown_the_headers_it_lost(tmp_path, monkeypatch, found):
+    """ROCm 7.2's comgr does not find clang's headers: the first compile names
+    their directory and later ones do at once. Without one, comgr goes off."""
+    lib = _LostHeaders()
+    for name, value in (("_comgr", lib), ("_loaded", True), ("_missing_header", None),
+                        ("_resource_dir", ()), ("_rocm_root", lambda: str(tmp_path))):
+        monkeypatch.setattr(hip_comgr, name, value)
+    if not found:
+        with pytest.warns(RuntimeWarning, match="__clang_hip_runtime_wrapper.h"), \
+                pytest.raises(hip_comgr.HeadersNotFound):
+            hip_comgr.compile_source(EMPTY, "empty", "gfx90a")
+        assert hip_comgr.comgr() is None and len(lib.compiles) == 1
+        return
+    _headers(tmp_path, "22")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for _ in range(2):
+            assert hip_comgr.compile_source(EMPTY, "empty", "gfx90a", ["-g"]) == b"code"
+    named = [any(o.startswith(b"-resource-dir=") for o in c) for c in lib.compiles]
+    assert named == [False, True, True] and hip_comgr.comgr() is lib
+
+
 def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch):
     lib = hip_comgr.comgr() or hip_comgr._load()
     if lib is None:
         pytest.skip("comgr is not available")
     monkeypatch.setattr(hip_comgr, "_comgr", lib)     # restored after the test
     monkeypatch.setattr(hip_comgr, "_loaded", True)
+    monkeypatch.setattr(hip_comgr, "_missing_header", None)
+    monkeypatch.setattr(hip_comgr, "_resource_dir", hip_comgr._resource_dir)
     monkeypatch.setattr(hip_comgr, "PREAMBLE",
                         "#include <__tack_no_such_header.h>\n" + hip_comgr.PREAMBLE)
     through_hiprtc = []
@@ -292,7 +398,8 @@ def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch)
     monkeypatch.setattr(hip_backend, "_compile_with_hiprtc", spy)
     refused = len(hip_backend._comgr_refused)
 
-    with pytest.warns(RuntimeWarning, match="__tack_no_such_header.h.*hipRTC"):
+    with pytest.warns(RuntimeWarning,
+                      match="__tack_no_such_header.h.*hipRTC.*LLVM_PATH="):
         code = hip_backend._compile_code_object(EMPTY, "empty", hip_device._isa)
     assert code[:4] == b"\x7fELF"
     assert hip_comgr.comgr() is None

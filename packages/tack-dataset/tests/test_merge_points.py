@@ -231,6 +231,35 @@ def test_polyhedral_pieces_written_without_merging_become_the_whole():
     assert np.all(np.diff(kept) > 0) and kept.size == out.topology.num_faces
 
 
+def test_copies_of_a_face_on_the_same_points_become_one():
+    """Two tetrahedra on one face, each storing its four faces, so the shared face
+    is there twice, on the same points, with no point to merge (Jeff Lee's case on
+    #662): merged, it is one face with both cells, as main's merge_points made it.
+    Only faces with a merged point were matched, which left both copies
+    one-sided."""
+    x = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], np.float64)
+    faces = []
+    for tet in ((0, 1, 2, 3), (4, 1, 2, 3)):
+        for apex in tet:
+            a, b, c = (p for p in tet if p != apex)
+            if np.dot(np.cross(x[b] - x[a], x[c] - x[a]), x[a] - x[apex]) < 0:
+                b, c = c, b                         # wound outward
+            faces.append((a, b, c))
+    topology = td.PolyhedralTopology(
+        tack.array(np.arange(0, 3 * len(faces) + 1, 3, dtype=np.int32)),
+        tack.array(np.array(faces, np.int32).ravel()),
+        tack.array(np.array([0, 4, 8], np.int32)), tack.array(np.arange(8, dtype=np.int32)),
+        tack.array(np.zeros(8, np.uint8), tack.u8), num_points=5)
+    data = td.DataSet(topology, x, dtype=tack.f64)
+    assert data.topology.num_faces == 8
+    out = td.merge_points(data)
+    assert out.num_points == 5
+    assert out.topology.num_faces == 7
+    assert out.topology.faces().boundary().numpy().size == 6
+    np.testing.assert_allclose(td.cell_geometry(out).measure.values.numpy(), [1 / 6, 1 / 3])
+    assert set(td.connected_components(out).fields["region"].values.numpy()) == {0}
+
+
 def test_polygons_and_polylines_merge():
     """Polygonal and polyline topologies take the merged loops and lines and derive
     their facets again: a surface whose polygons each have their own points (and
@@ -327,3 +356,42 @@ def test_merging_equal_points_by_sorting_is_the_union_finds_merge(dtype):
     for a, b in zip(sorted_, found):
         np.testing.assert_array_equal(a, b)
     assert np.isnan(x[sorted_[1]]).any(axis=1).sum() == np.isnan(x).any(axis=1).sum()
+
+
+def test_a_third_cell_on_a_face_is_refused():
+    """Two tetrahedra sharing a face stored once, with a cell on each side, and a
+    third whose face lies on separate points at the same positions: merged, three
+    cells would meet at the face. Matching only the faces one cell holds left the
+    third's copy a face of its own (11 faces for 10, berk's review of #662)."""
+    x = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1],
+                  [-1, -1, -1], [1, 0, 0], [0, 1, 0], [0, 0, 1]], np.float64)
+
+    def outward(tet, apex, face):
+        a, b, c = face
+        if np.dot(np.cross(x[b] - x[a], x[c] - x[a]), x[a] - x[apex]) < 0:
+            b, c = c, b
+        return (a, b, c)
+
+    shared = outward((0, 1, 2, 3), 0, (1, 2, 3))           # wound outward from the first
+    faces, cell_faces, sides = [shared], [], []
+    for tet, lead in (((0, 1, 2, 3), 0), ((4, 1, 2, 3), 4)):
+        cell_faces.append(0)
+        sides.append(0 if lead == 0 else 1)                  # the second sees it reversed
+        for apex in tet[1:]:
+            cell_faces.append(len(faces))
+            sides.append(0)
+            faces.append(outward(tet, apex, tuple(p for p in tet if p != apex)))
+    third = (5, 6, 7, 8)                                     # 6, 7, 8 where 1, 2, 3 are
+    for apex in third:
+        cell_faces.append(len(faces))
+        sides.append(0)
+        faces.append(outward(third, apex, tuple(p for p in third if p != apex)))
+    topology = td.PolyhedralTopology(
+        tack.array(np.arange(0, 3 * len(faces) + 1, 3, dtype=np.int32)),
+        tack.array(np.array(faces, np.int32).ravel()),
+        tack.array(np.array([0, 4, 8, 12], np.int32)),
+        tack.array(np.array(cell_faces, np.int32)),
+        tack.array(np.array(sides, np.uint8), tack.u8), num_points=9)
+    data = td.DataSet(topology, x, dtype=tack.f64)
+    with pytest.raises(ValueError, match="more than two cells meet"):
+        td.merge_points(data)

@@ -7,7 +7,8 @@ import operator
 
 import numpy as np
 
-from tack.lang.array import Array
+from tack.arrays import _hand_over
+from tack.lang.array import SENT_REMEDY, Array
 from tack.runtime.dispatch import as_device, backend_of
 
 from ._world import World
@@ -114,7 +115,7 @@ class Blocks:
             raise ValueError(f"{what} needs a value for every block on this rank; "
                              f"blocks {missing} have none")
 
-    def exchange(self, outgoing):
+    def exchange(self, outgoing, keep=False):
         """Sends messages between blocks and returns what each block received.
 
         Parameters
@@ -123,6 +124,12 @@ class Blocks:
             ``{source: {destination: message}}`` for blocks on this rank, to any
             block: a message is a dict of names to Tack arrays on the source
             block's device.
+        keep : bool, optional
+            Whether the senders keep their arrays writable, to send from the same
+            buffers again (a halo exchange's, step after step). A receiver on the
+            sender's rank then gets a copy rather than the sender's memory; across
+            ranks it gets its own memory either way. Default false: the sent arrays
+            become read-only to their senders.
 
         Returns
         -------
@@ -143,8 +150,11 @@ class Blocks:
         Notes
         -----
         A message's arrays belong to the receiver afterwards: where the
-        destination's device addresses the source's memory, they are the sent
-        arrays themselves, so a sender must not write to what it sent.
+        destination's device addresses the source's memory, the receiver gets
+        new arrays over that memory, and the sent arrays become read-only to
+        their sender (a write is refused, naming ``keep=True``), on every
+        transport. Views of a sent array made before sending can still write.
+        With ``keep=True`` nothing is handed over.
         """
         self._local_keys(outgoing, "exchange()")
         messages = []
@@ -156,8 +166,13 @@ class Blocks:
                 _check_message(message, source, destination, device)
                 messages.append((source, destination, message))
         incoming = {gid: {} for gid in self.local}
-        for source, destination, message in self.world._exchange(messages, self.rank_of, self.device):
+        for source, destination, message in self.world._exchange(
+                messages, self.rank_of, self.device, keep=keep):
             incoming[destination][source] = message
+        if not keep:
+            # Sent: the receivers' now (the mutation-rules plan's D5).
+            _hand_over([values for _, _, message in messages for values in message.values()],
+                       SENT_REMEDY)
         return {gid: dict(sorted(received.items())) for gid, received in incoming.items()}
 
     def all_gather(self, values):

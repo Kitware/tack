@@ -181,9 +181,14 @@ def mesh_kept(data, key, make):
     dataset on the same geometry (and so the same topology) shares it,
     and it is made again when the mesh changes: another geometry, or positions
     Tack has written since (``arrays._revision``; writes through shared memory are
-    not seen). New fields leave it as it is."""
+    not seen), or a topology that has derived its structure again since (an owner's
+    write to the arrays it was given: ``_Topology._current``). New fields leave it as
+    it is."""
     geometry = data.geometry
-    revision = arrays._revision(geometry.values)
+    topology = data.topology
+    current = getattr(topology, "_current", None)
+    structure = current()._structure if current is not None else 0
+    revision = (arrays._revision(geometry.values), structure)
     kept = geometry.__dict__.get("_mesh_kept")
     if kept is None or kept[0] != revision:
         kept = geometry.__dict__["_mesh_kept"] = (revision, {})

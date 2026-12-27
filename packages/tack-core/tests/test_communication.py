@@ -19,6 +19,7 @@ import pytest
 
 import tack
 from tack import communication as tc
+from tack.communication._world import _delivered
 from tack.runtime import dispatch
 from tack.runtime.cpu import CPUBackend
 
@@ -73,12 +74,17 @@ class _ThreadWorld:
         self.hub.barrier.wait()
         return every
 
-    def _exchange(self, messages, rank_of, device_of):
+    def _exchange(self, messages, rank_of, device_of, keep=False):
         every = self._allgather(messages)
-        return [(source, destination, {name: values.to_device(device_of(destination))
-                                       for name, values in message.items()})
-                for sent in every for source, destination, message in sent
-                if rank_of(destination) == self.rank]
+        delivered = [(source, destination,
+                      {name: _delivered(values, device_of(destination), keep)
+                       for name, values in message.items()})
+                     for sent in every for source, destination, message in sent
+                     if rank_of(destination) == self.rank]
+        # Every rank has its messages before any sender hands its arrays over, as
+        # MPI's exchange waits for every request before returning.
+        self.hub.barrier.wait()
+        return delivered
 
 
 def _run_ranks(size, body):
@@ -129,9 +135,56 @@ def test_messages_arrive_on_their_destinations_device(cpu, second):
     moved = incoming[1][0]["x"]
     assert _on(second, moved) and moved.numpy().tolist() == [0, 1, 2, 3]
     assert incoming[1][0]["ids"].dtype == tack.i32
-    # On a device that addresses the source's memory, the arrays themselves.
-    assert incoming[2][0]["x"] is x
+    # On a device that addresses the source's memory, new arrays over it, writable,
+    # and the sent arrays read-only to their sender (the mutation-rules plan's D5).
+    received = incoming[2][0]["x"]
+    assert received is not x and received._buffer is x._buffer
+    received.fill(5.0)
+    assert x.numpy().tolist() == [5.0] * 4
+    with pytest.raises(RuntimeError, match="sent through Blocks.exchange.*keep=True"):
+        x.fill(0.0)
     assert _on(cpu, incoming[0][1]["y"]) and incoming[0][1]["y"].numpy().tolist() == [1] * 3
+
+
+def test_a_sender_that_keeps_its_arrays_writes_them_again(cpu, second):
+    """keep=True: a halo exchange's send buffer, reused step after step. A receiver
+    on the sender's rank gets a copy, so the sender's next write does not reach it."""
+    blocks = tc.Blocks([cpu, cpu, second])
+    halo = tack.array(np.arange(3, dtype=np.float32), device=cpu)
+    for step in range(3):
+        tack.copyto(halo, np.full(3, step, np.float32))
+        incoming = blocks.exchange({0: {1: {"halo": halo}, 2: {"halo": halo}}}, keep=True)
+        got = incoming[1][0]["halo"]
+        assert got._buffer is not halo._buffer and got.numpy().tolist() == [step] * 3
+        assert incoming[2][0]["halo"].numpy().tolist() == [step] * 3
+    assert halo._writable
+
+
+def test_a_kernel_store_to_a_sent_array_is_refused(cpu):
+    @tack.kernel
+    def zero(x):
+        for i in range(x.shape[0]):
+            x[i] = 0.0
+
+    blocks = tc.Blocks([cpu, cpu])
+    sent = tack.array(np.ones(4, np.float32), device=cpu)
+    earlier = sent.reshape((2, 2))                   # made before sending: still writes
+    blocks.exchange({0: {1: {"v": sent}}})
+    with pytest.raises(ValueError, match="sent through Blocks.exchange"):
+        zero(sent)
+    tack.copyto(earlier, np.zeros((2, 2), np.float32))
+
+
+def test_threaded_ranks_hand_sent_arrays_over_too():
+    def body(world):
+        blocks = tc.Blocks(["cpu"], world)
+        mine = tack.array(np.full(2, world.rank, np.float32))
+        other = 1 - world.rank
+        got = blocks.exchange({world.rank: {other: {"v": mine}}})[world.rank][other]["v"]
+        got.fill(7.0)                                # the receiver's to write
+        return not mine._writable, got.numpy().tolist()
+
+    assert _run_ranks(2, body) == [(True, [7.0, 7.0])] * 2
 
 
 def test_every_local_block_has_an_entry_in_source_order(cpu):

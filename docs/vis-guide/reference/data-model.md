@@ -21,6 +21,7 @@ algorithms that work on them are in [Algorithms](algorithms.md).
 - [Kernels over meshes](#kernels-over-meshes): `for_each`
 - [Filters of your own](#filters-of-your-own): `carry` and its maps, ghost
   marks, hidden cells, owned values
+- [Stopping a running algorithm](#stopping-a-running-algorithm): `stop_when`
 - [Units](#units): parameters as quantities, units of what a filter computes
 - [Kinds](#kinds): what a field's values are, beside their unit
 - [Interoperability](#interoperability): VTK, MFEM, Warp
@@ -229,6 +230,19 @@ do, so pieces sharing an edge compute it alike.
 
 ::: tack.dataset.owned_values
 
+## Stopping a running algorithm
+
+::: tack.dataset._stop
+    options: {members: false}
+
+::: tack.dataset.stop_when
+
+::: tack.dataset.Stopped
+
+::: tack.dataset.check_stop
+
+::: tack.dataset.stopping
+
 ## Units
 
 A filter's parameters take quantities (`"300 K"`, `(1, "cm")`) where the
@@ -260,6 +274,11 @@ each will do is `docs/design/plans/field-quantities.md`.
 ::: tack.interop.vtk
 
 ::: tack.interop.vtk.algorithms
+
+::: tack.interop.paraview
+    options: {members: false}
+
+::: tack.interop.paraview.describe
 
 ::: tack.interop.mfem
 

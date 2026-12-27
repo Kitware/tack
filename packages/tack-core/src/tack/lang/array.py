@@ -81,6 +81,16 @@ class DeviceBuffer:
     #: returning). Views read their root's.
     _external_writes: bool = False
 
+    #: Whether the storage is part of a dataset's structure that Tack built (a
+    #: topology's converted ids, faces and edges derived from them, a space's
+    #: tables), read-only once built to every array over it, not just one: set
+    #: once (`tack.arrays._seal`), never cleared. Host writes
+    #: (`Array._check_writable`) and kernel stores (`check_writable_arrays`)
+    #: refuse it, saying to copy; a copy is writable. DLPack 1.0 exports are
+    #: flagged read-only. Writes Tack does not make, through memory it shares,
+    #: are not refused. Views read their root's.
+    sealed: bool = False
+
     def from_numpy(self, arr: np.ndarray):
         raise NotImplementedError
 
@@ -248,6 +258,14 @@ class _View:
     def _external_writes(self, value):
         self._root._external_writes = value
 
+    @property
+    def sealed(self):
+        return self._root.sealed
+
+    @sealed.setter
+    def sealed(self, value):
+        self._root.sealed = value
+
     def export_memory(self):
         raise BufferError("a view has no allocation of its own to export; export the "
                           "array it views, or a copy of this one")
@@ -260,9 +278,9 @@ class _View:
 _VIEW_CLASSES: dict = {}
 
 #: A root's attributes a view does not take: what `_View` keeps with the root
-#: (the write count, being shared, written outside Tack), what frees or recycles the allocation, and
+#: (the write count, being shared, written outside Tack, sealed), what frees or recycles the allocation, and
 #: values cached for the root's own pointer.
-_NOT_VIEWED = frozenset({"version", "_shared", "_external_writes", "_owned", "_pool", "_capacity", "_export_buf",
+_NOT_VIEWED = frozenset({"version", "_shared", "_external_writes", "sealed", "_owned", "_pool", "_capacity", "_export_buf",
                          "_address", "_span", "starts_zeroed", "_copies",
                          # what a root that spills keeps (`residency.Resident`)
                          "_ptr", "_spiller", "_spilled", "_host", "_host_version", "_pins",
@@ -466,7 +484,35 @@ READ_ONLY_REMEDY = (
     "tensor its producer marks read-only, or by a conversion that shares "
     "memory (VTK's copy=False). Make the source writable, or take a copy: "
     "tack.from_dlpack(x, copy=True) (host memory only) or tack.array(x), "
-    "or copy=True on the conversion.")
+    "or copy=True on the conversion. Or it is a read-only view (Array.read_only(), "
+    "or a view of one), or an array handed over to a topology: write the array it "
+    "was made from, or a copy.")
+
+#: What to do about writing an array handed over to a topology (or made read-only
+#: by `Array.read_only`): the topology keeps the object it was given.
+HANDED_OVER_REMEDY = (
+    "It was given to a topology, which keeps the array as given and so makes it "
+    "read-only to whoever else holds it (the topology's structure is read-only once "
+    "built). Write a copy instead (a.copy()), or give the topology a.read_only() "
+    "and keep a, the writable original: the topology notices writes to it and "
+    "derives its faces, edges and links again.")
+
+#: What to do about writing an array sent through `tack.communication.Blocks.exchange`.
+SENT_REMEDY = (
+    "It was sent through Blocks.exchange, after which its arrays are the receiver's "
+    "(a receiver on the sender's rank shares their memory). Write a copy (a.copy()), "
+    "or pass keep=True to exchange to send from the same buffers again.")
+
+#: What to do about writing a read-only view `Array.read_only` made.
+READ_ONLY_VIEW_REMEDY = (
+    "It is a read-only view (Array.read_only(), or a view of one): write the array "
+    "it was made from, or a copy (a.copy()).")
+
+#: What to do about writing sealed storage (`DeviceBuffer.sealed`).
+SEALED_REMEDY = (
+    "It is part of a dataset's structure that Tack built (a topology's ids, the "
+    "faces, edges or links derived from them, a space's tables), which is read-only "
+    "once built, through every array over it. Copy it (a.copy()) to change it.")
 
 #: What to do about writing an array `Array.on` gave, the one bound for another
 #: device's array inside `tack.run_on`: it reads a copy (or the array itself) and
@@ -638,11 +684,63 @@ class Array:
         return self._buffer.starts_zeroed
 
     def _check_writable(self):
-        """Refuse a host write to a read-only array; count one to any other (every
-        host write calls this first)."""
+        """Refuse a host write to a read-only array or sealed storage; count one to
+        any other (every host write calls this first)."""
         if not self._writable:
             raise RuntimeError(f"Array is read-only. {read_only_remedy(self)}")
-        self._buffer.version += 1
+        buffer = self._buffer
+        if buffer.sealed:
+            raise RuntimeError(f"Array is sealed. {SEALED_REMEDY}")
+        buffer.version += 1
+
+    def modified(self):
+        """Reports that the array's memory was written outside Tack.
+
+        Tack counts its own writes to an array's memory (host writes, kernel
+        stores), and what it derives from the values -- a cell locator from
+        positions, a topology's faces from its connectivity -- is made again
+        once they have moved. Writes through memory Tack shares (a solver
+        writing through DLPack, ``array_from_ptr``, a Catalyst adaptor) are not
+        seen: call this after each, as VTK's ``Modified()``. It counts a
+        write to the memory, so every array over it, views and the original
+        alike, sees it; a read-only view may call it, since it reports a
+        write rather than making one.
+
+        Raises
+        ------
+        RuntimeError
+            If the memory is sealed: a dataset's structure Tack built, which
+            nothing may write.
+        """
+        buffer = self._buffer
+        if buffer.sealed:
+            raise RuntimeError("Array is sealed: nothing may write it, outside Tack or "
+                               f"in it. {SEALED_REMEDY}")
+        buffer.version += 1
+
+    def read_only(self) -> 'Array':
+        """Gives a view of the same memory that cannot write it.
+
+        No copy is made. Neither the view nor any view made from it (a slice,
+        ``reshape``) writes, from the host or in a kernel; the array it was
+        made from writes as before, and every view sees its values. A solver
+        gives a topology ``connectivity.read_only()`` and keeps
+        ``connectivity`` to write in place: the topology notices the writes
+        and derives its structure again. An in-situ adaptor wraps a field
+        over ``u.read_only()`` so that analysis cannot write the simulation's
+        values.
+
+        Returns
+        -------
+        Array
+            The read-only view.
+        """
+        out = object.__new__(type(self))
+        out.__dict__.update((k, v) for k, v in vars(self).items()
+                            if k not in ("_sig", "_on_arrays"))
+        out._writable = False
+        out._why_read_only = READ_ONLY_VIEW_REMEDY
+        return out
 
     def _vector_shape(self):
         """``(*shape, n)`` for a vector array, ``(*shape, rows, columns)`` for a
@@ -1238,6 +1336,13 @@ class SoaArray(Array):
     def copy(self) -> 'Array':
         return SoaArray(tuple(c.copy() for c in self._components), self.dtype.shape)
 
+    def read_only(self) -> 'Array':
+        return SoaArray(tuple(c.read_only() for c in self._components), self.dtype.shape)
+
+    def modified(self):
+        for c in self._components:
+            c.modified()
+
     def astype(self, dtype) -> 'Array':
         dtype = as_dtype(dtype)
         if isinstance(dtype, ElementType):
@@ -1378,8 +1483,12 @@ def _array_view(dtype, shape, buffer, writable=True, device=None):
 
 
 def read_only_remedy(array) -> str:
-    """What to do about writing the read-only ``array``: `COPY_REMEDY` for one
-    `Array.on` gave, else `READ_ONLY_REMEDY`."""
+    """What to do about writing the read-only ``array``: what it says itself
+    (``_why_read_only``: a view `Array.read_only` made, an array handed over to a
+    topology), `COPY_REMEDY` for one `Array.on` gave, else `READ_ONLY_REMEDY`."""
+    why = getattr(array, "_why_read_only", None)
+    if why is not None:
+        return why
     return COPY_REMEDY if getattr(array, "_reads", False) else READ_ONLY_REMEDY
 
 

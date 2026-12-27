@@ -85,6 +85,21 @@ def _check_same_as_shape_path(data):
 
 
 @pytest.mark.parametrize("make", ["mixed", "rectilinear"])
+def test_cell_points_by_cells_are_the_sorted_pairs(backend, make, monkeypatch):
+    """Each cell's points sorted on their own (``_sorted_distinct``) are the runs
+    of every (cell, point) pair sorted at once, which cells listing more than
+    ``_PER_CELL_MAX`` face points still take."""
+    from tack.dataset import polyhedra
+
+    t = td.as_polyhedra(_grids()[make]).topology
+    by_cells = [a.numpy() for a in polyhedra._derive_cell_points(t)]
+    monkeypatch.setattr(polyhedra, "_PER_CELL_MAX", 0)
+    sorted_pairs = [a.numpy() for a in polyhedra._derive_cell_points(t)]
+    for a, b in zip(by_cells, sorted_pairs):
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("make", ["mixed", "rectilinear"])
 def test_shape_meshes_as_polyhedra(backend, make):
     data = _grids()[make]
     data.fields["u"] = _height(data)

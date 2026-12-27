@@ -23,19 +23,6 @@ __all__ = ["connected_components"]
 
 
 @tack.kernel
-def _structured_corners(members, cell_of, cx, cy, px, py, corners):
-    # Each cell's corners of a structured grid, x fastest, in any order.
-    for e in range(members.shape[0]):
-        c = e // corners
-        cell_of[e] = c
-        t = e % corners
-        i = c % cx
-        j = (c // cx) % cy
-        k = c // (cx * cy)
-        members[e] = (i + (t & 1)) + px * ((j + ((t >> 1) & 1)) + py * (k + ((t >> 2) & 1)))
-
-
-@tack.kernel
 def _cells_of_entries(offsets, cell_of):
     for c in range(offsets.shape[0] - 1):
         for e in range(offsets[c], offsets[c + 1]):
@@ -46,7 +33,7 @@ def _cells_of_entries(offsets, cell_of):
 def _hook(cell_of, members, ncells, hidden, labels, changed):
     # Each cell-point entry joins the two trees: the larger root under the
     # smaller (an atomic minimum, so concurrent hooks agree).
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         c = cell_of[e]
         if hidden[c] == 0:
             a = labels[c]
@@ -62,7 +49,7 @@ def _hook(cell_of, members, ncells, hidden, labels, changed):
 @tack.kernel
 def _used_points(cell_of, members, hidden, used):
     # The points a visible cell uses: the ones a radius may join.
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         if hidden[cell_of[e]] == 0:
             used[members[e]] = 1
 
@@ -192,7 +179,7 @@ def _hook_edges(order, runs, keys, owners, forward, normals, cosine, labels, cha
 @tack.kernel
 def _lowest_cells(cell_of, members, hidden, lowest):
     # Each point's lowest visible cell.
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         c = cell_of[e]
         if hidden[c] == 0:
             tack.atomic_min(lowest, members[e], c)
@@ -209,7 +196,7 @@ def _points_take_cells(lowest, ncells, labels):
 @tack.kernel
 def _point_region_pairs(cell_of, members, cell_region, keys):
     # Each cell-point entry as (point, the cell's region).
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         keys[e] = [members[e], cell_region[cell_of[e]]]
 
 
@@ -226,7 +213,7 @@ def _pair_sizes(order, runs, keys, count, sizes):
 @tack.kernel
 def _lowest_kept_cells(cell_of, members, cell_region, lowest):
     # Each point's lowest cell still in a region.
-    for e in range(members.shape[0]):
+    for e in range(len(members)):
         c = cell_of[e]
         if cell_region[c] >= 0:
             tack.atomic_min(lowest, members[e], c)
@@ -243,14 +230,10 @@ def _cell_points(data):
     """Each cell's points on the device, as ``(cell of each entry, point ids)``."""
     topology = data.topology
     if isinstance(topology, StructuredTopology):
-        dims = [*topology.point_dims, 1, 1]
-        corners = 2 ** len(topology.point_dims)
-        members = tack.empty((data.num_cells * corners,), tack.i64)
-        cell_of = tack.empty((data.num_cells * corners,), tack.i64)
-        if members.size:
-            _structured_corners(members, cell_of, dims[0] - 1, max(dims[1] - 1, 1), dims[0],
-                                dims[1], corners)
-        return cell_of, members
+        from tack.dataset._structured_incidence import cell_points
+
+        # Computed from each entry's index, stored nowhere (filters-memory.md, D2).
+        return cell_points(topology)
     from tack.dataset.ghosts import _rows
 
     offsets, members = _rows(topology)
@@ -282,7 +265,7 @@ def _labels(data, radius=None, locator=None, periodic=None, feature_angle=None):
     labels = tack.arange(ncells + npoints, dtype=dtype)
     changed = tack.zeros((1,), tack.i32)
     near = None
-    if radius is not None and npoints and members.shape[0]:
+    if radius is not None and npoints and arrays.size_of(members):
         from tack.dataset.algorithms.outliers import _locator
 
         used = tack.zeros((npoints,), tack.u8)
@@ -292,11 +275,11 @@ def _labels(data, radius=None, locator=None, periodic=None, feature_angle=None):
         near = (found.grid(), used)
     if feature_angle is not None:
         _join_across_edges(data, feature_angle, labels, changed)
-        if npoints and members.shape[0]:
+        if npoints and arrays.size_of(members):
             lowest = tack.full((npoints,), ncells, dtype)
             _lowest_cells(cell_of, members, hidden, lowest)
             _points_take_cells(lowest, ncells, labels)
-    while members.shape[0] and feature_angle is None:
+    while arrays.size_of(members) and feature_angle is None:
         changed.fill(0)
         _hook(cell_of, members, ncells, hidden, labels, changed)
         if near is not None:
@@ -356,7 +339,7 @@ def _join_across_edges(data, feature_angle, labels, changed):
 
 @on_inputs_device
 def connected_components(data, radius=None, min_size=None, periodic=None, locator=None,
-                         feature_angle=None):
+                         feature_angle=None, within=None):
     """Labels the regions of cells connected through shared points.
 
     It is VTK's vtkConnectivityFilter (``RegionId``, all regions) and
@@ -376,6 +359,23 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     itself with copies of the other pieces' points within ``radius``
     (``ghost_points``), and a copy joins its region to its owner's.
 
+    Of an ``AMRDataSet``, two visible cells are connected where they touch, at
+    a face, an edge or a corner, within a level or between levels, whatever
+    the refinement ratio (a fine cell against a coarse face need share no
+    point with it at a ratio of 4), found by index through the hierarchy's
+    box table; refined and hidden cells are in no region. The result is the
+    hierarchy's box set (``amr.box_set()``), each box's cells and points end
+    to end, regions numbered in order of their lowest cell in the
+    hierarchy's order (levels in order, each level's boxes, each box's cells
+    x fastest), and ``with_field`` puts ``region`` back on the boxes.
+    ``min_size`` counts a region's finest-level cells there: a cell of a
+    coarser level counts as the finest cells it covers, so a region's size is
+    its volume whatever levels it lies on. ``within`` labels only the cells
+    a cell field puts in a range, so a threshold's regions come from one call.
+    Over MPI ranks every rank labels its own boxes, the regions that meet
+    across ranks are joined, and the numbers are the same as one process
+    gives the same boxes in the same order.
+
     Parameters
     ----------
     data : DataSet or PartitionedDataSet
@@ -388,7 +388,8 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     min_size : int, optional
         The fewest points a region's cells may use: smaller regions get -1,
         the rest numbered again in the same order. Over pieces, each point
-        counts once, where it is owned.
+        counts once, where it is owned. Of an ``AMRDataSet``, the fewest
+        finest-level cells a region may cover.
     periodic : box, optional
         A box, as ``PointLocator`` takes it, across whose faces points join,
         as a cosmology box needs; with ``radius``.
@@ -399,12 +400,17 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
         "split face" split a model's faces. Two cells join only through an
         edge they share, and only where their normals are less than
         ``feature_angle`` apart.
+    within : tuple, optional
+        Of an ``AMRDataSet``: ``(name, lower, upper)``, a cell field and a
+        closed range; only the cells whose value lies in it are labelled, the
+        rest are in no region, as a ``threshold`` of it would leave them.
 
     Returns
     -------
     DataSet or PartitionedDataSet
         ``data`` with ``region`` on its cells and ``point_region`` on its
-        points, the regions numbered from 0 in order of their lowest cell id.
+        points, the regions numbered from 0 in order of their lowest cell id;
+        of an ``AMRDataSet``, its box set with them.
 
     Raises
     ------
@@ -433,6 +439,14 @@ def connected_components(data, radius=None, min_size=None, periodic=None, locato
     20, 20, 15, 15, 12 and 12 points); a point whose lowest cell's region is
     dropped takes its lowest kept cell's.
     """
+    from tack.dataset.amr import AMRDataSet
+
+    if isinstance(data, AMRDataSet):
+        return _components_hierarchy(data, radius, min_size, periodic, locator,
+                                     feature_angle, within)
+    if within is not None:
+        raise ValueError("within is for an AMRDataSet: of a dataset, a threshold of the "
+                         "field first gives the cells in range")
     if feature_angle is not None:
         if not 0.0 <= feature_angle <= 180.0:
             raise ValueError(f"the feature angle is in degrees, 0 to 180, not "
@@ -490,7 +504,7 @@ def _smallest_split_dropped(data, cell_region, point_region, count, least):
     dtype = cell_region.dtype
     sizes = tack.zeros((count,), dtype)
     cell_of, members = _cell_points(data)
-    total = int(members.shape[0])
+    total = int(arrays.size_of(members))
     if total:
         keys = tack.empty((total,), tack.vec(2, dtype))
         _point_region_pairs(cell_of, members, cell_region, keys)
@@ -516,6 +530,39 @@ def _renumber(sizes, count, least, regions):
     for region in regions:
         if region.shape[0]:
             _renumbered(region, flags, index)
+
+
+def _components_hierarchy(amr, radius, min_size, periodic, locator, feature_angle, within):
+    """``connected_components`` of an ``AMRDataSet`` (``_amr_components``), over its
+    ranks."""
+    from tack.dataset.algorithms._amr_components import hierarchy_regions
+    from tack.dataset.box_set import box_set
+    from tack.dataset.partitioned import agree
+    from tack.dataset.spaces import Constant, Values
+
+    if radius is not None or periodic is not None or locator is not None:
+        raise ValueError("a hierarchy's cells are connected where they touch: radius, "
+                         "periodic and locator are for point clouds")
+    if feature_angle is not None:
+        raise ValueError("feature_angle splits a surface; a hierarchy's cells are volumes")
+    names = []
+    if within is not None:
+        if len(within) != 3:
+            raise ValueError(f"within is (field, lower, upper), not {within!r}")
+        names = [within[0]]
+
+    def check():                    # this rank's boxes, agreed on by every rank
+        box = next(iter(amr), (None, None))[1]
+        if box is not None and within is not None:
+            space = box.fields[within[0]].space
+            if not (isinstance(space, Constant)
+                    or (isinstance(space, Values) and space.on == "cells")):
+                raise TypeError(f"within takes a cell field, not {within[0]!r} on {space!r}")
+
+    agree(amr.world, check)
+    data = box_set(amr, names, _collective=True)
+    cell_region, point_region = hierarchy_regions(amr, data, min_size, within)
+    return _with_regions(data, cell_region, point_region)
 
 
 def _with_regions(data, cell_region, point_region):

@@ -541,6 +541,41 @@ def test_a_mixed_mesh_goes_to_vtk_and_back(chosen):
         for a, b in zip(every.face_offsets.numpy()[:-1], every.face_offsets.numpy()[1:])}
 
 
+def _outward_rings(topology):
+    """Each cell's faces as it goes round them outward, each ring from its least
+    point, the cell's rings sorted: a polyhedral topology's cells, whatever its
+    faces' numbering."""
+    fo, fp, co, cf, cs = (np.asarray(a.numpy() if hasattr(a, "numpy") else a)
+                          for a in topology.arrays())
+    cells = []
+    for c in range(topology.num_cells):
+        rings = []
+        for e in range(co[c], co[c + 1]):
+            ring = fp[fo[cf[e]]:fo[cf[e] + 1]].tolist()
+            ring = ring[::-1] if cs[e] else ring
+            k = ring.index(min(ring))
+            rings.append(tuple(ring[k:] + ring[:k]))
+        cells.append(sorted(rings))
+    return cells
+
+
+@pytest.mark.parametrize("chosen", [[], [0, 3, 5], list(range(12))],
+                         ids=["none", "some", "all"])
+@pytest.mark.parametrize("orient", [False, True])
+def test_reading_whole_as_polyhedra_is_the_reading_by_rings(chosen, orient):
+    """polyhedral="all" reads as the default does and makes every cell a polyhedron
+    (as_polyhedra): the cells go round the same faces the same way as when every
+    cell's faces were rings matched on the host (_polyhedral_topology), which
+    split reads still use."""
+    vtk = _vtk()
+    grid = vtk.dataset_to_vtk(_as_mixed(_hexes(), chosen) if chosen else _hexes())
+    whole = vtk.vtk_to_dataset(grid, polyhedral="all", orient=orient).topology
+    by_rings = vtk._polyhedral_topology(grid, orient=orient)
+    assert isinstance(whole, td.PolyhedralTopology)
+    assert whole.num_faces == by_rings.num_faces
+    assert _outward_rings(whole) == _outward_rings(by_rings)
+
+
 def test_vtk_polyhedra_wound_the_same_way_beside_shapes_are_refused():
     vtk = _vtk()
     data = _as_mixed(_hexes(), [0, 1])

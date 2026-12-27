@@ -322,7 +322,7 @@ def _hexes(n=3):
 def test_one_shape_cells_share_their_connectivity_as_rows():
     """Cells of one shape in order, k points each from k * c (counting offsets):
     the stored connectivity is the shape group's rows, not gathered into a copy,
-    and the filters compute as with stored offsets, which gather."""
+    and the filters compute as with stored offsets, which are read in place too."""
     points, conn = _hexes()
     n = len(conn) // 8
     ids = td.ids.choose()                        # i64 under --ids=i64, which would convert i32
@@ -334,9 +334,10 @@ def test_one_shape_cells_share_their_connectivity_as_rows():
                                                 conn.copy()), points)
     rows = shared.topology.groups()[0].args[0]
     assert rows._buffer is connectivity._buffer and rows.shape == (n, 8)
-    gathered = stored.topology.groups()[0].args[0]
-    assert gathered._buffer is not stored.topology.connectivity._buffer
-    np.testing.assert_array_equal(rows.numpy(), gathered.numpy())
+    listed = stored.topology.groups()[0]
+    assert listed.args[0] is stored.topology.connectivity           # read in place
+    assert listed.args[3] is stored.topology.offsets
+    np.testing.assert_array_equal(rows.numpy().reshape(-1), listed.args[0].numpy())
     for data in (shared, stored):
         data.fields["h"] = td.Field(td.H1(data), tack.array(points[:, 2] + 0.1 * points[:, 0]))
     for call in (lambda d: td.algorithms.cell_geometry(d)[0].values,

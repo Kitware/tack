@@ -130,10 +130,18 @@ shape's tables.
 | face -> cells | the cells on each side of a face, with their local face index and orientation | derived with cell -> face |
 | edge -> vertex, face -> vertex | the entity's own vertices | derived |
 
-Only cell -> vertex is required. The rest is derived on demand by the
-sort-based pattern `external_faces` already uses (key each local side by
-its sorted vertex ids, sort, find runs) and cached on the topology, as
-`point_links` is. Structured topology implies all of it arithmetically.
+Only cell -> vertex is required. The rest is derived on demand: each local
+side is keyed by its sorted vertex ids and placed in the bucket of its lowest
+vertex (a counting sort, as VTK hashes faces), each bucket sorted, and each run
+of equal keys is one entity, numbered in key order (a sort of every key where
+buckets are crowded, with the same numbering). Faces and edges are kept on the
+topology until `release_faces()`/`release_edges()`; point links are derived for
+each call and not kept (the filters' memory plan, D3). A mesh's faces are kept as
+a side map, as VTK's `vtkUnstructuredGridSideMap` keeps them (D3b): a (cell, local
+face) is a *half-side*, its id `cell * 8 + local face`, and what is stored is each
+half-side's face, slot and orientation (a byte), each face's two half-sides and its
+kind (a byte); a face's points and cells are computed from them and the cells.
+Structured topology implies all of it arithmetically.
 
 **Orientation** is stored where MFEM stores it: an edge's direction is
 from its lower to its higher global vertex id, so each (cell, local edge)

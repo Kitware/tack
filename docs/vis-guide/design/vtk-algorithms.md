@@ -66,7 +66,8 @@ sides store its values alike.
 an attribute of the VTK dataset's Python wrapper (`_CACHE`), with the
 modification time and time step it was made at (`_key`). Several filters on
 one input, or one filter run again after a parameter changes, share it, and
-so share what Tack derives from its topology: locators, faces, point links.
+so share what Tack keeps of what it derives from its topology: locators, faces
+and edges (point links are derived for each filter).
 The entry also keeps a copy on each device a filter asked for (`device=`), so
 the data moves there once.
 

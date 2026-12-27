@@ -23,7 +23,7 @@ from tack import arrays
 from tack.algorithms.scan import exclusive_scan
 from tack.arrays import CountingArray, materialize, size_of
 from tack.dataset import ids, shapes
-from tack.dataset.algorithms._common import _compact, _table
+from tack.dataset.algorithms._common import _table
 from tack.dataset.carry import Interpolate, Pieces, Same, carry
 from tack.dataset.topology import UnstructuredTopology, uniform_cells
 
@@ -306,26 +306,44 @@ def _ears(loop_offsets, loop_points, x, starts, after, before, connectivity, sou
                 j = after[first + j]
 
 
-@tack.kernel
-def _distinct(connectivity, width, flags):
-    # 1 where a piece's points are distinct: a collapsed cell's (a hexahedron with
+#: Pieces a thread checks for repeated points, in order (``_without_repeats``).
+_BATCH = 256
+
+
+@tack.func
+def _distinct(connectivity, width, t):
+    # 1 where piece t's points are distinct: a collapsed cell's (a hexahedron with
     # its top face pinched to a point) repeat one and measure nothing.
-    for t in range(flags.shape[0]):
-        whole = 1
-        for a in range(width):
-            for b in range(a + 1, width):
-                if connectivity[t * width + a] == connectivity[t * width + b]:
-                    whole = 0
-        flags[t] = whole
+    whole = 1
+    for a in range(width):
+        for b in range(a + 1, width):
+            if connectivity[t * width + a] == connectivity[t * width + b]:
+                whole = 0
+    return whole
 
 
 @tack.kernel
-def _kept_pieces(kept, width, connectivity, sources, out_connectivity, out_sources):
-    for i in range(kept.shape[0]):
-        t = kept[i]
-        for v in range(width):
-            out_connectivity[i * width + v] = connectivity[t * width + v]
-        out_sources[i] = sources[t]
+def _distinct_counts(connectivity, width, count, batch, totals):
+    # Each batch's pieces of distinct points.
+    for k in range(totals.shape[0]):
+        kept = 0
+        for t in range(k * batch, min(count, k * batch + batch)):
+            kept += _distinct(connectivity, width, t)
+        totals[k] = kept
+
+
+@tack.kernel
+def _kept_pieces(connectivity, sources, width, count, batch, starts, out_connectivity,
+                 out_sources):
+    # Each batch's pieces of distinct points, in order, from the batch's start.
+    for k in range(starts.shape[0]):
+        at = starts[k]
+        for t in range(k * batch, min(count, k * batch + batch)):
+            if _distinct(connectivity, width, t) == 1:
+                for v in range(width):
+                    out_connectivity[at * width + v] = connectivity[t * width + v]
+                out_sources[at] = sources[t]
+                at += 1
 
 
 # ── Polyhedra beside shapes ─────────────────────────────────────────
@@ -483,26 +501,43 @@ def _polyhedral_points(data, group, odt):
     return slots, flags, offsets, members, average_cells, added
 
 
+def _piece_ids(odt, count, num_points):
+    """The type of ``count`` pieces' point ids: ``odt``, or i64 where the pieces'
+    topology takes it (``UnstructuredTopology`` sizes its ids by 12 a cell), so the
+    ids are written in the type they are kept in, not copied into it (twice their
+    memory at the copy: 9 GB a rank of AMR-Wind's tetrahedra)."""
+    return ids.at_least(odt, max(12 * count, num_points))
+
+
 def _without_repeats(connectivity, sources, count, width):
     """The pieces whose points are distinct. VTK keeps the others, of no volume,
-    but their faces repeat and would meet more than two cells."""
+    but their faces repeat and would meet more than two cells. Counted by batches
+    of ``_BATCH`` pieces, nothing stored a piece; the pieces copied only when some
+    repeat a point."""
     if not count:
         return connectivity, sources, count
-    flags = tack.empty((count,), tack.i32)
-    _distinct(connectivity, width, flags)
-    _, kept, whole = _compact(flags, connectivity.dtype)
+    batches = -(-count // _BATCH)
+    totals = tack.empty((batches,), tack.i32)
+    _distinct_counts(connectivity, width, count, _BATCH, totals)
+    starts = tack.empty((batches,), connectivity.dtype)
+    whole = exclusive_scan(totals, starts, batches)
     if whole == count:
         return connectivity, sources, count
     out_connectivity = tack.empty((whole * width,), connectivity.dtype)
     out_sources = tack.empty((whole,), sources.dtype)
     if whole:
-        _kept_pieces(kept, width, connectivity, sources, out_connectivity, out_sources)
+        _kept_pieces(connectivity, sources, width, count, _BATCH, starts, out_connectivity,
+                     out_sources)
     return out_connectivity, out_sources, whole
 
 
-def _pieces_topology(data, connectivity, sources, count, shape, width, fields):
-    # All tetrahedra, or all triangles: the types and offsets are implicit.
-    connectivity, sources, count = _without_repeats(connectivity, sources, count, width)
+def _pieces_topology(data, connectivity, sources, count, shape, width, fields,
+                     repeats=True):
+    # All tetrahedra, or all triangles: the types and offsets are implicit. Without
+    # ``repeats`` (a structured grid's cells, whose corners are distinct points), no
+    # piece repeats a point.
+    if repeats:
+        connectivity, sources, count = _without_repeats(connectivity, sources, count, width)
     types, offsets = uniform_cells(int(shape), count, connectivity.dtype, width)
     out = UnstructuredTopology(types, offsets, connectivity, num_points=data.num_points)
     return carry(data, out, points=Same(), cells=Pieces(sources), fields=fields)
@@ -552,7 +587,8 @@ def _tetrahedra(data, fields, averages=False):
                                          if polyhedra is not None else 0))
     starts = tack.empty((n,), odt)
     count = exclusive_scan(counts, starts, n) if n else 0
-    connectivity = tack.empty((4 * count,), odt)
+    del counts
+    connectivity = tack.empty((4 * count,), _piece_ids(odt, count, data.num_points))
     sources = tack.empty((count,), data.id_dtype)
     # Corners rank by global id where there are global ids, so pieces of a
     # partitioned dataset split the faces they share alike; by point id otherwise.
@@ -574,7 +610,9 @@ def _tetrahedra(data, fields, averages=False):
         else:
             _cone_tets(view, rank, starts, connectivity, sources, marks, hidden)
     if polyhedra is None:
-        out = _pieces_topology(data, connectivity, sources, count, shapes.TETRA, 4, fields)
+        del starts
+        out = _pieces_topology(data, connectivity, sources, count, shapes.TETRA, 4, fields,
+                               repeats=not structured)
         return (out, None) if averages else out
     slots, flags, offsets, members, average_cells, added = _polyhedral_points(data, polyhedra,
                                                                               odt)
@@ -583,6 +621,7 @@ def _tetrahedra(data, fields, averages=False):
     _new_positions(x, offsets, members, data.num_points, positions)
     _polyhedral_tets(polyhedra.view(), rank, flags, slots, positions, data.num_points,
                      polyhedra.count, starts, connectivity, sources, marks, hidden)
+    del starts
     connectivity, sources, count = _without_repeats(connectivity, sources, count, 4)
     types, cell_offsets = uniform_cells(int(shapes.TETRA), count, connectivity.dtype, 4)
     out = UnstructuredTopology(types, cell_offsets, connectivity,
@@ -620,10 +659,12 @@ def _split(data, kind, fields):
     odt = ids.for_output(data, most * width * n)
     starts = tack.empty((n,), odt)
     count = exclusive_scan(counts, starts, n) if n else 0
-    connectivity = tack.empty((count * width,), odt)
+    del counts
+    connectivity = tack.empty((count * width,), _piece_ids(odt, count, data.num_points))
     sources = tack.empty((count,), data.id_dtype)
     for group in groups:
         table = np.asarray(tables[int(group.shape.ID)], np.int32)
         _split_cells(group.view(), _table(("pieces", kind, int(group.shape.ID)), table),
                      len(table), width, starts, connectivity, sources, marks, hidden)
+    del starts
     return _pieces_topology(data, connectivity, sources, count, shape, width, fields)

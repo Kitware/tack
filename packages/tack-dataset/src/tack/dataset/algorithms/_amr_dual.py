@@ -60,7 +60,7 @@ A contour's dual mesh (``crossing``) needs little more than its output
   summed by chunks of ``_CHUNK`` cells and the sums scanned (`_crossed_duals`); a
   crossed cell's corners go at its chunk's start and its chunk's earlier cells'
   counts (`_base`), so there is no start a cell. The points used are flagged in the
-  same bytes, gathered by chunks (`_flagged`) and the corners renumbered by a search
+  same bytes, gathered by chunks (`_extract._flagged`) and the corners renumbered by a search
   within a chunk (`_rank`), so there is no new id a point.
 
 The whole dual mesh (``dual_grid``) is its output: a count and a start a cell, and
@@ -73,6 +73,7 @@ from tack import arrays
 from tack.algorithms import exclusive_scan
 from tack.algorithms.sort import gather
 from tack.arrays import _Implicit, _metadata
+from tack.dataset.algorithms._extract import _flagged, _rank, _renumber_kept
 
 __all__ = ["dual_mesh"]
 
@@ -353,7 +354,7 @@ def _leaf_duals(snap, marks, g, b, level, q0, q1, q2, write, base, connectivity,
 
 
 #: Cells whose dual cells are counted together, then placed by a scan of the counts
-#: (with ``crossing``), and points whose use is counted together (`_flagged`).
+#: (with ``crossing``).
 _CHUNK = tack.constant(256)
 
 
@@ -498,65 +499,6 @@ def _mark_used(connectivity, used):
     # 1 for every point a dual cell uses: the same byte from every cell using it.
     for k in range(connectivity.shape[0]):
         used[connectivity[k]] = 1
-
-
-@tack.kernel
-def _count_flagged(flags, at, n, nchunks):
-    for k in range(nchunks):
-        kept = 0
-        for i in range(k * _CHUNK, min(k * _CHUNK + _CHUNK, n)):
-            if flags[i] != 0:
-                kept += 1
-        at[k] = kept
-
-
-@tack.kernel
-def _write_flagged(flags, at, out, n, nchunks):
-    for k in range(nchunks):
-        slot = at[k]
-        for i in range(k * _CHUNK, min(k * _CHUNK + _CHUNK, n)):
-            if flags[i] != 0:
-                out[slot] = i
-                slot += 1
-
-
-def _flagged(flags, n, idt):
-    """``(ids, at, count)``: the indices below ``n`` whose flag is set, in order
-    (``idt``), and where each chunk of ``_CHUNK`` indices' start among them, closed
-    with the count (`_rank`'s table). Only a count a chunk is stored, not a new id
-    a point (#720's D6)."""
-    nchunks = -(-n // int(_CHUNK))
-    at = tack.empty((nchunks + 1,), idt)
-    if nchunks:
-        _count_flagged(flags, at, n, nchunks)
-    count = int(exclusive_scan(at, at, nchunks, close=True))
-    out = tack.empty((count,), idt)
-    if count:
-        _write_flagged(flags, at, out, n, nchunks)
-    return out, at, count
-
-
-@tack.func
-def _rank(kept, at, x):
-    """How many of ``kept`` (increasing) are below ``x`` (below the flags' length): a
-    search within ``x``'s chunk's stretch, ``at[x // _CHUNK]`` to the next, at most
-    ``_CHUNK``; ``x``'s place in ``kept`` where it holds it."""
-    k = x // _CHUNK
-    lo = at[k]
-    hi = at[k + 1]
-    while lo < hi:
-        mid = lo + (hi - lo) // 2
-        if kept[mid] < x:
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
-
-
-@tack.kernel
-def _renumber(connectivity, kept, at):
-    for k in range(connectivity.shape[0]):
-        connectivity[k] = _rank(kept, at, connectivity[k])
 
 
 @tack.kernel
@@ -1009,5 +951,5 @@ def _crossed_duals(duals, n, n_own, idt, test):
     kept, at, m = _flagged(flags, n, idt)
     del flags
     if total:
-        _renumber(connectivity, kept, at)
+        _renumber_kept(connectivity, kept, at)
     return connectivity, total, kept, at, m

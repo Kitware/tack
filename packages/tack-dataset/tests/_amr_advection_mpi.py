@@ -167,14 +167,14 @@ def main():
     # Each box its own arrays (read through tables), the halo sent in rounds of a
     # few bytes.
     cases += [(on, deal, "rounds") for on, deal in (("points", "wide"), ("cells", "cards"))]
-    default, room = A._SEND_BYTES, A._room
+    default, room = A._SEND_BYTES, A._batches.room
     for on, deal, far in cases:
         options = (case.FAR_STEPS[far][1] if far in case.FAR_STEPS
                    else {"apart": True} if far else {})
         # Rounds where the halo does not fit the room (none left, as under a spent
         # budget, without spilling a GPU's arrays), of a few bytes each.
         A._SEND_BYTES = 64 if far == "rounds" else default
-        A._room = (lambda device: 0) if far == "rounds" else room
+        A._batches.room = (lambda device: 0) if far == "rounds" else room
         stretches, ends = case.amr_across(tc.World(comm), on, deal, **options)
         gathered = comm.gather((stretches, ends), root=0)
         if comm.rank == 0:

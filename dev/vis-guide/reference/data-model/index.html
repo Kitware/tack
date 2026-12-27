@@ -21562,14 +21562,21 @@ give one.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Frees the search structures <code>probe</code>, <code>advect</code> and <code>streamlines</code> keep.</p>
-<p>The first of those calls finds cells through every level's lattice and keeps
-that search on the hierarchy for the calls after it; over MPI ranks,
-<code>advect</code> and <code>streamlines</code> also keep every rank's boxes' tables, the
-layout of their halo (a few MB for AMR-Wind's 15,598 boxes) and, while the
-velocity is unchanged, the halo's values received for it (no larger than
-the data). <code>tack.memory_info</code> counts them. The next such call makes them
-again. Over ranks, a rank may release them alone.</p>
+        <p>Frees the search structures filters keep on the hierarchy.</p>
+<ul>
+<li><code>probe</code>, <code>advect</code> and <code>streamlines</code> find cells through every level's
+  lattice, a search the first of them makes. Over MPI ranks, <code>advect</code> and
+  <code>streamlines</code> also keep every rank's boxes' tables, the layout of their
+  halo (a few MB for AMR-Wind's 15,598 boxes) and, while the velocity is
+  unchanged, the halo's values received for it (no larger than the data).</li>
+<li>The filters that look boxes up (<code>ghost_cells</code>, <code>contour</code>,
+  <code>average_down</code>, <code>extract_surface</code>, <code>project</code> and others) keep a table
+  of every rank's boxes, one a device (about 2 MB a rank for AMR-Wind).</li>
+</ul>
+<p><code>tack.memory_info</code> counts them. The next such call makes them again. Over
+ranks, a rank may release them alone. <code>project</code>'s tables of the faces
+between boxes, made by every rank together, stay, with the table of boxes
+they read.</p>
 
 
     <p><span class="doc-section-title">Returns:</span></p>
@@ -21616,24 +21623,36 @@ again. Over ranks, a rank may release them alone.</p>
 <span class="normal">361</span>
 <span class="normal">362</span>
 <span class="normal">363</span>
-<span class="normal">364</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">release_search</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">&quot;&quot;&quot;Frees the search structures ``probe``, ``advect`` and ``streamlines`` keep.</span>
+<span class="normal">364</span>
+<span class="normal">365</span>
+<span class="normal">366</span>
+<span class="normal">367</span>
+<span class="normal">368</span>
+<span class="normal">369</span>
+<span class="normal">370</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">release_search</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Frees the search structures filters keep on the hierarchy.</span>
 
-<span class="sd">    The first of those calls finds cells through every level&#39;s lattice and keeps</span>
-<span class="sd">    that search on the hierarchy for the calls after it; over MPI ranks,</span>
-<span class="sd">    ``advect`` and ``streamlines`` also keep every rank&#39;s boxes&#39; tables, the</span>
-<span class="sd">    layout of their halo (a few MB for AMR-Wind&#39;s 15,598 boxes) and, while the</span>
-<span class="sd">    velocity is unchanged, the halo&#39;s values received for it (no larger than</span>
-<span class="sd">    the data). ``tack.memory_info`` counts them. The next such call makes them</span>
-<span class="sd">    again. Over ranks, a rank may release them alone.</span>
+<span class="sd">    - ``probe``, ``advect`` and ``streamlines`` find cells through every level&#39;s</span>
+<span class="sd">      lattice, a search the first of them makes. Over MPI ranks, ``advect`` and</span>
+<span class="sd">      ``streamlines`` also keep every rank&#39;s boxes&#39; tables, the layout of their</span>
+<span class="sd">      halo (a few MB for AMR-Wind&#39;s 15,598 boxes) and, while the velocity is</span>
+<span class="sd">      unchanged, the halo&#39;s values received for it (no larger than the data).</span>
+<span class="sd">    - The filters that look boxes up (``ghost_cells``, ``contour``,</span>
+<span class="sd">      ``average_down``, ``extract_surface``, ``project`` and others) keep a table</span>
+<span class="sd">      of every rank&#39;s boxes, one a device (about 2 MB a rank for AMR-Wind).</span>
+
+<span class="sd">    ``tack.memory_info`` counts them. The next such call makes them again. Over</span>
+<span class="sd">    ranks, a rank may release them alone. ``project``&#39;s tables of the faces</span>
+<span class="sd">    between boxes, made by every rank together, stay, with the table of boxes</span>
+<span class="sd">    they read.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    AMRDataSet</span>
 <span class="sd">        This hierarchy.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;_lattice_search&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_boxes&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_layout&quot;</span><span class="p">,</span>
-                 <span class="s2">&quot;_advection_speeds&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_values&quot;</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;_lattice_search&quot;</span><span class="p">,</span> <span class="s2">&quot;_box_tables&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_boxes&quot;</span><span class="p">,</span>
+                 <span class="s2">&quot;_advection_layout&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_speeds&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_values&quot;</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
     <span class="k">return</span> <span class="bp">self</span>
 </code></pre></div></td></tr></table></div>

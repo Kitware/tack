@@ -6861,10 +6861,12 @@ and any other refuses a hierarchy by name. The plan
 records why it is a topology, why it covers the whole hierarchy, what a
 filter gives back, and the measurements.</p>
 <p>AMR's own algorithms read one table of the hierarchy's boxes per device,
-<code>_box_table.box_table(amr, device)</code>, kept on the hierarchy. A <code>BoxTable</code> holds
-every rank's boxes level by level in global ids, and each level's bins of
-boxes (<code>amr._box_bins</code>), with searches for the box holding an index (<code>find</code>,
-<code>row_boxes</code>). The ghost fills' <code>_LevelBoxes</code> is a level's view of it.
+<code>_box_table.box_table(amr, device)</code>, kept on the hierarchy until
+<code>release_search()</code>. A <code>BoxTable</code> holds every rank's boxes level by level
+in global ids, and each level's bins of boxes (<code>amr._box_bins</code>, over the
+level's boxes' bounding box, at most 16 a box), with searches for the box
+holding an index (<code>find</code>, <code>row_boxes</code>). The ghost fills' <code>_LevelBoxes</code> is a
+level's view of it.
 Projection across box faces (<code>_amr_faces.py</code>) and the boundary that
 <code>extract_surface</code> finds read it too. <code>probe</code> and advection still build their
 own bins.</p>

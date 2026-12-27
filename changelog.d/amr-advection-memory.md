@@ -1,10 +1,12 @@
 ### Added
 
-- `AMRDataSet.release_search()` frees what `probe`, `advect` and `streamlines`
-  keep on a hierarchy: its levels' lattices and, over MPI ranks, every rank's
-  boxes, the layout of advection's halo and the halo's values received for a
-  velocity Tack wrote. They are counted by `tack.memory_info`, and the next call
-  makes them again.
+- `AMRDataSet.release_search()` frees the search structures filters keep on a
+  hierarchy: the search through its levels' lattices of `probe`, `advect` and
+  `streamlines`; over MPI ranks, every rank's boxes, the layout of advection's
+  halo and the halo's values received for a velocity Tack wrote; and the table of
+  every rank's boxes that `ghost_cells`, `contour`, `average_down`,
+  `extract_surface`, `project` and the other box lookups share. They are counted
+  by `tack.memory_info`, and the next call makes them again.
 
 ### Changed
 

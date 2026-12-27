@@ -410,10 +410,11 @@ def _search(amr, boxes):
     (``_amr_advection``), the ``_HierarchySearch`` with its cells' numbering, which
     probe's kernels read as the search it is.
 
-    Kept for good, which is right because a hierarchy's boxes and their geometry
-    are fixed once it is made: ``AMRDataSet`` has no way to replace a box or move
-    one, and an image box's origin and spacing are numbers, not arrays a caller
-    could write. What changes a hierarchy (``with_field``, ``ghost_cells``)
+    Kept until ``AMRDataSet.release_search`` frees it, and never out of date, since
+    a hierarchy's boxes and their geometry are fixed once it is made:
+    ``AMRDataSet`` has no way to replace a box or move one, and an image box's
+    origin and spacing are numbers, not arrays a caller could write. What changes
+    a hierarchy (``with_field``, ``ghost_cells``)
     makes a new one, which makes its own search; fields and marks are read at
     each call, never kept here.
 

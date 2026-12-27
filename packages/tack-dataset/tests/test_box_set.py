@@ -581,25 +581,99 @@ def _found_in_table(table, level, q, closed, out):
 def test_the_box_table_finds_the_lowest_box_holding_an_index(d, closed):
     """The hierarchy's ``BoxTable`` (D8) finds, for any cell or point index of a
     level, the lowest box of that level holding it (``[lo, hi)``, or closed), as a
-    search of every box does; it is made once a device and kept."""
+    search of every box does; a call asking while another holds it gets the same."""
     from tack.dataset._box_table import box_table
 
     amr = hierarchy(d)
     table = box_table(amr, tack.get_default_device())
     assert box_table(amr, tack.get_default_device()) is table
+    _check_table(amr, table, d, closed)
+
+
+def _check_table(amr, table, d, closed, count=400):
     rng = np.random.default_rng(7)
     for level in range(amr.num_levels):
         boxes = amr._boxes[level]
         lo, hi = amr.level_domain(level)
-        q = np.zeros((400, 3), np.int64)
-        q[:, :d] = rng.integers(lo[:d] - 2, hi[:d] + 3, size=(400, d))
-        out = tack.empty((400,), tack.i64)
+        q = np.zeros((count, 3), np.int64)
+        q[:, :d] = rng.integers(lo[:d] - 2, hi[:d] + 3, size=(count, d))
+        # And every corner of every box, and one past it.
+        corners = np.concatenate([boxes[:, 0], boxes[:, 1], boxes[:, 1] + 1, boxes[:, 0] - 1])
+        corners[:, d:] = 0
+        q = np.concatenate([q, corners])
+        out = tack.empty((len(q),), tack.i64)
         _found_in_table(table, level, tack.array(q, tack.i64), closed, out)
         upper = boxes[:, 1, :d] + (1 if closed else 0)
         inside = np.all((boxes[None, :, 0, :d] <= q[:, None, :d])
                         & (q[:, None, :d] < upper[None]), axis=2)
         expected = np.where(inside.any(axis=1), inside.argmax(axis=1) + table.starts[level], -1)
         np.testing.assert_array_equal(out.numpy(), expected)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("closed", [0, 1])
+def test_the_box_tables_bins_are_sized_by_the_boxes(d, closed):
+    """A level's bins cover its boxes' bounding box, at most 16 a box (AMR plan D11):
+    boxes far apart in a large level make a few large bins, not a grid of empty
+    ones over the domain, and the searches find what a search of every box does."""
+    from tack.dataset._box_table import box_table
+
+    far = (0, 0, 0)[:d], (60, 60, 60)[:d], (0, 60, 0)[:d]
+    levels = [[image((0,) * d, (32,) * d, 1.0)],
+              [image(lo, (2,) * d, 0.5) for lo in far]]
+    amr = amr_of(levels, [2, 2])
+    table = box_table(amr, tack.get_default_device())
+    bins = int(table.offsets.shape[0]) - 1
+    assert bins <= 16 * table.count
+    # On the level's domain, as before: (64 / 2 + 2) ** d bins for the three boxes.
+    assert bins < 34 ** d
+    _check_table(amr, table, d, closed)
+
+
+def test_the_box_table_is_kept_counted_and_released(monkeypatch):
+    """The filters that read the box table make it once a hierarchy and keep it, a
+    search structure sized by the boxes (AMR plan D1's exception, D11): counted by
+    ``tack.memory_info``, freed by ``release_search``, made again after it;
+    ``release_search`` frees probe's search too."""
+    import gc
+
+    from tack.dataset import _box_table
+
+    made = []
+    init = _box_table.BoxTable.__init__
+
+    def counted(self, *args):
+        made.append(1)                  # not the table, which would keep it
+        init(self, *args)
+
+    monkeypatch.setattr(_box_table.BoxTable, "__init__", counted)
+    runs = {"ghost_cells": lambda amr: td.ghost_cells(amr, 1),
+            "contour": lambda amr: td.contour(amr, "c", 0.5),
+            "extract_surface": td.extract_surface}
+    if _LAYOUT != "fabs":                       # it averages explicit arrays alone
+        runs["average_down"] = lambda amr: td.average_down(amr, "c")
+    for name, run in runs.items():
+        amr = hierarchy(3)
+        made.clear()
+        run(amr)
+        run(amr)
+        assert len(made) == 1, name                 # the second call reuses it
+        table = amr._box_tables[tack.get_default_device()]
+        size = sum(v.nbytes for v in vars(table).values() if isinstance(v, tack.Array))
+        del table
+        gc.collect()
+        kept = tack.memory_info().live
+        assert amr.release_search() is amr
+        gc.collect()
+        assert kept - tack.memory_info().live == size > 0, name
+        assert "_box_tables" not in vars(amr)
+        run(amr)
+        assert len(made) == 2, name
+    # And probe's search through the levels' lattices.
+    amr = hierarchy(3)
+    td.probe(amr, _boxes(amr)[0].positions()[:4])
+    assert "_lattice_search" in vars(amr)
+    assert "_lattice_search" not in vars(amr.release_search())
 
 
 

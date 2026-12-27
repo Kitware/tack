@@ -18,8 +18,6 @@ import tack.dataset as td
 from tack.dataset import bases, shapes
 from tack.dataset.topology import uniform_cells
 
-pytestmark = pytest.mark.quick
-
 _SIMPLICES = [shapes.Triangle, shapes.Tetra]
 
 

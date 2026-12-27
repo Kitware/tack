@@ -1,12 +1,21 @@
 # SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``entropy``: the Shannon entropy, in bits, of a scalar field's values in ``bins`` equal bins over their range: ``-sum(p log2 p)`` over the bins' shares, as Viskores' Entropy filter."""
+"""``entropy``: the Shannon entropy, in bits, of a scalar field's values in ``bins`` equal bins over their range: ``-sum(p log2 p)`` over the bins' shares, as Viskores' Entropy filter.
+
+The values a dataset or an AMR level owns are read where they are, the ghost
+marks beside them (``docs/design/plans/amr-filters-memory.md``, D9): their
+extrema by chunks (``_chunk_extrema``), their histogram skipping the others
+(``_owned_rows``, ``_owned_bins``), with no flag, id or copy an entry. Weighted
+bins are summed in blocks of the owned values in order, so there the owned ids
+are listed (counted first, sized by their count) and the values and weights
+read through them."""
 
 import numpy as np
 
 import tack
-from tack.arrays import size_of, width_of
+from tack.algorithms.stats import _BLOCK, _MIN_BLOCKS, _bin_of, _sum_rows
+from tack.arrays import Permutation, dtype_of, materialize, size_of, width_of
 from tack.dataset.algorithms._common import _stored_field
 from tack.dataset.algorithms.statistics import _over_pieces
 from tack.dataset.ghosts import owned_values
@@ -23,6 +32,10 @@ def _extrema(data, field):
     field = _stored_field(data, field)
     if width_of(field.values):
         raise TypeError("entropy takes a scalar field")
+    entries = _in_place(data, field)
+    if entries is not None:
+        found = _owned_extrema(*entries)
+        return None if found is None else found[1:]
     values = owned_values(data, field)
     if size_of(values) == 0:
         return None
@@ -34,6 +47,16 @@ def _counts(data, field, bins, value_range, weights=None):
     from tack.algorithms import histogram
 
     field = _stored_field(data, field)
+    entries = _in_place(data, field) if weights is None else None
+    if entries is not None:
+        if value_range is None:
+            # The histogram's own range, as it finds it.
+            _, lo, hi = _owned_extrema(*entries)
+            if not (np.isfinite(float(lo)) and np.isfinite(float(hi))):
+                raise ValueError(f"autodetected range of [{float(lo)}, {float(hi)}] is not "
+                                 "finite; pass a finite range")
+            value_range = (lo, hi)
+        return _owned_histogram(*entries, bins, value_range)
     values = owned_values(data, field)
     if weights is not None:
         from tack.dataset.algorithms.statistics import _weights
@@ -42,6 +65,136 @@ def _counts(data, field, bins, value_range, weights=None):
         return _weighted_counts(values, w, bins, value_range)
     counts, _ = histogram(values, bins=bins, range=value_range)
     return np.asarray(counts.numpy() if hasattr(counts, "numpy") else counts, float)
+
+
+def _in_place(data, field):
+    """``(values, marks, skipped)`` of a stored field with a value a cell or a point
+    and ghost marks for them, read where they are; None where the owned values are
+    to be taken (`owned_values`): no marks, several values an entity, or marks
+    `owned_values` refuses."""
+    from tack.dataset.ghosts import Ghosts, refuse_lost
+
+    ghosts = data.ghosts
+    if ghosts is None:
+        return None
+    on_points, on_cells = refuse_lost(data, field.space)
+    marks, skipped = ((ghosts.points, Ghosts.SKIPPED_POINTS) if on_points else
+                      (ghosts.cells, Ghosts.SKIPPED_CELLS) if on_cells else (None, None))
+    if marks is None or size_of(field.values) != marks.shape[0]:
+        return None
+    return materialize(field.values), marks, int(skipped)
+
+
+# The entries one thread of ``_chunk_extrema`` reads, in order.
+_EXTREMA_CHUNK = tack.constant(4096, tack.i64)
+
+
+@tack.kernel
+def _chunk_extrema(values, marks, skipped, n, counts, lows, highs, nans):
+    # Chunk c's owned entries: how many, their least and greatest, and whether one is
+    # NaN (min and max prefer a number to NaN, where Array.min gives NaN).
+    for c in range(counts.shape[0]):
+        start = c * _EXTREMA_CHUNK
+        end = min(start + _EXTREMA_CHUNK, n)
+        j = start
+        while j < end and (tack.i32(marks[j]) & skipped) != 0:
+            j += 1
+        low = values[start]
+        high = values[start]
+        if j < end:
+            low = values[j]
+            high = values[j]
+        count = tack.i64(0)
+        nan = 0
+        for i in range(j, end):
+            if (tack.i32(marks[i]) & skipped) == 0:
+                x = values[i]
+                low = min(low, x)
+                high = max(high, x)
+                if x != x:
+                    nan = 1
+                count += 1
+        counts[c] = count
+        lows[c] = low
+        highs[c] = high
+        nans[c] = nan
+
+
+def _owned_extrema(values, marks, skipped):
+    """``(count, least, greatest)`` of the entries of ``values`` that ``marks`` leaves
+    (none of the bits ``skipped``), or None for none; NaN for both where one is NaN,
+    as ``Array.min`` and ``max`` of them give. A count, a least and a greatest a
+    chunk of ``_EXTREMA_CHUNK`` entries, reduced on the host."""
+    n = int(size_of(values))
+    chunks = -(-n // int(_EXTREMA_CHUNK))
+    if chunks == 0:
+        return None
+    counts = tack.empty((chunks,), tack.i64)
+    lows = tack.empty((chunks,), dtype_of(values))
+    highs = tack.empty((chunks,), dtype_of(values))
+    nans = tack.empty((chunks,), tack.i32)
+    _chunk_extrema(values, marks, skipped, n, counts, lows, highs, nans)
+    counts = counts.numpy()
+    some = counts > 0
+    if not some.any():
+        return None
+    count = int(counts.sum())
+    if nans.numpy()[some].any():
+        return count, np.float64(np.nan), np.float64(np.nan)
+    return count, lows.numpy()[some].min(), highs.numpy()[some].max()
+
+
+@tack.kernel
+def _owned_rows(values, marks, skipped, rows, lo, inv_bin_width, n_bins, block, n_blocks, n):
+    # `histogram`'s rows (`_histogram_rows`) of the owned entries alone.
+    for b in range(n_blocks):
+        row = b * n_bins
+        for t in range(n_bins):
+            rows[row + t] = 0
+        for i in range(b * block, min(b * block + block, n)):
+            if (tack.i32(marks[i]) & skipped) == 0:
+                k = row + _bin_of(values[i], lo, inv_bin_width, n_bins)
+                rows[k] += 1
+
+
+@tack.kernel
+def _owned_bins(values, marks, skipped, counts, lo, inv_bin_width, n_bins, n):
+    # `histogram`'s atomics (`_histogram_kernel`) on the owned entries alone.
+    for i in range(n):
+        if (tack.i32(marks[i]) & skipped) == 0:
+            tack.atomic_add(counts, _bin_of(values[i], lo, inv_bin_width, n_bins), 1)
+
+
+def _owned_histogram(values, marks, skipped, bins, value_range):
+    """The counts, as floats, of ``tack.algorithms.histogram`` of the entries of
+    ``values`` that ``marks`` leaves, over ``value_range``, without taking them: the
+    same bins from the same arithmetic, the others skipped where they are."""
+    from tack.runtime.dispatch import get_backend
+
+    if int(bins) < 1:
+        raise ValueError(f"histogram needs at least 1 bin, not {bins}")
+    lo, hi = float(value_range[0]), float(value_range[1])
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        raise ValueError(f"histogram range [{lo}, {hi}] is not finite")
+    if lo > hi:
+        raise ValueError(f"histogram range [{lo}, {hi}] has its minimum above its maximum")
+    if hi == lo:
+        hi = lo + 1.0
+    inv_bw = 1.0 / ((hi - lo) / bins)
+    bins = int(bins)
+    n = int(size_of(values))
+    counts = tack.empty((bins,), tack.i32)
+    block = max(_BLOCK, 16 * bins)
+    n_blocks = -(-n // block)
+    if not get_backend().supports_workgroups and n_blocks >= _MIN_BLOCKS:
+        rows = tack.empty((n_blocks * bins,), tack.i32)
+        _owned_rows(values, marks, skipped, rows, lo, inv_bw, bins, block, n_blocks, n)
+        _sum_rows(rows, counts, bins, n_blocks)
+    else:
+        counts.fill(0)
+        if n:
+            _owned_bins(values, marks, skipped, counts, lo, inv_bw, bins, n)
+    return np.asarray(counts.numpy(), float)
 
 
 def _host_weighted_counts(values, weights, bins, value_range):
@@ -148,13 +301,14 @@ def entropy(data, field, bins=10, weights=None, level=None):
 
 def _amr_counts(amr, field, bins, weights):
     """The bins' counts (or weights) of an ``AMRDataSet``: each level's boxes on a
-    device as one array (`statistics._level_values`: the owned values, refined
-    ones left out), one extrema and one histogram a level and device, rather than
-    a box at a time; every rank's gathered in the blocks' order, as
-    ``statistics`` gathers its moments. Boxes `_level_values` does not serve go
-    box by box."""
+    device as one array (`statistics._level_arrays`: the values where they are, a
+    level's boxes end to end, and their marks beside them), one extrema and one
+    histogram a level and device, rather than a box at a time, of the values the
+    marks leave (refined and ghost ones left out, read in place); every rank's
+    gathered in the blocks' order, as ``statistics`` gathers its moments. Boxes
+    `_level_arrays` does not serve go box by box."""
     from tack import communication as tc
-    from tack.dataset.algorithms.statistics import _level_groups, _level_values, _per_piece
+    from tack.dataset.algorithms.statistics import _level_arrays, _level_groups, _per_piece
 
     given = _per_piece(amr._as_pieces(), field, weights, "entropy")
     groups = _level_groups(amr)
@@ -163,15 +317,17 @@ def _amr_counts(amr, field, bins, weights):
 
     def extrema(g, boxes):
         with boxes[0].device:
-            taken[g] = _level_values(boxes, given, amr.dimension)
+            taken[g] = _level_arrays(boxes, given, amr.dimension)
             if taken[g] is None:
                 found = [e for e in (_extrema(b, given[id(b)][0]) for b in boxes)
                          if e is not None]
                 return (min(e[0] for e in found), max(e[1] for e in found)) if found else None
-            values = taken[g][0]
+            values, marks, skipped = taken[g][:3]
             if width_of(values):
                 raise TypeError("entropy takes a scalar field")
-            return (values.min(), values.max()) if size_of(values) else None
+            found = _owned_extrema(values, marks, int(skipped))
+            taken[g] += (0 if found is None else found[0],)
+            return None if found is None else found[1:]
 
     found = [e for e in blocks.all_gather({g: extrema(g, boxes) for g, (_, boxes)
                                            in zip(blocks.local, groups)}) if e is not None]
@@ -180,7 +336,8 @@ def _amr_counts(amr, field, bins, weights):
     value_range = (float(np.min([e[0] for e in found])), float(np.max([e[1] for e in found])))
 
     def counts(g, boxes):
-        from tack.algorithms import histogram
+        from tack.dataset.ghosts import owned_ids
+        from tack.dataset.ids import at_least
 
         with boxes[0].device:
             if taken[g] is None:
@@ -190,13 +347,17 @@ def _amr_counts(amr, field, bins, weights):
                     if _extrema(b, f) is not None:
                         total += _counts(b, f, bins, value_range, w)
                 return total
-            values, w = taken[g]
-            if not size_of(values):
+            values, marks, skipped, w, count = taken[g]
+            if not count:
                 return np.zeros(bins)
-            if w is not None:
-                return _weighted_counts(values, w, bins, value_range)
-            out, _ = histogram(values, bins=bins, range=value_range)
-            return np.asarray(out.numpy() if hasattr(out, "numpy") else out, float)
+            if w is None:
+                return _owned_histogram(values, marks, int(skipped), bins, value_range)
+            # Weighted sums are made by blocks of the owned values in order: those
+            # are listed, by their count, and read through the list.
+            ids = owned_ids(marks, skipped, at_least(boxes[0].id_dtype, marks.shape[0]))
+            if ids is not None:
+                values, w = Permutation(ids, values), Permutation(ids, w)
+            return _weighted_counts(values, w, bins, value_range)
 
     return sum(blocks.all_gather({g: counts(g, boxes) for g, (_, boxes)
                                   in zip(blocks.local, groups)}))

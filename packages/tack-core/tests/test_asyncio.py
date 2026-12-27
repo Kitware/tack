@@ -24,6 +24,9 @@ pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
 # stands clear of a blocked wait's 2.
 _TICKS_PER_MS = 0.01 if sys.platform == "win32" else 0.05
 _MIN_WAIT = 0.4 if sys.platform == "win32" else 0.1
+# A tick that also launches takes longer: 20 to 23 ms each on an Arc A770, busy with
+# four pytest workers.
+_LAUNCHES_PER_MS = 0.01 if sys.platform == "win32" else 0.03
 
 # The device is kept busy by several launches of `_spin`, each of `_PIECE` to
 # twice that, for about `_BUSY` in all. One launch as long as the whole (150 ms,
@@ -87,15 +90,23 @@ def test_numpy_async_reads_what_was_queued(backend):
 def _short_launch(out):
     """Iterations for a launch of `_PIECE` to twice that on this device, and
     the number of them that keep it busy for `_BUSY` (or None if even a long
-    launch is too quick to tell from the loop's own overhead)."""
+    launch is too quick to tell from the loop's own overhead). A launch counts
+    by the fastest of three: another process on the device only slows one, and
+    by a single slow time the launches came out too short for any number of
+    `_long_enough`'s attempts (8 ms for 448 of them on an Arc A770)."""
+    def once():
+        t0 = time.perf_counter()
+        _spin(out, iters)
+        tack.sync()
+        return time.perf_counter() - t0
+
     iters = 1000
     while iters < 1 << 28:
         _spin(out, iters)
         tack.sync()
-        t0 = time.perf_counter()
-        _spin(out, iters)
-        tack.sync()
-        elapsed = time.perf_counter() - t0
+        elapsed = once()
+        if elapsed >= _PIECE:
+            elapsed = min(elapsed, once(), once())
         if elapsed >= _PIECE:
             return iters, math.ceil(_BUSY / elapsed)
         iters *= 2
@@ -116,20 +127,21 @@ def _busy(out, iters, count):
 
 def _long_enough(run, count, attempts=6):
     """``run(count)``, which returns a result and the waits it measured,
-    with the launches doubled until every wait lasts `_MIN_WAIT` (each launch
-    stays as long as calibrated). Other processes
+    with more launches until every wait lasts `_MIN_WAIT` (each launch stays as
+    long as calibrated): twice as many, or by how far the shortest wait fell
+    short and half as many again, up to 16 times. Other processes
     on the device (pytest-xdist workers) can slow the calibration far more
     than the run: on Level Zero with four workers a launch calibrated at
     300 ms later ran in 44. They only ever lengthen a wait, so a retry
     settles it. Four attempts (eight times the launches) were not enough on
     CI's hosted Mac, whose wait still came out at 62 ms (2026-11-09); six
-    allow 32 times, a few seconds at most."""
+    allow at least 32 times, a few seconds."""
     for _ in range(attempts):
         result, waits = run(count)
         if min(waits) >= _MIN_WAIT:
             return result
-        count *= 2
-    pytest.fail(f"waits under {_MIN_WAIT * 1000:.0f} ms after {attempts} doublings: {waits}")
+        count = math.ceil(count * min(16, max(2, 1.5 * _MIN_WAIT / min(waits))))
+    pytest.fail(f"waits under {_MIN_WAIT * 1000:.0f} ms in {attempts} attempts: {waits}")
 
 
 @pytest.mark.usefixtures("no_debug")
@@ -229,11 +241,11 @@ def test_the_loop_launches_while_a_read_waits(backend):
         return (launched, elapsed), (elapsed,)
 
     launched, elapsed = _long_enough(once, count)
-    # At least one per 20 ms of a 1 ms cadence: a loaded host's 1 ms sleep
+    # At least one per 33 ms of a 1 ms cadence: a loaded host's 1 ms sleep
     # takes ~10 ms (illyad at load 120-185 reached 0.09 per ms), and a wait
     # that blocks launches allows about one per wait (0.003 per ms). Windows
-    # asks for one per 100 ms (`_TICKS_PER_MS`).
-    assert launched >= elapsed * 1000 * _TICKS_PER_MS, (launched, elapsed)
+    # asks for one per 100 ms (`_LAUNCHES_PER_MS`).
+    assert launched >= elapsed * 1000 * _LAUNCHES_PER_MS, (launched, elapsed)
 
 
 @pytest.mark.usefixtures("no_debug")

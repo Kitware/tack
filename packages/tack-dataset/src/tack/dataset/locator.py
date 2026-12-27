@@ -37,6 +37,17 @@ lower-numbered neighbour within the tolerance, and was extrapolated there.
 points (one launch per field); other fields, and every field where it ran
 from the cells, are evaluated cell by cell through the fields' bases, the
 points bucketed by the cell found.
+
+What it keeps (#720, D7 of the filters' memory plan): the cell bins, built by
+counting -- each leaf's cells counted, the counts scanned, the cells written,
+each leaf's in increasing id -- with nothing stored per entry but the cell and
+nothing per cell, in ``i32`` where the ids fit (1.1 GB on the M6 wing's 46.9M
+cells, 5.7 entries a cell). A cell's box is its points' least and greatest,
+read where a kernel needs it (``_PointBoxes``, ``_MeshSearch._box``), not
+stored: 24 bytes a cell in f32, as large as the bins, for no measurable
+search time. Only a curved geometry's boxes, which hold its cells' control
+points, are kept (``lo``, ``hi``). A topology's locator is counted by
+``tack.memory_info`` (``nbytes``) and freed by its ``release_locator()``.
 """
 
 import copy
@@ -47,7 +58,6 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.algorithms.scan import exclusive_scan
-from tack.algorithms.sort import gather
 from tack.dataset import ids
 from tack.dataset.buckets import bucket_groups
 from tack.dataset.by_id import _bin, _leaf, _span
@@ -135,7 +145,7 @@ _MASKED = tack.constant(40, tack.i32)
 
 
 @tack.kernel
-def _test_points(cells, points, lo, hi, bin_offsets, bin_points, ox, oy, oz, ix, iy, iz,
+def _test_points(cells, points, lo, hi, kept, bin_offsets, bin_points, ox, oy, oz, ix, iy, iz,
                  nx, ny, nz, tolerance, ncells, write, found, pcs, marks, hidden):
     for c in cells:
         e = cells.entity_id(c)
@@ -145,8 +155,18 @@ def _test_points(cells, points, lo, hi, bin_offsets, bin_points, ox, oy, oz, ix,
             pts[3 * j] = p[0]
             pts[3 * j + 1] = p[1]
             pts[3 * j + 2] = p[2]
-        a = lo[e]
-        b = hi[e]
+        # The box: its corners' (_cell_boxes', bit for bit), or the locator's
+        # where it keeps them (kept 1: a curved cell's holds its control points).
+        a = [pts[0], pts[1], pts[2]]
+        b = a
+        if kept == 1:
+            a = lo[e]
+            b = hi[e]
+        else:
+            for j in range(1, cells.NUM_POINTS):
+                q = [pts[3 * j], pts[3 * j + 1], pts[3 * j + 2]]
+                a = min(a, q)
+                b = max(b, q)
         # The bins of the box widened by the cell's tolerance.
         slack = tolerance * (b - a).norm()
         i0 = max(tack.i64(floor((a[0] - slack - ox) * ix)), 0)
@@ -204,16 +224,23 @@ def _for_cells(kernel, data, fanned, *args):
             kernel(data.domain_view("cells", group), *args)
 
 
+@tack.func
+def _polyhedral_box(cells, c):
+    """Cell ``c``'s box (no reference element): its points' least and greatest."""
+    a = cells.point_position(cells.point_id(c, 0))
+    b = a
+    for j in range(1, cells.num_points(c)):
+        p = cells.point_position(cells.point_id(c, j))
+        a = [min(a[0], p[0]), min(a[1], p[1]), min(a[2], p[2])]
+        b = [max(b[0], p[0]), max(b[1], p[1]), max(b[2], p[2])]
+    return a, b
+
+
 @tack.kernel
 def _polyhedral_boxes(cells, lo, hi):
     for c in cells:
         e = cells.entity_id(c)
-        a = cells.point_position(cells.point_id(c, 0))
-        b = a
-        for j in range(1, cells.num_points(c)):
-            p = cells.point_position(cells.point_id(c, j))
-            a = [min(a[0], p[0]), min(a[1], p[1]), min(a[2], p[2])]
-            b = [max(b[0], p[0]), max(b[1], p[1]), max(b[2], p[2])]
+        a, b = _polyhedral_box(cells, c)
         lo[e] = a
         hi[e] = b
 
@@ -438,16 +465,20 @@ def _moved_cell_points(data, bad):
 
 
 @tack.kernel
-def _test_points_in_polyhedra(cells, points, lo, hi, bin_offsets, bin_points, ox, oy, oz,
-                              ix, iy, iz, nx, ny, nz, tolerance, ncells, write, found, tets,
-                              pcs, starts, weights, moved, marks, hidden):
+def _test_points_in_polyhedra(cells, points, lo, hi, kept, bin_offsets, bin_points, ox, oy,
+                              oz, ix, iy, iz, nx, ny, nz, tolerance, ncells, write, found,
+                              tets, pcs, starts, weights, moved, marks, hidden):
     # As _test_points, locating in the cell's sub-tetrahedra, and ranking the
     # same way: holding the point ahead of coming within the tolerance.
     for c in cells:
         e = cells.entity_id(c)
         middle = _cell_point(cells, c, starts, weights, moved)
-        a = lo[e]
-        b = hi[e]
+        # The box: its points' (_polyhedral_boxes'), or the locator's where it
+        # keeps them.
+        a, b = _polyhedral_box(cells, c)
+        if kept == 1:
+            a = lo[e]
+            b = hi[e]
         slack = tolerance * (b - a).norm()
         i0 = max(tack.i64(floor((a[0] - slack - ox) * ix)), 0)
         j0 = max(tack.i64(floor((a[1] - slack - oy) * iy)), 0)
@@ -486,21 +517,58 @@ def _test_points_in_polyhedra(cells, points, lo, hi, bin_offsets, bin_points, ox
                                     pcs[q] = pc
 
 
+@tack.device_class
+class _StoredBoxes:
+    """Cells' boxes stored, by cell id: a curved geometry's, which the locator keeps,
+    or boxes made for a build where the cells have no ids to read points by
+    (``_box_source``)."""
+
+    def __init__(self, lo, hi):
+        self.lo = lo
+        self.hi = hi
+
+    @tack.func
+    def box(self, e):
+        return self.lo[e], self.hi[e]
+
+
+@tack.device_class
+class _PointBoxes:
+    """Cells' boxes from their points, by cell id (``by_id``'s cells): the least and
+    greatest of their positions, what ``_cell_boxes`` and ``_polyhedral_boxes`` store
+    for a straight geometry (min and max are exact, in any order), made where they
+    are read rather than stored."""
+
+    def __init__(self, cells, positions):
+        self.cells = cells
+        self.positions = positions
+
+    @tack.func
+    def box(self, e):
+        a = self.positions[self.cells.point_id(e, 0)]
+        c = a
+        for j in range(1, self.cells.num_points(e)):
+            y = self.positions[self.cells.point_id(e, j)]
+            a = min(a, y)
+            c = max(c, y)
+        return a, c
+
+
 @tack.kernel
-def _bounds(lo, hi, first, step, count, low, high):
+def _bounds(boxes, n, first, step, count, low, high):
     # The boxes' bounds in partial results, combined on the host: result b over
     # count boxes from b * first, step apart -- on a GPU every k-th box from b
     # (first 1, step k: neighbouring threads read neighbouring boxes), on the
     # CPU a block of them (first count, step 1). min and max are exact, so the
     # bounds are those of every box at once.
     for b in range(low.shape[0]):
-        a = lo[b * first]
-        c = hi[b * first]
+        a, c = boxes.box(b * first)
         for j in range(1, count):
             e = b * first + j * step
-            if e < lo.shape[0]:
-                a = min(a, lo[e])
-                c = max(c, hi[e])
+            if e < n:
+                u, v = boxes.box(e)
+                a = min(a, u)
+                c = max(c, v)
         low[b] = a
         high[b] = c
 
@@ -511,21 +579,50 @@ _BOUNDS_THREADS = 1 << 16
 _BOUNDS_BLOCKS = 256
 
 
+def _blocks(n, device):
+    """``(k, first, step, count)``: ``_bounds``' partial results over ``n`` entries."""
+    if device.type == "cpu":
+        count = -(-n // min(n, _BOUNDS_BLOCKS))
+        return -(-n // count), count, 1, count
+    k = min(n, _BOUNDS_THREADS)
+    return k, 1, k, -(-n // k)
+
+
 def _array_bounds(lo, hi):
     """Reduce nonempty arrays of vector bounds on their device."""
-    n = lo.shape[0]
-    if lo.device.type == "cpu":
-        count = -(-n // min(n, _BOUNDS_BLOCKS))
-        k, first, step = -(-n // count), count, 1
-    else:
-        k = min(n, _BOUNDS_THREADS)
-        first, step, count = 1, k, -(-n // k)
-    lows = tack.empty((k,), lo.dtype)
-    highs = tack.empty((k,), lo.dtype)
-    _bounds(lo, hi, first, step, count, lows, highs)
+    return _box_bounds(_StoredBoxes(lo, hi), lo.shape[0], arrays.dtype_of(lo), lo.device)
+
+
+def _box_bounds(boxes, n, dtype, device):
+    """The bounds of ``n`` (nonempty) cells' boxes, reduced on their device."""
+    k, first, step, count = _blocks(n, device)
+    lows = tack.empty((k,), tack.vec(3, dtype))
+    highs = tack.empty((k,), tack.vec(3, dtype))
+    _bounds(boxes, n, first, step, count, lows, highs)
     low = lows.numpy().min(axis=0).astype(float)
     high = highs.numpy().max(axis=0).astype(float)
     return low, high
+
+
+@tack.kernel
+def _partial_sums(counts, first, step, count, sums):
+    # As _bounds: sum b over count entries from b * first, step apart, in i64.
+    for b in range(sums.shape[0]):
+        total = tack.i64(0)
+        for j in range(count):
+            e = b * first + j * step
+            if e < counts.shape[0]:
+                total += counts[e]
+        sums[b] = total
+
+
+def _total(counts):
+    """The sum of a nonempty integer array, on its device, by partial sums read back
+    as ``_box_bounds`` reduces, not the array."""
+    k, first, step, count = _blocks(counts.shape[0], counts.device)
+    sums = tack.empty((k,), tack.i64)
+    _partial_sums(counts, first, step, count, sums)
+    return int(sums.numpy().sum())
 
 
 # ── The two-level grid the search from the points reads ─────────────
@@ -549,12 +646,11 @@ _CELLS_PER_LEAF = 8.0
 
 
 @tack.kernel
-def _coarse_counts(lo, hi, ox, oy, oz, ix, iy, iz, nx, ny, nz, tolerance, counts):
+def _coarse_counts(boxes, n, ox, oy, oz, ix, iy, iz, nx, ny, nz, tolerance, counts):
     # How many cells each coarse bin holds: the cells whose boxes, widened by
     # their tolerance, overlap it.
-    for e in range(lo.shape[0]):
-        a = lo[e]
-        b = hi[e]
+    for e in range(n):
+        a, b = boxes.box(e)
         slack = tolerance * (b - a).norm()
         fi0, fi1, i0, i1 = _span(a[0] - slack, b[0] + slack, ox, ix, nx)
         fj0, fj1, j0, j1 = _span(a[1] - slack, b[1] + slack, oy, iy, ny)
@@ -590,40 +686,16 @@ def _leaf_dims(counts, ux, uy, uz, sides, per_leaf, dims, sizes):
 
 
 @tack.kernel
-def _leaves_per_cell(lo, hi, ox, oy, oz, ix, iy, iz, nx, ny, nz, dims, tolerance, counts):
-    # The leaves each cell's box, widened by its tolerance, overlaps.
-    for e in range(counts.shape[0]):
-        a = lo[e]
-        b = hi[e]
+def _leaf_counts(boxes, n, ox, oy, oz, ix, iy, iz, nx, ny, nz, dims, leaf_starts, tolerance,
+                 counts):
+    # How many cells each leaf holds: the cells whose boxes, widened by their
+    # tolerance, overlap it.
+    for e in range(n):
+        a, b = boxes.box(e)
         slack = tolerance * (b - a).norm()
         fi0, fi1, i0, i1 = _span(a[0] - slack, b[0] + slack, ox, ix, nx)
         fj0, fj1, j0, j1 = _span(a[1] - slack, b[1] + slack, oy, iy, ny)
         fk0, fk1, k0, k1 = _span(a[2] - slack, b[2] + slack, oz, iz, nz)
-        total = tack.i64(0)
-        for k in range(k0, k1 + 1):
-            for j in range(j0, j1 + 1):
-                for i in range(i0, i1 + 1):
-                    c = 3 * (i + nx * (j + ny * k))
-                    lx = dims[c]
-                    ly = dims[c + 1]
-                    lz = dims[c + 2]
-                    total += ((_leaf(fi1, i, lx) - _leaf(fi0, i, lx) + 1)
-                              * (_leaf(fj1, j, ly) - _leaf(fj0, j, ly) + 1)
-                              * (_leaf(fk1, k, lz) - _leaf(fk0, k, lz) + 1))
-        counts[e] = total
-
-
-@tack.kernel
-def _leaf_entries(lo, hi, ox, oy, oz, ix, iy, iz, nx, ny, nz, dims, leaf_starts, tolerance,
-                  starts, keys, cells):
-    for e in range(starts.shape[0]):
-        a = lo[e]
-        b = hi[e]
-        slack = tolerance * (b - a).norm()
-        fi0, fi1, i0, i1 = _span(a[0] - slack, b[0] + slack, ox, ix, nx)
-        fj0, fj1, j0, j1 = _span(a[1] - slack, b[1] + slack, oy, iy, ny)
-        fk0, fk1, k0, k1 = _span(a[2] - slack, b[2] + slack, oz, iz, nz)
-        at = starts[e]
         for k in range(k0, k1 + 1):
             for j in range(j0, j1 + 1):
                 for i in range(i0, i1 + 1):
@@ -635,9 +707,104 @@ def _leaf_entries(lo, hi, ox, oy, oz, ix, iy, iz, nx, ny, nz, dims, leaf_starts,
                     for lk in range(_leaf(fk0, k, lz), _leaf(fk1, k, lz) + 1):
                         for lj in range(_leaf(fj0, j, ly), _leaf(fj1, j, ly) + 1):
                             for li in range(_leaf(fi0, i, lx), _leaf(fi1, i, lx) + 1):
-                                keys[at] = first + li + lx * (lj + ly * lk)
-                                cells[at] = e
-                                at += 1
+                                tack.atomic_add(counts, first + li + lx * (lj + ly * lk), 1)
+
+
+@tack.kernel
+def _leaf_cells(boxes, n, ox, oy, oz, ix, iy, iz, nx, ny, nz, dims, leaf_starts, tolerance,
+                offsets, fill, cells):
+    # Each cell into the leaves _leaf_counts counted it in, at its leaf's offset
+    # and the next free place there (atomics place them; _sort_leaves orders
+    # each leaf after).
+    for e in range(n):
+        a, b = boxes.box(e)
+        slack = tolerance * (b - a).norm()
+        fi0, fi1, i0, i1 = _span(a[0] - slack, b[0] + slack, ox, ix, nx)
+        fj0, fj1, j0, j1 = _span(a[1] - slack, b[1] + slack, oy, iy, ny)
+        fk0, fk1, k0, k1 = _span(a[2] - slack, b[2] + slack, oz, iz, nz)
+        for k in range(k0, k1 + 1):
+            for j in range(j0, j1 + 1):
+                for i in range(i0, i1 + 1):
+                    bin = i + nx * (j + ny * k)
+                    lx = dims[3 * bin]
+                    ly = dims[3 * bin + 1]
+                    lz = dims[3 * bin + 2]
+                    first = leaf_starts[bin]
+                    for lk in range(_leaf(fk0, k, lz), _leaf(fk1, k, lz) + 1):
+                        for lj in range(_leaf(fj0, j, ly), _leaf(fj1, j, ly) + 1):
+                            for li in range(_leaf(fi0, i, lx), _leaf(fi1, i, lx) + 1):
+                                leaf = first + li + lx * (lj + ly * lk)
+                                cells[offsets[leaf] + tack.atomic_add(fill, leaf, 1)] = e
+
+
+#: Leaves of up to this many cells are sorted by insertion (in a local array up
+#: to 16), larger ones by heapsort: the M6 wing's largest holds 13,765.
+_INSERTION_MAX = 256
+
+
+@tack.func
+def _sift_down(cells, base, root, n):
+    """Heapsort's step: the max-heap ``cells[base:base + n]`` restored below
+    ``root``."""
+    r = root
+    moving = 1
+    while moving == 1:
+        child = 2 * r + 1
+        if child >= n:
+            moving = 0
+        else:
+            if child + 1 < n and cells[base + child] < cells[base + child + 1]:
+                child += 1
+            if cells[base + r] < cells[base + child]:
+                t = cells[base + r]
+                cells[base + r] = cells[base + child]
+                cells[base + child] = t
+                r = child
+            else:
+                moving = 0
+
+
+@tack.kernel
+def _sort_leaves(offsets, cells, nleaves, most):
+    # Each leaf's cells in increasing id (each once, so any sort gives the same):
+    # by insertion, in a local array up to 16 and in place up to ``most``
+    # (_INSERTION_MAX); larger leaves by heapsort, not quadratic.
+    for b in range(nleaves):
+        begin = offsets[b]
+        m = offsets[b + 1] - begin
+        if m <= 16:
+            local = tack.local_array_like(cells, 16)
+            for i in range(m):
+                local[i] = cells[begin + i]
+            for i in range(1, m):
+                e = local[i]
+                j = i - 1
+                while j >= 0 and e < local[j]:
+                    local[j + 1] = local[j]
+                    j -= 1
+                local[j + 1] = e
+            for i in range(m):
+                cells[begin + i] = local[i]
+        elif m <= most:
+            for i in range(begin + 1, begin + m):
+                e = cells[i]
+                j = i - 1
+                while j >= begin and e < cells[j]:
+                    cells[j + 1] = cells[j]
+                    j -= 1
+                cells[j + 1] = e
+        else:
+            root = m // 2 - 1
+            while root >= 0:
+                _sift_down(cells, begin, root, m)
+                root -= 1
+            last = m - 1
+            while last > 0:
+                t = cells[begin]
+                cells[begin] = cells[begin + last]
+                cells[begin + last] = t
+                _sift_down(cells, begin, 0, last)
+                last -= 1
 
 
 @tack.kernel
@@ -770,12 +937,11 @@ class CellLocator:
         self._geometry = data.geometry.values
         self._revision = arrays._revision(self._geometry)
         n = data.num_cells
-        dtype = data.dtype
-        #: Each cell's box (``None`` for a structured locator until something asks
-        #: for them: ``_boxes``).
+        #: Each cell's box, kept only for a curved geometry (``None`` elsewhere),
+        #: whose box holds the cell's control points: elsewhere the build and the
+        #: searches take a cell's box from its points where they read it
+        #: (``_box_source``).
         self.lo = self.hi = None
-        if self.structured is None:
-            self._boxes()
         #: ``None``, or ``(starts, weights)`` where it moved polyhedra's cell points:
         #: a polyhedron not star-shaped from the mean of its points (snappyHexMesh's
         #: concave cells at walls) is fanned from a point of its kernel instead, the
@@ -809,17 +975,15 @@ class CellLocator:
                     f"{count} of the {n} cells are not star-shaped from their cell point "
                     "(the mean of their points), or have no area: locating points in "
                     "them needs another inside test, not built yet")
-            _for_cells(_polyhedral_boxes, data, True, self.lo, self.hi)
-            _for_cells(_cell_boxes, data, False, self.lo, self.hi)    # shapes beside them
-        elif n and self.structured is None:
-            for_each(_cell_boxes, data, "cells", self.lo, self.hi)
         if self.structured is not None:
             low, high = self.structured.bounds
         elif n:
             # On the device: reading the boxes back to take their bounds there
             # was 1.0 of the M6's 1.4 s build on an M1 Max's GPU (NumPy's
             # strided reductions, and the copy, over PCIe elsewhere).
-            low, high = _array_bounds(self.lo, self.hi)
+            if _keeps_boxes(data):
+                self.lo, self.hi = self._made_boxes()
+            low, high = _box_bounds(self._box_source(), n, data.dtype, self.data.device)
         else:
             low = high = np.zeros(3)
         #: The box of its cells' boxes, relative to the dataset's origin: what a
@@ -849,26 +1013,70 @@ class CellLocator:
         root = float(np.prod(widths[live])) ** (1.0 / sides) if live.any() else 1.0
         self._units = (*map(float, widths / root), float(sides))
 
-    def _boxes(self):
-        """Make the cells' boxes (``lo``, ``hi``) if a structured locator has not:
-        the bins and the search from the cells need them. Filled by the caller
-        for polyhedra."""
-        if self.lo is None:
-            n = self.data.num_cells
-            dtype = self.data.dtype
-            self.lo = tack.empty((n,), tack.vec(3, dtype))
-            self.hi = tack.empty((n,), tack.vec(3, dtype))
-            if n and self.structured is not None:
-                for_each(_cell_boxes, self.data, "cells", self.lo, self.hi)
+    def _made_boxes(self):
+        """``(lo, hi)``, each cell's box: the boxes it keeps, or made now for the caller,
+        who lets them go."""
+        if self.lo is not None:
+            return self.lo, self.hi
+        data = self.data
+        n = data.num_cells
+        lo = tack.empty((n,), tack.vec(3, data.dtype))
+        hi = tack.empty((n,), tack.vec(3, data.dtype))
+        if n and self.polyhedral:
+            _for_cells(_polyhedral_boxes, data, True, lo, hi)
+            _for_cells(_cell_boxes, data, False, lo, hi)    # shapes beside them
+        elif n:
+            for_each(_cell_boxes, data, "cells", lo, hi)
+        return lo, hi
+
+    def _box_source(self):
+        """The cells' boxes by id for the build's kernels: the kept ones; or each made
+        from the cell's points where it is read (``_PointBoxes``), on a straight
+        geometry ``by_id`` reaches the cells of; else made now (``_made_boxes``),
+        let go with the source."""
+        if self.lo is not None:
+            return _StoredBoxes(self.lo, self.hi)
+        from tack.dataset.by_id import _as_vectors, cells_by_id
+        from tack.dataset.spaces import H1
+
+        data = self.data
+        space = data.geometry.space
+        if isinstance(space, H1) and space.order == 1:
+            positions = _as_vectors(data.geometry.values, data.dtype)
+            found = cells_by_id(data, positions, strict=False)
+            if found is not None:
+                return _PointBoxes(found[0], positions)
+        return _StoredBoxes(*self._made_boxes())
+
+    def _kept_boxes(self):
+        """The arguments of the kernels that read the boxes it keeps: ``(lo, hi, 1)``,
+        or stand-ins of their type and 0 (never read)."""
+        if self.lo is not None:
+            return self.lo, self.hi, 1
+        lo = tack.zeros((1,), tack.vec(3, self.data.dtype), device=self._device)
+        return lo, lo, 0
 
     def _moved(self):
         """The arguments of the kernels that take a cell's point (``_cell_point``):
         ``moved_cell_points`` and 1, or stand-ins and 0 (never read)."""
         if self.moved_cell_points is not None:
             return (*self.moved_cell_points, 1)
-        device = self.lo.device
+        device = self._device
         return (tack.full((1,), -1, self.data.id_dtype, device=device),
                 tack.zeros((1,), self.data.dtype, device=device), 0)
+
+    @property
+    def nbytes(self):
+        """The bytes of device memory it keeps: its cell bins and leaves, the boxes
+        it keeps for a curved geometry, and the cell points it moved into
+        polyhedra's kernels. The search a topology keeps with it holds the
+        topology's own arrays, not counted here; nor the face neighbours
+        (``cell_neighbors``), which the topology keeps."""
+        kept = [self.lo, self.hi]
+        kept += list(self.__dict__.get("_cell_bins", ()))
+        kept += list(self.__dict__.get("_leaves", ()))
+        kept += list(self.moved_cell_points or ())
+        return sum(int(a.nbytes) for a in kept if a is not None)
 
     def serves(self, data):
         """Tells whether it locates in a dataset's cells as they are.
@@ -953,13 +1161,19 @@ class CellLocator:
         its count (``leaves``); with one, the uniform grid of about ``density``
         bins a cell, each bin one leaf. Made on first use and kept.
 
+        Built by counting: each leaf's cells counted, the counts scanned, the
+        cells written, each leaf's in increasing id, which ``_MeshSearch`` stops
+        reading once a cell holding the point is found. Nothing is stored per
+        entry but the cell, in the dataset's ``id_dtype``, and the offsets are
+        ``i32`` where the entries fit.
+
         Returns
         -------
         tuple of tack.Array
             ``(offsets, cells)``, CSR by leaf.
         """
         if "_cell_bins" not in self.__dict__:
-            self._boxes()
+            boxes = self._box_source()
             data = self.data
             n = data.num_cells
             grid = self._coarse_grid()
@@ -972,32 +1186,37 @@ class CellLocator:
             if self.levels == 2:
                 counts = tack.zeros((nbins,), tack.i32)
                 if n:
-                    _coarse_counts(self.lo, self.hi, *grid, _TOLERANCE, counts)
+                    _coarse_counts(boxes, n, *grid, _TOLERANCE, counts)
                 _leaf_dims(counts, *self._units, _CELLS_PER_LEAF, dims, sizes)
                 del counts
             else:
                 dims.fill(1)
                 sizes.fill(1)
             leaf_starts = tack.empty((nbins,), tack.i64)
-            nleaves = exclusive_scan(sizes, leaf_starts, nbins)
+            nleaves = int(exclusive_scan(sizes, leaf_starts, nbins))
             del sizes
-            per_cell = tack.empty((n,), tack.i64)
-            starts = tack.empty((n,), tack.i64)
-            total = 0
+            # Each leaf's cells counted, the counts scanned to the leaves' offsets,
+            # the cells written at them, and each leaf's put in increasing id. Nothing
+            # is kept per entry but the cell, nor anything per cell: the entries and
+            # their offsets in i32 where they fit.
+            counts = tack.zeros((nleaves,), ids.at_least(tack.i32, n))
             if n:
-                _leaves_per_cell(self.lo, self.hi, *grid, dims, _TOLERANCE, per_cell)
-                total = exclusive_scan(per_cell, starts, n)
-            del per_cell
+                _leaf_counts(boxes, n, *grid, dims, leaf_starts, _TOLERANCE, counts)
+            total = _total(counts) if n else 0
             index = ids.at_least(data.id_dtype, max(total, nleaves))
-            keys = tack.empty((total,), ids.at_least(tack.i32, nleaves))
+            offsets = tack.empty((nleaves + 1,), index)
+            exclusive_scan(counts, offsets, nleaves, total=False, close=True)
             cells = tack.empty((total,), data.id_dtype)
             if total:
-                _leaf_entries(self.lo, self.hi, *grid, dims, leaf_starts, _TOLERANCE, starts,
-                              keys, cells)
-            # A leaf's cells in any order: the search ranks its candidates itself.
-            order, offsets = bucket_groups(keys, nleaves, index)
+                fill = counts                   # read: each leaf's next free place
+                fill.fill(0)
+                _leaf_cells(boxes, n, *grid, dims, leaf_starts, _TOLERANCE, offsets,
+                            fill, cells)
+                del fill
+                _sort_leaves(offsets, cells, nleaves, _INSERTION_MAX)
+            del counts, boxes
             self._leaves = (dims, leaf_starts)
-            self._cell_bins = (offsets, gather(cells, order) if total else cells)
+            self._cell_bins = (offsets, cells)
         return self._cell_bins
 
     @on_inputs_device
@@ -1159,7 +1378,7 @@ class CellLocator:
             if tets is not None:
                 tets.fill(-1)
         if m and data.num_cells:
-            self._boxes()
+            boxes = self._kept_boxes()
             nbins = int(np.prod(self.dims))
             keys = tack.empty((m,), tack.i32)
             _point_bins(points, *self._grid(), float(self.slack), keys)
@@ -1170,16 +1389,16 @@ class CellLocator:
                 tack.zeros((1,), tack.u8, device=self._device), 0)
             for write in (0, 1):
                 if self.polyhedral:
-                    _for_cells(_test_points_in_polyhedra, data, True, points, self.lo,
-                               self.hi, starts, order, *self._grid(), _TOLERANCE,
+                    _for_cells(_test_points_in_polyhedra, data, True, points, *boxes,
+                               starts, order, *self._grid(), _TOLERANCE,
                                data.num_cells, write, found, tets, pcs, *self._moved(),
                                *marks)
                     # A mixed mesh's shapes, which rank with them by the atomic.
-                    _for_cells(_test_points, data, False, points, self.lo, self.hi, starts,
+                    _for_cells(_test_points, data, False, points, *boxes, starts,
                                order, *self._grid(), _TOLERANCE, data.num_cells, write,
                                found, pcs, *marks)
                 else:
-                    for_each(_test_points, data, "cells", points, self.lo, self.hi, starts,
+                    for_each(_test_points, data, "cells", points, *boxes, starts,
                              order, *self._grid(), _TOLERANCE, data.num_cells, write, found,
                              pcs, *marks)
             if want_held:
@@ -1272,6 +1491,17 @@ def _structured(data):
                            (0.0, 0.0, 0.0), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
                            (low, high))
     return None
+
+
+#: Keep every mesh's boxes, as before #720's D7 (for measuring the two against
+#: each other); otherwise only a curved geometry's.
+_KEEP_BOXES = False
+
+
+def _keeps_boxes(data):
+    """Whether a locator keeps ``data``'s cell boxes: a curved geometry's, whose
+    boxes hold the cells' control points, a Bernstein conversion each."""
+    return _KEEP_BOXES or getattr(data.geometry.space, "order", 1) != 1
 
 
 @on_inputs_device

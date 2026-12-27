@@ -327,10 +327,12 @@ what it gives box by box:
   `cell_geometry`, `cell_quality`, `project`, `gradients`, `flow_quantities`.
   Each gives a field on the box set, which `amr.with_field` puts on the boxes.
 - **Finite differences:** `finite_differences` of point or cell data, orders 2, 4
-  and 6, first and second derivatives, over the box set grown by `order // 2`
-  ghost cells (`amr.box_set(layers=n)`, the hierarchy's ghost layer as one box
-  set), so the stencils cross box faces instead of turning one-sided there: each
-  box's points as the box grown by `ghost_cells` gives them.
+  and 6, first and second derivatives, each box's points (cells) as the box grown
+  by `order // 2` ghost cells (`ghost_cells`) gives them, so the stencils cross box
+  faces instead of turning one-sided there. No grown box set is made: a stencil
+  reads a neighbour outside its box where it is, a sibling's or the coarser
+  level's, by the rules `ghost_cells` fills ghosts with (over MPI ranks, from a
+  halo of the one field).
 - **Integrals:** `integrate`, each region counted once, at its finest level (the
   box set masks refined cells); over MPI ranks the ranks' sums added.
 - **New geometry:** `threshold`, `contour`, `slice`, `slice_plane`, `clip`,
@@ -362,7 +364,8 @@ is its side 0, as on any mesh, even on a box's lower boundary.
 Given the hierarchy itself, they work across boxes and levels:
 
 - **`upwind_flux(amr, name, velocity)`** reads each face's two cells across box
-  faces, from a sibling or the coarser level, so the two copies of a face siblings
+  faces, from a sibling or the coarser level, where they are (as
+  `finite_differences` reads its neighbours), so the two copies of a face siblings
   share agree.
 - **The reflux.** `net_flux`, `divergence` and `perot` of the hierarchy replace a
   coarse face against a finer level with the fine faces over it: their sum, so what

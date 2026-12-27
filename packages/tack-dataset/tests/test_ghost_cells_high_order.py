@@ -12,8 +12,6 @@ import pytest
 import tack
 import tack.dataset as td
 
-pytestmark = pytest.mark.quick
-
 
 @pytest.fixture(autouse=True)
 def _f64(f64_backend):

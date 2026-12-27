@@ -49,8 +49,11 @@ Each works on a vector too, component by component.
 ## Constants
 
 A kernel does not see ordinary Python variables outside it. Pass them as arguments, or
-declare a number that never changes with `tack.constant`. The names `math.pi`, `math.e`
-and `math.tau` also work.
+declare a number that never changes with `tack.constant`. These names
+also work:
+
+- `math.pi`, `math.e`, `math.tau`, `math.inf` and `math.nan`
+- `np.pi`, `np.e`, `np.euler_gamma`, `np.inf` and `np.nan`
 
 ## Functions
 

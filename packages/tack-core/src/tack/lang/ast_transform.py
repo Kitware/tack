@@ -729,7 +729,7 @@ class KernelTransformer(
         named = self._named_constant(node)
         if named is not None:
             return named
-        # math.pi, math.e and math.tau are literals too
+        # math.pi, np.inf and the like are literals too
         value = self._call_bindings.math_constant(node)
         if value is not None:
             return ir.IRConstant(value)

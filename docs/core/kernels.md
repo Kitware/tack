@@ -239,8 +239,12 @@ assert np.allclose(x.numpy(), 0.99 * 0.01)
 The kernel reads `DT` as if it were the literal `0.01`. A constant is still a
 Python number, so host code uses it too, as `tack.zeros((GRID,))` does.
 Constants work from other modules (`from params import DT`) and inside
-[device functions](device-functions.md). `math.pi`, `math.e` and `math.tau`
-work without declaring them.
+[device functions](device-functions.md).
+
+The constants of Python's `math` and of NumPy work without declaring them:
+`math.pi`, `math.e`, `math.tau`, `math.inf` and `math.nan`, and `np.pi`,
+`np.e`, `np.euler_gamma`, `np.inf` and `np.nan`. Infinity is where a search for
+a smallest value starts: `d = math.inf`, then `d = min(d, ...)`.
 
 A second argument gives a constant a type. That matters for integer
 arithmetic that must wrap at a width, and for double-precision values:

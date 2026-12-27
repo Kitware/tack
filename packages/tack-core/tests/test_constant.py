@@ -235,6 +235,93 @@ def test_math_module_constants(backend):
 
 
 @tack.kernel
+def numpy_constants(out, n):
+    for i in range(n):
+        out[5 * i] = np.pi
+        out[5 * i + 1] = np.e
+        out[5 * i + 2] = np.euler_gamma
+        out[5 * i + 3] = -np.inf
+        out[5 * i + 4] = np.nan
+
+
+def test_numpy_module_constants(backend):
+    out = tack.empty((10,))
+    numpy_constants(out, 2)
+    want = [np.pi, np.e, np.euler_gamma, -np.inf, np.nan]
+    np.testing.assert_allclose(out.numpy(), want * 2, rtol=1e-6)
+
+
+@tack.func
+def nearer(d, a, b):
+    return min(d, abs(a - b))
+
+
+@tack.kernel
+def nearest(x, out):
+    for i in range(len(x)):
+        d = math.inf
+        for j in range(len(x)):
+            if i != j:
+                d = nearer(d, x[i], x[j])
+        out[i] = d
+
+
+@tack.kernel
+def missing(out, n):
+    for i in range(n):
+        out[i] = math.nan
+
+
+def test_infinity_and_nan_of_math(backend):
+    """`math.inf` starts a minimum and `math.nan` marks a missing value; both
+    were a NameError that called ``math`` an unassigned name."""
+    out = tack.empty((3,))
+    nearest(tack.array([0.0, 1.0, 5.0]), out)
+    np.testing.assert_array_equal(out.numpy(), [1.0, 1.0, 4.0])
+    one = tack.empty((1,))
+    nearest(tack.array([2.0]), one)
+    assert one[0] == math.inf
+    missing(out, 3)
+    assert np.isnan(out.numpy()).all()
+
+
+def test_module_constants_take_the_type_beside_them(backend):
+    """An untyped literal: beside f64 values the constant is a double."""
+    if not tack.runtime.dispatch.get_backend().supports_f64:
+        pytest.skip("backend has no f64")
+    out = tack.empty((5,), tack.f64)
+    numpy_constants(out, 1)
+    np.testing.assert_array_equal(out.numpy(), [np.pi, np.e, np.euler_gamma, -np.inf, np.nan])
+
+
+class Settings:
+    inf = 3.0
+
+
+settings = Settings()
+
+
+@tack.kernel
+def not_a_module(out):
+    for i in range(len(out)):
+        out[i] = settings.inf
+
+
+@tack.kernel
+def not_a_constant(out):
+    for i in range(len(out)):
+        out[i] = np.little_endian
+
+
+@pytest.mark.parametrize("kernel", [not_a_module, not_a_constant])
+def test_only_the_modules_own_constants(kernel):
+    """An object's attribute of the same name, and another name of the module,
+    are captures of Python values still."""
+    with pytest.raises(NameError):
+        kernel(tack.empty((2,)))
+
+
+@tack.kernel
 def scaled_rows(grid, out, n, scale):
     for i, j in tack.ndindex(n, n):
         out[i, j] = grid[i, j] * scale + grid.shape[1]

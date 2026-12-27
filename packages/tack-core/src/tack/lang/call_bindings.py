@@ -13,12 +13,18 @@ import builtins
 import math
 from types import ModuleType
 
+import numpy as np
+
 from tack.lang.func import Func
 
 _UNBOUND = object()
 _DYNAMIC = object()
 _METHODS = {'dot', 'cross', 'norm', 'norm_sqr', 'normalized', 'sum', 'min', 'max', 'sample',
             'transpose', 'trace', 'determinant', 'inverse', 'outer_product'}
+
+# The numbers of `math` and NumPy that kernels read as literals.
+_MODULE_CONSTANTS = {math: ('pi', 'e', 'tau', 'inf', 'nan'),
+                     np: ('pi', 'e', 'euler_gamma', 'inf', 'nan')}
 
 
 class CallBindings:
@@ -77,14 +83,17 @@ class CallBindings:
         return _DYNAMIC
 
     def math_constant(self, node):
-        """The value of ``math.pi``, ``math.e`` or ``math.tau``, else None."""
+        """The value of a constant of `math` or NumPy (``math.pi``, ``np.inf``:
+        `_MODULE_CONSTANTS`), else None."""
         if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                and node.attr in ('pi', 'e', 'tau')):
+                and any(node.attr in names for names in _MODULE_CONSTANTS.values())):
             return None
         parent = self.resolve(node.value)
         # AST-only callers have no Python namespace; accept the usual name.
-        if parent is math or (parent is _UNBOUND and node.value.id == 'math'):
-            return getattr(math, node.attr)
+        if parent is _UNBOUND and node.value.id == 'math':
+            parent = math
+        if isinstance(parent, ModuleType) and node.attr in _MODULE_CONSTANTS.get(parent, ()):
+            return getattr(parent, node.attr)
         return None
 
     def device_func(self, node):

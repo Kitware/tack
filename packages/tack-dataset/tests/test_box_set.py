@@ -662,6 +662,7 @@ def test_the_box_table_is_kept_counted_and_released(monkeypatch):
         size = sum(v.nbytes for v in vars(table).values() if isinstance(v, tack.Array))
         del table
         gc.collect()
+        tack.sync()                 # Metal's queued launches hold their small arrays
         kept = tack.memory_info().live
         assert amr.release_search() is amr
         gc.collect()

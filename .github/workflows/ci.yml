@@ -308,8 +308,9 @@ jobs:
     # In four, evenly dealt, 15-26 min by 2026-12-23, and 30 on a slow runner
     # (cancelled #731's queue run), with a fifth more tests about to merge. In
     # five, 12-30 min by 2026-12-26: share 4 ran up to twice as long as the
-    # others, the table's times being another machine's, and was cancelled on
-    # #811 and in #667's queue run. The table now holds these runners' times.
+    # others, the table's times being off for several files, and was cancelled
+    # on #811 and in #667's queue run. In six, with the times taken again on 4
+    # CPUs a share, 14-17 min by the times in two of these runners' logs.
     timeout-minutes: 30
     env:
       TACK_REQUIRE_CLANG: "1"

@@ -43,14 +43,24 @@ element, without an error (seen in f32 point gradients of wedges on AMD's Zen 1
 and Zen 2); kernels are now compiled so that it cannot. HIP compiles
 through comgr, about four times faster, and works with ROCm 7.2.
 
-Seven changes break code written for 0.8, and they lead the Changed section. Six
+Eight changes break code written for 0.8, and they lead the Changed section. Six
 are the data model's guards: a topology's derived structure is sealed, the
 arrays it keeps as given are handed over read-only, its attributes cannot be
 reassigned, an array sent through `Blocks.exchange` becomes read-only to its
 sender, a `World` transport's `_exchange` takes `keep`, and `update_ghosts`
-refuses a field over a read-only array. The seventh removes what 0.8
+refuses a field over a read-only array. The seventh is what a mesh's faces keep:
+`rows`, `sides`, `side_slot` and `side_orientation` are computed as they are
+read, without an array's `.shape` or slices, and the small numbers beside them
+are `i8`, whose NumPy arithmetic can overflow. The eighth removes what 0.8
 deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
 `import tack_expr`.
+
+Validated on macOS (CPU, and Metal on an M1 Max) and Linux (CUDA on an A100, HIP
+on an MI210), with each GPU also the default device of the dataset and rendering
+tests. The CUDA and HIP rounds ran debug mode, every new array filled with
+`0xFF`, 64-bit ids and the disk cache twice too. CI runs the suite on Linux's
+CPU, over MPI included, and the quick tests on CUDA, HIP and Level Zero. Windows
+was not part of this release's validation.
 
 ### Added
 
@@ -453,6 +463,14 @@ deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
   `num_points`, `num_cells`, `id_dtype`, `point_dims`, the polyhedral, polygon
   and polyline arrays) are read-only properties: reassigning one raises
   `AttributeError` (#323).
+- **Breaking:** a topology's face arrays `rows`, `sides`, `side_slot` and
+  `side_orientation` are computed as they are read (`tack.arrays`' implicit
+  arrays), not stored: kernels index them as before, and `len`, `.numpy()` and
+  the reductions work, but they have no `.shape`, slices, `.copy()`,
+  `.reshape()`, `.astype()` or DLPack export. `tack.arrays.materialize(faces.rows)`
+  is a stored array of the same values. `kinds`, `side_slot`, `side_orientation`
+  and the edges' `side_sign` are also `i8`, not `i32`, so NumPy arithmetic on them
+  can overflow where it did not: `faces.side_slot.numpy().astype(np.int32)`.
 - **Breaking:** what 0.8 deprecated for removal in 0.9 is removed:
   `vtk_to_dataset(..., polyhedral="split")` (the default reads the polyhedra beside
   the shaped cells in one `UnstructuredTopology`), `polyhedral=True` and `False`
@@ -1092,6 +1110,12 @@ deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
 - `subdivide` no longer refuses outputs of 179 to 268 million hexahedra (to 537
   million tetrahedra): it gave its topology i32 ids, which the topology's 12 ids a
   cell passed.
+- `vtk_to_dataset` reads a grid of f64 points with a device without f64 the
+  default (Metal, Intel's Arc A770): `merge_points=True` compares the points by
+  their bits there rather than holding them in f64, and on a discrete GPU without
+  f64 the conversion runs on the host, as it does for polyhedra, rather than
+  copying f64 points to the device. Both raised a `TypeError` (f64 arrays on a
+  device without f64).
 
 ## 0.8.0 — 2026-12-06
 

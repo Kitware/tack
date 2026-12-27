@@ -92,10 +92,11 @@ def test_derived_structure_is_sealed(backend):
     for array in derived:
         with pytest.raises((RuntimeError, ValueError), match="sealed"):
             _zero(array._scalar_view())
-    # A copy writes; an export is read-only.
+    # A copy writes; an export is read-only (NumPy imports no discrete GPU's memory).
     copy = faces.half_sides.copy()
     copy.fill(0)
-    assert not np.from_dlpack(faces.boundary()).flags.writeable
+    if backend in ("cpu", "metal"):
+        assert not np.from_dlpack(faces.boundary()).flags.writeable
 
 
 def test_what_a_constructor_converts_is_sealed(backend):

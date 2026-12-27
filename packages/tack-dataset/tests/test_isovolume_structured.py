@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from test_box_set import hierarchy
 from test_clip_structured import _grid, _plane
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -142,7 +143,7 @@ def test_random_values_cross_the_whole_range_in_most_cells():
     the slots of the cells each side."""
     data = td.uniform_grid((12, 10, 9))
     rng = np.random.default_rng(0)
-    data.fields["s"] = td.Field(td.H1(data), tack.array(rng.random(data.num_points)))
+    data.fields["s"] = td.Field(td.H1(data), tack.array(rng.random(data.num_points), _real()))
     for lo, hi in ((0.45, 0.55), (0.2, 0.8), (0.49, 0.5)):
         ours, theirs, ran = _both(data, "s", lo, hi)
         assert ran["second"]
@@ -225,7 +226,7 @@ def test_joined_connectivity_can_need_wider_ids(monkeypatch):
 
     data = td.uniform_grid((5, 4, 3))
     rng = np.random.default_rng(573)
-    data.fields["s"] = td.Field(td.H1(data), tack.array(rng.random(data.num_points)))
+    data.fields["s"] = td.Field(td.H1(data), tack.array(rng.random(data.num_points), _real()))
     # One clip fits this limit. The second can split its pieces again.
     monkeypatch.setattr(ids, "LIMIT", 2000)
     ours, theirs, ran = _both(data, "s", 0.45, 0.55)
@@ -233,7 +234,7 @@ def test_joined_connectivity_can_need_wider_ids(monkeypatch):
     _same(ours, theirs)
 
 
-def test_f64_positions_and_an_f32_field_decide_each_end_alike():
+def test_f64_positions_and_an_f32_field_decide_each_end_alike(f64_backend):
     """Positions in f64 and the range field in f32, with points at exactly
     f32(lo), which is below lo itself: the cell pass, whose kernel has no f64
     array, compares f32(lo) and counts such a point at least lo; a slot kernel

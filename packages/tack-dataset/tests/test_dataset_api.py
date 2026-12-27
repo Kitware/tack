@@ -19,6 +19,7 @@ import weakref
 
 import numpy as np
 import pytest
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -1249,7 +1250,7 @@ def test_vtk_cells_tack_has_no_shape_for_are_refused_when_read():
                        [.5, 1, 0], [0, .5, 0], [.5, .5, 0]], np.float64)
     grid = vtk.vtkUnstructuredGrid(points=vtk.vtkPoints(data=points))
     grid.cells = (28, vtk.vtkCellArray(offsets=np.array([0, 9]), connectivity=np.arange(9)))
-    quad = vtk_to_dataset(grid, dtype=tack.f64)
+    quad = vtk_to_dataset(grid, dtype=_real())
     assert quad.geometry.space == td.H1(quad, order=2)
     nodes = quad.geometry.values.numpy() + np.asarray(quad.origin)       # all nine
     np.testing.assert_allclose(nodes[np.lexsort(nodes.T)], points[np.lexsort(points.T)])
@@ -1267,7 +1268,7 @@ def test_vtk_cells_tack_has_no_shape_for_are_refused_when_read():
 
 
 @needs_vtk
-def test_collapsed_hexahedra_are_the_shapes_they_collapse_to():
+def test_collapsed_hexahedra_are_the_shapes_they_collapse_to(f64_backend):
     """Finite-element files write wedges, pyramids and tetrahedra as hexahedra with
     corners repeated; they come across as those shapes, of the same volume as
     VTK measures the hexahedra, beside a hexahedron that stays one."""

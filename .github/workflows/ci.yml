@@ -298,15 +298,18 @@ jobs:
   # files are in the quick tier, all but some of test_viskores_datasets.py's
   # tests (the wiki's CI test management plan, step 2).
   tests:
-    name: tests (py${{ matrix.python-version }}, ${{ matrix.shard }}/5)
+    name: tests (py${{ matrix.python-version }}, ${{ matrix.shard }}/6)
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.selected != 'none'
     runs-on: ubuntu-latest
-    # The suite in five shares (conftest's --shard, by test-durations.json), each
+    # The suite in six shares (conftest's --shard, by test-durations.json), each
     # serial: whole, it took 25-35+ min by 2026-10-29 (35 cancelled #212's py3.11
     # run); in three shares, 17-28 min a share by 2026-11-02, after #259 and #260.
     # In four, evenly dealt, 15-26 min by 2026-12-23, and 30 on a slow runner
-    # (cancelled #731's queue run), with a fifth more tests about to merge.
+    # (cancelled #731's queue run), with a fifth more tests about to merge. In
+    # five, 12-30 min by 2026-12-26: share 4 ran up to twice as long as the
+    # others, the table's times being another machine's, and was cancelled on
+    # #811 and in #667's queue run. The table now holds these runners' times.
     timeout-minutes: 30
     env:
       TACK_REQUIRE_CLANG: "1"
@@ -318,7 +321,7 @@ jobs:
         python-version: >-
           ${{ fromJSON(github.event_name == 'pull_request'
           && '["3.13"]' || '["3.11", "3.12", "3.13"]') }}
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v7
@@ -381,7 +384,7 @@ jobs:
       # only a run of every test, since a selection's record is partial.
       - name: Run the suite
         env:
-          SHARD: ${{ matrix.shard }}/5
+          SHARD: ${{ matrix.shard }}/6
           RECORD: ${{ matrix.python-version == '3.13' && needs.changes.outputs.selected == 'all' }}
           SELECTION: ${{ needs.changes.outputs.selection }}
         run: |

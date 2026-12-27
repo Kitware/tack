@@ -210,7 +210,7 @@ def test_a_budget_spills_the_least_recently_used_and_host_reads_leave_them_spill
     assert _root(arrays[0])._spilled and tack.memory_info(device).restores == 0
 
 
-def test_a_launch_restores_its_spilled_arguments(device):
+def test_a_launch_restores_its_spilled_arguments(device, no_debug):
     _budget_for(device, 3)
     a, b, c, d = _arrays(device, 4)
     assert _root(a)._spilled
@@ -345,9 +345,11 @@ def test_concurrent_launches_and_allocations_under_a_budget(device):
             a, b = _arrays(device, 2, start=2 * k)
             out = tack.empty(N, device=device)
             together.wait(timeout=60)
-            for _ in range(10):
-                _add(a, b, out)
-                tack.empty(N, device=device)
+            # CUDA's context is current only on the thread that made the device.
+            with _root(out).thread_binding():
+                for _ in range(10):
+                    _add(a, b, out)
+                    tack.empty(N, device=device)
             np.testing.assert_array_equal(out.numpy(), _values(2 * k) + _values(2 * k + 1))
         except BaseException as error:
             errors.append(error)
@@ -450,7 +452,7 @@ def test_setting_a_budget_below_what_is_live_spills_at_once(small):
         np.testing.assert_array_equal(a.numpy(), _values(k))
 
 
-def test_counts_stay_balanced(small):
+def test_counts_stay_balanced(small, no_debug):
     arrays = _arrays(small, 6)
     _add(arrays[0], arrays[1], arrays[2])
     del arrays

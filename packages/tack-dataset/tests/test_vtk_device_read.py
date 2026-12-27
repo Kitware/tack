@@ -328,6 +328,46 @@ def test_the_cpu_and_metal_keep_the_host_conversion(monkeypatch):
     assert "metal" not in _device_read.DEVICE_TYPES
 
 
+class _DeviceCPUWithoutF64(_DeviceCPU):
+    """A discrete GPU without f64, as Intel's Arc A770 is."""
+
+    def __init__(self):
+        super().__init__()
+        self.supported_dtypes = frozenset(d for d in self.supported_dtypes
+                                          if d is not tack.f64)
+
+
+@pytest.mark.parametrize("merge", [None, True])
+def test_f64_points_on_a_gpu_without_f64_take_the_host_conversion(monkeypatch, merge):
+    """A grid of shapes on f64 points, read with a discrete GPU without f64 the
+    default: the device path cannot take the points there and leaves them to the
+    host conversion, which merges them by their bits. Both raised (f64 arrays on
+    a device without f64)."""
+    import vtkmodules.vtkCommonDataModel as dm
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkFiltersSources import vtkCellTypeSource
+
+    from tack.interop.vtk import _device_read, vtk_to_dataset
+
+    grid = vtkCellTypeSource(cell_type=dm.VTK_HEXAHEDRON, blocks_dimensions=(3, 3, 3))()
+    grid.points = vtkPoints(data=np.asarray(grid.points.data, np.float64))
+    grid.point_data["T"] = np.asarray(grid.points.data)[:, 0].copy()
+    whole = grid.number_of_points
+    if merge:
+        grid = _repeated(grid)
+        assert grid.number_of_points > whole
+    device = dispatch.as_device(_DeviceCPUWithoutF64())
+    tack.set_default_device(device)
+    try:
+        expected = vtk_to_dataset(grid, merge_points=merge)
+        monkeypatch.setattr(_device_read, "DEVICE_TYPES", (*_device_read.DEVICE_TYPES, "cpu"))
+        got = vtk_to_dataset(grid, merge_points=merge)
+    finally:
+        tack.set_default_device("cpu")
+    assert got.num_points == whole
+    _assert_same(expected, got, device)
+
+
 def test_a_tolerance_of_one_is_not_an_exact_merge(on_device):
     """``merge_points=1.0`` is a tolerance, though ``1.0 == True``: the host
     conversion merges points 0.5 apart, so the device path, which merges exactly,

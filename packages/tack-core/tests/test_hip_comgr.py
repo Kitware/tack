@@ -378,7 +378,8 @@ def test_comgr_is_shown_the_headers_it_lost(tmp_path, monkeypatch, found):
     assert named == [False, True, True] and hip_comgr.comgr() is lib
 
 
-def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch):
+def test_missing_headers_warn_once_and_switch_to_hiprtc(hip_device, monkeypatch,
+                                                        no_disk_cache):
     lib = hip_comgr.comgr() or hip_comgr._load()
     if lib is None:
         pytest.skip("comgr is not available")

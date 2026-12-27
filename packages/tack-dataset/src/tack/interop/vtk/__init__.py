@@ -374,7 +374,10 @@ def _owned(host, element):
     scalar = element.scalar_dtype if hasattr(element, "scalar_dtype") else element
     from tack.runtime.dispatch import get_backend
 
-    if (get_backend().name != "cpu" or not isinstance(host, np.ndarray)
+    # The CPU's memory, not a backend named "cpu": one of its own memory domain
+    # (another device, as the tests simulate one) takes a copy.
+    if (get_backend().memory_domain != tack.device("cpu")._backend.memory_domain
+            or not isinstance(host, np.ndarray)
             or not host.flags.c_contiguous or host.dtype != np.dtype(scalar.numpy_dtype)):
         return None
     return tack.array_from_ptr(host, (host.shape[0],), element, device="cpu", writable=True)
@@ -1895,6 +1898,7 @@ def _merged_grid(grid, tolerance):
 
     from tack.dataset import ids, point_cloud
     from tack.dataset.algorithms.merge_points import _equal_labels, _merged_ids, _numbered_roots
+    from tack.runtime.dispatch import get_backend
 
     n = grid.number_of_points
     x = np.asarray(grid.GetPoints().GetData())
@@ -1902,7 +1906,11 @@ def _merged_grid(grid, tolerance):
     if float(tolerance) == 0 and n:
         # Equal coordinates: sorted, from VTK's own array, without a point cloud.
         dtype = ids.at_least(tack.i32, n + 1)
-        labels = _equal_labels(tack.array(x, tack.vec3(exact)), dtype, host=x)
+        # f64 positions where the device has no f64: compared by their bits.
+        positions = (tack.array(x, tack.vec3(exact))
+                     if exact == tack.f32 or get_backend().supports_f64 else None)
+        labels = _equal_labels(positions, dtype, host=x)
+        del positions
         new_id, kept, count = _numbered_roots(labels, n, dtype)
     else:
         new_id, kept, count = _merged_ids(point_cloud(x, origin=(0.0, 0.0, 0.0),

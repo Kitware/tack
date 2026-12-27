@@ -12,6 +12,7 @@ from math import comb, factorial
 
 import numpy as np
 import pytest
+from test_structured_incidence import _real
 
 import tack
 import tack.dataset as td
@@ -107,7 +108,7 @@ def _tetrahedra(seed=None):
     """A grid's tetrahedra; with ``seed``, each with its corners renumbered by a
     random even permutation (its orientation kept), so a shared face meets its two
     cells in every one of its orientations."""
-    grid = td.uniform_grid((4, 4, 4), spacing=(0.4, 0.4, 0.4), dtype=tack.f64)
+    grid = td.uniform_grid((4, 4, 4), spacing=(0.4, 0.4, 0.4), dtype=_real())
     tets = td.tetrahedralize(grid)
     if seed is None:
         return tets
@@ -270,7 +271,7 @@ def _curved(order, seed=11):
     data = _tetrahedra(seed=seed)
     space = (td.H1(data, order=order, basis="equispaced") if order > 2
              else td.H1(data, order=2))
-    data.geometry = td.interpolate(data, _bend, space, dtype=tack.vec3(tack.f64))
+    data.geometry = td.interpolate(data, _bend, space, dtype=tack.vec3(_real()))
     data.fields["u"] = td.interpolate(data, _bowl, space)        # at the curved nodes
     return data
 

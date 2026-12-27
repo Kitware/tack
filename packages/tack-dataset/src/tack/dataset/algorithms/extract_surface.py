@@ -1140,22 +1140,19 @@ def _boundary_of(piece):
     n = piece.num_cells
     marks = piece.ghosts.cells.numpy() if piece.ghosts is not None and \
         piece.ghosts.cells is not None else np.zeros(n, np.uint8)
-    if hasattr(faces, "rows") and isinstance(faces.rows, arrays._Implicit):
-        # Computed tables (a structured grid's): the boundary's faces alone, computed.
+    if hasattr(faces, "rows"):
+        # The boundary's faces alone, read where they are (computed, on a mesh's
+        # side map), rather than every face's copied to the host to pick from.
         rows = np.asarray(arrays.to_host(arrays.Permutation(on_device, faces.rows)),
                           np.int64).reshape(-1, 4)
         sizes = (rows >= 0).sum(axis=1)
         points = rows[rows >= 0]
         cells = np.asarray(arrays.to_host(arrays.Permutation(on_device, faces.sides)),
                            np.int64).reshape(-1, 4)[:, 0]
-    elif hasattr(faces, "rows"):
-        rows = np.asarray(arrays.to_host(faces.rows), np.int64).reshape(-1, 4)[ids]
-        sizes = (rows >= 0).sum(axis=1)
-        points = rows[rows >= 0]
-        cells = np.asarray(arrays.to_host(faces.sides), np.int64).reshape(-1, 4)[ids, 0]
         # Beside shapes, a polyhedron's face of more than four points has no row:
         # its points are the topology's (a polyhedral face keeps its stored id).
-        polygon = np.asarray(arrays.to_host(faces.kinds)).reshape(-1)[ids] == shapes.POLYGON
+        polygon = np.asarray(arrays.to_host(arrays.Permutation(on_device, faces.kinds))
+                             ).reshape(-1) == shapes.POLYGON
         if polygon.any():
             face_offsets = np.asarray(arrays.to_host(topology.face_offsets), np.int64)
             face_points = np.asarray(arrays.to_host(topology.face_points), np.int64)

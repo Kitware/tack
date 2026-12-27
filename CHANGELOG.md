@@ -420,6 +420,13 @@ deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
 - Examples in the docstrings of the functions kernels call (`tack.atomic_add`,
   `tack.local_array`, `tack.math`, `tack.random` and others), and docstrings for
   `tack.random`'s NumPy mirrors.
+- `AMRDataSet.release_search()` frees the search structures filters keep on a
+  hierarchy: the search through its levels' lattices of `probe`, `advect` and
+  `streamlines`; over MPI ranks, every rank's boxes, the layout of advection's
+  halo and the halo's values received for a velocity Tack wrote; and the table of
+  every rank's boxes that `ghost_cells`, `contour`, `average_down`,
+  `extract_surface`, `project` and the other box lookups share. They are counted
+  by `tack.memory_info`, and the next call makes them again.
 
 ### Changed
 
@@ -829,6 +836,88 @@ deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
   0.02 s on both); on AMR-Wind every field's integrals peak at 5 MB a rank rather
   than 920 MB. Point data takes about a tenth longer on the image and a fifth on
   the M6 (0.90 to 1.01 s, 2.80 to 3.36 s).
+- `advect` and `streamlines` through an AMR hierarchy read its boxes' values
+  and marks where they are, through a table of the boxes' arrays where each box
+  holds its own, never joined into a copy. Over MPI ranks the halo of other
+  ranks' boxes is exchanged whole where it fits the memory there is (a budget
+  less what is live, else three quarters of the free memory), else in rounds
+  into one array; the halo's layout is kept a part each, not a row each. The
+  paths are the same, bit for bit. AMR-Wind's streamlines on 4 ranks, 1,000
+  seeds of 200 steps: what the hierarchy keeps went from 31 to 6 MB a rank
+  (52 to 6 with steps of 1 s) and a warm call from 1.20 to 1.06 s; under a
+  budget that takes 4 rounds, the largest rank's peak went from 441 to 323 MB
+  (1.37 s), and with steps of 1 s in 5 rounds from 894 to 613 MB (2.28 s).
+- The table of boxes a hierarchy keeps for its filters is sized by the boxes:
+  each level's bins cover its boxes' bounding box, at most 16 a box, not the
+  level's domain. On AMR-Wind (15,598 boxes, 4 ranks) it went from 17.3 to 2.0
+  MB a rank, and from 49 to 23 ms to make; the outputs and the searches' cost
+  are unchanged.
+- `contour` of an AMR hierarchy's cell field reads the boxes' values and marks
+  where they are, with the halo of other ranks' boxes beside them, never joined
+  into a copy. Over ranks it fetches the halo of the field it crosses alone,
+  and the fields it carries only for the halo cells its surface uses. Its dual
+  cells are counted in a byte a cell and placed by chunks of 256 cells, with no
+  start or new id stored a cell. The surface is the same, bit for bit. A
+  synthetic hierarchy of 37.7M cells with five fields: the peak went from 307 to
+  91 MB in one process, and from 768 to 89 MB a rank on 4 ranks.
+- `finite_differences` of an `AMRDataSet` at orders 4 and 6, and order 2's second
+  derivatives, grows a few boxes at a time into a scratch of about 10 MB and takes
+  their stencils from it, rather than finding a neighbour anew at every read
+  outside a box (#752): the same values, bit for bit. On AMR-Wind over 4 ranks,
+  once compiled, order 4's second derivatives take 7.1 s rather than 16.6 s
+  reading in place (11.9 s on grown boxes, before #718's D5), order 6's 9.5 s
+  rather than 29.2 s (18.6 s), for 9 MB more a rank at the peak. Their kernels
+  compile faster too: a first call for the second derivatives of a point field at
+  order 2 goes from 27 s to 2.5 s on the CPU.
+- `probe` of an AMR hierarchy over MPI ranks searches each rank's boxes by their
+  levels' lattices, as one process does, rather than probing box by box: the
+  same values, bit for bit (AMR-Wind on 4 ranks, 100,000 points a rank: 0.24 s
+  against 46 s).
+- `voxelize` over ranks that all give the same image samples a share of its
+  voxels on each rank and gathers the shares, rather than every rank sampling
+  every voxel, and probes a hierarchy through its search prepared once, 2**20
+  samples at a time: the same voxels, bit for bit (AMR-Wind on 4 ranks, a
+  127x103x63 image: 14 s against 320 s, a peak of 168 MB a rank against 735).
+- A mesh's faces are kept as a side map, as VTK's `vtkUnstructuredGridSideMap` keeps
+  them (#720, the filters' memory plan's D3b): what is stored is each (cell, local
+  face)'s face, `side_face`, and slot and orientation, a byte (`side_info`), each
+  face's two half-sides, `half_sides`, a half-side's id `cell * 8 + local face` (a
+  mixed mesh's polyhedral faces keep their sides stored too), and each face's
+  `kinds`, a byte. `rows`, `sides`, `side_slot` and `side_orientation` are
+  implicit arrays (`tack.arrays`)
+  computed from them, the cells' points and their shapes' face tables: the same
+  values as before, element for element, which filters read as they did, with the
+  same outputs. A structured grid's faces are unchanged.
+
+  On the M6 wing (47M cells, 105M faces) the faces keep 2.0 GB (4.7 before) and
+  derive in 3.5 s warm, peaking at 4.5 GB (3.5 s, 4.7 GB). `face_geometry` and
+  `face_centers` of an unstructured mesh read each face's points through the cell
+  on its side 0, walking the cells in order (#780), and no longer make the faces'
+  groups by shape: warm on 32 CPU threads, `face_geometry` takes 0.41 s (0.48) and
+  `face_centers` 0.54 s (0.48), each peaking at its output's size (1.68 GB and
+  1.26 GB, from 2.11 GB and 1.69 GB); `boundary_faces`, `jump` and `net_flux` take
+  as long as before.
+- `subdivide` numbers the lattice points by their keys without sorting them: where
+  every cell holding a point gives it the same bits (no `L2` or other evaluated
+  field; above level 1, no pyramid and an `H1` geometry), the keys used are flagged,
+  a byte a key, and scanned, and nothing is stored per (cell, node) entry. The
+  others, and contour's exact crossings, sort every entry's key as before. Outputs
+  are the same, bit for bit. On a 320³ image `subdivide` peaks at 2.2 GB for its
+  2.0 GB output (12.9 GB before) and a call takes 1.0 s (7.3) (#720, the filters'
+  memory plan's D9).
+- `subdivide` of an AMR hierarchy sizes its output first and writes each box's
+  result into it as the box is cut: on AMR-Wind a rank peaks at its 3.1 GB output
+  (6.3 GB before), in half the time (#718, the AMR filters' memory plan's D12).
+  `box_set.appended` writes its pieces the same way (`box_set.Appending`).
+- `tetrahedralize` and `triangulate` count the pieces that repeat a point by batches
+  of 256, with nothing stored a piece, and `tetrahedralize` checks none on a
+  structured grid or an AMR box set, whose cells' corners are distinct points. The
+  pieces' ids are written in the type their topology keeps, not converted into it.
+  On a 320³ image the peak is 3.2 GB for 2.5 GB of tetrahedra (5.2 before); on
+  AMR-Wind, carrying one field, 7.9 GB a rank for 7.1 (11.3).
+- `statistics` sums each power of the values without an array of each: on a GPU's
+  f32 values as they are computed, elsewhere through one array reused for every
+  power (three before, five with weights). The sums are the same bits.
 
 ### Fixed
 
@@ -995,6 +1084,14 @@ deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
   `TACK_NO_ELEMENT_FENCE=1` turns it off.
 - Dataset API reference: `H1`'s argument for higher orders on triangles,
   tetrahedra and wedges is `basis="equispaced"`, not `nodes=`.
+- Reading a CUDA array to the host touches the new host array's pages before the
+  copy: on a GB10, copying 64 MB into untouched pages ran at 0.1 GB/s, and now
+  takes 4 ms.
+- `tack.expr` splits an expression into tokens in time linear in its length; it
+  copied the rest of the text at each token.
+- `subdivide` no longer refuses outputs of 179 to 268 million hexahedra (to 537
+  million tetrahedra): it gave its topology i32 ids, which the topology's 12 ids a
+  cell passed.
 
 ## 0.8.0 — 2026-12-06
 

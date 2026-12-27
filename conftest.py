@@ -39,8 +39,8 @@ Options
     test count at the table's mean per test), longest first, each to the share
     with the least so far: every share collects the same suite, so the shares
     are disjoint and together the whole. For CI's long jobs, which run each
-    share serially on its own machine. ``tools/test_durations.py`` refreshes
-    the table.
+    share serially on its own machine. A share's run ends with the seconds each
+    of its files took, which ``tools/test_durations.py`` makes the table from.
 --select=FILE
     Run only the test files FILE lists, one a line (``all`` alone keeps every
     one), before ``--shard`` deals them, so the shares divide the selection.
@@ -185,6 +185,23 @@ def _durations():
             return json.load(f)
     except FileNotFoundError:
         return {}
+
+
+_seconds = {}
+
+
+def pytest_runtest_logreport(report):
+    path = report.nodeid.split("::")[0]
+    _seconds[path] = _seconds.get(path, 0.0) + report.duration
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    # What tools/test_durations.py reads from a CI run's log.
+    if config.getoption("--shard") is None:
+        return
+    terminalreporter.section("seconds per test file")
+    for path, seconds in sorted(_seconds.items(), key=lambda item: (-item[1], item[0])):
+        terminalreporter.write_line(f"{seconds:.1f}s in {path}")
 
 
 def pytest_sessionfinish(session, exitstatus):

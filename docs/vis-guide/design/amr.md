@@ -182,7 +182,11 @@ without a copy when the parts are abutting views of one buffer, and
   tested by the same code that tests it box by box, so the two agree bit for
   bit. `streamlines` and `advect` use the same search as a mesh of every
   level's cells (`algorithms/_amr_advection.py`), so a particle crosses boxes
-  and levels inside one launch. `voxelize` samples through `probe`.
+  and levels inside one launch. Over MPI ranks each rank's boxes are searched
+  so, and `Routing` takes a point to the rank whose boxes rank it highest, as it
+  took it to the box. `voxelize` samples through `probe`, the search prepared
+  once for its batches (`_amr_probe.prepared`); over ranks that give the same
+  image, each rank samples a share of the voxels.
 
 ### Cheap boxes
 
@@ -209,10 +213,12 @@ records why it is a topology, why it covers the whole hierarchy, what a
 filter gives back, and the measurements.
 
 AMR's own algorithms read one table of the hierarchy's boxes per device,
-`_box_table.box_table(amr, device)`, kept on the hierarchy. A `BoxTable` holds
-every rank's boxes level by level in global ids, and each level's bins of
-boxes (`amr._box_bins`), with searches for the box holding an index (`find`,
-`row_boxes`). The ghost fills' `_LevelBoxes` is a level's view of it.
+`_box_table.box_table(amr, device)`, kept on the hierarchy until
+`release_search()`. A `BoxTable` holds every rank's boxes level by level
+in global ids, and each level's bins of boxes (`amr._box_bins`, over the
+level's boxes' bounding box, at most 16 a box), with searches for the box
+holding an index (`find`, `row_boxes`). The ghost fills' `_LevelBoxes` is a
+level's view of it.
 Projection across box faces (`_amr_faces.py`) and the boundary that
 `extract_surface` finds read it too. `probe` and advection still build their
 own bins.

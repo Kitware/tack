@@ -17,6 +17,7 @@ from test_amr_fluxes import _hidden_hierarchy, _nested
 
 import tack
 import tack.dataset as td
+from tack.lang.types import get_default_float, set_default_float
 
 pytestmark = pytest.mark.quick
 
@@ -150,7 +151,7 @@ def test_the_reader_gives_what_ghost_cells_fills(case, name, layers):
 
 @pytest.mark.parametrize("case", ["hidden 3d", "ratio 4", "hidden 2d"])
 @pytest.mark.parametrize("name", ["p", "c", "p64", "c64", "ci"])
-@pytest.mark.parametrize("order, derivative", [(2, 1), (2, 2), (4, 1), (6, 1)])
+@pytest.mark.parametrize("order, derivative", [(2, 1), (2, 2), (4, 1), (4, 2), (6, 1), (6, 2)])
 def test_finite_differences_are_the_grown_boxes(case, name, order, derivative):
     """``finite_differences`` of hierarchies with hidden cells and points, ratio 4, f64
     and integer fields: each box's own points (cells) as the box grown by
@@ -180,6 +181,83 @@ def test_finite_differences_are_the_grown_boxes(case, name, order, derivative):
                                                                           + shift[2])))
             expected.append(theirs[at])
     np.testing.assert_array_equal(ours.values.numpy(), np.concatenate(expected))
+
+
+@pytest.mark.parametrize("case", _CASES)
+@pytest.mark.parametrize("name", ["p", "c", "ci", "v"])
+@pytest.mark.parametrize("order, derivative", [(2, 1), (2, 2), (4, 1), (4, 2), (6, 2)])
+def test_windows_and_reads_in_place_give_the_same(monkeypatch, case, name, order, derivative):
+    """The stencils give the same values, bit for bit, reading their neighbours in place
+    (as order 2's gradient does), from windows of whole boxes, and from windows so small that every
+    box goes by slabs."""
+    amr = _hierarchy(case)
+    results = []
+    for in_place, window in (({(order, derivative)}, None), (set(), None), (set(), 1)):
+        monkeypatch.setattr(fd, "_READ_IN_PLACE", in_place)
+        if window is not None:
+            monkeypatch.setattr(fd, "_WINDOW", window)
+        out = td.finite_differences(amr, name, order=order, derivative=derivative)
+        results.append(out.values.numpy())
+    np.testing.assert_array_equal(results[1], results[0])
+    np.testing.assert_array_equal(results[2], results[0])
+    assert np.isfinite(results[0]).any()
+
+
+@pytest.mark.parametrize("name", ["p", "p64", "c64"])
+@pytest.mark.parametrize("order, derivative", [(2, 2), (4, 2), (6, 1)])
+def test_windows_of_f64_boxes(monkeypatch, f64_backend, name, order, derivative):
+    """Boxes with f64 positions, whose derivatives are f64 (an f32 field's too): a window
+    holds f64 values, and the stencils give what they do in place, bit for bit."""
+    before = get_default_float()
+    set_default_float(tack.f64)
+    try:
+        amr = _hierarchy("hidden 3d")
+        ours = td.finite_differences(amr, name, order=order, derivative=derivative).values
+        monkeypatch.setattr(fd, "_READ_IN_PLACE", {(order, derivative)})
+        theirs = td.finite_differences(amr, name, order=order, derivative=derivative).values
+    finally:
+        set_default_float(before)
+    assert ours.numpy().dtype == np.float64
+    np.testing.assert_array_equal(ours.numpy(), theirs.numpy())
+
+
+@pytest.mark.parametrize("d", [1, 2, 3])
+@pytest.mark.parametrize("window", [1, 500, 4000, 1 << 21])
+def test_windows_hold_every_stencil(monkeypatch, d, window):
+    """`_windows_of`: the windows' own entries are the boxes', in order, each once; each
+    window holds every grown entry within a stencil's reach of its own along each
+    axis; and one larger than the bound is a slab with at most twice the reach in
+    layers of its own."""
+    monkeypatch.setattr(fd, "_WINDOW", window)
+    cap, layers = 5, 2
+    rng = np.random.default_rng(d)
+    own, grown, offset = (np.ones((12, 3), np.int64), np.ones((12, 3), np.int64),
+                          np.zeros((12, 3), np.int64))
+    own[:, :d] = rng.integers(1, 40 if d < 3 else 16, (12, d))
+    low, high = rng.integers(0, layers + 1, (2, 12, d))
+    offset[:, :d] = low
+    grown[:, :d] = own[:, :d] + low + high
+    gstart = np.concatenate([[0], np.cumsum(np.prod(grown, axis=1))])
+    # Every own entry's lowest and highest grown entry a stencil may read of its box.
+    first, last = [], []
+    for b in range(12):
+        k, j, i = np.meshgrid(*(np.arange(n) for n in own[b][::-1]), indexing="ij")
+        q = np.stack([i.ravel(), j.ravel(), k.ravel()], axis=1) + offset[b]
+        strides = np.array([1, grown[b, 0], grown[b, 0] * grown[b, 1]])
+        for out, at in ((first, np.maximum(q - cap, 0)), (last, np.minimum(q + cap,
+                                                                           grown[b] - 1))):
+            out.append(gstart[b] + (at * strides).sum(axis=1))
+    first, last = np.concatenate(first), np.concatenate(last)
+    at = 0
+    for begin, count, base, size in fd._windows_of(own, grown, offset, cap, d):
+        assert begin == at and count > 0
+        at += count
+        assert first[begin:at].min() >= base and last[begin:at].max() < base + size
+        if size > window:
+            b = int(np.searchsorted(gstart, base, side="right")) - 1
+            plane = np.prod(own[b]) // own[b, d - 1]
+            assert count <= 2 * cap * plane
+    assert at == np.prod(own, axis=1).sum()
 
 
 def _many_boxes(n=8, cells=8):
@@ -215,3 +293,22 @@ def test_finite_differences_of_many_boxes_cost_their_output(name):
     output = out.values.nbytes
     nboxes = sum(len(level) for level in amr.levels)
     assert peak <= output + 2048 * nboxes + 64 * 1024, (peak, output, nboxes)
+
+
+@pytest.mark.parametrize("name", ["c", "p"])
+def test_a_window_is_all_that_higher_orders_add(monkeypatch, name):
+    """Past the tables, orders 4 and 6 keep one window of the grown boxes (the values
+    and, here, no marks), whatever the hierarchy's size, and nothing after the call."""
+    monkeypatch.setattr(fd, "_WINDOW", 1 << 15)
+    amr = _many_boxes()
+    td.finite_differences(amr, name, order=6)
+    live = tack.memory_info().live
+    tack.reset_peak_memory()
+    out = td.finite_differences(amr, name, order=6)
+    peak = tack.memory_info().peak - live
+    output = out.values.nbytes
+    nboxes = sum(len(level) for level in amr.levels)
+    scratch = 5 * (1 << 15)                              # f32 values, u8 marks
+    assert peak <= output + scratch + 2048 * nboxes + 64 * 1024, (peak, output, nboxes)
+    del out
+    assert tack.memory_info().live <= live

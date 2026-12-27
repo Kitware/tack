@@ -371,38 +371,28 @@ def _to_f64(v):
 
 
 @tack.device_class
-class _InPlace:
-    """A hierarchy's box set as the stencils read it (``_Grid``'s methods), each box
-    ``b`` its grid grown by ghost layers (``ghost_cells``'), read in place: ``(i, j,
-    k)`` of that grid is its own entry where the box holds it (off its surface, for
-    points, which a lower sibling may hold too), else what the box's ghost there
-    would hold, read through the hierarchy's ``Neighbours`` (``reader``): a sibling's,
-    the coarser level's, or hidden. Own entry ``e``'s box by a table of buckets of
-    ``2**shift`` entries (``starts`` each box's first, then the total; ``first``
-    each bucket's first box; ``box_set._buckets``), as ``_BoxSetPoints`` finds a
-    point's; three a box: ``own`` its entries along each axis, ``grown`` its grown
-    grid's, ``offset`` its own first entry's place in that grid, ``lo`` that grid's
-    first index in its level. ``gid`` its global id, ``masked`` whether its grid may
-    hide an entry, ``faces`` the faces a lower sibling meets (a bit a face, 2 a the
-    lower along axis a), on which its points may be that sibling's. Positions: a point's from the grown boxes' images
-    (``positions``, a ``_BoxSetPoints``), a cell centre's components from
-    ``centres`` (box ``b``'s along each axis from ``cstart[b]``: the centre of its
-    grown cell ``(i, i, i)``), so each is what ``cell_centers`` gives the grown
-    box set, bit for bit."""
+class _Boxes:
+    """A hierarchy's box set as the stencils go over it (``_Grid``'s methods but the
+    values' and marks', a subclass's), each box ``b`` its grid grown by ghost layers
+    (``ghost_cells``'). Own entry ``e``'s box by a table of buckets of ``2**shift``
+    entries (``starts`` each box's first, then the total; ``first`` each bucket's
+    first box; ``box_set._buckets``), as ``_BoxSetPoints`` finds a point's; three a
+    box: ``own`` its entries along each axis, ``grown`` its grown grid's, ``offset``
+    its own first entry's place in that grid. ``masked`` whether its grid may hide an
+    entry. Positions: a point's from the grown boxes' images (``positions``, a
+    ``_BoxSetPoints``), a cell centre's components from ``centres`` (box ``b``'s along
+    each axis from ``cstart[b]``: the centre of its grown cell ``(i, i, i)``), so each
+    is what ``cell_centers`` gives the grown box set, bit for bit."""
 
     #: Points (1) or cells (0): compiled in, the instance's.
     points = 0
 
-    def __init__(self, reader, starts, first, shift, own, grown, offset, lo, gid, masked,
-                 faces, positions, centres, cstart, cast, d, points):
-        self.reader = reader
-        self.faces = faces
+    def __init__(self, starts, first, shift, own, grown, offset, masked, positions, centres,
+                 cstart, points):
         self.starts, self.first, self.shift = starts, first, int(shift)
-        self.own, self.grown, self.offset, self.lo = own, grown, offset, lo
-        self.gid, self.masked = gid, masked
+        self.own, self.grown, self.offset = own, grown, offset
+        self.masked = masked
         self.positions, self.centres, self.cstart = positions, centres, cstart
-        self.cast = cast
-        self.d = int(d)
         self.points = int(points)
 
     @tack.func
@@ -419,6 +409,39 @@ class _InPlace:
         j = (local // ox) % oy + self.offset[3 * b + 1]
         k = local // (ox * oy) + self.offset[3 * b + 2]
         return b, i, j, k, self.grown[3 * b], self.grown[3 * b + 1], self.grown[3 * b + 2]
+
+    @tack.func
+    def any_hidden(self, b):
+        return self.masked[b]
+
+    @tack.func
+    def position(self, b, q):
+        if self.points == 1:
+            x = self.positions.get_box_ijk(b, q)
+        else:
+            at = self.cstart[b]
+            x = [self.centres[at + q[0]][0], self.centres[at + q[1]][1],
+                 self.centres[at + q[2]][2]]
+        return x
+
+
+@tack.device_class
+class _InPlace(_Boxes):
+    """``_Boxes`` read in place: ``(i, j, k)`` of a box's grown grid is its own entry
+    where the box holds it (off its surface, for points, which a lower sibling may
+    hold too), else what the box's ghost there would hold, read through the
+    hierarchy's ``Neighbours`` (``reader``): a sibling's, the coarser level's, or
+    hidden. Beside ``_Boxes``': three a box, ``lo`` its grown grid's first index in
+    its level; ``gid`` its global id; ``faces`` the faces a lower sibling meets (a
+    bit a face, 2 a the lower along axis a), on which its points may be that
+    sibling's."""
+
+    def __init__(self, reader, lo, gid, faces, cast, d, *boxes):
+        _Boxes.__init__(self, *boxes)
+        self.reader = reader
+        self.lo, self.gid, self.faces = lo, gid, faces
+        self.cast = cast
+        self.d = int(d)
 
     @tack.func
     def entry(self, b, q):
@@ -452,10 +475,6 @@ class _InPlace:
         return g
 
     @tack.func
-    def any_hidden(self, b):
-        return self.masked[b]
-
-    @tack.func
     def hidden(self, b, q):
         g = self.entry(b, q)
         h = 0
@@ -476,32 +495,113 @@ class _InPlace:
                                     self.lo[3 * b + 1] + q[1], self.lo[3 * b + 2] + q[2])
         return self.cast(v)
 
+    @tack.func
+    def both(self, b, q):
+        """``value`` and ``hidden`` at ``q``, found once; the marks read only where the
+        box's grid may hide an entry."""
+        g = self.entry(b, q)
+        h = 0
+        if g >= 0:
+            v = self.reader.value(g)
+            if self.masked[b] != 0:
+                h = self.reader.hidden(g)
+        else:
+            v, h = self.reader.read(self.gid[b], self.lo[3 * b] + q[0],
+                                    self.lo[3 * b + 1] + q[1], self.lo[3 * b + 2] + q[2])
+        return self.cast(v), h
 
 
 @tack.device_class
-class _InPlacePoints(_InPlace):
-    """``_InPlace`` of a point field."""
+class _InWindow(_Boxes):
+    """``_Boxes`` whose values and marks are a window's (`_fill_window`): entry ``g`` of
+    the grown boxes laid end to end (box ``b``'s from ``gstart[b]``) is at ``g -
+    base`` of ``values`` and ``marks`` (1 where hidden)."""
+
+    def __init__(self, values, marks, gstart, *boxes):
+        _Boxes.__init__(self, *boxes)
+        self.values, self.marks, self.gstart = values, marks, gstart
+        self.base = 0
 
     @tack.func
-    def position(self, b, q):
-        return self.positions.get_box_ijk(b, q)
-
-
-@tack.device_class
-class _InPlaceCells(_InPlace):
-    """``_InPlace`` of a cell field."""
+    def at(self, b, q):
+        return (self.gstart[b] - self.base + q[0]
+                + self.grown[3 * b] * (q[1] + self.grown[3 * b + 1] * q[2]))
 
     @tack.func
-    def position(self, b, q):
-        at = self.cstart[b]
-        return [self.centres[at + q[0]][0], self.centres[at + q[1]][1],
-                self.centres[at + q[2]][2]]
+    def hidden(self, b, q):
+        return self.marks[self.at(b, q)]
+
+    @tack.func
+    def value(self, b, q):
+        return self.values[self.at(b, q)]
 
 
 @tack.kernel
-def _box_gradient(where, width, comp, nan, cap, starts, lengths, weights, span, count, out):
+def _fill_window(where, gstart, gfirst, gshift, base, count, values, marks):
+    # Entries base .. base + count of the grown boxes laid end to end, read in place.
+    for s in range(count):
+        g = base + s
+        b = gfirst[g >> gshift]
+        while gstart[b + 1] <= g:
+            b += 1
+        local = g - gstart[b]
+        nx = where.grown[3 * b]
+        ny = where.grown[3 * b + 1]
+        v, h = where.both(b, [local % nx, (local // nx) % ny, local // (nx * ny)])
+        values[s] = v
+        if where.masked[b] != 0:
+            marks[s] = h
+
+
+#: The ``(order, derivative)`` whose stencils read their neighbours in place, each read
+#: through the reader. The others read many more outside their box (a mixed second
+#: derivative squares the stencil), and more often than there are ghosts: they read
+#: them from a window, where each ghost is found once.
+_READ_IN_PLACE = {(2, 1)}
+
+#: The entries of grown boxes a window holds: whole boxes up to this many, or a slab
+#: of a box that has more (`_windows_of`).
+_WINDOW = 1 << 21
+
+
+def _windows_of(own, grown, offset, cap, d):
+    """The windows (`_fill_window`) that together cover every own entry's stencils:
+    ``(first own entry, own entries, first grown entry, grown entries)`` each. A
+    window is as many whole boxes as ``_WINDOW`` grown entries hold; a larger box goes
+    by slabs along its last axis, each with the ``cap`` layers a stencil may reach on
+    either side and at least ``2 * cap`` of its own (but the last), so that half of
+    what it fills is its own: at most ``4 * cap`` layers where those alone pass
+    ``_WINDOW``."""
+    counts = np.prod(own, axis=1)
+    sizes = np.prod(grown, axis=1)
+    starts = np.concatenate([[0], np.cumsum(counts)])
+    gstart = np.concatenate([[0], np.cumsum(sizes)])
+    out = []
+    b, n = 0, len(own)
+    while b < n:
+        if sizes[b] <= _WINDOW:
+            end = int(np.searchsorted(gstart, gstart[b] + _WINDOW, side="right")) - 1
+            out.append((starts[b], starts[end] - starts[b], gstart[b], gstart[end] - gstart[b]))
+            b = end
+            continue
+        layers, all_layers = int(own[b, d - 1]), int(grown[b, d - 1])
+        plane, grown_plane = int(counts[b]) // layers, int(sizes[b]) // all_layers
+        thick = max(_WINDOW // grown_plane - 2 * cap, 2 * cap, 1)
+        for k in range(0, layers, thick):
+            m = min(thick, layers - k)
+            low = max(int(offset[b, d - 1]) + k - cap, 0)
+            high = min(int(offset[b, d - 1]) + k + m + cap, all_layers)
+            out.append((starts[b] + k * plane, m * plane, gstart[b] + low * grown_plane,
+                        (high - low) * grown_plane))
+        b += 1
+    return [tuple(int(v) for v in w) for w in out]
+
+
+@tack.kernel
+def _box_gradient(where, width, comp, nan, cap, starts, lengths, weights, span, begin, count,
+                  out):
     # _gradient at a hierarchy's own points (cells), each in its box's grown grid.
-    for e in range(count):
+    for e in range(begin, begin + count):
         b, i, j, k, nx, ny, nz = where.place(e)
         _write_gradient(where, b, i, j, k, nx, ny, nz, (e * width + comp) * 3, nan, cap,
                         starts, lengths, weights, span, out)
@@ -509,9 +609,9 @@ def _box_gradient(where, width, comp, nan, cap, starts, lengths, weights, span, 
 
 @tack.kernel
 def _box_hessian(where, width, comp, nan, cap, starts, lengths, weights, span, cap2, starts2,
-                 lengths2, weights2, span2, count, out):
+                 lengths2, weights2, span2, begin, count, out):
     # _hessian at a hierarchy's own points (cells), each in its box's grown grid.
-    for e in range(count):
+    for e in range(begin, begin + count):
         b, i, j, k, nx, ny, nz = where.place(e)
         _write_hessian(where, b, i, j, k, nx, ny, nz, (e * width + comp) * 9, nan, cap,
                        starts, lengths, weights, span, cap2, starts2, lengths2, weights2,
@@ -629,12 +729,39 @@ def _hierarchy_reading(amr, own, name, kind, layers, dtype):
     cast = _to_f64 if dtype == tack.f64 else _to_f32
     width = width_of(field.values) or 1
     with device:
-        common = (i64(starts), i64(_buckets(starts, shift)), shift, i64(own_dims),
-                  i64(grown_dims), i64(offset), i64(ext[:, 0]), i64(reading.gid), i64(masked),
-                  i64(reading.faces), positions, centres, cstart, cast, d, points)
-        view = _InPlacePoints if points else _InPlaceCells
-        return [view(reading.reader(values, vs, vo, comp), *common)
+        common = (i64(ext[:, 0]), i64(reading.gid), i64(reading.faces), cast, d, i64(starts),
+                  i64(_buckets(starts, shift)), shift, i64(own_dims), i64(grown_dims),
+                  i64(offset), i64(masked), positions, centres, cstart, points)
+        return [_InPlace(reading.reader(values, vs, vo, comp), *common)
                 for comp, (values, vs, vo) in enumerate(components(field.values))], width
+
+
+def _in_windows(views, cap, dtype):
+    """The boxes of ``views`` (`_hierarchy_reading`'s, one a component) a window at a
+    time (`_windows_of`): for each and each component, the component, the
+    `_InWindow` holding its values and marks, read through its view into the one
+    scratch every window reuses, and the window's first own entry and their number."""
+    from tack.dataset.box_set import _bucket_shift, _buckets
+
+    boxes = views[0]
+    own, grown, offset = (a.numpy().reshape(-1, 3) for a in (boxes.own, boxes.grown,
+                                                             boxes.offset))
+    windows = _windows_of(own, grown, offset, cap, boxes.d)
+    gstart = np.concatenate([[0], np.cumsum(np.prod(grown, axis=1))]).astype(np.int64)
+    shift = _bucket_shift(gstart)
+    most = max(size for *_, size in windows)
+    values = tack.empty((most,), dtype)
+    marks = tack.empty((most if boxes.masked.numpy().any() else 1,), tack.u8)
+    gfirst = tack.array(_buckets(gstart, shift), tack.i64)
+    gstart = tack.array(gstart, tack.i64)
+    window = _InWindow(values, marks, gstart, boxes.starts, boxes.first, boxes.shift, boxes.own,
+                       boxes.grown, boxes.offset, boxes.masked, boxes.positions, boxes.centres,
+                       boxes.cstart, boxes.points)
+    for begin, count, base, size in windows:
+        window.base = base
+        for comp, view in enumerate(views):
+            _fill_window(view, gstart, gfirst, shift, base, size, values, marks)
+            yield comp, window, begin, count
 
 
 def _of_hierarchy(amr, name, order, derivative):
@@ -642,7 +769,9 @@ def _of_hierarchy(amr, name, order, derivative):
     its box grown by ``order // 2`` ghost cells (the centered stencils' reach, as
     ``ghost_cells`` grows it) alone gives it, the ghosts read where they are
     (`_InPlace`: the box's own entries, a sibling's, the coarser level's, through
-    the hierarchy's neighbour reader); a field on the box set (``amr.box_set()``),
+    the hierarchy's neighbour reader), by the stencils themselves or, for all but
+    order 2's gradient, into a window of the grown boxes that the stencils read
+    (`_in_windows`); a field on the box set (``amr.box_set()``),
     which ``with_field`` puts on the boxes."""
     if not isinstance(name, str):
         raise TypeError("finite_differences of an AMRDataSet takes a field by name")
@@ -671,14 +800,19 @@ def _of_hierarchy(amr, name, order, derivative):
     target = out._scalar_view()
     nan = float("nan")
     with own.device:
-        for comp, grid in enumerate(where):
+        if derivative == 2:
+            starts2, lengths2, weights2, cap2, span2 = _table(order, 2, dtype)
+        if (order, derivative) in _READ_IN_PLACE:
+            parts = [(comp, view, 0, n) for comp, view in enumerate(where)]
+        else:
+            parts = _in_windows(where, cap1 if derivative == 1 else cap2, dtype)
+        for comp, grid, begin, count in parts:
             if derivative == 1:
                 _box_gradient(grid, width, comp, nan, cap1, starts1, lengths1, weights1, span1,
-                              n, target)
+                              begin, count, target)
             else:
-                starts2, lengths2, weights2, cap2, span2 = _table(order, 2, dtype)
                 _box_hessian(grid, width, comp, nan, cap1, starts1, lengths1, weights1, span1,
-                             cap2, starts2, lengths2, weights2, span2, n, target)
+                             cap2, starts2, lengths2, weights2, span2, begin, count, target)
     return Field(space, out, unit)
 
 
@@ -735,8 +869,9 @@ def finite_differences(data, field, order=2, derivative=1):
     (``ghost_cells``: the siblings' values or the coarser level's), so
     stencils cross box faces instead of turning one-sided there. The
     neighbours outside a box are read where they are, by the rules
-    ``ghost_cells`` fills ghosts with, with no grown copy of the hierarchy;
-    over MPI ranks, from a halo of the field. ``amr.with_field`` puts the
+    ``ghost_cells`` fills ghosts with, with no grown copy of the hierarchy
+    (at most a few of its boxes grown at a time, in a small scratch); over
+    MPI ranks, from a halo of the field. ``amr.with_field`` puts the
     result on the boxes.
 
     Parameters

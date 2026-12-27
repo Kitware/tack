@@ -149,6 +149,77 @@ def test_a_seed_outside_the_hierarchy_stays():
     np.testing.assert_array_equal(moved.positions()[0], [9.0, 2.0, 2.0])
 
 
+@pytest.mark.parametrize("on", ["cells", "points"])
+def test_boxes_holding_their_own_arrays_are_read_in_place(on):
+    """Boxes each holding their own arrays, more than ``_MOST_RUNS`` of them (as a
+    simulation's boxes in situ), are read through a table of their arrays, not joined
+    by a copy: the paths are those of the same boxes in one buffer a level, bit for
+    bit."""
+    from tack.dataset.algorithms._amr_advection import _MOST_RUNS, hierarchy_mesh
+    from tack.dataset.box_set import _BoxTable
+
+    def levels():
+        return [[_with_velocity(image(*b, h), on) for lo, cells in level
+                 for b in _cut(lo, cells, 1)] for level, h in zip(SPEC, SPACING)]
+
+    apart = td.AMRDataSet(levels(), [2, 2])
+    assert sum(1 for _ in apart) > _MOST_RUNS
+    _, _, velocity = hierarchy_mesh(apart, "v")
+    assert isinstance(velocity.values, _BoxTable)
+    ours = _paths(td.streamlines(apart, "v", SEEDS, STEP, STEPS))
+    theirs = _paths(td.streamlines(amr_of(levels(), [2, 2]), "v", SEEDS, STEP, STEPS))
+    assert ours.keys() == theirs.keys()
+    for s in ours:
+        np.testing.assert_array_equal(ours[s], theirs[s])
+
+
+def test_the_search_kept_is_counted_and_released():
+    """What advection keeps on the hierarchy (the search, D1 of the AMR memory plan's
+    exception) is counted by ``tack.memory_info`` and freed by ``release_search``;
+    the next call makes it again, with the same paths."""
+    import gc
+
+    amr = _hierarchy("cells")
+    gc.collect()
+    live = tack.memory_info().live
+    first = _paths(td.streamlines(amr, "v", SEEDS, STEP, 10))
+    gc.collect()
+    assert tack.memory_info().live > live and "_lattice_search" in vars(amr)
+    assert amr.release_search() is amr
+    gc.collect()
+    assert tack.memory_info().live == live
+    assert not [k for k in vars(amr) if "search" in k or "advection" in k]
+    again = _paths(td.streamlines(amr, "v", SEEDS, STEP, 10))
+    for s in first:
+        np.testing.assert_array_equal(again[s], first[s])
+
+
+def test_the_halo_comes_whole_where_it_fits():
+    """Over ranks the halo is exchanged whole where its sends and the halo fit the
+    room there is (a budget less what is live, else three quarters of the free
+    memory) or the room is unknown, and in rounds of at least ``_SEND_BYTES``
+    otherwise."""
+    from tack.dataset.algorithms import _amr_advection as A
+
+    cpu = tack.device("cpu")
+    mib = 1 << 20
+    try:
+        tack.set_memory_budget(None, cpu)
+        free = tack.memory_info(cpu).device_free
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 1 or (
+            free is not None and 512 * mib > 0.75 * free)
+        live = tack.memory_info(cpu).live
+        tack.set_memory_budget(live + 1024 * mib, cpu)
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 1
+        # 256 MiB of halo leave 128 MiB, a round's sends and arrivals 64 MiB each.
+        tack.set_memory_budget(live + 384 * mib, cpu)
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 4
+        tack.set_memory_budget(live, cpu)
+        assert A._rounds(256 * mib, 256 * mib, cpu) == 256 * mib // A._SEND_BYTES
+    finally:
+        tack.set_memory_budget(None, cpu)
+
+
 def test_what_advection_through_a_hierarchy_refuses():
     amr = _hierarchy("cells")
     with pytest.raises(ValueError, match="no locator"):
@@ -193,14 +264,15 @@ FAR_STEPS = {
 
 
 def amr_across(world, on, deal="blocks", velocity=_swirl, seeds=SEEDS, step=STEP,
-               steps=STEPS, **options):
+               steps=STEPS, apart=False, **options):
     """Streamlines and advect through SPEC's hierarchy cut into boxes of two cells a
     side, each level's boxes dealt to the ranks (``"blocks"``: in runs, so the global
     order is one process's; ``"cards"``: in turn; ``"idle"``: in runs to every rank but
     the last, which holds none; ``"wide"``: boxes of four cells a side, in runs, so a
     halo holds parts of boxes), from this rank's share of ``seeds``, ``velocity`` on
     the boxes, by ``steps`` of ``step`` (``options`` the rest of advect's):
-    each seed's path (its stretches joined) and where advect leaves it, by seed."""
+    each seed's path (its stretches joined) and where advect leaves it, by seed. Each
+    level's fields in one buffer, or with ``apart`` each box's its own arrays."""
     from tack.dataset.partitioned import PartitionedDataSet
 
     levels = []
@@ -214,7 +286,8 @@ def amr_across(world, on, deal="blocks", velocity=_swirl, seeds=SEEDS, step=STEP
         else:
             chosen = np.arange(len(boxes))[world.rank::world.size]
         levels.append([_with_velocity(image(*boxes[i], h), on, velocity) for i in chosen])
-    amr = amr_of(levels, [2, 2], world=world)
+    amr = (td.AMRDataSet(levels, [2, 2], world=world) if apart
+           else amr_of(levels, [2, 2], world=world))
     seeds = np.array_split(seeds, world.size)[world.rank]
     lines = td.streamlines(amr, "v", seeds, step, steps, **options)
     stretches = {}
@@ -274,7 +347,7 @@ def test_amr_advection_across_mpi_ranks(mpiexec):
     script = os.path.join(os.path.dirname(__file__), "_amr_advection_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script, get_backend().name)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 12, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 15, run.stdout + run.stderr
 
 
 def test_finite_f32_velocities_and_unbounded_reaches():

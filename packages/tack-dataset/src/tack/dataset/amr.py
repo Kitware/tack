@@ -343,24 +343,29 @@ class AMRDataSet:
         return out
 
     def release_search(self):
-        """Frees the search structures ``probe`` and the box lookups keep.
+        """Frees the search structures filters keep on the hierarchy.
 
-        The first ``probe`` finds cells through every level's lattice and keeps
-        that search on the hierarchy for the calls after it; the filters that look
-        boxes up (``ghost_cells``, ``contour``, ``average_down``,
-        ``extract_surface``, ``project`` and others) keep a table of every rank's
-        boxes, one a device (about 2 MB a rank for AMR-Wind's 15,598 boxes).
-        ``tack.memory_info`` counts them. The next such call makes them again.
-        Over ranks, a rank may release them alone. ``project``'s tables of the
-        faces between boxes, made by every rank together, stay, with the table of
-        boxes they read.
+        - ``probe``, ``advect`` and ``streamlines`` find cells through every level's
+          lattice, a search the first of them makes. Over MPI ranks, ``advect`` and
+          ``streamlines`` also keep every rank's boxes' tables, the layout of their
+          halo (a few MB for AMR-Wind's 15,598 boxes) and, while the velocity is
+          unchanged, the halo's values received for it (no larger than the data).
+        - The filters that look boxes up (``ghost_cells``, ``contour``,
+          ``average_down``, ``extract_surface``, ``project`` and others) keep a table
+          of every rank's boxes, one a device (about 2 MB a rank for AMR-Wind).
+
+        ``tack.memory_info`` counts them. The next such call makes them again. Over
+        ranks, a rank may release them alone. ``project``'s tables of the faces
+        between boxes, made by every rank together, stay, with the table of boxes
+        they read.
 
         Returns
         -------
         AMRDataSet
             This hierarchy.
         """
-        for name in ("_lattice_search", "_box_tables"):
+        for name in ("_lattice_search", "_box_tables", "_advection_boxes",
+                     "_advection_layout", "_advection_speeds", "_advection_values"):
             self.__dict__.pop(name, None)
         return self
 

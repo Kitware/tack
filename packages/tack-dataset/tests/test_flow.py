@@ -254,21 +254,14 @@ def test_launches_of_a_few_steps_change_nothing(backend, mesh, budget, monkeypat
         np.testing.assert_array_equal(one, few)
 
 
-@pytest.mark.parametrize("tail", [2, 10])
-@pytest.mark.parametrize("mesh", ["structured", "structured as polyhedra"])
-def test_the_last_particles_finish_on_the_cpu_unchanged(mesh, tail, monkeypatch):
-    """Where the CPU reads a GPU's memory as it is (Metal), the last few moving
-    particles (#451) -- or every particle, when there are that few -- finish in
-    one CPU launch under ``tack.run_on``, their state and traces taken there and
-    put back (``_advection._finish_on_cpu``). Forced here on the CPU, with
-    launches of a few steps before it: one launch's paths, times, statuses and
-    steps, bit for bit, through a trace, RK45's step sizes and a resumed call. On
-    the CPU device whatever the default: a GPU's launches before the CPU's finish
-    round differently (contractions), an ulp apart (#732)."""
+def _finished_on_the_cpu(mesh, tail, monkeypatch):
+    """Paths, times, statuses and steps of four calls on the default device (a
+    trace, RK45's, an advection and one resuming it), each list from one launch
+    and then from launches of a few steps with the last ``tail`` particles
+    finished on the CPU (``_advection._finish_on_cpu``), forced where the CPU
+    does not read the device's memory in place."""
     from tack.dataset.algorithms import _advection
-    from tack.runtime import dispatch
 
-    monkeypatch.setattr(dispatch, "_current_backend", tack.device("cpu")._backend)
     data = MESHES[mesh]()
     center = (0.0, 0.0)
     _rotation(data, center)
@@ -295,12 +288,49 @@ def test_the_last_particles_finish_on_the_cpu_unchanged(mesh, tail, monkeypatch)
                     + [d.fields[f].values.numpy() for d in (moved, on)
                        for f in ("steps", "time", "status")]
                     + [moved.geometry.values.numpy(), on.geometry.values.numpy()])
-    for one, few in zip(*runs):
-        np.testing.assert_array_equal(one, few)
     # Every call when there are that few seeds; else those that ever had that few
     # moving (a launch may stop the last three at once).
     assert finished and all(0 < n <= tail for n in finished), finished
     assert len(finished) == 4 or tail < len(seeds)
+    return runs
+
+
+@pytest.mark.parametrize("tail", [2, 10])
+@pytest.mark.parametrize("mesh", ["structured", "structured as polyhedra"])
+def test_the_last_particles_finish_on_the_cpu_unchanged(mesh, tail, monkeypatch):
+    """Where the CPU reads a GPU's memory as it is (Metal), the last few moving
+    particles (#451) -- or every particle, when there are that few -- finish in
+    one CPU launch under ``tack.run_on``, their state and traces taken there and
+    put back (``_advection._finish_on_cpu``). Forced here on the CPU, with
+    launches of a few steps before it: one launch's paths, times, statuses and
+    steps, bit for bit, through a trace, RK45's step sizes and a resumed call. On
+    the CPU device whatever the default: a GPU rounds differently (the test
+    below)."""
+    from tack.runtime import dispatch
+
+    monkeypatch.setattr(dispatch, "_current_backend", tack.device("cpu")._backend)
+    for one, few in zip(*_finished_on_the_cpu(mesh, tail, monkeypatch)):
+        np.testing.assert_array_equal(one, few)
+
+
+# How far a path or a time finished on the CPU may be from the GPU's, in units in
+# the last place of the largest value.
+_HANDOFF_ULPS = 2
+
+
+@pytest.mark.parametrize("tail", [2, 10])
+@pytest.mark.parametrize("mesh", ["structured", "structured as polyhedra"])
+def test_a_gpus_last_particles_finish_on_the_cpu(workgroup_backend, mesh, tail, monkeypatch):
+    """The hand-off from a GPU: the same steps and statuses as the GPU's alone,
+    and paths and times within rounding, since the CPU contracts products and
+    sums differently (#732)."""
+    for one, few in zip(*_finished_on_the_cpu(mesh, tail, monkeypatch)):
+        assert one.shape == few.shape
+        if one.dtype.kind != "f":
+            np.testing.assert_array_equal(one, few)
+        else:
+            off = np.abs(one.astype(np.float64) - few).max() / np.spacing(np.abs(one).max())
+            assert off <= _HANDOFF_ULPS, off
 
 
 def _path_steps(out):

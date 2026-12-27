@@ -109,8 +109,9 @@ becomes the cell type given as a number (VTK keeps it as a
 
 Every id a topology stores or derives has one integer type,
 `topology.id_dtype` (also `data.id_dtype`): point and cell ids, offsets,
-faces, edges, point links, and the orders and keys that sort them. It is
-`i32` unless the topology:
+faces, edges, point links, and the orders and keys that sort them. (The small
+numbers derived beside them -- a face's kind, a cell's slot and orientation on
+it, an edge's sign -- are bytes, `i8`.) It is `i32` unless the topology:
 
 - is asked for `i64` (`id_dtype=tack.i64`);
 - is built from `i64` fields;
@@ -250,7 +251,7 @@ being the simulation's own exchange's to refresh.
 
 | Space | Values | Interpolated | Topologies |
 |---|---|---|---|
-| `H1(data, order=1)` | one per point, shared by the cells around it; order 2 adds one per edge and quad face; order `p` (`basis=`) `p - 1` per edge, `(p - 1)^2` per quad face, `(p - 1)^d` per cell | yes, continuous | order 1 on all; order 2 on tetrahedra, hexahedra, voxels, wedges, triangles, quads and pixels; any order on segments, quads, pixels, hexahedra and voxels, and on triangles, tetrahedra and wedges with `nodes="equispaced"` (`(p - 1)(p - 2)/2` per triangle face, `(p - 1)(p - 2)(p - 3)/6` per tetrahedron, `(p - 1)^2 (p - 2)/2` per wedge) |
+| `H1(data, order=1)` | one per point, shared by the cells around it; order 2 adds one per edge and quad face; order `p` (`basis=`) `p - 1` per edge, `(p - 1)^2` per quad face, `(p - 1)^d` per cell | yes, continuous | order 1 on all; order 2 on tetrahedra, hexahedra, voxels, wedges, triangles, quads and pixels; any order on segments, quads, pixels, hexahedra and voxels, and on triangles, tetrahedra and wedges with `basis="equispaced"`, the default there, or `"bernstein"` (`(p - 1)(p - 2)/2` per triangle face, `(p - 1)(p - 2)(p - 3)/6` per tetrahedron, `(p - 1)^2 (p - 2)/2` per wedge) |
 | `L2(data, order=1)` | each cell's own copies: order 1 one per corner, order 0 one per cell; `order` may be an array, one order per cell (0 to 15, in one `basis`, values in blocks); a tensor basis' values in blocks or cell-fastest (`layout=`, by device by default) | yes, discontinuous | shape-based |
 | `Constant(data)` | one per cell | yes, constant in the cell | all |
 | `Values(data, on, oriented=False)` | one per point, edge, face or cell: data about the entity, with no basis | no | all |
@@ -1037,7 +1038,9 @@ build if two of them define the same name.
 
 ### What views offer
 
-[Views](../../visualization/views.md) introduces them.
+[Views](../../visualization/views.md) introduces them. The
+[Kernel API reference](../../reference/kernel-api/index.md) describes each method, with
+an example.
 
 
 Every view supports `for i in view` and `entity_id(i)`, the global id of

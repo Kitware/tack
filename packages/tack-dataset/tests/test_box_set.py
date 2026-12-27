@@ -795,6 +795,157 @@ def test_the_surface_of_a_hierarchy_is_its_boundary():
         td.extract_surface(_boxes(amr)[0], each_box=True)
 
 
+def _surface_as_before(amr, fields=None, level=None, level_field=False):
+    """``extract_surface`` of a 3D hierarchy as it was made before its faces were
+    classified first (the AMR memory plan's D13): its box set's groups stacked into
+    grids, each grid's surface with each face's cell (``box_set.by_groups``), then the
+    faces inside the hierarchy left out (``extract_cells``), found here by brute force
+    from each face's centre."""
+    from tack.dataset.box_set import by_groups
+
+    data = amr.box_set(fields, level=level, level_field=level_field)
+    names = (list(data.fields) if fields is None
+             else [*fields, *(["level"] if level_field else [])])
+    data.fields["cell"] = td.Field(td.Constant(data), tack.arrays.CountingArray(
+        data.num_cells, dtype=tack.i64))
+    surface = by_groups(td.extract_surface, data, fields=[*names, "cell"],
+                        stack=[*names, "cell"])
+    cells = surface.fields.pop("cell").values.numpy()
+    t = data.topology
+    starts = t.cell_start.numpy().astype(np.int64)
+    dims = np.asarray(t.box_cells, np.int64).reshape(-1, 3)
+    levels = np.asarray(t.box_levels, np.int64)
+    origin = data.geometry.values.origin.numpy().reshape(-1, 3)
+    spacing = data.geometry.values.spacing.numpy().reshape(-1, 3)
+    marks = data.ghosts.cells.numpy()
+    ratios = [np.asarray(r, np.int64) for r in amr.ratios]
+
+    def covered(lv, q):
+        for down in range(lv, -1, -1):
+            if any(np.all(q >= lo) and np.all(q < hi) for lo, hi in amr.boxes(down)):
+                return True
+            if down:
+                q = q // ratios[down - 1]
+        return False
+
+    x = surface.positions()
+    rows = surface.topology.connectivity.numpy().reshape(-1, 4)
+    keep = []
+    for f, c in enumerate(cells):
+        b = int(np.searchsorted(starts, c, side="right")) - 1
+        local = c - starts[b]
+        ijk = np.array([local % dims[b, 0], (local // dims[b, 0]) % dims[b, 1],
+                        local // (dims[b, 0] * dims[b, 1])])
+        d = (x[rows[f]].mean(axis=0) - origin[b]) / spacing[b] - (ijk + 0.5)
+        n = ijk.copy()
+        a = int(np.argmax(np.abs(d)))
+        n[a] += 1 if d[a] > 0 else -1
+        if np.all(n >= 0) and np.all(n < dims[b]):
+            inside = n[0] + dims[b, 0] * (n[1] + dims[b, 1] * n[2])
+            if marks[starts[b] + inside] & td.Ghosts.HIDDENCELL:
+                keep.append(f)
+        else:
+            within = int((levels[:b] == levels[b]).sum())
+            lo = np.asarray(amr.boxes(int(levels[b]))[within][0], np.int64)
+            if not covered(int(levels[b]), lo + n):
+                keep.append(f)
+    return td.extract_cells(surface, np.asarray(keep, np.int64))
+
+
+def _same_bits(ours, theirs):
+    """Two datasets' topology, positions, fields (in order, in their spaces) and marks,
+    bit for bit."""
+    def host(a):
+        a = tack.arrays.materialize(a)
+        return a.dtype, a.numpy()
+
+    for name in ("types", "offsets", "connectivity"):
+        (dtype, a), (theirs_dtype, b) = (host(getattr(d.topology, name)) for d in (ours, theirs))
+        assert dtype == theirs_dtype and a.tobytes() == b.tobytes(), name
+    assert ours.num_points == theirs.num_points
+    assert host(ours.geometry.values)[1].tobytes() == host(theirs.geometry.values)[1].tobytes()
+    assert list(ours.fields) == list(theirs.fields)
+    for key, field in ours.fields.items():
+        other = theirs.fields[key]
+        assert type(field.space) is type(other.space), key
+        (dtype, a), (other_dtype, b) = host(field.values), host(other.values)
+        assert dtype == other_dtype and a.tobytes() == b.tobytes(), key
+    for kind in ("cells", "points"):
+        a, b = (None if d.ghosts is None else getattr(d.ghosts, kind) for d in (ours, theirs))
+        assert (a is None) == (b is None), kind
+        if a is not None:
+            assert host(a)[1].tobytes() == host(b)[1].tobytes(), kind
+    assert ours._ghosts_lost == theirs._ghosts_lost
+
+
+def _hidden_here_and_there(amr):
+    """``amr`` with every seventh cell of each box hidden."""
+    for _, box in amr:
+        marks = box.ghosts.cells.numpy().copy()
+        marks[::7] |= np.uint8(td.Ghosts.HIDDENCELL)
+        box.ghosts = td.Ghosts(cells=tack.array(marks, tack.u8), points=box.ghosts.points)
+    return amr
+
+
+def _shapes_alone():
+    """Two levels whose boxes' shapes interleave their groups with the boxes' order:
+    fine boxes stacked with another of their shape, and fine boxes alone in theirs
+    (one at the domain's corner, its faces three to a point), beside each other."""
+    levels = [[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4)), ((0, 4, 0), (3, 4, 4))],
+              [((0, 0, 0), (4, 4, 2)), ((10, 2, 2), (2, 3, 4)), ((4, 2, 0), (4, 4, 2)),
+               ((2, 10, 2), (2, 2, 2)), ((2, 12, 2), (2, 4, 2))]]
+    return amr_of([[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+                   for level, h in zip(levels, (1.0, 0.5))], [2])
+
+
+@pytest.mark.parametrize("make", ["three levels", "hidden cells", "shapes alone"])
+@pytest.mark.parametrize("fields, level, level_field", [
+    (None, None, False), ([], None, False), (["c"], None, True), (["v", "p"], None, False),
+    (None, 1, False), ([], 0, True)])
+def test_the_surface_of_a_hierarchy_is_the_stacked_groups_less_the_inside(
+        make, fields, level, level_field):
+    """``extract_surface`` of a 3D hierarchy classifies its faces before it reads a
+    field (the AMR memory plan's D13), and gives what the stacked groups' surfaces
+    less the faces inside gave, bit for bit: its faces and their order (a masked box's
+    by its cells, another's by its points), points, fields and marks; over sibling
+    seams, coarse and fine faces and hidden cells, by level and with levels too."""
+    amr = {"three levels": lambda: hierarchy(3),
+           "hidden cells": lambda: _hidden_here_and_there(hierarchy(3)),
+           "shapes alone": _shapes_alone}[make]()
+    ours = td.extract_surface(amr, fields=fields, level=level, level_field=level_field)
+    assert ours.num_cells > 0 or (make != "shapes alone" and level == 1)   # level 1 inside
+    _same_bits(ours, _surface_as_before(amr, fields, level, level_field))
+
+
+def test_the_surface_of_a_hierarchy_holds_about_its_output():
+    """``extract_surface`` of a hierarchy of 295,000 cells whose boundary is a few
+    thousand faces: its peak is its output and an id a face and a point, not every
+    candidate face's fields and surface (the AMR memory plan's D13); nothing is left
+    once the output is gone."""
+    n = 16
+    root = [((i * n, j * n, k * n), (n, n, n)) for k in range(4) for j in range(4)
+            for i in range(4)]
+    fine = [((2 * n + i * n, 2 * n + j * n, 2 * n + k * n), (n, n, n)) for k in range(2)
+            for j in range(2) for i in range(2)]
+    amr = amr_of([[_with_vectors(image(lo, cells, h)) for lo, cells in level]
+                  for level, h in ((root, 1.0), (fine, 0.5))], [2])
+    for fields in ([], None):
+        td.extract_surface(amr, fields=fields)        # compiled before it is measured
+        tack.sync()
+        live = tack.memory_info().live
+        tack.reset_peak_memory()
+        out = td.extract_surface(amr, fields=fields)
+        peak = tack.memory_info().peak - live
+        output = sum(a.nbytes for a in (out.topology.connectivity, out.geometry.values,
+                                        out.ghosts.cells,
+                                        *[f.values for f in out.fields.values()]))
+        assert out.num_cells == 6 * (4 * n) ** 2            # the root's sides alone
+        assert peak <= output + 8 * (out.num_cells + out.num_points) + 64 * 1024, (peak, output)
+        del out
+        tack.sync()
+        assert tack.memory_info().live == live
+
+
 def test_writing_a_copied_join_preserves_the_boxes(backend):
     """A copied join is stamped with its own revision too: a filter writing into the
     box set's marks in place leaves the boxes alone, and the next box set joins them

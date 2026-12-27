@@ -520,7 +520,8 @@ class PolyhedralTopology(_Topology):
         return self._edges
 
     def point_links(self):
-        """Gives each point's entries in ``cell_points()``, derived on first use and kept.
+        """Gives each point's entries in ``cell_points()``, derived for the caller and
+        not kept, as a mesh's are (``UnstructuredTopology.point_links``).
 
         Returns
         -------
@@ -528,11 +529,9 @@ class PolyhedralTopology(_Topology):
             ``(offsets, entries)``, CSR by point, entries in increasing order (so
             in cell order).
         """
-        if self._current()._point_links is None:
-            _, point_ids = self.cell_points()
-            order, offsets = bucket_order(point_ids, self.num_points, self.id_dtype)
-            self._point_links = self._derived((offsets, order))
-        return self._point_links
+        _, point_ids = self._current().cell_points()
+        order, offsets = bucket_order(point_ids, self.num_points, self.id_dtype)
+        return self._derived((offsets, order))
 
     def _cell_walk(self):
         """What the cells' kernels walk: ``(cell_offsets, cell_faces, cell_face_sides,

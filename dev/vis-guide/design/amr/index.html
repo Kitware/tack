@@ -5345,6 +5345,8 @@
       
         
       
+        
+      
     
     
     
@@ -5865,6 +5867,34 @@
     
   
     AMR filters' working memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../design/plans/enriched-basis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The enriched order-2 basis
   
 
     
@@ -6804,7 +6834,11 @@ without a copy when the parts are abutting views of one buffer, and
   tested by the same code that tests it box by box, so the two agree bit for
   bit. <code>streamlines</code> and <code>advect</code> use the same search as a mesh of every
   level's cells (<code>algorithms/_amr_advection.py</code>), so a particle crosses boxes
-  and levels inside one launch. <code>voxelize</code> samples through <code>probe</code>.</li>
+  and levels inside one launch. Over MPI ranks each rank's boxes are searched
+  so, and <code>Routing</code> takes a point to the rank whose boxes rank it highest, as it
+  took it to the box. <code>voxelize</code> samples through <code>probe</code>, the search prepared
+  once for its batches (<code>_amr_probe.prepared</code>); over ranks that give the same
+  image, each rank samples a share of the voxels.</li>
 </ul>
 <h3 id="cheap-boxes">Cheap boxes<a class="headerlink" href="#cheap-boxes" title="Permanent link">&para;</a></h3>
 <p>A box made from parts already checked does not need the constructor's checks.

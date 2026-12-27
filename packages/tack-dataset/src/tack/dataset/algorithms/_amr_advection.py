@@ -32,7 +32,7 @@ import numpy as np
 
 import tack
 from tack import arrays
-from tack.dataset import shapes, units
+from tack.dataset import _batches, shapes, units
 from tack.dataset.algorithms._amr_probe import _HierarchySearch, _search
 from tack.dataset.by_id import _as_vectors, _CellValues, _NoPolyhedra, _PointValues
 
@@ -276,30 +276,14 @@ _HALO = 1
 #: slice of what each rank sends each other (``_AcrossRanks._values``).
 _SEND_BYTES = 64 << 20
 
-#: The part of the device's free memory the exchange may take when it has no budget
-#: (``_batches._FREE_SHARE``, #748).
-_FREE_SHARE = 0.75
-
-
-def _room(device):
-    """The bytes the halo's exchange may use on ``device``: the budget less what is
-    live where one is set (``tack.set_memory_budget``), else ``_FREE_SHARE`` of the
-    device's free memory, else None (unknown). ``_batches.room`` once #748 merges."""
-    info = tack.memory_info(device)
-    if info.budget is not None:
-        return max(info.budget - info.live, 0)
-    if info.device_free is not None:
-        return int(info.device_free * _FREE_SHARE)
-    return None
-
 
 def _rounds(sending, halo, device):
     """This rank's rounds for the halo's exchange: one where its sends and the halo
-    (``sending`` and ``halo`` bytes) fit the room (``_room``) or the room is unknown
+    (``sending`` and ``halo`` bytes) fit the room (``_batches.room``) or it is unknown
     (the companion plan's D1, rule 6: whole when it fits); else as many as keep a
     round's sends, and the slice it receives beside the halo, within what the halo
     leaves, each sending at least ``_SEND_BYTES``."""
-    room = _room(device)
+    room = _batches.room(device)
     if room is None or sending + halo <= room or not sending:
         return 1
     per = max((room - halo) // 2, _SEND_BYTES)

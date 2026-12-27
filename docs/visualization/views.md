@@ -191,9 +191,10 @@ comes back:
 
 A field view adds `corner_value(c, j)`, `value(c, pc)` at parametric
 coordinates `pc`, and `parametric_gradient(c, pc)`. Parametric coordinates are
-a location in the cell's reference element, not a world position. The
-[Dataset API reference](../vis-guide/reference/dataset-api.md#what-views-offer)
-lists every method by kind of entity.
+a location in the cell's reference element, not a world position.
+
+The [Kernel API reference](../reference/kernel-api/index.md) describes each method, with
+an example.
 
 ## A field seen at its nodes
 

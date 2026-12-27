@@ -68,10 +68,10 @@ class _Cells:
 
 class _OffsetCells(_Cells):
     """``_Cells`` whose rows and ids are ``offset`` and ``id_offset`` from the topology's
-    own: a piece made of views of a piece set reads the set's rows and cell ids (its
-    stored connectivity where the cells are of one shape, its gathered rows by shape
-    otherwise), less where the piece's points and cells start, with no rows of its own
-    (``UnstructuredTopology._gathered``, ``_piece_set.on_device``)."""
+    own: a piece made of views of a piece set whose cells are of one shape reads the
+    set's stored connectivity as rows, less where the piece's points and cells start,
+    with no rows of its own (``UnstructuredTopology._group``, ``_piece_set.on_device``;
+    cells of several shapes are `_OffsetListedCells`)."""
 
     def __init__(self, connectivity, ids, num_cells, offset, id_offset=0):
         super().__init__(connectivity, ids, num_cells)
@@ -81,6 +81,43 @@ class _OffsetCells(_Cells):
     @tack.func
     def point_id(self, c, j):
         return self.connectivity[c, j] + self.offset
+
+    @tack.func
+    def entity_id(self, c):
+        return self.ids[c] + self.id_offset
+
+
+class _ListedCells(_Cells):
+    """The cells of one shape read where the topology stores them: cell ``c`` of the
+    group is the topology's cell ``ids[c]``, its point ``j`` at
+    ``connectivity[offsets[ids[c]] + j]`` (VTK's layout, any of the three arrays
+    stored or implicit). Nothing is copied: a mixed mesh's shapes, and one shape's
+    cells with offsets of their own, are each a list of cell ids
+    (``UnstructuredTopology.groups``)."""
+
+    def __init__(self, connectivity, ids, num_cells, offsets):
+        super().__init__(connectivity, ids, num_cells)
+        self.offsets = offsets                # (topology's cells + 1,): where each starts
+
+    @tack.func
+    def point_id(self, c, j):
+        return self.connectivity[self.offsets[self.ids[c]] + j]
+
+
+class _OffsetListedCells(_ListedCells):
+    """``_ListedCells`` of a piece of a piece set, read in the set's arrays: the set's
+    cells ``ids[c]``, less where the piece's points and cells start (``offset`` and
+    ``id_offset``, negative), as `_OffsetCells` reads the set's rows
+    (``_piece_set.on_device``)."""
+
+    def __init__(self, connectivity, ids, num_cells, offsets, offset, id_offset=0):
+        super().__init__(connectivity, ids, num_cells, offsets)
+        self.offset = offset
+        self.id_offset = id_offset
+
+    @tack.func
+    def point_id(self, c, j):
+        return self.connectivity[self.offsets[self.ids[c]] + j] + self.offset
 
     @tack.func
     def entity_id(self, c):

@@ -21,8 +21,6 @@ import tack
 import tack.dataset as td
 from tack.dataset.locator import CellLocator, cached_locator
 
-pytestmark = pytest.mark.quick      # the inner-loop set; see CLAUDE.md, Tests
-
 _ROTATION = (np.array([[np.cos(0.4), -np.sin(0.4), 0.0], [np.sin(0.4), np.cos(0.4), 0.0],
                        [0.0, 0.0, 1.0]])
              @ np.array([[1.0, 0.0, 0.0], [0.0, np.cos(0.3), -np.sin(0.3)],
@@ -117,7 +115,7 @@ def test_a_structured_locator_builds_no_boxes_or_bins(backend):
     assert np.allclose(locator.box[0], 0.0) and np.allclose(locator.box[1], 7.0)
     # Asking for the bins (as a test of them does) still makes them.
     offsets, cells = locator.cell_bins()
-    assert locator.lo is not None and int(offsets.numpy()[-1]) >= data.num_cells
+    assert locator.lo is None and int(offsets.numpy()[-1]) >= data.num_cells  # boxes let go
     assert cached_locator(data).structured is not None
 
 

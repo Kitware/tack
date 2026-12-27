@@ -115,6 +115,21 @@ def shared(dtype, size):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    Each workgroup reversed in place, through a copy all its threads read:
+
+    ```python
+    @tack.kernel
+    def example(x):
+        for i in range(len(x)):
+            copy = tack.shared(tack.f32, 256)
+            t = tack.thread_id()
+            copy[t] = x[i]
+            tack.barrier()
+            x[i] = copy[255 - t]
+    ```
     """
     raise RuntimeError("shared() can only be used inside a @tack.kernel")
 
@@ -137,6 +152,21 @@ def shared_like(array, size):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    Each workgroup's first value given to all its threads:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            copy = tack.shared_like(x, 256)
+            t = tack.thread_id()
+            copy[t] = x[i]
+            tack.barrier()
+            out[i] = copy[0]
+    ```
     """
     raise RuntimeError("shared_like() can only be used inside a @tack.kernel")
 
@@ -162,6 +192,17 @@ def select(mask, a, b):
     ------
     RuntimeError
         If called from Python rather than inside a kernel or device function.
+
+    Examples
+    --------
+    Negative components replaced by 0:
+
+    ```python
+    @tack.kernel
+    def example(v, out):
+        for i in range(len(v)):
+            out[i] = tack.select(v[i] < 0.0, 0.0, v[i])
+    ```
     """
     raise RuntimeError("tack.select() can only be used inside a @tack.kernel")
 
@@ -173,6 +214,21 @@ def barrier():
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    Each thread reads what its neighbour wrote, once every thread has written:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            copy = tack.shared(tack.f32, 256)
+            t = tack.thread_id()
+            copy[t] = x[i]
+            tack.barrier()
+            out[i] = copy[(t + 1) % 256]
+    ```
     """
     raise RuntimeError("barrier() can only be used inside a @tack.kernel")
 
@@ -188,6 +244,17 @@ def thread_id():
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The index of the thread that ran each iteration:
+
+    ```python
+    @tack.kernel
+    def example(out):
+        for i in range(len(out)):
+            out[i] = tack.thread_id()
+    ```
     """
     raise RuntimeError("thread_id() can only be used inside a @tack.kernel")
 
@@ -213,6 +280,17 @@ def atomic_add(array, index, value):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    A histogram, in which many iterations add to one bin:
+
+    ```python
+    @tack.kernel
+    def example(bins, counts):
+        for i in range(len(bins)):
+            tack.atomic_add(counts, bins[i], 1)
+    ```
     """
     raise RuntimeError("atomic_add() can only be used inside a @tack.kernel")
 
@@ -237,6 +315,17 @@ def atomic_min(array, index, value):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The smallest value of each group, over an ``out`` that starts large:
+
+    ```python
+    @tack.kernel
+    def example(group, x, out):
+        for i in range(len(x)):
+            tack.atomic_min(out, group[i], x[i])
+    ```
     """
     raise RuntimeError("atomic_min() can only be used inside a @tack.kernel")
 
@@ -261,6 +350,17 @@ def atomic_max(array, index, value):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The largest value of each group, over an ``out`` that starts small:
+
+    ```python
+    @tack.kernel
+    def example(group, x, out):
+        for i in range(len(x)):
+            tack.atomic_max(out, group[i], x[i])
+    ```
     """
     raise RuntimeError("atomic_max() can only be used inside a @tack.kernel")
 
@@ -285,6 +385,17 @@ def ndindex(*args):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    Each element's place in an array of two dimensions:
+
+    ```python
+    @tack.kernel
+    def example(out):
+        for i, j in tack.ndindex(out.shape[0], out.shape[1]):
+            out[i, j] = 10 * i + j
+    ```
     """
     raise RuntimeError("ndindex() can only be used inside a @tack.kernel")
 
@@ -306,6 +417,17 @@ def identity(n):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The trace of ``2 I``:
+
+    ```python
+    @tack.kernel
+    def example(out):
+        for i in range(len(out)):
+            out[i] = (2.0 * tack.identity(3)).trace()
+    ```
     """
     raise RuntimeError("identity() can only be used inside a @tack.kernel")
 
@@ -326,6 +448,17 @@ def block_sum(value):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The sum of each workgroup's 256 values:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tack.block_sum(x[i])
+    ```
     """
     raise RuntimeError("block_sum() can only be used inside a @tack.kernel")
 
@@ -346,6 +479,17 @@ def block_max(value):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The greatest of each workgroup's 256 values:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tack.block_max(x[i])
+    ```
     """
     raise RuntimeError("block_max() can only be used inside a @tack.kernel")
 
@@ -366,6 +510,17 @@ def block_min(value):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The least of each workgroup's 256 values:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tack.block_min(x[i])
+    ```
     """
     raise RuntimeError("block_min() can only be used inside a @tack.kernel")
 
@@ -390,6 +545,24 @@ def local_array(dtype, size):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The middle of three neighbours, by sorting them:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(1, len(x) - 1):
+            near = tack.local_array(tack.f32, 3)
+            for j in range(3):
+                near[j] = x[i - 1 + j]
+            for a in range(2):
+                for b in range(2 - a):
+                    if near[b] > near[b + 1]:
+                        near[b], near[b + 1] = near[b + 1], near[b]
+            out[i] = near[1]
+    ```
     """
     raise RuntimeError("local_array() can only be used inside a @tack.kernel")
 
@@ -412,6 +585,23 @@ def local_array_like(array, size):
     ------
     RuntimeError
         If called from Python rather than inside a ``@tack.kernel``.
+
+    Examples
+    --------
+    The sum of the powers of each element up to its cube:
+
+    ```python
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            powers = tack.local_array_like(x, 4)
+            powers[0] = 1.0
+            total = powers[0]
+            for j in range(1, 4):
+                powers[j] = powers[j - 1] * x[i]
+                total += powers[j]
+            out[i] = total
+    ```
     """
     raise RuntimeError("local_array_like() can only be used inside a @tack.kernel")
 

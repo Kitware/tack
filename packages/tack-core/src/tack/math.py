@@ -42,6 +42,19 @@ def fract(x):
     -------
     float or vector
         The fractional part, of ``x``'s shape.
+
+    Examples
+    --------
+    The part of each value after the point:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.fract(x[i])
+    ```
     """
     return x - floor(x)
 
@@ -63,6 +76,19 @@ def mix(x, y, a):
     -------
     float or vector
         The blend, of ``x``'s shape.
+
+    Examples
+    --------
+    A quarter of the way from 10 to 20, for ``x`` of 0.25:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.mix(10.0, 20.0, x[i])
+    ```
     """
     return x * (1.0 - a) + y * a
 
@@ -84,6 +110,19 @@ def clamp(x, lo, hi):
     -------
     float or vector
         The limited value, of ``x``'s shape.
+
+    Examples
+    --------
+    Each value limited to the range from -1 to 1:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.clamp(x[i], -1.0, 1.0)
+    ```
     """
     return min(max(x, lo), hi)
 
@@ -101,6 +140,19 @@ def saturate(x):
     -------
     float or vector
         The limited value, of ``x``'s shape.
+
+    Examples
+    --------
+    Each value limited to the range from 0 to 1:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.saturate(x[i])
+    ```
     """
     return min(max(x, 0.0), 1.0)
 
@@ -126,6 +178,19 @@ def smoothstep(edge0, edge1, x):
     Notes
     -----
     ``edge0`` greater than ``edge1`` reverses the step, as in GLSL.
+
+    Examples
+    --------
+    A smooth rise from 0 at -1 to 1 at 1:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.smoothstep(-1.0, 1.0, x[i])
+    ```
     """
     t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
     return t * t * (3.0 - 2.0 * t)
@@ -146,6 +211,19 @@ def step(edge, x):
     -------
     float or vector
         0.0 or 1.0 per component.
+
+    Examples
+    --------
+    0 below 0.5 and 1 from it:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.step(0.5, x[i])
+    ```
     """
     return tack.select(x < edge, 0.0, 1.0)
 
@@ -163,6 +241,19 @@ def sign(x):
     -------
     float or vector
         The sign of each component.
+
+    Examples
+    --------
+    The sign of each value:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(x, out):
+        for i in range(len(x)):
+            out[i] = tm.sign(x[i])
+    ```
     """
     return tack.select(x > 0.0, 1.0, tack.select(x < 0.0, -1.0, 0.0))
 
@@ -180,6 +271,19 @@ def length(v):
     -------
     float
         Its length.
+
+    Examples
+    --------
+    The length of each vector:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(v, out):
+        for i in range(len(v)):
+            out[i] = tm.length(v[i])
+    ```
     """
     return v.norm()
 
@@ -199,6 +303,19 @@ def distance(a, b):
     -------
     float
         The distance.
+
+    Examples
+    --------
+    The distance of each point from ``(1, 0, 0)``:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(v, out):
+        for i in range(len(v)):
+            out[i] = tm.distance(v[i], tack.vec3(1.0, 0.0, 0.0))
+    ```
     """
     return (a - b).norm()
 
@@ -220,5 +337,18 @@ def normalize(v):
     Notes
     -----
     A zero vector gives NaNs, as in GLSL.
+
+    Examples
+    --------
+    The z component of each unit vector:
+
+    ```python
+    from tack import math as tm
+
+    @tack.kernel
+    def example(v, out):
+        for i in range(len(v)):
+            out[i] = tm.normalize(v[i]).z
+    ```
     """
     return v / v.norm()

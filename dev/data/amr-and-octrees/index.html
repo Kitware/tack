@@ -7182,7 +7182,9 @@ what it gives box by box:</p>
   faces instead of turning one-sided there. No grown box set is made: a stencil
   reads a neighbour outside its box where it is, a sibling's or the coarser
   level's, by the rules <code>ghost_cells</code> fills ghosts with (over MPI ranks, from a
-  halo of the one field).</li>
+  halo of the one field). For all but order 2's gradient the boxes are grown a few
+  at a time into a scratch of about 10 MB (20 MB in f64), whatever the hierarchy's
+  size.</li>
 <li><strong>Integrals:</strong> <code>integrate</code>, each region counted once, at its finest level (the
   box set masks refined cells); over MPI ranks the ranks' sums added.</li>
 <li><strong>New geometry:</strong> <code>threshold</code>, <code>contour</code>, <code>slice</code>, <code>slice_plane</code>, <code>clip</code>,

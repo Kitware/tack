@@ -410,7 +410,7 @@ stale entry runs. Backends opt into `.variant` with `cache_target()`,
 The target must name everything the artifact depends on besides the IR
 and argument types (device, compiler and driver versions, compile options,
 kept in module constants such as `_NVRTC_OPTIONS` that the compiler and
-the target both read), or a stale binary loads. The CPU's target also says when it has no f64 (the tests' stand-in for Metal), which refuses an f64 kernel only as it builds, so it must not load what a CPU with f64 stored. Artifacts (CPU: MCJIT object code; Metal: MSL; CUDA: the device's code
+the target both read), or a stale binary loads. The CPU's target also says whether scalars taken out of vectors are fenced (x86: `cpu._fence_elements`, against an LLVM bug that cuts spilled vectors; see `docs/design/vendor-workarounds.md`; `TACK_NO_ELEMENT_FENCE` turns it off), and when it has no f64 (the tests' stand-in for Metal), which refuses an f64 kernel only as it builds, so it must not load what a CPU with f64 stored. Artifacts (CPU: MCJIT object code; Metal: MSL; CUDA: the device's code
 (CUBIN), which NVRTC makes where it supports the device's architecture
 (`_cubin_arch`), else PTX, which the driver compiles at load; loaded with
 `cuModuleLoadData`, its target naming the device and compute capability,

@@ -4759,6 +4759,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#tack.dataset.AMRDataSet.release_search" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        release_search
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -11296,6 +11307,17 @@
     <span class="md-ellipsis">
       
         with_field
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tack.dataset.AMRDataSet.release_search" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        release_search
       
     </span>
   </a>
@@ -21521,6 +21543,99 @@ give one.</p>
     <span class="n">out</span><span class="o">.</span><span class="n">_box_set_parts</span> <span class="o">=</span> <span class="p">{</span><span class="kc">None</span><span class="p">:</span> <span class="p">(</span><span class="o">*</span><span class="n">parts</span><span class="p">[:</span><span class="mi">5</span><span class="p">],</span> <span class="p">[</span><span class="o">*</span><span class="n">schema</span><span class="p">,</span> <span class="n">entry</span><span class="p">])}</span>
     <span class="n">out</span><span class="o">.</span><span class="n">levels</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">PartitionedDataSet</span><span class="p">(</span><span class="n">pieces</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">world</span><span class="p">)</span> <span class="k">for</span> <span class="n">pieces</span> <span class="ow">in</span> <span class="n">levels</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">out</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tack.dataset.AMRDataSet.release_search" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">release_search</span>
+
+
+<a href="#tack.dataset.AMRDataSet.release_search" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">release_search</span><span class="p">()</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Frees the search structures <code>probe</code>, <code>advect</code> and <code>streamlines</code> keep.</p>
+<p>The first of those calls finds cells through every level's lattice and keeps
+that search on the hierarchy for the calls after it; over MPI ranks,
+<code>advect</code> and <code>streamlines</code> also keep every rank's boxes' tables, the
+layout of their halo (a few MB for AMR-Wind's 15,598 boxes) and, while the
+velocity is unchanged, the halo's values received for it (no larger than
+the data). <code>tack.memory_info</code> counts them. The next such call makes them
+again. Over ranks, a rank may release them alone.</p>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="tack.dataset.AMRDataSet (tack.dataset.amr.AMRDataSet)" href="#tack.dataset.AMRDataSet">AMRDataSet</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>This hierarchy.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>packages/tack-dataset/src/tack/dataset/amr.py</code></summary>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">345</span>
+<span class="normal">346</span>
+<span class="normal">347</span>
+<span class="normal">348</span>
+<span class="normal">349</span>
+<span class="normal">350</span>
+<span class="normal">351</span>
+<span class="normal">352</span>
+<span class="normal">353</span>
+<span class="normal">354</span>
+<span class="normal">355</span>
+<span class="normal">356</span>
+<span class="normal">357</span>
+<span class="normal">358</span>
+<span class="normal">359</span>
+<span class="normal">360</span>
+<span class="normal">361</span>
+<span class="normal">362</span>
+<span class="normal">363</span>
+<span class="normal">364</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">release_search</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Frees the search structures ``probe``, ``advect`` and ``streamlines`` keep.</span>
+
+<span class="sd">    The first of those calls finds cells through every level&#39;s lattice and keeps</span>
+<span class="sd">    that search on the hierarchy for the calls after it; over MPI ranks,</span>
+<span class="sd">    ``advect`` and ``streamlines`` also keep every rank&#39;s boxes&#39; tables, the</span>
+<span class="sd">    layout of their halo (a few MB for AMR-Wind&#39;s 15,598 boxes) and, while the</span>
+<span class="sd">    velocity is unchanged, the halo&#39;s values received for it (no larger than</span>
+<span class="sd">    the data). ``tack.memory_info`` counts them. The next such call makes them</span>
+<span class="sd">    again. Over ranks, a rank may release them alone.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    AMRDataSet</span>
+<span class="sd">        This hierarchy.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;_lattice_search&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_boxes&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_layout&quot;</span><span class="p">,</span>
+                 <span class="s2">&quot;_advection_speeds&quot;</span><span class="p">,</span> <span class="s2">&quot;_advection_values&quot;</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">return</span> <span class="bp">self</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

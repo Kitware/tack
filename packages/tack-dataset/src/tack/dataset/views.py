@@ -1653,6 +1653,16 @@ class _GridFaceIncidence(_FaceIncidence):
         1, a quad's 3), on side 1; 0 on side 0."""
         return self._side_one_orientation() * self.face_side(c, f)
 
+    @tack.func
+    def face_position(self, c, f, k):
+        """``_FaceIncidence.face_position`` without its collapsed faces, which a grid's
+        orientations never mark. Left in, that dead branch made IGC 2.43.10 miscompile a
+        kernel over a quad's edges (docs/design/vendor-workarounds.md)."""
+        o = self.face_orientation(c, f)
+        n = self.face_num_points(f)
+        r = o >> 1
+        return (r + k) % n if (o & 1) == 0 else (r - k + n) % n
+
 
 class _GridHexFaces(_GridFaceIncidence):
     """``_GridFaceIncidence`` of a hexahedron, VTK's order: face ``f`` normal to axis

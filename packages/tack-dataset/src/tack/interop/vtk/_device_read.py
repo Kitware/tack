@@ -17,8 +17,8 @@ for what it does as that one does: a grid of linear shapes and polyhedra,
 copied (not shared), merged exactly or not at all, without ``polyhedral``. Where
 anything else turns up -- polylines or polygons, higher orders, implicit cell
 arrays, collapsed hexahedra to convert, polyhedra to re-orient, a device without
-f64 for the polyhedra's volumes -- it returns None before it has warned, and the
-host conversion runs instead.
+f64 for f64 points or the polyhedra's volumes -- it returns None before it has
+warned, and the host conversion runs instead.
 """
 
 import numpy as np
@@ -175,8 +175,8 @@ def _convert(grid, options, shift, device):
     if (present & ({4, 7} | _lagrange.HIGHER_ORDER | set(_lagrange.REFUSED))
             or present - set(_BY_ID) - {42}):
         return None
-    if 42 in present and not get_backend().supports_f64:
-        return None                                   # the polyhedra's volumes are f64
+    if (42 in present or x.dtype == np.float64) and not get_backend().supports_f64:
+        return None                                   # f64 points, or the polyhedra's volumes
     exact = from_numpy_dtype(x.dtype)
     offsets = offsets.astype(np.int64, copy=False)
     # ── to the device ────────────────────────────────────────────────

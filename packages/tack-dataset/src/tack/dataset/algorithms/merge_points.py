@@ -64,6 +64,21 @@ def _run_starts(positions, order, flags):
 
 
 @tack.kernel
+def _run_starts_by_bits(keys, order, nan, flags):
+    # ``_run_starts`` over the coordinates' bits (-0 made 0), for positions a device
+    # without f64 cannot hold: equal bits are equal numbers, but for NaNs, which
+    # ``nan`` marks and which start their own runs as they do there.
+    for i in range(flags.shape[0]):
+        start = 1
+        if i > 0 and nan[order[i]] == 0:
+            a = keys[order[i]]
+            b = keys[order[i - 1]]
+            if a[0] == b[0] and a[1] == b[1] and a[2] == b[2]:
+                start = 0
+        flags[i] = start
+
+
+@tack.kernel
 def _renumbered(connectivity, new_id, out):
     for e in range(out.shape[0]):
         out[e] = new_id[connectivity[e]]
@@ -352,22 +367,29 @@ def _equal_labels(positions, dtype, host=None):
     view; -0 made 0 first, as it equals 0) sorted by a stable radix sort, and runs
     of points whose coordinates compare equal labelled with their first.
     ``positions`` are 3-vectors (a Tack array), ``host`` the same on the host if
-    the caller has them. No atomics, and no locator: on AhmedML's 24M points
-    0.4-0.8 s against the union-find's 2.3-3.7."""
+    the caller has them. ``positions`` may be None where ``host`` is given: the
+    runs are then found from the bits, as on a device without f64 for f64
+    positions. No atomics, and no locator: on AhmedML's 24M points 0.4-0.8 s
+    against the union-find's 2.3-3.7."""
     from tack.dataset.buckets import _radix_order, run_firsts
 
-    n = arrays.size_of(positions)
+    n = arrays.size_of(positions) if positions is not None else len(host)
     if host is None:
         host = arrays.to_host(positions)
     host = np.ascontiguousarray(host).reshape(n, 3)
     host = host + host.dtype.type(0)                  # -0 is 0's bits after this
     bits = host.view(np.uint32 if host.dtype.itemsize == 4 else np.uint64)
     keys = tack.array(bits, tack.vec3(tack.u32 if host.dtype.itemsize == 4 else tack.u64))
+    nan = None if positions is not None else tack.array(
+        np.isnan(host).any(axis=1).view(np.uint8), tack.u8)
     del host, bits
     order = _radix_order(keys, n, dtype)
-    del keys
     flags = tack.empty((n,), dtype)
-    _run_starts(positions, order, flags)
+    if positions is None:
+        _run_starts_by_bits(keys, order, nan, flags)
+    else:
+        del keys
+        _run_starts(positions, order, flags)
     return run_firsts(order, flags, dtype)
 
 

@@ -7,12 +7,12 @@ import numpy as np
 import pytest
 
 import tack
+from tack.runtime import dispatch
 
 
 @pytest.fixture(autouse=True)
 def level_zero_backend():
     """Initialize the Level Zero backend for all tests in this module, then put back the default it found."""
-    from tack.runtime import dispatch
     was = dispatch._current_backend
     try:
         tack.set_default_device("level_zero")
@@ -26,6 +26,8 @@ def test_host_element_reads_copy_one_element():
     """array[i] copies just the element on Level Zero, from an owned buffer,
     a wrapped pointer in each form, a view and a vector array; a range past
     the allocation is refused rather than read."""
+    if not dispatch.get_backend().supports_f64:
+        pytest.skip("this device has no f64")
     f = tack.empty((4, 5), tack.f64)
     tack.copyto(f, np.arange(20, dtype=np.float64).reshape(4, 5))
     f._buffer.to_numpy = None          # a whole-buffer copy would fail here

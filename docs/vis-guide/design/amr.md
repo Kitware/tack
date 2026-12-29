@@ -172,8 +172,10 @@ without a copy when the parts are abutting views of one buffer, and
 `tack.arrays._joined` falls back to a copy otherwise.
 
 - **The marks** are made in this layout by `amr._with_marks`.
-- **Fields copied from VTK** go into it as they are converted. The interop's
-  `_Staging` copies each block's VTK array once into its view.
+- **Fields copied from VTK** go into it as they are converted, each block's array
+  copied once. Blocks that are images with the same arrays become a table, whose
+  boxes are made when asked for (`interop/vtk/_overlapping.py`). For any others the
+  interop's `_Staging` copies each block's array into its box's view.
 - **Fields shared with VTK** (`copy=False`, on the CPU) are one array when the
   blocks' VTK arrays lie end to end in memory, in block order. `_SharedSpans`
   finds that from each block's address, about 1 µs a block. A reader that

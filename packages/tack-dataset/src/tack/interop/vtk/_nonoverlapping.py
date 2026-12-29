@@ -7,7 +7,7 @@
 VTK keeps nothing of such a hierarchy but its blocks by level: no boxes, no refinement
 ratios, no origin. They come from the blocks' images here (`_placed`), and
 ``AMRDataSet.from_leaves`` adds the coarser boxes the algorithms need. Blocks that are
-alike (`_values`) become one array a field, with no `DataSet` made for any
+alike (`values_of`) become one array a field, with no `DataSet` made for any
 (``AMRDataSet.from_arrays``); others are converted one by one."""
 
 import itertools
@@ -162,11 +162,13 @@ def _placed(every, mine, count):
     return out
 
 
-def _values(blocks, float_dtype, share):
+def values_of(blocks, float_dtype, share, marks=None):
     """``[(name, on, NumPy type, width, unit)]``, the fields of ``blocks``, and each one's
-    host arrays, a block's each; or None where one array a field would not say all the
+    VTK arrays, a block's each; or None where one array a field would not say all the
     blocks do: arrays that differ from block to block, are implicit, on a device to be
-    shared there, or marks or global ids."""
+    shared there, or marks or global ids. ``marks``: a dict that takes the blocks' ghost
+    marks, ``{"cells", "points"}``, a VTK array or None a block, which are then no
+    reason for None."""
     from vtkmodules.vtkCommonCore import vtkDataArray
 
     from tack.interop.vtk import (
@@ -185,9 +187,16 @@ def _values(blocks, float_dtype, share):
                 ("cells", block.GetNumberOfCells(), block.GetCellData())):
             if attributes.GetGlobalIds() is not None:
                 return None
+            if marks is not None:
+                marks.setdefault(on, []).append(None)
             for name, array in _arrays_of(attributes):
                 if name == _GHOST_ARRAY:
-                    return None
+                    if marks is None or _stage_type(array, None) != (tack.u8, 1) or \
+                            array.GetNumberOfTuples() != size or \
+                            (share and _device_type(array) is not None):
+                        return None
+                    marks[on][-1] = array
+                    continue
                 if not isinstance(array, vtkDataArray):
                     continue                    # strings: no values to compute on
                 kind = _stage_type(array, float_dtype)
@@ -198,7 +207,7 @@ def _values(blocks, float_dtype, share):
                 named = array.HasInformation() and label.Has(array.GetInformation())
                 here.append((name, on, kind[0].numpy_dtype.str, kind[1],
                              _units_label(array) if named else None))
-                arrays.append(np.asarray(array))
+                arrays.append(array)
         if fields is None:
             fields, held = here, [[] for _ in here]
         if here != fields:
@@ -208,7 +217,7 @@ def _values(blocks, float_dtype, share):
     return fields or [], held
 
 
-def _one_array(arrays, scalar, width):
+def one_array(arrays, scalar, width):
     """The host ``arrays``, end to end in one new array on the current device, of NumPy
     type ``scalar`` or vectors of ``width`` of them."""
     from tack.lang.types import from_numpy_dtype
@@ -226,7 +235,7 @@ def _one_array(arrays, scalar, width):
     return whole
 
 
-def _time_of_blocks(grid, blocks):
+def times_of(grid, blocks):
     """The times the blocks say, or the hierarchy says for those that say none."""
     from tack.interop.vtk import _time_key
 
@@ -247,17 +256,17 @@ def to_dataset(grid, options, world):
     from tack.dataset.partitioned import agree
 
     share, blocks = not options["copy"], _blocks(grid)
-    times, held = _time_of_blocks(grid, blocks), []
+    times, held = times_of(grid, blocks), []
 
     def mine():                             # refused on every rank, not only this one
         images = _images(blocks)
         # Ids of a width asked for are the DataSets' to take.
         found = None if options["id_dtype"] is not None else \
-            _values(blocks, options["dtype"], share)
+            values_of(blocks, options["dtype"], share)
         fields = None
         if found is not None:
             fields = found[0]
-            held.extend(found[1])
+            held.extend([np.asarray(a) for a in parts] for parts in found[1])
         return images, fields, sorted(set(times), key=repr), grid.GetNumberOfLevels()
 
     every = agree(world, mine)
@@ -283,7 +292,7 @@ def to_dataset(grid, options, world):
         for (name, on, scalar, width, unit), parts in zip(
                 fields[0], held if blocks else [[] for _ in fields[0]]):
             key = name, H1 if on == "points" else Constant
-            arrays[key] = _one_array(parts, scalar, width)
+            arrays[key] = one_array(parts, scalar, width)
             if unit is not None:
                 units[key] = unit
     return build(AMRDataSet, [placed.boxes[placed.levels == level] for level in range(count)],

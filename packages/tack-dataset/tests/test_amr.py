@@ -1378,7 +1378,7 @@ def test_assembled_parts_are_constructed_ones(dims):
 @pytest.mark.parametrize("copy", [True, False])
 @pytest.mark.parametrize("source", ["pulse", "hierarchy", "ghosts"])
 def test_staged_boxes_are_the_boxes_converted_one_by_one(source, copy, monkeypatch):
-    """``vtk_to_dataset`` of a ``vtkOverlappingAMR`` stages its boxes' values in one
+    """``vtk_to_dataset`` of a ``vtkOverlappingAMR`` that no table holds stages its boxes' values in one
     array a field (copying; or shares blocks lying end to end, ``copy=False``) and
     makes each image box from parts made without their checks
     (``_ImageBoxes``, ``DataSet._assembled``). The boxes are the ones the long
@@ -1400,6 +1400,8 @@ def test_staged_boxes_are_the_boxes_converted_one_by_one(source, copy, monkeypat
             ids = vtkIdTypeArray(np.arange(block.GetNumberOfCells()))
             ids.SetName("ids")
             block.GetCellData().SetGlobalIds(ids)
+    # Block by block: these would be a table, with no box made (test_vtk_overlapping.py).
+    monkeypatch.setattr("tack.interop.vtk._overlapping.to_dataset", lambda *_: None)
     quick_box, made = interop._ImageBoxes.box, []
     monkeypatch.setattr(interop._ImageBoxes, "box",
                         lambda self, block, lo: made.append(quick_box(self, block, lo))

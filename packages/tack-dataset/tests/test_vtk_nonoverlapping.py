@@ -151,7 +151,7 @@ def test_blocks_are_placed_and_completed(d, options, monkeypatch):
     parent = amr.levels[1][int(np.flatnonzero(amr.added(1))[0])]
     assert (parent.ghosts.cells.numpy() == Ghosts.REFINEDCELL).all()
 
-    monkeypatch.setattr(_nonoverlapping, "_values", lambda *args: None)
+    monkeypatch.setattr(_nonoverlapping, "values_of", lambda *args: None)
     _same_hierarchy(amr, vtk_to_dataset(_tree(d), **options))
 
 

@@ -1434,7 +1434,11 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     the levels' refinement ratios kept; the refined cells are marked afresh
     (VTK's ``vtkGhostType`` bits come in and are recomputed). Over MPI ranks
     each holds its own blocks (the others' empty, as VTK spreads a hierarchy)
-    and every rank converts together.
+    and every rank converts together. Where the blocks are images with the
+    same arrays, a box's ``DataSet`` is made only when it is asked for
+    (``amr.levels[l][k]``, or iterating), so tens of thousands of blocks cost
+    little; with ``copy=False`` that takes blocks whose arrays lie end to end
+    in memory, on the CPU.
 
     A ``vtkNonOverlappingAMR`` holds a hierarchy's leaves alone, and no boxes,
     ratios or origin. Its blocks, axis-aligned images, are placed by their
@@ -2449,12 +2453,19 @@ def _amr_to_dataset(amr, options, world=None):
     in its level by its ``vtkAMRBox``; this rank's, in ``world`` (``vtk_to_dataset``'s,
     VTK's by default)."""
     from tack.dataset import AMRDataSet, StructuredTopology
+    from tack.interop.vtk import _overlapping
 
     world = _amr_world(world)
     blocks = [(level, index, amr.GetDataSetAsCartesianGrid(level, index))
               for level in range(amr.GetNumberOfLevels())
               for index in range(amr.GetNumberOfBlocks(level))]
     blocks = [entry for entry in blocks if entry[2] is not None]    # None: another rank's
+    ratios = [int(amr.GetRefinementRatio(level))
+              for level in range(amr.GetNumberOfLevels() - 1)]
+    # Images with the same arrays: a table, with no DataSet a block.
+    table = _overlapping.to_dataset(amr, blocks, options, ratios, world)
+    if table is not None:
+        return table
     # Copied (the default): each box's values go straight into its view of one array
     # a field and a kind of mark, the form algorithms that work a level at a time
     # take as it is. Shared (copy=False) on the CPU: a field whose blocks' arrays lie
@@ -2494,8 +2505,6 @@ def _amr_to_dataset(amr, options, world=None):
                              f"of {cells} cells: blocks with ghost layers are not taken "
                              "yet")
         boxes.append(data)
-    ratios = [int(amr.GetRefinementRatio(level))
-              for level in range(amr.GetNumberOfLevels() - 1)]
     return AMRDataSet(levels, ratios, world=world)
 
 

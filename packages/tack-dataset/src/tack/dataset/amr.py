@@ -127,9 +127,11 @@ class AMRDataSet:
         self.levels = tuple(PartitionedDataSet(pieces, self.world)
                             for pieces in _with_marks(self, given, own))
 
-    def _made_of(self, store, leaves, domain, added, nested=False):
+    def _made_of(self, store, leaves, domain, added, nested=False, marks=None):
         """As `_made`, of a table (``_box_store``): ``leaves`` the boxes of each level it
-        was made from, for their checks and marks; none where it was made of arrays."""
+        was made from, for their checks and marks; none where it was made of arrays, whose
+        ``marks``, if any, are given as the table's: ``{"cells", "points"}``, an array a
+        device, or None."""
         from tack.dataset._box_store import StoredPieces
 
         self._extents = [b.copy() for b in self._boxes]
@@ -151,9 +153,12 @@ class AMRDataSet:
         for p, device in enumerate(store.devices):
             ks, met = store.members[p], {}
             for kind, starts in store.starts.items():
+                if marks is not None:
+                    kept = None if marks[kind] is None else marks[kind][p]
+                else:
+                    kept = None if given is None else [getattr(given[k], kind, None) for k in ks]
                 store.marks[kind].append(_device_marks(
-                    device, kind, starts[p],
-                    None if given is None else [getattr(given[k], kind, None) for k in ks],
+                    device, kind, starts[p], kept,
                     store.boxes[ks], ids[ks], store.level_of[ks], covers, self.dimension, met))
         self._store = store
         self.levels = tuple(StoredPieces(store, level, self.world)
@@ -1014,12 +1019,14 @@ def _device_marks(device, kind, starts, given, extents, ids, level_of, covers, d
 def _kept(given, counts, mask):
     """The marks ``given`` (each box's, or None) end to end in one new array on the
     current device, with only the bits of ``mask``; zeros for a box without
-    (``counts`` its marks' number), and for all where ``given`` is None."""
+    (``counts`` its marks' number), and for all where ``given`` is None. ``given`` may be
+    that one array already."""
     n = int(np.sum(counts))
     if given is None:
         return tack.zeros(n, tack.u8)
-    if n and all(g is not None for g in given):
-        joined = arrays._joined_view(given)
+    one = isinstance(given, tack.Array)
+    if n and (one or all(g is not None for g in given)):
+        joined = given if one else arrays._joined_view(given)
         if joined is not None:
             whole = tack.empty(n, tack.u8)
             _kept_bits(joined, mask, whole)

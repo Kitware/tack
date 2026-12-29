@@ -380,6 +380,30 @@ raises an error at the first call. [Device functions](device-functions.md)
 declare parameters and results in the same way, and
 [device classes](device-classes.md#declare-a-field) their fields.
 
+`float` is the one to use for a coefficient. It takes `2` as well as `2.5`, and
+follows the precision of the arrays:
+
+<!-- tack-check: declared-coefficient -->
+```python
+import tack
+
+tack.set_default_device("cpu")
+
+@tack.kernel
+def saxpy(x, y, out, alpha: float):
+    for i in range(x.shape[0]):
+        out[i] = alpha * x[i] + y[i]
+
+x, y, out = tack.ones((4,)), tack.ones((4,)), tack.empty((4,))
+saxpy(x, y, out, 2.5)                          # alpha is f32, as the arrays are
+saxpy(x, y, out, 2)                            # f32 again: the same compiled kernel
+assert (out.numpy() == 3).all()
+```
+
+Without the annotation, `2` is an `i32` and compiles a second version of the
+kernel. With `f64` arrays, `alpha` is `f64`. `alpha: tack.f32` would be `f32` for
+those too, and round a value such as `0.1`.
+
 **The type of an array** is `x.dtype`, and calling it converts a value to that
 type. It lets one kernel serve several types. It is also the safe way to write a
 zero, since `x[i] - x[i]` is not zero when `x[i]` is infinite:

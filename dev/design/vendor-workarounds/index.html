@@ -6838,11 +6838,25 @@ and goes when 7.x support does.</p>
 <td><code>test_new_features.py</code> (<code>test_runtime_component_from_a_conditional_in_a_loop</code>) on Level Zero</td>
 </tr>
 <tr>
+<td>A box set's quadrilaterals compare an edge's number as an i32 to choose its side's slot (<code>face_slot</code>).</td>
+<td>IGC 2.11.54 (compute runtime 25.18, Max 1100)</td>
+<td>Under debug mode's bounds checks, <code>traces</code> of a point field on a 2D box set wrote 512 of 2,640 values to the wrong side, so <code>jump</code> was nonzero on the boundary: 64-bit equality tests choosing a value, as in the row above. <code>-ze-opt-disable</code> for that one kernel avoided it, as did a 32-bit number or a product of the tests; an <code>if</code> in place of the conditional expression did not. Without debug mode the values are right, and the generated OpenCL C is correct.</td>
+<td><code>tack.dataset._box_faces</code></td>
+<td><code>test_box_set_faces.py</code> (<code>test_the_face_filters_in_debug_mode</code>) with Level Zero the default device</td>
+</tr>
+<tr>
 <td>Every kernel requires sub-groups of 16 (<code>intel_reqd_sub_group_size(16)</code>), so none is compiled SIMD32.</td>
 <td>IGC 2.7.11 (compute runtime 25.05.32567.17, Max 1100)</td>
 <td>Five tack-dataset kernels computed wrong crossings, lattice points and AMR ghost marks; see below.</td>
 <td><code>opencl_gen.py</code> (<code>OCL_SUB_GROUP_SIZE</code>)</td>
 <td><code>test_opencl_gen.py</code> (<code>test_every_kernel_requires_sub_groups_of_16</code>); on Level Zero, with <code>--ids=i32</code> and <code>--ids=i64</code>, <code>test_high_order.py</code> (<code>test_everything_in_f32_on_every_backend</code>), <code>test_simplex_order.py</code> (contours and slices) and <code>test_bernstein.py</code> (<code>test_pieces_share_their_coefficients_to_the_bit</code>), and <code>vis2_amr</code></td>
+</tr>
+<tr>
+<td>A structured grid's cells have a <code>face_position</code> of their own, without the branch for collapsed faces, which a grid never has.</td>
+<td>IGC 2.42.6 and 2.43.10 (compute runtimes 26.40 on a Max 1100 and 26.44 on an Arc B580); not IGC 2.11.54</td>
+<td>In a kernel that sums over a quad's edges and their points, <code>face_position</code> was wrong on 13 of 48 cells of a 9 by 7 image, and on a 40 by 30 one the wrong index read outside the array and the device was lost. The branch's condition is always false; dropping it, <code>opencl_unroll_hint(1)</code> on the loop over an edge's points, or <code>-ze-opt-disable</code> avoided it. The generated OpenCL C is correct and the CPU agrees. Unstructured quads and triangles, and hexahedra, keep the branch where they need it and are right.</td>
+<td><code>tack.dataset.views</code> (<code>_GridFaceIncidence.face_position</code>)</td>
+<td><code>test_kernel_api.py</code> (<code>test_face_position_on_an_image_of_quads</code>) on Level Zero</td>
 </tr>
 <tr>
 <td>A stored native binary the driver refuses is rebuilt from the stored SPIR-V.</td>

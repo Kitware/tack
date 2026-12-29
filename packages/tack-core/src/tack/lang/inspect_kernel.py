@@ -43,6 +43,7 @@ def _prepare_ir(kernel, args, *, backend=None):
     """
     from tack.lang.array import Texture3D
 
+    args = kernel._admit(args)
     template_args = _detect_template_args(kernel, args)
     effective_args = _expand_template_args(args, template_args)
     vector_arrays = _detect_vector_arrays_from_args(kernel, args, template_args)

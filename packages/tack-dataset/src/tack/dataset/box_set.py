@@ -990,8 +990,8 @@ def plane_boxes(data, plane, values):
     lo, hi = _box_bounds(data.topology, data.geometry.values)
     if any(data.origin):
         plane = plane._relative_to(data.origin)
-    normal = np.array([plane.nx, plane.ny, plane.nz], np.float64)
-    origin = np.array([plane.ox, plane.oy, plane.oz], np.float64)
+    normal = np.array(plane.normal, np.float64)
+    origin = np.array(plane.origin, np.float64)
     corners = np.stack([np.where(np.array([(c >> a) & 1 for a in range(3)], bool), hi, lo)
                         for c in range(8)])                     # (8, boxes, 3)
     distance = (corners - origin) @ normal                      # (8, boxes)

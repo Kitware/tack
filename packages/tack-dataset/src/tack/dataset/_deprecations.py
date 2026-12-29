@@ -27,3 +27,9 @@ POLYHEDRAL_FLAG = deprecated(
 TACK_EXPR = deprecated(
     "import tack_expr", since="0.8", removed_in="0.9", use="import tack.expr",
     package="tack-dataset")
+
+#: A plane's vectors were six numbers; they are declared fields now (#824).
+PLANE_COMPONENTS = deprecated(
+    "Plane.ox, .oy, .oz, .nx, .ny and .nz", since="1.0", removed_in="1.1",
+    use="Plane.origin and Plane.normal, each a tuple of three numbers",
+    package="tack-dataset")

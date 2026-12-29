@@ -41,6 +41,7 @@ multiply-add, Metal's noise around zero cut a plane through grid points into
 import numpy as np
 
 import tack
+from tack.dataset._deprecations import PLANE_COMPONENTS
 
 __all__ = ["Box", "Cylinder", "Difference", "Intersection", "Plane", "Planes", "SelectionLoop",
            "Sphere", "Transformed", "Union"]
@@ -66,7 +67,7 @@ def _value_unit(function, axes):
     if isinstance(function, Plane):
         if not isinstance(axes, tuple):
             return axes
-        active = [u for u, n in zip(axes, (function.nx, function.ny, function.nz)) if n]
+        active = [u for u, n in zip(axes, function.normal) if n]
         return units.uniform("plane distance along its normal", units.for_components(active, len(active)))
     if isinstance(function, (Sphere, Cylinder, Box, Planes, SelectionLoop, _Boolean, Transformed)):
         units.uniform(f"{type(function).__name__} geometry", axes)
@@ -114,21 +115,34 @@ class Plane:
         ``normal`` is zero.
     """
 
+    origin: tack.vec3
+    normal: tack.vec3
+
     def __init__(self, origin, normal):
-        self.ox, self.oy, self.oz = map(float, _vector(origin, "origin"))
-        self.nx, self.ny, self.nz = map(float, _unit(normal, "normal"))
+        self.origin = tuple(map(float, _vector(origin, "origin")))
+        self.normal = tuple(map(float, _unit(normal, "normal")))
 
     def _relative_to(self, origin):
-        return _copy(self, ox=self.ox - origin[0], oy=self.oy - origin[1],
-                     oz=self.oz - origin[2])
+        return _copy(self, origin=tuple(float(a - b) for a, b in zip(self.origin, origin)))
 
     @tack.func
     def value(self, p):
         # Each product named, so rounded on its own (the module's docstring).
-        a = (p[0] - self.ox) * self.nx
-        b = (p[1] - self.oy) * self.ny
-        c = (p[2] - self.oz) * self.nz
-        return a + b + c
+        terms = (p - self.origin) * self.normal
+        return terms.x + terms.y + terms.z
+
+
+def _deprecated_component(field, k):
+    def component(self):
+        PLANE_COMPONENTS.warn()
+        return getattr(self, field)[k]
+    return property(component)
+
+
+for _k, _axis in enumerate("xyz"):
+    setattr(Plane, f"o{_axis}", _deprecated_component("origin", _k))
+    setattr(Plane, f"n{_axis}", _deprecated_component("normal", _k))
+del _k, _axis
 
 
 @tack.device_class

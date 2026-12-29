@@ -101,6 +101,9 @@ def annotate_types(ir_func: ir.IRFunction):
     env = dict(base_env)
     env.update(var_types)
     _annotate_body(ir_func.body, env, array_params, var_types, None)
+    for node in walk_ir(ir_func.body):
+        if isinstance(node, ir.IRCast):
+            node.like = None            # its type is found; nothing evaluates it
 
     # Debug mode: accesses whose checked index came out negative are
     # skipped. Typed zeros stand in for their values, hence after typing.
@@ -241,7 +244,12 @@ def _annotate_expr(node, env, array_params) -> ScalarType | None:
         return node.dtype
 
     if isinstance(node, ir.IRCast):
-        _annotate_expr(node.value, env, array_params)
+        given = _annotate_expr(node.value, env, array_params)
+        if node.like is not None:
+            node.dtype = _type_like(node.like, env, array_params)
+        if given is None and isinstance(node.value, ir.IRName):
+            raise TypeError(f"the array '{node.value.name}' is given where a scalar "
+                            f"({node.dtype}) is declared")
         # dtype is a ScalarType (i32, f32, f64, etc.)
         if isinstance(node.dtype, ScalarType):
             # tack.f64(0.1) converts the literal directly, never via f32.
@@ -335,6 +343,14 @@ def _annotate_expr(node, env, array_params) -> ScalarType | None:
 
     # Fallback
     return f32
+
+
+def _type_like(node, env, array_params) -> ScalarType:
+    """The type an ``IRCast`` takes from its ``like``: an array's elements', or an
+    expression's."""
+    if isinstance(node, ir.IRName) and node.name in env:
+        return env[node.name]
+    return _annotate_expr(node, env, array_params)
 
 
 def _mark_literal(node, operands):

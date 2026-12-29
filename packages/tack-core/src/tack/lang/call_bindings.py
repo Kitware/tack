@@ -38,6 +38,7 @@ class CallBindings:
         self.locals = {a.arg for a in ast.walk(function.args) if isinstance(a, ast.arg)}
         self.locals.update(n.id for n in ast.walk(function) if isinstance(n, ast.Name)
                            and isinstance(n.ctx, ast.Store))
+        self.locals.update(getattr(function, '_tack_vectors', ()))   # passed by value
         self.template_funcs = template_funcs or {}
 
     def copy(self):

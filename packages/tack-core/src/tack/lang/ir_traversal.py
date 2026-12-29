@@ -39,7 +39,7 @@ CHILD_FIELDS = {
     ir.IRCall: (('args', 'exprs'),),
     ir.IRAssign: (('value', 'expr'),),
     ir.IRReturn: (('value', 'optional_expr'),),
-    ir.IRCast: (('value', 'expr'),),
+    ir.IRCast: (('value', 'expr'), ('like', 'optional_expr')),
     ir.IRSharedAlloc: (('size', 'expr'),),
     ir.IRLocalAlloc: (('size', 'expr'),),
     ir.IRBlockReduce: (('value', 'expr'),),

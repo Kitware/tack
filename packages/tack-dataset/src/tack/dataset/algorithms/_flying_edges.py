@@ -959,8 +959,8 @@ def _plane_windows(data, plane, levels, nlevels):
 
     values = data.geometry.values
     nx, ny, nz = (int(d) for d in data.topology.point_dims)
-    normal = np.array([plane.nx, plane.ny, plane.nz])
-    origin = np.array([plane.ox, plane.oy, plane.oz])
+    normal = np.array(plane.normal)
+    origin = np.array(plane.origin)
     eps = float(np.finfo(data.dtype.numpy_dtype).eps)
     windows = tack.empty((ny * nz * nlevels,), tack.vec(3, tack.i64))
     lengths = tack.empty((ny * nz * nlevels,), tack.i64)

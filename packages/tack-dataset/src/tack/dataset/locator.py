@@ -126,16 +126,17 @@ def _cell_boxes(cells, lo, hi):
 
 
 @tack.kernel
-def _point_bins(points, ox, oy, oz, ix, iy, iz, nx, ny, nz, slack, keys):
+def _point_bins(points, origin: tack.vec3, inverse: tack.vec3, dims: tack.vec3(tack.i32), slack,
+                keys):
     # Each point under its bin (past the last bin: outside the grid).
     for q in range(keys.shape[0]):
         x = points[q]
-        i = _bin(x[0], ox, ix, nx, slack)
-        j = _bin(x[1], oy, iy, ny, slack)
-        k = _bin(x[2], oz, iz, nz, slack)
-        b = tack.i64(nx * ny * nz)
+        i = _bin(x[0], origin.x, inverse.x, dims.x, slack)
+        j = _bin(x[1], origin.y, inverse.y, dims.y, slack)
+        k = _bin(x[2], origin.z, inverse.z, dims.z, slack)
+        b = tack.i64(dims.x * dims.y * dims.z)
         if i >= 0 and j >= 0 and k >= 0:
-            b = i + nx * (j + ny * k)
+            b = i + dims.x * (j + dims.y * k)
         keys[q] = b
 
 
@@ -145,8 +146,9 @@ _MASKED = tack.constant(40, tack.i32)
 
 
 @tack.kernel
-def _test_points(cells, points, lo, hi, kept, bin_offsets, bin_points, ox, oy, oz, ix, iy, iz,
-                 nx, ny, nz, tolerance, ncells, write, found, pcs, marks, hidden):
+def _test_points(cells, points, lo, hi, kept, bin_offsets, bin_points, origin: tack.vec3,
+                 inverse: tack.vec3, dims: tack.vec3(tack.i32), tolerance, ncells, write, found,
+                 pcs, marks, hidden):
     for c in cells:
         e = cells.entity_id(c)
         pts = tack.local_array_like(lo, 3 * cells.NUM_POINTS)
@@ -169,18 +171,16 @@ def _test_points(cells, points, lo, hi, kept, bin_offsets, bin_points, ox, oy, o
                 b = max(b, q)
         # The bins of the box widened by the cell's tolerance.
         slack = tolerance * (b - a).norm()
-        i0 = max(tack.i64(floor((a[0] - slack - ox) * ix)), 0)
-        j0 = max(tack.i64(floor((a[1] - slack - oy) * iy)), 0)
-        k0 = max(tack.i64(floor((a[2] - slack - oz) * iz)), 0)
-        i1 = min(tack.i64(floor((b[0] + slack - ox) * ix)), nx - 1)
-        j1 = min(tack.i64(floor((b[1] + slack - oy) * iy)), ny - 1)
-        k1 = min(tack.i64(floor((b[2] + slack - oz) * iz)), nz - 1)
+        first = max(tack.i64(floor((a - slack - origin) * inverse)), 0)
+        last = min(tack.i64(floor((b + slack - origin) * inverse)), dims - 1)
+        i0, j0, k0 = first.x, first.y, first.z
+        i1, j1, k1 = last.x, last.y, last.z
         if hidden == 1 and (tack.i32(marks[e]) & _MASKED) != 0:
             k1 = k0 - 1                          # left out: it holds no points
         for k in range(k0, k1 + 1):
             for j in range(j0, j1 + 1):
                 for i in range(i0, i1 + 1):
-                    bin_ = i + nx * (j + ny * k)
+                    bin_ = i + dims.x * (j + dims.y * k)
                     for n in range(bin_offsets[bin_], bin_offsets[bin_ + 1]):
                         q = bin_points[n]
                         x = points[q]
@@ -1143,6 +1143,11 @@ class CellLocator:
         out._revision = arrays._revision(out._geometry)
         return out
 
+    def _bins(self):
+        """The leaves' grid as the vectors a kernel takes: origin, inverse spacing, counts."""
+        return (tuple(map(float, self.origin)), tuple(map(float, self.inverse)),
+                tuple(map(int, self.dims)))
+
     def _grid(self):
         return (*map(float, self.origin), *map(float, self.inverse), *map(int, self.dims))
 
@@ -1381,7 +1386,7 @@ class CellLocator:
             boxes = self._kept_boxes()
             nbins = int(np.prod(self.dims))
             keys = tack.empty((m,), tack.i32)
-            _point_bins(points, *self._grid(), float(self.slack), keys)
+            _point_bins(points, *self._bins(), float(self.slack), keys)
             # The extra bin: outside the grid, where no cell looks, so not filled.
             order, starts = bucket_groups(keys, nbins + 1, ids.at_least(data.id_dtype, m),
                                           skip=nbins)
@@ -1395,11 +1400,11 @@ class CellLocator:
                                *marks)
                     # A mixed mesh's shapes, which rank with them by the atomic.
                     _for_cells(_test_points, data, False, points, *boxes, starts,
-                               order, *self._grid(), _TOLERANCE, data.num_cells, write,
+                               order, *self._bins(), _TOLERANCE, data.num_cells, write,
                                found, pcs, *marks)
                 else:
                     for_each(_test_points, data, "cells", points, *boxes, starts,
-                             order, *self._grid(), _TOLERANCE, data.num_cells, write, found,
+                             order, *self._bins(), _TOLERANCE, data.num_cells, write, found,
                              pcs, *marks)
             if want_held:
                 held = tack.empty((m,), tack.i32)

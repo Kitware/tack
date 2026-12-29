@@ -569,3 +569,12 @@ def test_zero_neighbors_f32(backend, record_property):
 
 def test_zero_neighbors_f64(f64_backend, record_property):
     _check_zero_neighbors(tack.f64, record_property)
+
+
+def test_a_planes_old_component_names_warn():
+    plane = td.Plane((1, 2, 3), (0, 0, 2))
+    assert plane.origin == (1.0, 2.0, 3.0) and plane.normal == (0.0, 0.0, 1.0)
+    for field in ("origin", "normal"):
+        for k, axis in enumerate("xyz"):
+            with pytest.warns(tack.TackDeprecationWarning, match="Plane.origin"):
+                assert getattr(plane, field[0] + axis) == getattr(plane, field)[k]

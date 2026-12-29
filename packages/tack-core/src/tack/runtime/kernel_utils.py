@@ -37,8 +37,13 @@ from tack.lang.array_table import ArrayTable
 from tack.lang.atomic_support import check_atomic_alignment, check_atomic_support
 from tack.lang.ir_traversal import clone_ir
 from tack.lang.ir_traversal import walk_ir as _walk_ir
-from tack.lang.type_inference import check_dispatch_types, infer_param_types
-from tack.lang.types import integer_type_for_value
+from tack.lang.type_inference import (
+    check_declared_range,
+    check_dispatch_types,
+    infer_param_types,
+    integer_range,
+)
+from tack.lang.types import INTEGER_TYPES, integer_type_for_value
 from tack.lang.workgroup_participation import (
     check_workgroup_launch,
     check_workgroup_participation,
@@ -170,7 +175,7 @@ def variant_key_parts(key, probe, template, template_args) -> dict:
     something the key does not: the parameters' types and kinds (``probe``'s
     parameters, in the key's order), the vector widths, the template part (each
     template's class, class constants, arrays' types and ranks, runtime scalars,
-    function-valued attributes and nested classes), the dimensions the code bakes
+    function-valued attributes, types it holds and nested classes), the dimensions the code bakes
     in (``ir_shape_deps(template)``, in ``shape_sig``'s order) and the disjoint
     flag. Kept beside ``kernel_variant_key``, which it must follow: a part it does
     not know is named by its position, not guessed at."""
@@ -188,9 +193,9 @@ def variant_key_parts(key, probe, template, template_args) -> dict:
         label = part[0]
         if label == "vec":
             continue                                  # vec_sig named them
-        if label.startswith("tmpl_") and len(part) == 7:
+        if label.startswith("tmpl_") and len(part) == 8:
             arg = names.get(int(label[5:]), label)
-            token, constants, arrays, runtime, funcs, nested = part[1:]
+            token, constants, arrays, runtime, funcs, types, nested = part[1:]
             parts[f"{arg} class"] = repr(token)
             for k, kind, value in constants:
                 parts[f"{arg}.{k} (class constant)"] = repr(value if kind is not float
@@ -203,6 +208,8 @@ def variant_key_parts(key, probe, template, template_args) -> dict:
             parts[f"{arg} runtime scalars"] = ", ".join(runtime)
             for k, func in funcs:
                 parts[f"{arg}.{k} (function)"] = getattr(func, "__qualname__", repr(func))
+            for k, dtype in types:
+                parts[f"{arg}.{k} (type)"] = str(dtype)
             for path, token in nested:
                 parts[f"{arg}.{'.'.join(path) if isinstance(path, tuple) else path} class"] = \
                     repr(token)
@@ -514,12 +521,14 @@ class _ProbeParam:
         "_is_array",
         "_is_texture",
         "_texture_shape",
+        "declared",
         "name",
         "type_annotation",
     )
 
-    def __init__(self, name):
+    def __init__(self, name, declared=None):
         self.name = name
+        self.declared = declared
         self.type_annotation = None
         self._is_array = False
         self._is_texture = False
@@ -546,7 +555,7 @@ class _KeyProbe:
 
     def __init__(self, ir_func):
         self.name = ir_func.name
-        self.params = [_ProbeParam(p.name) for p in ir_func.params]
+        self.params = [_ProbeParam(p.name, p.declared) for p in ir_func.params]
 
 
 class KernelVariant:
@@ -569,8 +578,8 @@ class KernelVariant:
     different variants still dispatch concurrently.
     """
 
-    __slots__ = ("atomic_targets", "dispatch_lock", "has_textures", "ir", "payload",
-                 "requires_full_workgroups", "written_arrays")
+    __slots__ = ("atomic_targets", "declared_integers", "dispatch_lock", "has_textures", "ir",
+                 "payload", "requires_full_workgroups", "written_arrays")
 
     def __init__(self, ir_func, payload, *, requires_full_workgroups=False,
                  atomic_targets=(), written_arrays=(), has_textures=False):
@@ -583,6 +592,12 @@ class KernelVariant:
         # skips the two walks that rebind textures.
         self.has_textures = has_textures
         self.dispatch_lock = threading.Lock()
+        # (index, name, type, lowest, highest) of each scalar declared an integer
+        # type, whose range every call is checked against: the fast path's signature
+        # has its width only.
+        self.declared_integers = tuple(
+            (k, p.name, p.declared, *integer_range(p.declared))
+            for k, p in enumerate(ir_func.params) if p.declared in INTEGER_TYPES)
 
 
 def _written_array_args(template, effective_args) -> tuple:
@@ -951,6 +966,9 @@ def _check_call(backend, variant, effective_args):
                                backend_label=backend.label)
     check_atomic_alignment(variant.ir.name, variant.atomic_targets, effective_args)
     check_writable_arrays(variant.ir.name, variant.written_arrays, effective_args)
+    for k, name, declared, lo, hi in variant.declared_integers:
+        if not lo <= effective_args[k] <= hi:
+            check_declared_range(variant.ir.name, name, declared, effective_args[k])
 
 
 # ── The dispatch fast path ──────────────────────────────────────────
@@ -1064,7 +1082,7 @@ def _scalar_bits(value):
 # Xeon; one that differs is walked in full and the layout replaced.
 _template_layouts = weakref.WeakKeyDictionary()
 _LAYOUT_CONSTANT, _LAYOUT_ARRAY, _LAYOUT_INT, _LAYOUT_FLOAT, _LAYOUT_FUNC, _LAYOUT_CHILD, \
-    _LAYOUT_TUPLE, _LAYOUT_SKIP, _LAYOUT_TUPLE_CONSTANT = range(9)
+    _LAYOUT_TUPLE, _LAYOUT_SKIP, _LAYOUT_TUPLE_CONSTANT, _LAYOUT_TYPE = range(10)
 
 
 def _shadowed(constants, name) -> tuple:
@@ -1077,13 +1095,16 @@ def _shadowed(constants, name) -> tuple:
                  if key.startswith(prefix) and key[len(prefix):].isdigit())
 
 
-def _drops_constant(constants, name, value) -> bool:
+def _drops_constant(constants, name, value, fields=()) -> bool:
     """Whether ``value`` drops the class constant(s) ``name`` shadows, as
     `template_rewrite._classify_own` decides: a number keeps a number
-    constant, a tuple of numbers a class tuple; anything else drops it."""
+    constant, a tuple of numbers a class tuple; anything else drops it, and
+    any value one of the class's ``fields``."""
     keys = _shadowed(constants, name)
     if not keys:
         return False
+    if name in fields:
+        return True
     if keys == (name,):
         return not isinstance(value, (int, float))
     return not _number_tuple(value)
@@ -1098,6 +1119,10 @@ def _tuple_signature(value):
     """A number tuple's part of a signature: its length and each entry's kind,
     as for scalar attributes (an int's width, a float)."""
     return tuple(2 if isinstance(v, float) else integer_type_for_value(v) for v in value)
+
+
+# The signature of a tuple of floats, a vector most often, by its entries' types.
+_FLOAT_TUPLES = {(float,) * n: (2,) * n for n in range(1, 17)}
 
 
 def _template_signature(obj, path, seen, held):
@@ -1143,15 +1168,20 @@ def _template_signature(obj, path, seen, held):
             elif kind == _LAYOUT_FUNC:
                 own.append((name, 5, value))
             elif kind == _LAYOUT_TUPLE:
-                if not _number_tuple(value):
-                    layout = None
-                    break
-                own.append((name, 6, _tuple_signature(value)))
+                signed = _FLOAT_TUPLES.get(tuple(map(type, value)))
+                if signed is None:
+                    if not _number_tuple(value):
+                        layout = None
+                        break
+                    signed = _tuple_signature(value)
+                own.append((name, 6, signed))
             elif kind == _LAYOUT_TUPLE_CONSTANT:
                 if not _number_tuple(value):
                     layout = None
                     break
-                own.append((name, 7, tuple(_scalar_bits(v) for v in value)))
+                own.append((name, 7, tuple(map(_scalar_bits, value))))
+            elif kind == _LAYOUT_TYPE:
+                own.append((name, 8, value))
             elif kind == _LAYOUT_CHILD:
                 children.append((name, value))
             elif typ is tuple and _number_tuple(value):
@@ -1165,13 +1195,14 @@ def _template_signature(obj, path, seen, held):
     if layout is None:
         del held[mark:]                       # a layout walk given up part way
         from tack.lang.func import Func
-        from tack.lang.template_rewrite import _class_constants
+        from tack.lang.template_rewrite import _class_constants, names_type, runtime_fields
         constants = _class_constants(cls)
+        fields = runtime_fields(cls)
         # An instance attribute of another kind drops the class constant it
         # shadows (`template_rewrite._classify_own`, `_drops_constant`).
         dropped = tuple(name for name, value in attributes.items()
                         if not name.startswith('_')
-                        and _drops_constant(constants, name, value))
+                        and _drops_constant(constants, name, value, fields))
         for name in dropped:
             for key in _shadowed(constants, name):
                 del constants[key]
@@ -1179,7 +1210,10 @@ def _template_signature(obj, path, seen, held):
         children = []
         kinds = []
         for name, value in attributes.items():
-            if name.startswith('_'):
+            if names_type(name, value):
+                kinds.append(_LAYOUT_TYPE)
+                own.append((name, 8, value))
+            elif name.startswith('_'):
                 kinds.append(_LAYOUT_SKIP)
             elif name in constants:
                 kinds.append(_LAYOUT_CONSTANT)
@@ -1188,7 +1222,7 @@ def _template_signature(obj, path, seen, held):
                 # A tuple of numbers replacing a class tuple: compiled in,
                 # so its values are part of the key.
                 kinds.append(_LAYOUT_TUPLE_CONSTANT)
-                own.append((name, 7, tuple(_scalar_bits(v) for v in value)))
+                own.append((name, 7, tuple(map(_scalar_bits, value))))
             elif isinstance(value, Array):
                 kinds.append(_LAYOUT_ARRAY)
                 held.append(value)

@@ -99,6 +99,18 @@ def _ramp_table():
     return np.stack([x, 1 - x, 0.5 + 0 * x, alpha], axis=1).astype(np.float32)
 
 
+def test_the_hierarchy_is_let_go_and_made_again_on_demand():
+    """The renderer lets its hierarchy (a flat copy of every cell) go once its bricks
+    are filled; asked for, it is made again from the data, the levels per macrocell
+    attached, and kept (D13)."""
+    renderer = tr.AMRRenderer(hierarchy(), "f")
+    assert renderer._hierarchy is None
+    made = renderer.hierarchy
+    assert made is renderer.hierarchy
+    np.testing.assert_array_equal(made.macro_first.numpy(), renderer.firsts.numpy())
+    assert made.values.numpy().size == sum(box.num_cells for _, box in hierarchy())
+
+
 def test_the_marchs_sampler_gives_the_tents_of_the_boxes(backend):
     """``Tents`` (bricks with a border) gives what the tents evaluated from the boxes
     give, values and cell sizes, at random points: across boxes and levels."""
@@ -239,7 +251,7 @@ def test_render_over_blends_as_blend_does():
     assert np.abs(over.astype(int) - host).max() <= 1
     want = picture + (1 - picture[..., 3:]) * frame.astype(np.float32) / 255
     assert np.abs(host.astype(int) - np.round(want * 255)).max() <= 1
-    assert set(renderer.timings) == {"rays_ms", "march_ms", "blend_ms"}
+    assert set(renderer.timings) == {"rays_ms", "march_ms", "rounds", "rounds_ms", "blend_ms"}
 
 
 def test_a_volume_over_a_transparent_frame_keeps_its_opacity():
@@ -1063,18 +1075,23 @@ def test_levels_are_compared_where_the_data_starts():
 
 
 def test_ranks_composite_to_one_processs_picture(mpiexec, backend):
-    """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by direct
-    send, the picture is one process's within 0.01, from four sides, one inside the
-    volume (``_amr_volume_mpi.py``): balanced, with cells hidden (their marks sent
-    with the boxes, their values out of the range), 2^23 cells into the domain, and
-    with the finer levels in a corner some regions do not reach; a region no box
-    comes near is refused on every rank."""
+    """Over 2 and 3 MPI ranks, each rendering its kd region and compositing by the
+    ordered compositor, the picture is one process's within 0.01, from four sides,
+    one inside the volume (``_amr_volume_mpi.py``): balanced, with cells hidden (their
+    marks sent with the boxes, their values out of the range), 2^23 cells into the
+    domain, and with the finer levels in a corner some regions do not reach; a region
+    no box comes near is refused on every rank. Rank 0's stop stops every rank, a
+    deadline gives a frame up, and progressive pictures end in the whole one. Each
+    rank's own geometry, composited first, hides the volume as one scene's does. The
+    regions are the hierarchy's kd cuts (``renderer.cuts``), and a hierarchy
+    redistributed into them renders the same picture. With ``mode="fragments"``
+    the boxes stay where they are, within a step at each crossing."""
     import os
 
     script = os.path.join(os.path.dirname(__file__), "_amr_volume_mpi.py")
     for ranks in (2, 3):
         run = mpiexec(ranks, script, backend)
-        assert run.returncode == 0 and run.stdout.count("ok:") == 26, run.stdout + run.stderr
+        assert run.returncode == 0 and run.stdout.count("ok:") == 32, run.stdout + run.stderr
 
 
 def test_kd_regions_cut_the_domain_by_weight():
@@ -1194,3 +1211,14 @@ def test_balance_weights_need_no_f64():
         assert (weights > hidden).any()
     finally:
         tack.set_default_device("cpu")
+
+
+def test_fragments_mode_in_one_process_and_what_it_refuses():
+    """In one process either mode is the one picture; a mode not known, and balance
+    with fragments over ranks, are refused (#707)."""
+    amr = hierarchy()
+    a = tr.AMRRenderer(amr, "f").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+    b = tr.AMRRenderer(amr, "f", mode="fragments").render(VIEW, SIZE, _ramp_table(), 0.0, 1.0)
+    np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError, match="mode is"):
+        tr.AMRRenderer(amr, "f", mode="pieces")

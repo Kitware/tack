@@ -226,6 +226,69 @@ go in one list. The receiver must list the rows in the order the sender lists
 them. That is why `g` lists what its neighbour above sends down before what
 its neighbour below sends up: each neighbour sends its row down first.
 
+## Exchange between known partners
+
+A compositor in rounds, or any algorithm with a fixed pattern of partners,
+knows whom each block hears from. Pass that as `sources`,
+`{destination: [source, ...]}` for this process's blocks, and `exchange`
+runs no collective: each process sends a small header to the processes it
+sends to and waits only for the ones it names. `blocks.arrivals(outgoing,
+sources)` does the same and yields each message as it arrives, so one
+partner's data can be combined while the others' are still on the way.
+
+<!-- tack-check: arrivals -->
+```python
+import numpy as np
+
+import tack
+from tack import communication as tc
+
+tack.set_default_device("cpu")
+blocks = tc.Blocks(["cpu"] * 4)
+
+# Pairs: block g sends to its partner g ^ 1 and hears from it alone.
+outgoing = {g: {g ^ 1: {"value": tack.array(np.array([10.0 * g]))}} for g in blocks.local}
+sources = {g: [g ^ 1] for g in blocks.local}
+
+total = dict.fromkeys(blocks.local, 0.0)
+for destination, source, message in blocks.arrivals(outgoing, sources):
+    total[destination] += float(message["value"].numpy()[0])
+print(total)
+# {0: 10.0, 1: 0.0, 2: 30.0, 3: 20.0}
+assert total == {0: 10.0, 1: 0.0, 2: 30.0, 3: 20.0}
+```
+
+Every source named must send its destination a message, an empty one (`{}`)
+if it has nothing: a destination waits for each source it names. Messages to
+this process's own blocks come first, then the others in the order they
+complete. Leaving the loop early still takes what is coming, so the next
+exchange meets none of it.
+
+## Stop every process from one
+
+A press heard on one process (the one with the display) can stop work on
+all of them without a collective each step. Every process makes a flag;
+the root raises it; the others test it as they go, one test of a posted
+receive. `until_all(poll)` waits for every process, calling `poll` while it
+waits, so a process done first still hears a press.
+
+<!-- tack-check: flag -->
+```python
+from tack import communication as tc
+
+blocks = tc.Blocks(["cpu"])
+flag = blocks.flag(root=0)          # every process, once per frame
+for step in range(100):
+    if flag.raised():
+        break
+    if step == 3 and blocks.world.rank == 0:
+        flag.raise_()               # rank 0 heard a press
+blocks.until_all()
+print(flag.close(), step)
+# True 4
+assert flag.close()
+```
+
 ## Details
 
 - A plan holds its index arrays on each block's device, so running it

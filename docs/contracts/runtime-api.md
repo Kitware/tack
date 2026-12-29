@@ -563,14 +563,18 @@ blocks, one per entry of `devices`. Global ids run over every rank's
 blocks, contiguous by rank (rank 0's first), and `Blocks.local` is the
 range of this rank's. `World()` is one process; `World(comm, gpu_aware=False)`
 takes an mpi4py communicator, or any object with `Dup`, `Get_rank`,
-`Get_size`, `allgather`, `alltoall`, `Isend` and `Irecv`, and communicates
+`Get_size`, `allgather`, `alltoall`, `Isend`, `Irecv`, `isend`, `recv`,
+`iprobe` and `Ibarrier`, and communicates
 on `comm.Dup()`, so its messages never meet the caller's. Tack imports no
 MPI module.
 
 - **Collective.** Every call -- the `Blocks`, `Plan` and `Routing`
   constructors, `exchange`, `all_gather`, `all_reduce`, `exclusive_scan`,
   `link_by_bounds`, `Plan.run`, `Routing.send`, `Routing.reply`,
-  `sort_by_key` -- is made by every rank of the world, in the same order.
+  `sort_by_key`, `flag`, `Flag.close`, `until_all` -- is made by every rank
+  of the world, in the same order. `exchange` with `sources` and `arrivals`
+  are the exception: a rank waits only for the ranks holding the sources it
+  names, so ranks that neither send to nor receive from it need not call.
   Arguments keyed by global id name only this rank's blocks; the
   collectives and `Routing` need an entry for every one of them.
 - **Independent of the assignment.** `all_reduce`, `all_gather` and
@@ -585,6 +589,20 @@ MPI module.
   where that device addresses its memory, so a sender must not write to
   what it sent. Element types and shapes arrive as sent. Every MPI request
   is complete when `exchange` returns.
+- **Between known partners.** `exchange(outgoing, sources=)` and
+  `arrivals(outgoing, sources)` take `{destination: [source, ...]}` for
+  this rank's blocks and run no collective: a rank sends a header to each
+  rank it sends to. Every named source sends its destination a message, an
+  empty one if it has nothing; a named source that sends nothing leaves its
+  destination waiting. `arrivals` yields `(destination, source, message)`,
+  this rank's own messages first and then as they complete; every request
+  is complete once it is exhausted or closed.
+- **Flags.** `flag(root=0)` gives a `Flag` the root raises (`raise_()`)
+  and every rank tests (`raised()`, one test of a posted receive) and
+  closes (`close()`, which says whether it was raised). A rank other than
+  the root returns from `close` once the root has raised or closed it.
+  `until_all(poll)` returns once every rank has called it, calling `poll`
+  at least once while it waits.
 - **Transport.** Between ranks, a world stages each rank pair's arrays
   through one host buffer. With `gpu_aware=True` it hands MPI the arrays
   themselves through DLPack, or a device copy in
@@ -618,6 +636,8 @@ MPI module.
 | `sort_by_key` keys of another type, or of different types on different blocks | `TypeError` |
 | `all_reduce` with an operation other than `"sum"`, `"min"` or `"max"` | `ValueError` |
 | `World(gpu_aware=True)` without a communicator | `ValueError` |
+| `exchange` with `sources` where a named source sent nothing, or `arrivals` receiving a message its sources do not name | `ValueError` |
+| A flag's root that is not a rank; `raise_()` on another rank or after `close()` | `ValueError` |
 
 ## Inspection
 

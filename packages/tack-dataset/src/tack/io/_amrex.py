@@ -256,11 +256,52 @@ def space_owners(boxes, header, parts):
     return owner
 
 
+def cuts_owners(boxes, header, cuts, ranks):
+    """Each box's rank by given ``cuts`` (a ``tack.dataset.Cuts``): the region its
+    centre is in, in world coordinates (``Cuts.region_of``), the regions shared out
+    to the ranks in order, as ``tack.dataset.redistribute`` deals a hierarchy's
+    boxes."""
+    nlevels = len(header.domains)
+    by_level = [np.array([(_padded(b.lo, 0), _padded(tuple(h + 1 for h in b.hi), 1))
+                          for b in boxes if b.level == level], np.int64).reshape(-1, 2, 3)
+                for level in range(nlevels)]
+    ratios = [_padded(header.ratios[level], 1) for level in range(nlevels - 1)]
+    from tack.dataset._kd import level0_extents
+
+    extents = level0_extents(by_level, ratios)
+    spacing = np.asarray(_padded(tuple(header.spacings[0]), 1.0), np.float64)
+    low = np.asarray(_padded(header.domains[0][0], 0), np.float64)
+    origin = np.asarray(_padded(tuple(header.origin), 0.0), np.float64) - low * spacing
+    region = np.asarray(cuts.region_of(origin + extents.mean(axis=1) * spacing), np.int64)
+    if (region < 0).any():
+        raise ValueError("a box's centre is in no region of the cuts given as partition")
+    parts = len(cuts.regions)
+    if parts < ranks:
+        raise ValueError(f"partition's cuts have {parts} regions for {ranks} ranks; every "
+                         f"rank needs one")
+    rank_of = np.empty(parts, np.int64)
+    for rank, share in enumerate(np.array_split(np.arange(parts), ranks)):
+        rank_of[share] = rank
+    dealt = rank_of[region]
+    order = sorted(range(len(boxes)), key=lambda k: boxes[k].level)
+    owner = np.empty(len(boxes), np.int64)
+    owner[order] = dealt
+    return owner
+
+
 def local_boxes(boxes, world, partition, header):
-    """This rank's boxes: dealt by space (the default; ``space_owners``), or balancing
-    cells in file-offset order, each rank reading one stretch of the files."""
+    """This rank's boxes: dealt by space (the default; ``space_owners``), by given
+    cuts (``cuts_owners``), or balancing cells in file-offset order, each rank reading
+    one stretch of the files."""
+    from tack.dataset.algorithms.redistribute import Cuts
+
+    if isinstance(partition, Cuts):
+        if not boxes:
+            return []
+        owner = cuts_owners(boxes, header, partition, world.size)
+        return [box for box, r in zip(boxes, owner) if r == world.rank]
     if partition not in ("file", "space"):
-        raise ValueError("partition must be 'file' or 'space'")
+        raise ValueError("partition must be 'file', 'space' or a tack.dataset.Cuts")
     if world.size == 1:
         return boxes
     if partition == "space":

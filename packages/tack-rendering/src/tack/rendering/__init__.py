@@ -3,9 +3,10 @@
 
 """Volume rendering in Tack: rays marched by a Tack kernel on Tack's device.
 
-A sampler is a device class whose ``sample(p, first, stop)`` returns ``(value, size,
-valid)``: the field's value at ``p``, the size of the data there, which sets the
-sampling step, and 1 where data contributes at ``p``, 0 in empty space. One march
+A sampler is a device class whose ``sample(p, first, stop, hint)`` returns ``(value,
+size, valid, hint)``: the field's value at ``p``, the size of the data there, which
+sets the sampling step, 1 where data contributes at ``p`` (0 in empty space), and
+what to hand the ray's next sample (a mesh's sampler keeps its cell there). One march
 (``march``) draws any sampler, skipping what the transfer function cannot show by
 macrocells and, finer, by divided macrocells. ``VolumeRenderer`` holds a sampler and its macrocells;
 ``AMRRenderer`` makes them from an ``AMRDataSet``'s cell field, sampled by tent
@@ -29,7 +30,8 @@ VTK.
 """
 
 from tack.rendering._amr import CodedTents, Tents, amr_tents
-from tack.rendering._march import macro_words, march, sub_away, visible
+from tack.rendering._march import FragmentRecord, macro_words, march, sub_away, visible
+from tack.rendering._mesh import MeshRenderer, MeshSampler, orderable
 from tack.rendering._renderer import (
     AMRRenderer,
     VolumeRenderer,
@@ -42,12 +44,16 @@ from tack.rendering._renderer import (
 __all__ = [
     "AMRRenderer",
     "CodedTents",
+    "FragmentRecord",
+    "MeshRenderer",
+    "MeshSampler",
     "Tents",
     "VolumeRenderer",
     "amr_tents",
     "blend",
     "macro_words",
     "march",
+    "orderable",
     "perspective",
     "sub_away",
     "visible",

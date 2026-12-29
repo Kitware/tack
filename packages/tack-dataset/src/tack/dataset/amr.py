@@ -328,10 +328,10 @@ class AMRDataSet:
         return counts
 
     @classmethod
-    def _grown(cls, base, levels, extents, layers, fills):
+    def _grown(cls, base, levels, extents, layers, fills, store=None):
         """A hierarchy of ``base``'s boxes grown by ghost layers: ``levels`` the grown
-        boxes (marks made), ``extents`` their cell-index boxes, ``fills`` what
-        refreshes their ghosts."""
+        boxes (marks made), or none and ``store`` their table (``_box_store``),
+        ``extents`` their cell-index boxes, ``fills`` what refreshes their ghosts."""
         out = cls.__new__(cls)
         out.world, out.dimension, out.ratios = base.world, base.dimension, base.ratios
         out._boxes, out._first, out.domain = base._boxes, base._first, base.domain
@@ -339,6 +339,13 @@ class AMRDataSet:
         out._extents, out.layers, out._fills = extents, layers, fills
         out._added = base._added
         out._image_lattice = base._image_lattice
+        if store is not None:
+            from tack.dataset._box_store import StoredPieces
+
+            out._store = store
+            out.levels = tuple(StoredPieces(store, level, base.world)
+                               for level in range(out.num_levels))
+            return out
         out.levels = tuple(PartitionedDataSet(pieces, base.world) for pieces in levels)
         return out
 

@@ -7,7 +7,8 @@ A ``DataSet`` a box is a few dozen Python objects, and with tens of thousands of
 making and walking them is most of the time of anything whose kernels are quick.
 ``BoxStore`` holds a rank's boxes instead: their rows on the host, and one array a
 device for each field and kind of mark, the boxes' values end to end. ``from_leaves``
-makes one. A hierarchy made of ``DataSet``s has none: they are there already, and
+and ``from_arrays`` make one, and ``ghost_cells`` of one makes another, of the grown
+boxes. A hierarchy made of ``DataSet``s has none: they are there already, and
 finding a table in them costs more than a few filters save.
 
 **Reading it.** ``store_of(amr)`` gives the table, or None: the hierarchy has none (made of

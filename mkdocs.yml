@@ -296,6 +296,7 @@ nav:
           - Derivatives by parameters: design/plans/expression-parameters.md
           - AMR filters' working memory: design/plans/amr-filters-memory.md
           - The enriched order-2 basis: design/plans/enriched-basis.md
+          - Declared types in kernels: design/plans/kernel-types.md
       - Contracts: contracts/index.md
       - Dataset API design: vis-guide/design/dataset-api.md
       - Polyhedra: vis-guide/design/polyhedra.md

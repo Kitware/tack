@@ -44,3 +44,4 @@ recommendation, so a review can answer "yes", "no" or "other" per decision.
 | [Derivatives of expressions by their parameters](expression-parameters.md) | [#734](https://github.com/Kitware/tack/issues/734) | Proposed |
 | [AMR filters' working memory](amr-filters-memory.md) | [#718](https://github.com/Kitware/tack/issues/718) | Proposed |
 | [The enriched order-2 basis (VTK's F2)](enriched-basis.md) | [#666](https://github.com/Kitware/tack/issues/666) | Proposed |
+| [Declared types in kernels](kernel-types.md) | [#824](https://github.com/Kitware/tack/issues/824) | Proposed |

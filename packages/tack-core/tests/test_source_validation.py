@@ -16,7 +16,8 @@ from tack.lang.source_validation import UnsupportedSyntaxError
 
 @pytest.mark.parametrize("statement, construct", [
     ('assert False', 'Assert'),
-    ('value: int = 1', 'AnnAssign'),
+    ('value: int = 1', "'int' is not a type"),
+    ('out[i]: tack.f32 = 1', 'not for an element'),
     ('del out[i]', 'Delete'),
     ('raise ValueError()', 'Raise'),
     ('import math', 'Import'),

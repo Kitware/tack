@@ -16,10 +16,12 @@ import ast
 from tack.lang import ir, ir_bounds, parallel_dims
 from tack.lang.constant import constant_components, constant_ir, constant_table
 from tack.lang.ir_names import fresh_name
+from tack.lang.kernel_types import KernelType
 from tack.lang.lowering.arrays import ArrayAccess
 from tack.lang.lowering.bounds import BoundsChecks
 from tack.lang.lowering.checks import LoweringChecks
 from tack.lang.lowering.constant_conditions import constant_truth
+from tack.lang.lowering.declared import DeclaredTypes
 from tack.lang.lowering.inlining import Inlining
 from tack.lang.lowering.local_arrays import LocalArrays
 from tack.lang.lowering.loops import Loops, _launch_bounds_from_arguments, _mark_outermost_continues
@@ -47,6 +49,7 @@ class KernelTransformer(
         Loops,              # the parallel loop, sequential loops
         LoweringChecks,     # checks on what lowering emitted
         LocalArrays,        # shared and local arrays
+        DeclaredTypes,      # declared locals, x.dtype
         BoundsChecks,       # debug mode's bounds checks
         ast.NodeVisitor):
     """Transforms a Python AST (from a @kernel function) into Tack IR.
@@ -72,6 +75,7 @@ class KernelTransformer(
         self._init_arrays(vector_arrays)
         self._init_vectors()
         self._init_inlining()
+        self._init_declared()
         self._bindings = bindings
         self._template_funcs = template_funcs
         self._call_bindings = None
@@ -129,6 +133,18 @@ class KernelTransformer(
                     name=name,
                     type_annotation=None,  # resolved during type inference
                 ))
+            # A declared scalar, or a component of a declared vector.
+            declared = getattr(arg, '_tack_scalar', None)
+            if declared is not None:
+                params[-1].declared = declared
+                if declared not in (int, float):
+                    self._pinned[arg.arg] = KernelType(None, declared)
+        # Vectors passed by value: variables whose components are parameters.
+        for name, (names, shape) in getattr(node, '_tack_vectors', {}).items():
+            self._vector_vars[name] = len(names)
+            if len(shape) == 2:
+                self._matrix_vars[name] = shape
+            self._component_names.update(((name, c), n) for c, n in enumerate(names))
         self._kernel_body = node.body
         body = self._visit_body(node.body)
         if not self._parallel_loop_seen:
@@ -136,6 +152,7 @@ class KernelTransformer(
                 node, "definition", "has no parallel loop: a kernel's work is "
                 "the body of one top-level `for` loop over `range(...)` or "
                 "`tack.ndindex(...)`")
+        self._pin_declared(body)
         for stmt in body:
             if isinstance(stmt, ir.IRParallelFor):
                 _mark_outermost_continues(stmt.body)
@@ -333,6 +350,9 @@ class KernelTransformer(
                 f"cannot bind '{target.id}' to the local or shared array "
                 f"'{value.id}'; index '{value.id}' directly, or pass it to "
                 f"a @tack.func")
+
+        if isinstance(target, ast.Name) and target.id in self._declared:
+            return self._assign_declared(node, target.id, self.visit(value))
 
         # Check for vector construction: v = tack.vec3(a, b, c)
         vec_elts = self._try_parse_vector_construct(value)
@@ -809,6 +829,9 @@ class KernelTransformer(
         func_obj = self._call_bindings.device_func(node.func)
         if func_obj is not None:
             return self._inline_func_call(func_obj, node)
+        converted = self._try_visit_conversion(node)
+        if converted is not None:
+            return converted
         func_name = self._resolve_call_name(node)
 
         # A refusal the template rewrite left in a method body: raised only when

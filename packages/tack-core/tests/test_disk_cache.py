@@ -210,6 +210,114 @@ def test_a_changed_constant_misses(tmp_path):
     assert second["result"][0] == [5.0 * i + 1.0 for i in range(8)]
 
 
+_ALIASED = """
+import numpy as np
+import tack
+
+REAL = tack.f32
+
+{kernel}
+
+def run():
+    out = tack.zeros((1,), tack.i64, device="cpu")
+    k(out, tack.array(np.array([16777217], np.int64), device="cpu"))
+    return [out.numpy().tolist()]
+"""
+
+
+@pytest.mark.parametrize("kernel", [
+    # A local, a conversion in a device function, a device function's parameter and
+    # result: names lowering resolves.
+    """
+@tack.kernel
+def k(out, x):
+    for i in range(1):
+        s: REAL = x[0]
+        out[i] = tack.i64(s)
+""", """
+@tack.func
+def f(x):
+    return REAL(x)
+
+@tack.kernel
+def k(out, x):
+    for i in range(1):
+        out[i] = tack.i64(f(x[0]))
+""", """
+@tack.func
+def f(x: REAL):
+    return x
+
+@tack.kernel
+def k(out, x):
+    for i in range(1):
+        out[i] = tack.i64(f(x[0]))
+""", """
+@tack.func
+def f(x) -> REAL:
+    return x
+
+@tack.kernel
+def k(out, x):
+    for i in range(1):
+        out[i] = tack.i64(f(x[0]))
+""", """
+@tack.kernel
+def scalar(out, s: REAL):
+    for i in range(1):
+        out[i] = tack.i64(s)
+
+def k(out, x):
+    scalar(out, 16777217.0)
+""", """
+@tack.kernel
+def vector(out, v: tack.vec2(REAL)):
+    for i in range(1):
+        out[i] = tack.i64(v.y)
+
+def k(out, x):
+    vector(out, (0.0, 16777217.0))
+""", """
+@tack.device_class
+class Model:
+    s: REAL
+
+@tack.kernel
+def field(out, m):
+    for i in range(1):
+        out[i] = tack.i64(m.s)
+
+def k(out, x):
+    m = Model()
+    m.s = 16777217.0
+    field(out, m)
+""", """
+@tack.device_class
+class Model:
+    pass
+
+@tack.kernel
+def held(out, x, m):
+    for i in range(1):
+        out[i] = tack.i64(m.real(x[0]))
+
+def k(out, x):
+    m = Model()
+    m.real = REAL
+    held(out, x, m)
+"""], ids=["local", "conversion", "function_parameter", "function_result", "scalar", "vector",
+        "field", "held_type"])
+def test_a_types_name_bound_to_another_type_misses(tmp_path, kernel):
+    """The source says ``s: REAL``, and is the same for every REAL."""
+    _cache_dir(tmp_path)
+    source = _ALIASED.format(kernel=kernel)
+    first = _run(tmp_path, modules={"kernels.py": source})
+    assert first["result"] == [[16777216]]
+    second = _run(tmp_path, modules={"kernels.py": source.replace("REAL = tack.f32",
+                                                                  "REAL = tack.f64")})
+    assert second["result"] == [[16777217]]
+
+
 def test_a_changed_template_override_misses(tmp_path):
     _cache_dir(tmp_path)
     first = _run(tmp_path)

@@ -25,37 +25,36 @@ from tack.runtime.dispatch import on_inputs_device
 # ================================================================
 # KERNELS
 # ================================================================
-# ``one`` is 1.0 in the accumulation precision: a float scalar takes f64
-# when an array argument is f64, so ``x * one`` converts an f32 or integer
-# input once, before any arithmetic, to the precision of ``out``.
+# ``out.dtype(x)`` converts an f32 or integer input once, before any
+# arithmetic, to the accumulation precision, which is ``out``'s.
 
 @tack.kernel
-def _converted(data, one, out, n):
+def _converted(data, out, n):
     """x[i] in the accumulation precision."""
     for i in range(n):
-        out[i] = data[i] * one
+        out[i] = data[i]
 
 
 @tack.kernel
-def _squared_diffs(data, mean_val, one, out, n):
+def _squared_diffs(data, mean_val, out, n):
     """(x[i] - mean)²."""
     for i in range(n):
-        diff = data[i] * one - mean_val
+        diff = out.dtype(data[i]) - mean_val
         out[i] = diff * diff
 
 
 @tack.kernel
-def _abs_values(data, one, out, n):
+def _abs_values(data, out, n):
     """|x[i]|."""
     for i in range(n):
-        out[i] = abs(data[i] * one)
+        out[i] = abs(out.dtype(data[i]))
 
 
 @tack.kernel
-def _squares(data, one, out, n):
+def _squares(data, out, n):
     """x[i]²."""
     for i in range(n):
-        x = data[i] * one
+        x = out.dtype(data[i])
         out[i] = x * x
 
 
@@ -67,10 +66,10 @@ def _nonzero(data, out, n):
 
 
 @tack.kernel
-def _products(a, b, one, out, n):
+def _products(a, b, out, n):
     """a[i]·b[i]."""
     for i in range(n):
-        out[i] = (a[i] * one) * (b[i] * one)
+        out[i] = out.dtype(a[i]) * out.dtype(b[i])
 
 
 @tack.func
@@ -254,7 +253,7 @@ def var(data, n=None):
         # first, as every other term does.
         mean_val = _terms(_converted, n, data).sum() / n
     terms = tack.empty((n,), _precision(data))
-    _squared_diffs(data, mean_val, 1.0, terms, n)
+    _squared_diffs(data, mean_val, terms, n)
     return terms.sum() / n
 
 
@@ -286,7 +285,7 @@ def std(data, n=None):
 def _terms(kernel, n, *arrays):
     """``kernel``'s terms over the first n elements, in the arrays' precision."""
     terms = tack.empty((n,), _precision(*arrays))
-    kernel(*arrays, 1.0, terms, n)
+    kernel(*arrays, terms, n)
     return terms
 
 

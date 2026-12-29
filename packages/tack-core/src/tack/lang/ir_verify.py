@@ -213,7 +213,8 @@ def verify_ir(function: ir.IRFunction, stage: str):
                     (not resolved and node.dtype is None and
                      isinstance(node.array_name, str)), 'allocation dtype is unresolved')
         if kind is ir.IRCast:
-            require(node, path, isinstance(node.dtype, ScalarType),
+            require(node, path, isinstance(node.dtype, ScalarType)
+                    or (node.like is not None and not typed),
                     'cast target must be a ScalarType')
         if kind is ir.IRTableLoad:
             require(node, path, isinstance(node.dtype, ScalarType),

@@ -17,7 +17,13 @@ import numpy as np
 import pytest
 
 import tack
-from tack.algorithms import segment_broadcast, segment_ids, segment_reduce, segment_scan
+from tack.algorithms import (
+    exclusive_scan,
+    segment_broadcast,
+    segment_ids,
+    segment_reduce,
+    segment_scan,
+)
 
 pytestmark = pytest.mark.quick
 
@@ -186,3 +192,32 @@ def test_means_and_keeping_what_empty_segments_hold(backend, shape):
     segment_reduce(tack.array(floats), tack.array(offsets), op="mean", out=out, empty="keep")
     kept = np.where(lengths > 0, expected.reshape(-1), -7.0) if len(lengths) else expected
     np.testing.assert_allclose(out.numpy(), kept, rtol=1e-5, atol=1e-3)
+
+
+@pytest.mark.parametrize("first", [np.inf, -np.inf, np.nan])
+def test_an_exclusive_scan_starts_at_zero_whatever_the_first_value(backend, first):
+    """The zero was made of the first value (``x - x``), which is NaN for these."""
+    lengths = np.array([3, 1, 400, 0, 2])                  # short ones, one over chunks
+    offsets = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int32)
+    values = np.ones(offsets[-1], np.float32)
+    values[offsets[:-1][lengths > 0]] = first
+    got = segment_scan(tack.array(values), tack.array(offsets), inclusive=False).numpy()
+    expected = np.concatenate([np.r_[0, np.full(max(n - 1, 0), first)][:n] for n in lengths])
+    np.testing.assert_array_equal(got, expected.astype(np.float32))
+
+
+@pytest.mark.parametrize("n", [5, 5000, 300_000])
+@pytest.mark.parametrize("first", [np.inf, np.nan])
+def test_a_plain_exclusive_scan_starts_at_zero_too(backend, n, first):
+    values = np.ones(n, np.float32)
+    values[0] = first
+    out = tack.empty((n + 1,), tack.f32)
+    total = exclusive_scan(tack.array(values), out, n, close=True)
+    np.testing.assert_array_equal(out.numpy(), np.r_[0, np.full(n, first)].astype(np.float32))
+    np.testing.assert_array_equal(total, first)
+
+
+def test_the_offsets_of_no_rows_are_zero_whatever_the_output_held(backend):
+    out = tack.array(np.array([np.nan], np.float32))
+    exclusive_scan(tack.empty((0,), tack.f32), out, 0, close=True)
+    assert out.numpy()[0] == 0

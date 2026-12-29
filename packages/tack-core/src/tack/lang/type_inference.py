@@ -7,11 +7,14 @@ Type inference is performed at call time, when actual arguments are available.
 This module infers scalar types for IR nodes based on the concrete argument types.
 """
 
+import re
+
 import numpy as np
 
 from tack.lang import ir
 from tack.lang.array import Array, Texture3D
 from tack.lang.types import (
+    INTEGER_TYPES,
     ScalarType,
     f32,
     f64,
@@ -26,9 +29,46 @@ from tack.lang.types import (
     u64,
 )
 
+_COMPONENT = re.compile(r"^(.+)__(\d+)_*$")
+
+
+def _spoken(name):
+    """A parameter as the source writes it: ``origin[1]`` for ``origin__1``."""
+    part = _COMPONENT.match(name)
+    return f"{part.group(1)}[{part.group(2)}]" if part else name
+
 
 def _storage_dtype(arg):
     return arg.scalar_dtype if isinstance(arg, Array) else arg.dtype
+
+
+def declared_dtype(kernel, name, declared, arg, float_context) -> ScalarType:
+    """The type of a scalar argument whose parameter (or device-class field) declares
+    one, or ``TypeError`` where it does not hold the argument."""
+    integer = isinstance(arg, (int, np.integer))
+    if declared is float:
+        return float_context
+    if declared not in (f32, f64) and not integer:
+        what = "int" if declared is int else str(declared)
+        raise TypeError(f"Kernel '{kernel}': '{name}' is declared {what} and is given the "
+                        f"float {float(arg)!r}")
+    if declared is int:
+        return integer_type_for_value(int(arg))
+    if declared in INTEGER_TYPES:
+        check_declared_range(kernel, name, declared, arg)
+    return declared
+
+
+def integer_range(dtype):
+    info = np.iinfo(dtype.numpy_dtype)
+    return int(info.min), int(info.max)
+
+
+def check_declared_range(kernel, name, declared, arg):
+    lo, hi = integer_range(declared)
+    if not lo <= arg <= hi:
+        raise TypeError(f"Kernel '{kernel}': '{name}' is declared {declared}, which does not "
+                        f"hold {int(arg)}")
 
 
 def infer_param_types(ir_func: ir.IRFunction, args: tuple) -> list[ScalarType]:
@@ -65,6 +105,12 @@ def infer_param_types(ir_func: ir.IRFunction, args: tuple) -> list[ScalarType]:
             param.type_annotation = arg.scalar_dtype
             param._is_array = True
             types.append(arg.scalar_dtype)
+        elif param.declared is not None and isinstance(arg, (int, float, np.number)):
+            dtype = declared_dtype(ir_func.name, _spoken(param.name), param.declared, arg,
+                                   float_context)
+            param.type_annotation = dtype
+            param._is_array = False
+            types.append(dtype)
         elif isinstance(arg, (float, np.floating)):
             param.type_annotation = float_context
             param._is_array = False

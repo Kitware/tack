@@ -709,7 +709,7 @@ any signed/u64 pair requires an explicit cast. Comparisons and integer
 `abs`/`min`/`max` retain exact integer semantics. `codegen/integer_ops.py`
 shares unsigned-carrier helpers across GPU generators; Metal uses `as_type`
 for signed bits. Three vendor workarounds live here (Metal's noinline
-i64/u64-add helpers, OpenCL's noinline narrow `neg`/`abs`, CUDA's inline-PTX
+i64/u64-add helpers, OpenCL's noinline narrow `neg`/`abs` and i16 `+`/`-`/`*`, CUDA's inline-PTX
 narrow negation, `_ptx_negation`); see `docs/design/vendor-workarounds.md`
 before touching them.
 LLVM tracks signedness on every

@@ -156,6 +156,27 @@ def test_widenable_negation_and_abs_are_noinline(dtype, opaque_neg, opaque_abs):
         assert (f"static inline {t} {name}__(" in src) == (not opaque)
 
 
+@pytest.mark.parametrize("dtype, ctype", [
+    (tack.i8, "char"), (tack.u8, "uchar"), (tack.i16, "short"), (tack.u16, "ushort"),
+    (tack.i32, "int"), (tack.u32, "unsigned int"), (tack.i64, "long"), (tack.u64, "unsigned long")])
+def test_i16_sums_differences_and_products_are_noinline(dtype, ctype):
+    """Compute runtime 26.44 on an Arc A770 shifts and compares these before
+    wrapping them when it can see the helpers' bodies."""
+
+    @tack.kernel
+    def arithmetic(x, total, less, product):
+        for i in range(x.shape[0]):
+            total[i] = x[i] + x[0]
+            less[i] = x[i] - x[0]
+            product[i] = x[i] * x[0]
+
+    src = _annotated_source(arithmetic, *(_array(dtype=dtype) for _ in range(4)))
+    for op in ("add", "sub", "mul"):
+        name = f"__tack_{op}_{dtype.name}"
+        assert (f"__attribute__((noinline)) {ctype} {name}_noinline__(" in src) == (dtype is tack.i16)
+        assert (f"static inline {ctype} {name}__(" in src) == (dtype is not tack.i16)
+
+
 @pytest.mark.parametrize("op", ["sum", "min", "max"])
 def test_native_reduction_index_is_64_bit_from_the_group_id(op):
     src = array_reduction_source("opencl", op)

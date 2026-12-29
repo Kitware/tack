@@ -82,8 +82,9 @@ class OpenCLCodeGen(CUDACodeGen):
     _LOOP_INDEX = _OCL_INT
 
     _integer_type_map = _OCL_C_TYPE_MAP
-    # IGC misfolds widened negation/abs of a signed minimum; see IntegerCodeGen.
-    _opaque_negation = True
+    # IGC misfolds the wrapped result of some signed operations once it is
+    # sign-extended; see IntegerCodeGen.
+    _opaque_signed = True
     _ptx_negation = False
     # OpenCL C contracts within an expression only (FP_CONTRACT): products
     # need no explicit rounding (CUDACodeGen), and it has no __fmul_rn.

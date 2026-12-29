@@ -73,6 +73,7 @@ and goes when 7.x support does.
 | Workaround | Found on | Without it | Where | Test |
 |---|---|---|---|---|
 | Signed negation below 32 bits and `abs` below 64 are `noinline` helpers. | IGC 2.7.11 (compute runtime 25.05, Max 1100) | The wrapped minimum was widened as its magnitude: i16 `-(-32768)` came back as 32768. | `codegen/integer_ops.py`, `opencl_gen.py` | `test_opencl_gen.py` (`test_widenable_negation_and_abs_are_noinline`), `test_integer_semantics.py` (`test_wrapped_negation_and_abs_survive_widening`) on Level Zero |
+| Signed 16-bit `+`, `-` and `*` are `noinline` helpers. | Arc A770, compute runtime 26.44; not an Arc B580 with the same runtime | A shift or `max` of the result used it before it was wrapped: i16 `(-32768 + -32768) >> 1` was -32768, not 0. See below. | `codegen/integer_ops.py`, `opencl_gen.py` | `test_opencl_gen.py` (`test_i16_sums_differences_and_products_are_noinline`), `test_integer_semantics.py` (`test_what_uses_a_wrapped_result_sees_it_wrapped`) on Level Zero |
 | The global index is built from `get_group_id(0)`, widened, times the group size, not from `get_global_id(0)`. | Intel's OpenCL builtins (compute runtime 25.05) | `get_global_id(0)` wraps at 2^32 despite returning `size_t`, so item 2^32 + k ran as item k. | `opencl_gen.py`, `codegen/reductions.py` | `test_opencl_gen.py` (the generated index) |
 | Each queued launch, fill and copy is followed by a barrier on an asynchronous immediate list, rather than using an in-order list. | Driver 25.05 | In-order lists (`ZE_COMMAND_QUEUE_FLAG_IN_ORDER`) cost about 100 µs of device time per kernel; a barrier costs about 5. | `level_zero_backend._ordered` | `test_level_zero_async.py` |
 | Copies to the device up to 16 MiB and from it up to 64 KiB go through pooled USM host memory (`_HostStaging`). | Driver 25.05 | Appending a copy from pageable memory did not return until the queue drained (to the device up to 4 MiB, from it up to 1 KiB), so a launch's scalar upload waited for every kernel before it. | `level_zero_backend.py` | `test_level_zero_async.py` |
@@ -173,11 +174,25 @@ and i32 minimum widened as its magnitude. The SPIR-V from `ocloc` was
 correct, `-ze-opt-disable` hid the error, and no inlined form tried —
 `as_short`, a select on the minimum, complement-plus-one, a sign mask —
 survived the driver's folding; LLVM canonicalizes them all to the same
-shape. `OpenCLCodeGen` sets `_opaque_negation`, and `IntegerCodeGen`
+shape. `OpenCLCodeGen` sets `_opaque_signed`, and `IntegerCodeGen`
 emits `neg` below 32 bits and `abs` below 64 bits as
 `__attribute__((noinline))` helpers. i32 negation, i64 `abs` and every
-other operation stay inline. `test_wrapped_negation_and_abs_survive_widening`
-covers the widened results on each backend.
+other operation but the next paragraph's stay inline.
+`test_wrapped_negation_and_abs_survive_widening` covers the widened results
+on each backend.
+
+**Level Zero: opaque i16 `+`, `-` and `*`.** On an Arc A770 with compute
+runtime 26.44, the i16 result of a sum, difference or product was shifted
+right, or compared in a `max`, before it was wrapped to 16 bits:
+`(x + y) >> 1` of two -32768s gave -32768, not 0. It shows in small kernels
+and comes and goes with the code around it: `_arithmetic` in
+`test_integer_semantics.py`, which computes the same among fifteen other
+things, was right except in debug mode. `-ze-opt-disable` avoided it. An
+Arc B580 with the same runtime gets every case right, as did i8, u8, u16
+and the 32-bit types on the A770, and i16 left shifts, powers and casts from
+i32. Again no inlined form helped (`as_short`, a plain cast, a shift up and
+down in 32 bits, a noinline wrap), so `IntegerCodeGen` emits the three
+operations as noinline helpers where `_opaque_signed` is set.
 
 **CUDA: signed negation and `abs` below 32 bits as inline PTX.** On an
 H100 with driver 595.58 (CUDA 13.2), the same symptom: i16 `-(-32768)` and

@@ -120,6 +120,49 @@ def test_wrapped_negation_and_abs_survive_widening(backend, dtype):
 
 
 @tack.kernel
+def _shift_wrapped(a, b, out):
+    for i in range(a.shape[0]):
+        out[i, 0] = (a[i] + b[i]) >> 1
+        out[i, 1] = (a[i] - b[i]) >> 1
+        out[i, 2] = (a[i] * b[i]) >> 1
+
+
+@tack.kernel
+def _shift_widened(a, b, out):
+    for i in range(a.shape[0]):
+        out[i, 0] = tack.i64(a[i] + b[i]) >> 1
+        out[i, 1] = tack.i64(a[i] - b[i]) >> 1
+        out[i, 2] = tack.i64(a[i] * b[i]) >> 1
+
+
+@tack.kernel
+def _larger_of_wrapped(a, b, out):
+    for i in range(a.shape[0]):
+        out[i, 0] = max(a[i] + b[i], a[i])
+        out[i, 1] = max(a[i] - b[i], a[i])
+        out[i, 2] = max(a[i] * b[i], a[i])
+
+
+@pytest.mark.parametrize('kernel,use', [(_shift_wrapped, lambda v, x: v >> 1),
+                                        (_shift_widened, lambda v, x: v >> 1),
+                                        (_larger_of_wrapped, max)],
+                         ids=['shift', 'widened-shift', 'max'])
+@pytest.mark.parametrize('dtype', TYPES[:-1], ids=lambda t: t.name)     # u64 does not widen
+def test_what_uses_a_wrapped_result_sees_it_wrapped(backend, dtype, kernel, use):
+    # Kernels this small on purpose: Intel's compiler (compute runtime 26.44,
+    # Arc A770) used the i16 sum before wrapping it here, and not in
+    # `_arithmetic`, which computes the same among fifteen other things.
+    values = _values(dtype)
+    pairs = list(itertools.product(values[:11], repeat=2)) + list(zip(values, values[::-1]))
+    a, b = _array([x for x, _ in pairs], dtype), _array([y for _, y in pairs], dtype)
+    out = tack.empty((len(pairs), 3), dtype)
+    kernel(a, b, out)
+    expected = [[_wrap(use(_wrap(v, dtype), x), dtype) for v in (x + y, x - y, x * y)]
+                for x, y in pairs]
+    np.testing.assert_array_equal(out.numpy(), np.asarray(expected, dtype=dtype.numpy_dtype))
+
+
+@tack.kernel
 def _convert(a, oi8, ou8, oi16, ou16, oi32, ou32, oi64, ou64):
     for i in range(a.shape[0]):
         x = a[i]
@@ -244,7 +287,9 @@ def test_gpu_integer_helpers_use_unsigned_arithmetic(generate, dtype):
     infer_param_types(func, (a, b, out))
     annotate_types(func)
     source = generate(func)
-    assert f'__tack_mul_{dtype.name}__' in source
+    # A call boundary for OpenCL's i16 (IntegerCodeGen's opaque_signed).
+    suffix = '_noinline' if generate is generate_opencl_source and dtype is tack.i16 else ''
+    assert f'__tack_mul_{dtype.name}{suffix}__(' in source
     assert f'__tack_min_{dtype.name}__' in source
     assert 'fmin' not in source and 'fabs' not in source
 

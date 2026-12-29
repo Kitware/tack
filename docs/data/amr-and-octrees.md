@@ -228,6 +228,27 @@ rank's. The VTK source accepts the same constructor argument and
 chunks in offset order. Multiple species share the particle reader's pool.
 A plotfile with a single payload file uses one worker per rank.
 
+### Reading Athena++ output
+
+Install `tack-dataset[athena]` to read Athena++'s HDF5 output, one `.athdf`
+file per time.
+
+```python
+from tack.io.athena import read_athdf
+
+amr = read_athdf("Blast.out1.00010.athdf", fields=["rho", "vel"])
+```
+
+Athena++ keeps only the finest blocks of a refined mesh. The reader adds the
+coarser blocks under them, holding averages, as `from_leaves` does. Variables
+that end in 1, 2 and 3 form vectors: `vel1`, `vel2` and `vel3` are read as
+`vel`. Ghost zones in the file are left out. Passing a Tack `world` divides the
+blocks among ranks by their place.
+
+The mesh is a uniform Cartesian one in 1D, 2D or 3D. Curvilinear coordinates,
+a stretched root grid (`x1rat`), and slices or sums are refused.
+`read_header` gives the mesh and the variables' names without reading values.
+
 ### Reading openPMD and particle species
 
 Install `tack-dataset[openpmd]` to read an openPMD data file, a series pattern

@@ -205,7 +205,7 @@ def test_selection_and_bad_field_data(tmp_path):
     np.testing.assert_equal(read_header(path).time, TIME)
     coarse = read_plotfile(path, "velocityx", max_level=0)
     assert coarse.num_levels == 1 and list(coarse.levels[0][0].fields) == ["velocityx"]
-    with pytest.raises(KeyError, match="unknown AMReX field"):
+    with pytest.raises(KeyError, match="unknown field"):
         read_plotfile(path, "absent")
     p = path / "Level_1" / "Cell_D_00000"
     p.write_bytes(p.read_bytes()[:-5])

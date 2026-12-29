@@ -83,8 +83,8 @@ and is made from its rows, so the new one needs another name (`BoxStore` here).
 
 ### D2. Where the table comes from
 
-**Recommendation: from arrays, through a new constructor, and from `DataSet`s where it
-costs no surprise.**
+**Recommendation: from arrays, through a new constructor, and from `DataSet`s where
+their fields are copied anyway.**
 
 - **`AMRDataSet.from_arrays(boxes, fields, spacing, origin=..., ratios=..., leaves=False)`**
   is public. `boxes` are each level's `(n, 2, 3)` cell-index boxes, and each field an
@@ -94,11 +94,11 @@ costs no surprise.**
   array per field, so they fit directly.
 - **`from_leaves`** already copies its fields into one array for each device, so it
   can always make a table.
-- **The constructor** shares the fields it is given, and a write to one of those
-  arrays shows in the hierarchy. It makes a table only where the boxes' arrays are
-  already views of one buffer, in order (`in_device_buffers`, `vtk_to_dataset`).
-  Otherwise it keeps the boxes. A copy there would double the memory and lose the
-  sharing.
+- **The constructor** keeps the `DataSet`s it is given, and makes no table. It shares
+  their fields, so a copy into one array would double the memory and lose the sharing.
+  Step 1 tried making a table where the boxes' arrays are already views of one buffer,
+  in order (`in_device_buffers`). Finding that out cost more than a few filters saved:
+  the first contour took 4.5 s instead of 3.0 s.
 - **`vtk_to_dataset`** already copies a `vtkOverlappingAMR`'s arrays into one array
   for each field. It hands over the table. With `copy=False` the arrays are separate
   and it keeps the boxes, which a box set reads through
@@ -177,9 +177,9 @@ which today has to be asked of the other ranks at each call.
 
 Each step is a pull request:
 
-1. **The table and boxes on demand** (D1, D3), made by `from_leaves` and by the
-   constructor from joined fields; read by the marks, `box_set`, the contour and
-   `average_down`. Image boxes, one or more devices, over ranks (D5).
+1. **The table and boxes on demand** (D1, D3), made by `from_leaves`; read by the marks,
+   `box_set`, the contour and `average_down`. Image boxes, one or more devices, over
+   ranks (D5).
 2. **`AMRDataSet.from_arrays`** (D2).
 3. **`ghost_cells`**, after measuring where its time goes.
 4. **`vtk_to_dataset`**, then the other algorithms of D4.

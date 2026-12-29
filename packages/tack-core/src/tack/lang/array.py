@@ -2377,11 +2377,8 @@ def concat(arrays) -> Array:
     same_device("concat()", arrays)
     total = sum(a.size for a in arrays)
     result = empty((total,), dt, device=arrays[0]._backend)
-    from tack.algorithms.copy import copy_with_offset
-    offset = 0
-    for a in arrays:
-        copy_with_offset(a, result, offset, a.size)
-        offset += a.size
+    from tack.arrays import _copy_runs
+    _copy_runs(arrays, itertools.accumulate((a.size for a in arrays), initial=0), result)
     return result
 
 

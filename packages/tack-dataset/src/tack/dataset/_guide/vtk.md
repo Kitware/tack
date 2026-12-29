@@ -49,6 +49,7 @@ assert isinstance(back, vtkmodules.vtkCommonDataModel.vtkImageData)
 | `vtkConstantArray`, `vtkAffineArray` | `ConstantArray`, `CountingArray` |
 | `vtkPartitionedDataSet` | `PartitionedDataSet`; a collection becomes a `dict` of them by block name |
 | `vtkOverlappingAMR`, `vtkHyperTreeGrid` | `AMRDataSet`, `OctreeDataSet` |
+| `vtkNonOverlappingAMR` (leaves alone, images) | `AMRDataSet`, completed; back with `dataset_to_vtk(amr, leaves=True)` |
 
 `dataset_to_vtk` goes back to the matching type. `L2` fields and fields on
 faces or edges have no VTK form and are left out. Integer arrays keep their

@@ -104,12 +104,13 @@ def _first_at_least(sorted_bins, n, place):
 
 @tack.kernel
 def _pair_counts(abins, aowners, sbins, sowners, nb, alo, ahi, blo, bhi, d, closed, distinct,
-                 o0, o1, o2, s0, s1, s2, n0, n1, counts):
+                 o0, o1, o2, s0, s1, s2, n0, n1, starts, counts):
     for e in range(abins.shape[0]):
         place = abins[e]
         i = aowners[e]
         c = tack.i64(0)
         k = _first_at_least(sbins, nb, place)
+        starts[e] = k               # the bin's first box, for the fill
         while k < nb and sbins[k] == place:
             c += _kept(alo, ahi, blo, bhi, i, sowners[k], d, closed, distinct, place,
                        o0, o1, o2, s0, s1, s2, n0, n1)
@@ -119,13 +120,14 @@ def _pair_counts(abins, aowners, sbins, sowners, nb, alo, ahi, blo, bhi, d, clos
 
 @tack.kernel
 def _pair_fill(abins, aowners, sbins, sowners, nb, alo, ahi, blo, bhi, d, closed, distinct,
-               o0, o1, o2, s0, s1, s2, n0, n1, offsets, first, second):
+               o0, o1, o2, s0, s1, s2, n0, n1, starts, offsets, first, second):
     for e in range(abins.shape[0]):
         place = abins[e]
         i = aowners[e]
         at = offsets[e]
-        k = _first_at_least(sbins, nb, place)
-        while k < nb and sbins[k] == place:
+        end = offsets[e + 1]
+        k = starts[e]
+        while at < end:             # until the entry's pairs are all found
             j = sowners[k]
             if _kept(alo, ahi, blo, bhi, i, j, d, closed, distinct, place,
                      o0, o1, o2, s0, s1, s2, n0, n1) != 0:
@@ -194,11 +196,12 @@ def pairs(a, b, d, closed, distinct=False):
     tests = (sbins, sowners, nb, lo, hi, blo, bhi, d, int(bool(closed)), int(bool(distinct)),
              *lattice[1:7], n0, n1)
     offsets = tack.empty(ne + 1, tack.i64)
-    _pair_counts(abins, aowners, *tests, offsets)
+    starts = tack.empty(max(ne, 1), tack.i64)
+    _pair_counts(abins, aowners, *tests, starts, offsets)
     count = exclusive_scan(offsets, offsets, ne, close=True)
     first = tack.empty(max(count, 1), tack.i64)
     second = tack.empty(max(count, 1), tack.i64)
-    _pair_fill(abins, aowners, *tests, offsets, first, second)
+    _pair_fill(abins, aowners, *tests, starts, offsets, first, second)
     by_box = tack.empty(len(a) + 1, tack.i64)
     _box_offsets(entry_offsets, offsets, by_box)
     return Pairs(first[:count] if count else empty, second[:count] if count else empty, count,

@@ -404,9 +404,16 @@ def _amr_statistics(amr, field, weights):
     from tack.dataset import units
     from tack.dataset.algorithms._common import _measure_unit
 
-    pieces = amr._as_pieces()
-
     def local():
+        stored = _stored_groups(amr, field, weights)
+        if stored is not None:
+            box, groups = stored
+            moments = []
+            for device, read, id_dtype in groups:
+                with device:
+                    moments.append(_joined_moments(read(), id_dtype))
+            return [_units(box, field, weights)], moments
+        pieces = amr._as_pieces()
         given = _per_piece(pieces, field, weights, "statistics")
         if weights is None:
             mine = [(f.unit, "dimensionless") for f, _ in given.values()]
@@ -443,6 +450,56 @@ def _level_groups(amr):
         level = list(level)
         groups += [(device, [level[k] for k in ks]) for device, ks in _by_device(level)]
     return groups
+
+
+def _stored_groups(amr, field, weights):
+    """``(a box, [(device, read, id type)])``: this rank's boxes of each level from the
+    hierarchy's table (`_box_store.BoxStore`), ``read()`` giving `_level_arrays` of them
+    without making them; the box stands for them all. None where there is no table, a
+    level is on several devices, or ``field`` or ``weights`` is not a scalar the table
+    holds in stored arrays: the boxes are then read one by one, which refuses what is
+    to be refused."""
+    from tack.dataset._box_store import store_of
+    from tack.dataset.dataset import is_field_key
+    from tack.dataset.ghosts import Ghosts
+    from tack.lang.array import Array
+
+    store = store_of(amr)
+    if store is None or not len(store):
+        return None
+    box, volume = store.box(0), isinstance(weights, str) and weights == "volume"
+    levels = [level for level in range(len(store.level_starts) - 1)
+              if store.level_starts[level] < store.level_starts[level + 1]]
+    if any(store.part(level) is None for level in levels):
+        return None
+    held = []
+    for key in [field] if weights is None or volume else [field, weights]:
+        if not is_field_key(key) or len(box.fields._matches(key)) != 1:
+            return None
+        found = store.field(key)
+        if any(type(v) is not Array or width_of(v) for v in found.values):
+            return None
+        held.append(found)
+    on = held[0].on
+    if held[-1].on != on or (volume and on != "cells"):
+        return None
+    skipped = Ghosts.SKIPPED_CELLS if on == "cells" else Ghosts.SKIPPED_POINTS
+
+    def reader(level):
+        def read():
+            w = None
+            if volume:
+                rows = slice(*store.level_starts[level:level + 2])
+                w = _image_volumes(store.spacing[rows, :store.d].prod(axis=1),
+                                   store.cells[rows].prod(axis=1), store.dtype)
+            elif weights is not None:
+                w = store.values(held[1], level)
+            return store.values(held[0], level), store.marks_of(on, level), skipped, w
+        return read
+
+    return box, [(store.devices[store.part(level)], reader(level),
+                  tack.i64 if store.wide[store.level_starts[level]] else tack.i32)
+                 for level in levels]
 
 
 def _level_arrays(boxes, given, d):
@@ -727,6 +784,14 @@ def _one_pass_moments(values, marks, skipped, weights, id_dtype=tack.i32):
     return _array_moments(_converted(owned, dtype), None if w is None else _converted(w, dtype))
 
 
+def _joined_moments(joined, id_dtype):
+    """The moments of a level's `_level_arrays`."""
+    values = joined[0]
+    if values.device._backend.supports_f64 and np.dtype(values.dtype.numpy_dtype).kind == "f":
+        return _one_pass_moments(*joined, id_dtype)
+    return _array_moments(*_owned_arrays(*joined, id_dtype))
+
+
 def _level_moments(boxes, given, d):
     """Reduce a level on its device. Integer fields and devices without f64
     gather the owned values. Fields without compatible marks go box by box."""
@@ -735,10 +800,7 @@ def _level_moments(boxes, given, d):
     with boxes[0].device:
         joined = _level_arrays(boxes, given, d)
         if joined is not None:
-            values = joined[0]
-            if values.device._backend.supports_f64 and np.dtype(values.dtype.numpy_dtype).kind == "f":
-                return _one_pass_moments(*joined, boxes[0].id_dtype)
-            return _array_moments(*_owned_arrays(*joined, boxes[0].id_dtype))
+            return _joined_moments(joined, boxes[0].id_dtype)
     moments = None
     for b in boxes:
         part = _moments(b, *given[id(b)])
@@ -755,16 +817,21 @@ def _volumes(boxes, d):
     from tack import arrays
     from tack.arrays import UniformCoordinates
     from tack.dataset.algorithms.cell_geometry import cell_geometry
-    from tack.dataset.box_set import _BoxValues, _bucket_shift, _buckets
 
     if not all(isinstance(b.geometry.values, UniformCoordinates) for b in boxes):
         return arrays._joined([arrays.materialize(cell_geometry(b).measure.values)
                                for b in boxes])
     measures = np.array([np.prod(np.asarray(b.geometry.values._spacing, np.float64)[:d])
                          for b in boxes])
-    counts = np.array([b.num_cells for b in boxes], np.int64)
+    return _image_volumes(measures, np.array([b.num_cells for b in boxes], np.int64),
+                          boxes[0].dtype)
+
+
+def _image_volumes(measures, counts, dtype):
+    """Each cell's measure of image boxes of ``counts`` cells of ``measures``."""
+    from tack.dataset.box_set import _BoxValues, _bucket_shift, _buckets
+
     offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-    dtype = boxes[0].dtype
     shift = _bucket_shift(offsets)
     return _BoxValues(tack.array(offsets, tack.i64),
                       tack.array(measures.astype(dtype.numpy_dtype), dtype),

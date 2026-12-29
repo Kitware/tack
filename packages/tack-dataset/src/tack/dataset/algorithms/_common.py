@@ -482,11 +482,10 @@ def _stand_in(data, origin):
 
     from tack.dataset.algorithms._extract import _vertices
 
-    pieces = list(data)
-    mine = None if not pieces else (pieces[0].dtype, pieces[0].unit, pieces[0].time,
-                                    pieces[0].time_unit)
+    first = next(iter(data), None)
+    mine = None if first is None else (first.dtype, first.unit, first.time, first.time_unit)
     given = next((m for m in data.world._allgather(mine) if m is not None), None)
-    if pieces:
+    if first is not None:
         return None
     dtype, unit, time, time_unit = given if given is not None else (
         tack.get_default_float(), None, None, None)

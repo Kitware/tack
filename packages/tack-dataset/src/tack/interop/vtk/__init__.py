@@ -1310,8 +1310,8 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     grid : vtkDataObject
         A ``vtkUnstructuredGrid``, ``vtkPolyData``, ``vtkStructuredGrid``,
         ``vtkRectilinearGrid``, ``vtkImageData``, ``vtkOverlappingAMR``,
-        ``vtkHyperTreeGrid``, ``vtkCellGrid``, ``vtkPartitionedDataSet`` or
-        ``vtkPartitionedDataSetCollection``.
+        ``vtkNonOverlappingAMR``, ``vtkHyperTreeGrid``, ``vtkCellGrid``,
+        ``vtkPartitionedDataSet`` or ``vtkPartitionedDataSetCollection``.
     dtype : tack.ScalarType or None, optional
         Type of the points and floating-point arrays; integer arrays keep
         their type. By default the default float type
@@ -1357,14 +1357,14 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
         its faces once, orients its cells and, with ``polyhedral="split"``,
         decides which piece owns each shared point, all on the merged points.
     world : tack.communication.World or mpi4py communicator, optional
-        The ranks converting a ``vtkOverlappingAMR`` together; by default
-        VTK's (``world()``).
+        The ranks converting an AMR hierarchy together; by default VTK's
+        (``world()``).
 
     Returns
     -------
     DataSet, PartitionedDataSet, AMRDataSet, OctreeDataSet or dict
-        The dataset: a ``vtkOverlappingAMR`` gives an ``AMRDataSet``, a
-        ``vtkHyperTreeGrid`` an ``OctreeDataSet``, a ``vtkPartitionedDataSet``
+        The dataset: a ``vtkOverlappingAMR`` or ``vtkNonOverlappingAMR`` gives
+        an ``AMRDataSet``, a ``vtkHyperTreeGrid`` an ``OctreeDataSet``, a ``vtkPartitionedDataSet``
         a ``PartitionedDataSet`` (each piece converted, null pieces skipped),
         and a ``vtkPartitionedDataSetCollection`` a ``dict`` of them, keyed by
         each partitioned dataset's ``vtkCompositeDataSet.NAME()``
@@ -1434,7 +1434,22 @@ def vtk_to_dataset(grid, dtype=_DEFAULT_FLOAT, polyhedral=None, orient=False, id
     the levels' refinement ratios kept; the refined cells are marked afresh
     (VTK's ``vtkGhostType`` bits come in and are recomputed). Over MPI ranks
     each holds its own blocks (the others' empty, as VTK spreads a hierarchy)
-    and every rank converts together.
+    and every rank converts together. Where the blocks are images with the
+    same arrays, a box's ``DataSet`` is made only when it is asked for
+    (``amr.levels[l][k]``, or iterating), so tens of thousands of blocks cost
+    little; with ``copy=False`` that takes blocks whose arrays lie end to end
+    in memory, on the CPU.
+
+    A ``vtkNonOverlappingAMR`` holds a hierarchy's leaves alone, and no boxes,
+    ratios or origin. Its blocks, axis-aligned images, are placed by their
+    origins and spacings on lattices from their lowest corner, and
+    ``AMRDataSet.from_leaves`` adds the coarser boxes under them. The ratio
+    between two levels is their spacings'; where levels between them have no
+    blocks, they share it alike, and levels before the first or after the last
+    take the nearest one (2 if there is none). Blocks more than a thousandth of a
+    cell off their lattice, with ghost cells, or of another kind than images are
+    refused. The hierarchy's fields are its own, also with ``copy=False``.
+    ``dataset_to_vtk(amr, leaves=True)`` gives the leaves back.
 
     **Cell grids.** A ``vtkCellGrid`` (VTK's discontinuous-Galerkin cells,
     read from ``.dg`` files by ``vtkCellGridReader``) becomes a ``DataSet`` of
@@ -1520,13 +1535,15 @@ def _strip_triangles(offsets, connectivity):
 def _far_origin(grid):
     """The origin data far from zero for their size take in f32
     (``automatic_origin`` of VTK's bounds), or None; none for a hyper tree grid,
-    whose octree keeps its roots' own lattice."""
+    whose octree keeps its roots' own lattice, nor a ``vtkNonOverlappingAMR``, whose
+    bounds are this rank's blocks' (`_nonoverlapping` takes every rank's)."""
     import numpy as np
-    from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid
+    from vtkmodules.vtkCommonDataModel import vtkHyperTreeGrid, vtkNonOverlappingAMR
 
     from tack.dataset.dataset import automatic_origin
 
-    if isinstance(grid, vtkHyperTreeGrid) or not hasattr(grid, "GetBounds"):
+    if isinstance(grid, (vtkHyperTreeGrid, vtkNonOverlappingAMR)) or \
+            not hasattr(grid, "GetBounds"):
         return None
     bounds = [0.0] * 6           # filled: composites' GetBounds() returns no tuple
     grid.GetBounds(bounds)
@@ -2030,6 +2047,7 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
     import numpy as np
     from vtkmodules.vtkCommonDataModel import (
         vtkImageData,
+        vtkNonOverlappingAMR,
         vtkOverlappingAMR,
         vtkPartitionedDataSet,
         vtkPartitionedDataSetCollection,
@@ -2060,6 +2078,10 @@ def _vtk_to_dataset(grid, dtype=tack.f32, polyhedral=None, orient=False, id_dtyp
     shift = np.asarray(as_origin(origin))
     if isinstance(grid, vtkOverlappingAMR):
         return _amr_to_dataset(grid, options, world)
+    if isinstance(grid, vtkNonOverlappingAMR):
+        from tack.interop.vtk import _nonoverlapping
+
+        return _nonoverlapping.to_dataset(grid, options, _amr_world(world))
     from vtkmodules.vtkCommonDataModel import vtkPolyData
 
     if isinstance(grid, vtkPolyData):
@@ -2415,23 +2437,35 @@ def _to_vtk_ids(values):
     return np.ascontiguousarray(np.asarray(values), np.int64)
 
 
+def _amr_world(given):
+    """The World an AMR hierarchy is converted in: ``vtk_to_dataset``'s ``world``, VTK's by
+    default."""
+    from tack.communication import World
+    from tack.interop.vtk import world as vtk_world
+
+    if given is None:
+        return vtk_world()
+    return given if isinstance(given, World) else World(given)      # mpi4py's communicator
+
+
 def _amr_to_dataset(amr, options, world=None):
     """A ``vtkOverlappingAMR`` as an ``AMRDataSet``: each level's blocks, each placed
     in its level by its ``vtkAMRBox``; this rank's, in ``world`` (``vtk_to_dataset``'s,
     VTK's by default)."""
-    from tack.communication import World
     from tack.dataset import AMRDataSet, StructuredTopology
-    from tack.interop.vtk import world as vtk_world
+    from tack.interop.vtk import _overlapping
 
-    if world is None:
-        world = vtk_world()
-    elif not isinstance(world, World):
-        world = World(world)                # an mpi4py communicator
-
+    world = _amr_world(world)
     blocks = [(level, index, amr.GetDataSetAsCartesianGrid(level, index))
               for level in range(amr.GetNumberOfLevels())
               for index in range(amr.GetNumberOfBlocks(level))]
     blocks = [entry for entry in blocks if entry[2] is not None]    # None: another rank's
+    ratios = [int(amr.GetRefinementRatio(level))
+              for level in range(amr.GetNumberOfLevels() - 1)]
+    # Images with the same arrays: a table, with no DataSet a block.
+    table = _overlapping.to_dataset(amr, blocks, options, ratios, world)
+    if table is not None:
+        return table
     # Copied (the default): each box's values go straight into its view of one array
     # a field and a kind of mark, the form algorithms that work a level at a time
     # take as it is. Shared (copy=False) on the CPU: a field whose blocks' arrays lie
@@ -2471,8 +2505,6 @@ def _amr_to_dataset(amr, options, world=None):
                              f"of {cells} cells: blocks with ghost layers are not taken "
                              "yet")
         boxes.append(data)
-    ratios = [int(amr.GetRefinementRatio(level))
-              for level in range(amr.GetNumberOfLevels() - 1)]
     return AMRDataSet(levels, ratios, world=world)
 
 
@@ -2576,6 +2608,26 @@ class _ImageBoxes:
         return _units_label(array)
 
 
+def _stage_type(array, float_dtype):
+    """``(element type, components)`` of a VTK array as a stage of many blocks' values
+    takes it (a floating one's type ``float_dtype``, if that is given), or None if it is
+    not a data array stored as NumPy reads it, or holds bits or characters."""
+    import numpy as np
+    from vtkmodules.vtkCommonCore import vtkBitArray, vtkDataArray
+
+    from tack.lang.types import from_numpy_dtype
+
+    if not isinstance(array, vtkDataArray) or isinstance(array, vtkBitArray) or \
+            not array.HasStandardMemoryLayout():
+        return None
+    dtype = np.dtype(np.asarray(array).dtype)
+    if dtype.kind not in "iuf":
+        return None
+    kind = float_dtype if dtype.kind == "f" and float_dtype is not None else \
+        from_numpy_dtype(dtype)
+    return kind, array.GetNumberOfComponents()
+
+
 class _Staging:
     """Where the boxes of a ``vtkOverlappingAMR`` put their values as they are
     copied: one array on the current device for each field (by attributes, name,
@@ -2632,21 +2684,8 @@ class _Staging:
         """``(what, name, element type, components)`` of an array the stage copies, or
         None: a
         data array stored as NumPy reads it, not bits or characters."""
-        import numpy as np
-        from vtkmodules.vtkCommonCore import vtkBitArray, vtkDataArray
-
-        from tack.lang.types import from_numpy_dtype
-
-        if not isinstance(array, vtkDataArray) or isinstance(array, vtkBitArray) or \
-                not array.HasStandardMemoryLayout():
-            return None
-        dtype = np.dtype(np.asarray(array).dtype)
-        if dtype.kind not in "iuf":
-            return None
-        kind = self._float if dtype.kind == "f" and self._float is not None else \
-            from_numpy_dtype(dtype)
-        n = array.GetNumberOfComponents()
-        return what, name, kind, n
+        found = _stage_type(array, self._float)
+        return None if found is None else (what, name, *found)
 
     def take(self, what, name, array):
         """The current box's view for its array ``name`` of ``what``, the values
@@ -3194,11 +3233,11 @@ def _write_fields(grid, data, share):
             _set_values(grid.point_data, name,
                         _to_vtk_values(_point_values(field.values, data.num_points), share,
                                        name))
-            _label(grid.point_data[name], field.unit)
+            _label(grid.GetPointData().GetAbstractArray(name), field.unit)
         elif isinstance(space, Constant) or (isinstance(space, Values) and space.on == "cells"):
             _once(written, "cell", name, data)
             _set_values(grid.cell_data, name, _to_vtk_values(field.values, share, name))
-            _label(grid.cell_data[name], field.unit)
+            _label(grid.GetCellData().GetAbstractArray(name), field.unit)
     for attributes, names in ((grid.point_data, _POINT_NORMALS),
                               (grid.cell_data, _CELL_NORMALS)):
         for name in names:
@@ -3214,7 +3253,7 @@ _POINT_NORMALS = ("Normals", "normals")
 _CELL_NORMALS = ("Normals", "Normals (cells)", "cell_normals")
 
 
-def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
+def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False, leaves=False):
     """Converts a Tack dataset into a new VTK dataset.
 
     A structured topology over uniform coordinates gives a ``vtkImageData``
@@ -3267,6 +3306,11 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
         ``constant``; fields of other spaces are left out with a warning. The
         cells come type by type, in Tack's order within each. It needs
         ``vtkDGCell.SetCellSpec``, newer than VTK 9.7.1.
+    leaves : bool, optional
+        Whether to write an ``AMRDataSet`` made from its leaves
+        (``AMRDataSet.from_leaves``) as a ``vtkNonOverlappingAMR`` of those
+        leaves (default false: a ``vtkOverlappingAMR`` of every box, the
+        added ones too). The marks the hierarchy made are left out.
 
     Returns
     -------
@@ -3286,8 +3330,11 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
     ValueError
         If ``higher_order`` is none of its values, is ``"quadratic"`` and the
         largest order is not 2, or two fields of one name would be two VTK
-        arrays of one kind.
+        arrays of one kind; or, with ``leaves``, if a box that
+        ``from_leaves`` did not add lies under finer ones, or is neither an
+        image nor a rectilinear grid.
     TypeError
+        If ``leaves`` is true and ``data`` is not an ``AMRDataSet``.
         If the topology and coordinates have no VTK dataset, or a ``dict``
         entry is not a ``PartitionedDataSet``.
 
@@ -3324,6 +3371,8 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
     if isinstance(data, DataSet):
         data = _with_stored_values(data)
 
+    if leaves:
+        return _leaves_to_vtk(data, copy)
     if cell_grid:
         from tack.interop.vtk import _cellgrid
 
@@ -3345,6 +3394,23 @@ def dataset_to_vtk(data, copy=True, higher_order=False, cell_grid=False):
     if time is not None:
         from vtkmodules.vtkCommonDataModel import vtkDataObject
 
+        out.GetInformation().Set(vtkDataObject.DATA_TIME_STEP(), time)
+    return out
+
+
+def _leaves_to_vtk(data, copy):
+    """``dataset_to_vtk(data, leaves=True)``."""
+    from vtkmodules.vtkCommonDataModel import vtkDataObject
+
+    from tack.dataset import AMRDataSet
+    from tack.interop.vtk import _nonoverlapping
+
+    if not isinstance(data, AMRDataSet):
+        raise TypeError(f"leaves=True writes an AMRDataSet's leaves, not a "
+                        f"{type(data).__name__}")
+    out = _nonoverlapping.to_vtk(data, copy)
+    time = _time_of(data)
+    if time is not None:
         out.GetInformation().Set(vtkDataObject.DATA_TIME_STEP(), time)
     return out
 
@@ -3605,8 +3671,12 @@ def _time_of(data):
     """The time a Tack dataset (or pieces, a hierarchy, an octree) is at, or
     ``None``."""
     from tack.dataset import AMRDataSet, PartitionedDataSet
+    from tack.dataset._box_store import store_of
 
     if isinstance(data, AMRDataSet):
+        store = store_of(data)
+        if store is not None:               # its boxes' one, without making them
+            return store.frame["time"]
         data = data._as_pieces()
     if isinstance(data, PartitionedDataSet):
         times = [piece.time for piece in data if piece.time is not None]
@@ -3617,10 +3687,14 @@ def _time_of(data):
 def _stamp(out, time):
     """Give what ``vtk_to_dataset`` made the time VTK says, where it has none."""
     from tack.dataset import AMRDataSet, OctreeDataSet, PartitionedDataSet
+    from tack.dataset._box_store import store_of
 
     if isinstance(out, OctreeDataSet):
         out = out.roots
     if isinstance(out, AMRDataSet):
+        store = store_of(out)
+        if store is not None and store.frame["time"] is not None:
+            return                          # every box has one, and none need be made
         for _, box in out:
             _stamp(box, time)
     elif isinstance(out, PartitionedDataSet):

@@ -35,6 +35,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.dataset import shapes
+from tack.dataset.algorithms._rank_boxes import rank_boxes
 from tack.dataset.by_id import _MASKED, _index_span, _kinds, _MeshSearch, _NoCurves
 from tack.dataset.dataset import DataSet, Field, relative_positions
 from tack.dataset.spaces import H1, Constant, Values
@@ -403,9 +404,10 @@ def _tables(amr, boxes, rows=None, dtype=None, subset=None):
     return out
 
 
-def _search(amr, boxes):
-    """The hierarchy's search by its levels' lattices, made on first use and kept on
-    it, or ``None`` where it cannot serve (other boxes than images, boxes on more
+def _search(amr, own):
+    """The hierarchy's search by its levels' lattices over this rank's boxes ``own``
+    (`_rank_boxes.rank_boxes`), made on first use and kept on it, or ``None`` where it
+    cannot serve (other boxes than images, boxes on more
     than one device). One for probe and advection: a ``_HierarchyMesh``
     (``_amr_advection``), the ``_HierarchySearch`` with its cells' numbering, which
     probe's kernels read as the search it is.
@@ -423,19 +425,21 @@ def _search(amr, boxes):
     hierarchy's order."""
     if "_lattice_search" not in amr.__dict__:
         from tack.dataset.algorithms._amr_advection import _HierarchyMesh
-        from tack.dataset.amr import _box_device
 
-        devices = {_box_device(box) for box in boxes}
-        subset = None if amr.world.size == 1 else _local_ids(amr)
-        tables = _tables(amr, boxes, subset=subset) if len(devices) == 1 else None
-        amr._lattice_search = None
+        devices = own.devices()
+        rows = own.images() if len(devices) == 1 else None
+        amr._lattice_search = tables = None
+        if rows is not None:
+            dtype = own.first.dtype
+            subset = None if amr.world.size == 1 else _local_ids(amr)
+            tables = _tables(amr, None, rows=rows, dtype=dtype, subset=subset)
         if tables is not None:
             device = devices.pop()
             with device:
                 amr._lattice_search = _HierarchySearch(
-                    tables, amr.dimension, boxes[0].dtype, device) if subset is not None \
-                    else _HierarchyMesh(tables, amr.dimension, boxes[0].dtype, device,
-                                        int(sum(b.num_cells for b in boxes)))
+                    tables, amr.dimension, dtype, device) if subset is not None \
+                    else _HierarchyMesh(tables, amr.dimension, dtype, device,
+                                        own.num_cells())
     return amr._lattice_search
 
 
@@ -444,7 +448,7 @@ def _local_ids(amr):
     level's rank by rank), in the hierarchy's order."""
     starts = np.concatenate([[0], np.cumsum([len(b) for b in amr._boxes])])
     return np.concatenate([starts[level] + amr._first[level]
-                           + np.arange(len(list(pieces)), dtype=np.int64)
+                           + np.arange(len(pieces), dtype=np.int64)
                            for level, pieces in enumerate(amr.levels)]).astype(np.int64)
 
 
@@ -467,32 +471,32 @@ def _kind(box, name):
     return None
 
 
-def _fields(boxes, fields):
+def _fields(own, fields):
     """``[(name, kind, values end to end, unit)]`` of the fields to probe, ``kind``
-    ``"points"`` or ``"cells"``, the values the boxes' in the hierarchy's order;
+    ``"points"`` or ``"cells"``, the values the boxes' (``own``) in the hierarchy's order;
     ``None`` where one is not served alike in every box (another space, implicit
     values, another element type or unit, other fields selected), which the
     box-by-box path takes, or refuses."""
     from tack.dataset.carry import selected
     from tack.lang.array import Array
 
-    names = selected(boxes[0], fields)
-    if any(selected(box, fields) != names for box in boxes[1:]):
+    if len(own.of_each(lambda box: tuple(selected(box, fields)))) != 1:
         return None
+    names = selected(own.first, fields)
     out = []
     for name in names:
-        kind = _kind(boxes[0], name)
+        kind = _kind(own.first, name)
         if kind == "":
             continue
         if kind is None:
             return None
-        parts = [box.fields[name] for box in boxes]
-        first = parts[0]
-        if any(type(f.values) is not Array or f.values.ndim != 1
-               or f.values.dtype != first.values.dtype or f.unit != first.unit
-               for f in parts) or any(_kind(box, name) != kind for box in boxes):
+        parts = own.values(name)
+        unit = own.first.fields[name].unit
+        if (any(type(v) is not Array or v.ndim != 1 or v.dtype != parts[0].dtype for v in parts)
+                or own.of_each(lambda box, key=name: (_kind(box, key), box.fields[key].unit))
+                != {(kind, unit)}):
             return None
-        out.append((name, kind, arrays._joined([f.values for f in parts]), first.unit))
+        out.append((name, kind, arrays._joined(parts), unit))
     return out
 
 
@@ -557,18 +561,19 @@ def prepared(amr, fields, refused=False):
         return _across_ranks(amr, fields, refused)
     if refused:
         return None
-    boxes = [box for _, box in amr]
-    if any(box.ghosts is None or box.ghosts.cells is None for box in boxes):
+    own = rank_boxes(amr)
+    marks = own.cell_marks()
+    if marks is None:
         return None
-    search = _search(amr, boxes)
+    search = _search(amr, own)
     if search is None:
         return None
-    probed = _fields(boxes, fields)
+    probed = _fields(own, fields)
     if probed is None:
         return None
-    first = boxes[0]
+    first = own.first
     with first.device:
-        located = search.with_marks(arrays._joined([box.ghosts.cells for box in boxes]))
+        located = search.with_marks(arrays._joined(marks))
     return lambda where: _in_one_process(amr, where, first, search, located, probed)
 
 
@@ -624,8 +629,8 @@ def _on(device, x, dtype):
     return points
 
 
-def _held_bounds(boxes, rows):
-    """The box holding what a probe of any of ``boxes`` (their ``_image_rows``) can
+def _held_bounds(rows):
+    """The box holding what a probe of any of the boxes of ``rows`` (``_image_rows``) can
     find: the union of their cells' boxes, each grown as ``probe._held_box`` grows a
     piece's, relative to their origin."""
     from tack.dataset.locator import _TOLERANCE
@@ -653,21 +658,20 @@ def _across_ranks(amr, fields, refused):
     those it took, rather than a probe of every box."""
     from tack import communication as tc
     from tack.dataset.algorithms._common import _stand_in
-    from tack.dataset.amr import _box_device
 
     world = amr.world
-    placed = list(amr)
-    boxes = [box for _, box in placed]
-    search = probed = rows = None
+    own = rank_boxes(amr)
+    search = probed = rows = marks = None
     mine = None
-    if boxes:
-        if all(box.ghosts is not None and box.ghosts.cells is not None for box in boxes):
-            search = _search(amr, boxes)
+    if len(own):
+        marks = own.cell_marks()
+        if marks is not None:
+            search = _search(amr, own)
         if search is not None:
-            probed = _fields(boxes, fields)
+            probed = _fields(own, fields)
         if probed is not None:
-            rows = _image_rows(boxes)
-        first = boxes[0]
+            rows = own.images()
+        first = own.first
         mine = (False,) if rows is None else (True, str(first.dtype), first.origin,
                                               first.unit, [
             (name, kind, tack.vec(arrays.width_of(values), arrays.dtype_of(values))
@@ -683,18 +687,16 @@ def _across_ranks(amr, fields, refused):
     # A rank with no boxes takes part through a piece of nothing (``_stand_in``):
     # its points go to the ranks whose boxes hold them.
     nothing = _stand_in(amr._as_pieces(), origin)
-    like = boxes[0] if boxes else nothing
-    device = _box_device(boxes[0]) if boxes else nothing.device
+    like = own.first if len(own) else nothing
+    device = own.devices().pop() if len(own) else nothing.device
     device = device if isinstance(device, tack.Device) else tack.device(device)
     ranks = _Ranks(amr, origin, schema, like, device, tc.Blocks([device], world),
-                   _held_bounds(boxes, rows) if boxes else None)
-    if boxes:
+                   _held_bounds(rows) if len(own) else None)
+    if len(own):
         with device:
             ranks.search, ranks.probed = search, probed
-            ranks.located = search.with_marks(
-                arrays._joined([box.ghosts.cells for box in boxes]))
-            ranks.level_of = tack.array(np.asarray([level for level, _ in placed], np.int32),
-                                        tack.i32)
+            ranks.located = search.with_marks(arrays._joined(marks))
+            ranks.level_of = tack.array(own.level_of.astype(np.int32), tack.i32)
     return ranks
 
 

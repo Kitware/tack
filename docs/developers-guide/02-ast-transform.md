@@ -45,7 +45,8 @@ syntax cannot disappear. Unsupported constructs raise
 `UnsupportedSyntaxError`, a `NotImplementedError` subclass, with the function
 name, construct, and line/column in captured, dedented source. The
 transformer's default visitor also rejects unknown nodes. Docstrings and
-`pass` are explicit no-ops; decorators and annotations are host metadata.
+`pass` are explicit no-ops and decorators are host metadata. Annotations
+declare types; see [Declared types](#declared-types).
 
 ## KernelTransformer State
 
@@ -129,6 +130,23 @@ Bounds and steps are captured once before entry. Loops inside `while` are
 also sequential. Literal zero and negative steps are rejected; dynamic
 steps must be positive. A `break` from the outer parallel loop is rejected,
 while nested sequential `break` and both forms of `continue` are supported.
+
+### Declared types
+
+A kernel's annotated parameters are read once, when the kernel is made, into a
+`Signature` (`lang/signature.py`). It checks each call's arguments (`admit`) and
+replaces a vector passed by value with one scalar parameter per component
+(`origin__0`, `origin__1`, ...), so nothing after it knows such a parameter.
+`_tack_scalar` on an argument's AST node carries its declared type to
+`IRParam.declared`, which type inference reads, and `funcdef._tack_vectors` the
+components of each vector.
+
+The `DeclaredTypes` mixin (`lang/lowering/declared.py`) lowers the rest. Each
+assignment to a declared local converts its value, so the join of the local's
+assignments is the declared type. `_pin_declared` converts the ones that
+`visit_AnnAssign` and `visit_Assign` do not see, such as an augmented
+assignment's. `x.dtype(v)` lowers to an `IRCast` whose type is not known yet, only
+that it is the type of `like`; type annotation fills it in.
 
 ### ndindex
 

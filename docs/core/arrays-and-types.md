@@ -292,12 +292,12 @@ Tack chooses a scalar's type from its value and the kernel's arrays:
   values above the largest `i64`. A value outside all three raises `TypeError`.
 - A NumPy scalar follows the same rules as the Python number it holds. So
   `np.float64(2.5)` is `f32` in a kernel whose arrays are all `f32`, and
-  `np.int16(1)` is `i32`. To choose a scalar's type yourself, cast it in the
-  kernel (see [Casts](#casts)).
+  `np.int16(1)` is `i32`. To choose a scalar's type yourself, declare it (see
+  [Declare a type](#declare-a-type)).
 
 A kernel may take as many scalar arguments as you like. Because the type
 depends on the value, passing `5` and later `2**40` compiles two versions of
-the kernel, one for `i32` and one for `i64`.
+the kernel, one for `i32` and one for `i64`. A declared type avoids that too.
 
 ## Casts
 
@@ -323,6 +323,91 @@ Every scalar type is a cast: `tack.i8()` to `tack.u64()`, `tack.f32()` and
 [Control flow and math](control-flow-and-math.md#how-arithmetic-behaves)
 explains how types combine in arithmetic, and why `int(floor(x))` differs
 from `int(x)` for negative numbers.
+
+## Declare a type
+
+Tack works out every type in a kernel from the arguments of the call, and most
+kernels need nothing more. You can also state a type yourself, where the one
+Tack works out is not the one you want or where a wrong argument should be an
+error. Tack either honours a type you declare or refuses it. It never ignores
+one.
+
+This kernel averages values of any type in double precision, and takes a
+position as one argument:
+
+<!-- tack-check: declared-types -->
+```python
+import numpy as np
+import tack
+
+tack.set_default_device("cpu")
+
+@tack.kernel
+def mean_and_distance(values, points, origin: tack.vec3, mean, distances):
+    for i in range(len(distances)):
+        total: tack.f64 = 0                    # f64, whatever is added to it
+        for k in range(len(values)):
+            total += values[k]
+        mean[i] = total / len(values)
+        distances[i] = (points[i] - origin).norm()
+
+values = tack.array(np.full(1000, 0.1, np.float32))
+points = tack.array(np.array([[3.0, 4.0, 1.0]], np.float32), tack.vec3(tack.f32))
+mean = tack.empty((1,), tack.f64)
+distances = tack.empty((1,))
+mean_and_distance(values, points, (0.0, 0.0, 1.0), mean, distances)
+assert mean[0] == np.float32(0.1)              # exact: the sum did not round
+assert distances[0] == 5.0
+```
+
+**A local variable** is declared as `name: type = value`. Every value assigned
+to it later is converted to that type.
+
+**A parameter** is declared as Python annotates one:
+
+| Annotation | What the caller gives |
+|---|---|
+| `s: tack.f64` | a number, passed as `f64` whatever the kernel's arrays are |
+| `n: tack.i64` | an integer. One that does not fit, or a `float`, raises `TypeError` |
+| `origin: tack.vec3` | three numbers, as a tuple, a list or a NumPy array. The kernel gets a [vector](vectors-and-matrices.md) in the precision of its arrays |
+| `dims: tack.vec3(tack.i32)` | three integers |
+| `turn: tack.mat3` | nine numbers, as a 3 by 3 NumPy array or nested lists |
+| `a: float`, `n: int` | a number of that kind. Tack chooses its width as above |
+| `mesh: Mesh` | an instance of the class `Mesh` |
+
+An array parameter needs no annotation. An annotation that names none of these
+raises an error at the first call. [Device functions](device-functions.md)
+declare parameters and results in the same way, and
+[device classes](device-classes.md#declare-a-field) their fields.
+
+**The type of an array** is `x.dtype`, and calling it converts a value to that
+type. It lets one kernel serve several types. It is also the safe way to write a
+zero, since `x[i] - x[i]` is not zero when `x[i]` is infinite:
+
+<!-- tack-check: array-type -->
+```python
+import numpy as np
+import tack
+
+tack.set_default_device("cpu")
+
+@tack.kernel
+def running_sum(x, out):
+    for i in range(1):
+        total: out.dtype = 0                   # the type of out's elements
+        for k in range(len(x)):
+            total += x[k]
+            out[k] = total
+
+for dtype in (tack.f32, tack.f64, tack.vec3(tack.f32)):
+    x = tack.ones((4,), dtype)
+    out = tack.empty((4,), dtype)
+    running_sum(x, out)
+    assert (out.numpy()[-1] == 4).all()
+```
+
+For an array of vectors, `x.dtype` is the vector type and `x.scalar_dtype` the
+type of one component. Both work on local variables too.
 
 ## Structure of arrays
 

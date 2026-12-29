@@ -87,6 +87,14 @@ runtime_scalars = {"width": 512, "height": 512}  # instance scalars → runtime 
   synthetic kernel scalar parameters. They are passed at dispatch time and
   do **not** appear in the cache key — changing them reuses the compiled kernel.
 - **Instance arrays** become synthetic kernel buffer parameters (as before).
+- **Declared fields** (`origin: tack.vec3` in the class body, `declared_fields`)
+  and a dataclass's fields (`runtime_fields`) are runtime parameters even where the
+  class has a value for them. A declared one carries its type to its synthetic
+  parameters, and a vector is read as the vector of its entries. `radius: float`
+  and `n: int` are in `declared_fields` too: the kind is checked and the width
+  inferred, and outside a dataclass a class-level number so hinted stays a constant.
+- **Types an object holds** (`self.real = tack.f64`, and an implicit array's
+  `dtype`; `template_types`) are compiled in and are part of the cache key.
 
 This distinction avoids unnecessary JIT recompilation when only runtime
 values (like image dimensions) change between calls.

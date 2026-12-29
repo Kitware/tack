@@ -55,17 +55,20 @@ costs no memory read at all.
 
 Decorate the class with `@tack.device_class` and its methods with
 [`@tack.func`](device-functions.md). Tack recognizes the object by its type
-when you pass it, so the kernel's parameter needs no annotation. Tack then
+when you pass it, so the kernel's parameter needs no annotation. If you write
+one, `cells: QuadGrid`, Tack checks the object's class. Tack then
 reads the object's attributes and turns each one into part of the kernel:
 
 | Attribute | Example | In the kernel |
 |---|---|---|
 | a number on the class | `corners = 4` in the class body | a constant, compiled in |
 | a number on the object | `self.nx = nx` in `__init__` | a run-time argument |
+| a declared field | `origin: tack.vec3` in the class body | a run-time argument of that type |
 | an array on the object | `self.values = values` | an array argument |
 | a `@tack.func` method | `def get(self, i)` | inlined where it is called |
 | another device-class object | `self.base = base` | its attributes, in turn |
 | a `@tack.func` function | `self.profile = linear` | inlined where it is called |
+| a type | `self.real = tack.f64` | a type to convert to or declare with, compiled in |
 
 Inlining means that the method's body replaces each call when the kernel
 compiles. A method call therefore costs nothing at run time, and methods
@@ -137,6 +140,57 @@ A tuple works the same way, one number per entry. On the object,
 `self.shape = (nx, ny)` gives two run-time values, read as `obj.shape[0]`
 and `obj.shape[1]`. On the class, `tile = (4, 4)` gives two constants. The
 index must be a literal number, and `len(obj.shape)` is a constant.
+
+## Declare a field
+
+A field declared in the class body with a Tack type is a run-time value of
+that type. A vector field is set to a tuple and read as a vector, so its methods
+work with it whole:
+
+<!-- tack-check: device-classes-fields -->
+```python
+import dataclasses
+
+import numpy as np
+import tack
+
+tack.set_default_device("cpu")
+
+@tack.device_class
+@dataclasses.dataclass
+class Sphere:
+    center: tack.vec3
+    radius: float = 1.0                        # a run-time value, default or not
+
+    @tack.func
+    def distance(self, p):
+        return (p - self.center).norm() - self.radius
+
+@tack.kernel
+def evaluate(shape, points, out):
+    for i in range(len(points)):
+        out[i] = shape.distance(points[i])
+
+points = tack.array(np.array([[4.0, 0.0, 0.0]], np.float32), tack.vec3(tack.f32))
+out = tack.empty((1,))
+evaluate(Sphere((0.0, 0.0, 0.0)), points, out)
+assert out[0] == 3.0
+evaluate(Sphere((1.0, 0.0, 0.0), radius=2.0), points, out)    # nothing compiles again
+assert out[0] == 1.0
+```
+
+A field can be a scalar or a vector. Tack checks it at each call, and a value its
+type cannot hold raises `TypeError`.
+
+Python's `float` and `int` say what kind of number the field holds and leave its
+width to Tack. `radius: float` takes an integer and is a float in the kernel;
+`count: int` refuses a float. Tack does not read any other annotation, such as `bool` or a
+class.
+
+Every field of a dataclass is a run-time value, whatever its annotation says. To
+keep a constant in a dataclass, leave its annotation out or write it as
+`typing.ClassVar[int]`. In a class that is not a dataclass, `N: int = 8` is still a
+constant, while `N: tack.i32 = 8` is a run-time value.
 
 ## Write kernels as methods
 

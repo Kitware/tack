@@ -53,10 +53,10 @@ all corner cases have been validated.
 
 Python exceptions, `try`, context managers, generators, and runtime Python
 object manipulation are outside this baseline and rejected. So are imports,
-assertions (LC4), nested definitions, comprehensions, annotated assignments,
+assertions (LC4), nested definitions, comprehensions,
 keyword/starred arguments, and unsupported operators. Docstrings and `pass`
-are explicit no-ops. Parameter annotations and decorators remain host
-metadata; ordinary positional parameters without defaults are supported.
+are explicit no-ops. Decorators remain host
+metadata; annotations declare types (*Declared types*, below); ordinary positional parameters without defaults are supported.
 Kernels do not capture numerical values from the enclosing Python scope: reading a name
 that is not a parameter and is never assigned raises `NameError` with the
 kernel (or inlined device function) and source position. The exception is
@@ -304,7 +304,7 @@ alignment. The numerical regression checks imported buffers at a one-byte
 offset for all ten scalar types and verifies that emitted LLVM does not
 claim stronger alignment than the storage provides.
 
-**Current behavior:** Python floating-point arguments default to f32 unless
+**Current behavior:** where no type is declared (see below), Python floating-point arguments default to f32 unless
 an f64 array argument establishes an f64 context. Float literals are weakly
 typed and take the floating type of the operand they meet; the rule is
 under the floating-point execution policy below. Integer scalar arguments
@@ -314,6 +314,65 @@ by their complete value, so `-9223372036854775808` fits i64. Locals receive one 
 derived from their assignments. These are Tack rules, not Python's dynamic
 typing rules. The hardening work must validate that inferred expression
 types and emitted operations agree, including signedness and narrowing.
+
+### Declared types
+
+**Required:** a declared type is honoured or refused with a diagnostic, never
+ignored. Without a declaration the inference rules above hold unchanged.
+
+*Naming a type.* A type is a scalar type (`tack.f64`), a vector or matrix type
+(`tack.vec3`, `tack.vec3(tack.i32)`, `tack.mat(2, 3, tack.f32)`), a name bound to
+one in the function's globals or closure, or that type as a string. In a kernel,
+`x.dtype` of an array, a local array or a local variable is its element's type, a
+vector or matrix type where the element is one, and `x.scalar_dtype` its
+component's. An object's attribute that holds a type names it in the object's
+methods and in the kernel, and an implicit array has a `dtype` likewise. A
+texture and a table of arrays have none, and `.dtype` of a call's result is
+refused: bind the result to a name first. A vector type without a component type
+has floating components of the precision they meet; an integer literal given to
+one becomes a floating literal.
+
+*Conversion.* Calling a type converts as a cast does: `x.dtype(v)` follows the
+rules for casts, integer wrapping included. A scalar given to a vector or matrix
+type is every component. A vector given to a scalar type converts by component. A
+vector of another shape is refused.
+
+*Locals.* `name: type = value` gives the local that type throughout the function,
+wherever the statement is: a plain or augmented assignment, a store to a
+component and a target of tuple assignment each convert. A local has one type, so
+a second, different declaration is refused, as are a declaration without a value,
+one of an element or a component, one of a local or shared array, and one of a
+loop's variable. `float` and `int` are refused as a local's type.
+
+*Kernel parameters.* A parameter declared a scalar type has it whatever the other
+arguments are. An integer converts to a declared floating type. A float given to
+a declared integer type, and an integer outside its range, raise `TypeError` at
+every call, a repeated one included. A vector or matrix type passes the value: the
+argument is a tuple, a list or a NumPy array of that shape, and each component
+follows the scalar rule. `float` and `int` require that kind of number and leave
+its width to inference; `float` takes an integer too. A class requires an instance
+of it. Any other annotation raises `UnsupportedSyntaxError` at the first call.
+
+*Device functions.* A parameter or result declared a Tack type converts to it.
+`float` and `int` there say only that the value is a scalar. A function that
+returns several values declares no result.
+
+*Device classes.* A field declared with a scalar or vector type is a runtime
+value of that type, whether its value is on the class or on the instance, and
+follows the rules for kernel parameters; a matrix field is refused. Every field
+of a dataclass is a runtime value, with a default or without, except
+`typing.ClassVar`. A class attribute without an annotation stays a compile-time
+constant. A field declared `float` or `int` requires that kind of number and leaves
+its width to inference, and `float` takes an integer too; outside a dataclass, such
+a declaration leaves a class-level number a compile-time constant. A field's other
+annotations are Python's own: Tack does not read them, and infers the field's type
+from its value. A type held as an attribute is compiled in.
+
+A declared type is part of the compiled code's identity, in a process and in the
+disk cache. A name is read when the kernel is made (a parameter's) or first
+lowered (a local's), as a `tack.constant`'s is.
+
+### Results of comparisons
 
 Comparisons, `not`, `and`, and `or` produce normalized i32 values `0` or `1`.
 In particular, Tack's `and` and `or` return Boolean values, rather than the
@@ -1111,8 +1170,8 @@ vector widths and matrix shapes (a 2×2 matrix array and a 4-vector array
 compile separately), each vector or matrix array's layout (interleaved or
 structure of arrays), texture extents, and resolved shape dependencies.
 Template identity includes the actual class, typed constants (inherited
-ones included), array metadata, runtime scalar attribute names, and the
-identity of each device function held as an attribute. A `tack.constant`
+ones included), array metadata, runtime scalar attribute names, the types
+the object holds, and the identity of each device function held as an attribute. A `tack.constant`
 is a literal in the lowered kernel and needs no key entry; a kernel reads
 the constant its name was bound to when it was first lowered. Floating-point constants use their bit
 patterns, distinguishing signed zeros and making NaN cache keys stable.
@@ -1153,8 +1212,8 @@ configuration that compiled its entries; compiled code must not outlive
 the resources needed to execute it.
 
 The same requirement holds across processes. The disk cache keys lowered
-IR by content rather than identity (the kernel's source and closure,
-template classes by their MRO names, method sources and constants, Tack's
+IR by content rather than identity (the kernel's source, closure and declared parameters,
+template classes by their MRO names, method sources, declared fields and constants, Tack's
 own version) and uses an entry only if every name lowering resolved still
 resolves to the same thing; it keys compiled code by that entry, the
 argument types and baked-in shapes, and the backend's target (the device,

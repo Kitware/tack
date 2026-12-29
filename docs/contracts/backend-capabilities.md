@@ -239,7 +239,7 @@ are rejected even when the primitive is unreachable (but not when it sits
 in an arm that constants decide against, which lowering drops). For private scratch
 storage, use `local_array` or `local_array_like`. Parallelism comes from a
 thread pool JIT'd from LLVM IR, or a `ThreadPoolExecutor` with
-`TACK_CPU_POOL=python`, on Windows, or where the pool cannot be made. See
+`TACK_CPU_POOL=python` or where the pool cannot be made. See
 [CPU Threading Policy](../design/cpu-threading.md). The CPU
 backend also compiles a separate `noalias` variant for calls whose written
 arrays provably don't overlap other arrays. See

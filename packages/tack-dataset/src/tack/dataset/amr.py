@@ -103,33 +103,229 @@ class AMRDataSet:
         levels = list(levels)
         if not levels:
             raise ValueError("an AMRDataSet has at least one level")
-        if world is None:
-            world = next((lvl.world for lvl in levels if isinstance(lvl, PartitionedDataSet)),
-                         None)
-        if world is None:
-            from tack.communication import World
-            world = World()
-        self.world = world
+        self.world = _world(levels, world)
         given = [list(lvl) for lvl in levels]
         self.dimension = self._dimension(given)
         self.ratios = self._ratios(ratios, len(given))
-        boxes, self._first = [], []
-        for level, pieces in enumerate(given):
-            mine = np.array([_box(piece, self.dimension) for piece in pieces],
-                            np.int64).reshape(-1, 2, 3)
-            every = world._allgather(mine)
-            self._first.append(int(sum(len(part) for part in every[:world.rank])))
-            boxes.append(np.concatenate(every).reshape(-1, 2, 3))
-        self._boxes = boxes
+        self._gather(self._indices(given))
+        self._made(given, domain)
+
+    def _made(self, given, domain, added=None, own=False, nested=False):
+        """The rest of the hierarchy, from its boxes' indices (``_boxes``, ``_first``) and
+        ``given``, this rank's of each level. ``added``: the boxes ``from_leaves``
+        added, a mask a level. ``own``: the boxes are this hierarchy's to change.
+        ``nested``: they are known to nest (``_amr_leaves.completed``'s do)."""
         #: Each box's arrays' cell-index box: the box itself, or grown by ghost
         #: layers (``ghost_cells``).
-        self._extents = [b.copy() for b in boxes]
+        self._extents = [b.copy() for b in self._boxes]
+        #: Whether ``from_leaves`` added each box, a level.
+        self._added = added or [np.zeros(len(b), bool) for b in self._boxes]
         self.layers = 0
         self._fills = None
         self.domain = self._domain(domain)
-        self._check(given)
-        self.levels = tuple(PartitionedDataSet(pieces, world)
-                            for pieces in _with_marks(self, given))
+        self._check(given, nested=nested)
+        self.levels = tuple(PartitionedDataSet(pieces, self.world)
+                            for pieces in _with_marks(self, given, own))
+
+    def _made_of(self, store, leaves, domain, added, nested=False):
+        """As `_made`, of a table (``_box_store``): ``leaves`` the boxes of each level it
+        was made from, for their checks and marks; none where it was made of arrays."""
+        from tack.dataset._box_store import StoredPieces
+
+        self._extents = [b.copy() for b in self._boxes]
+        self._added = added or [np.zeros(len(b), bool) for b in self._boxes]
+        self.layers = 0
+        self._fills = None
+        self.domain = self._domain(domain)
+        self._check(leaves, store, nested)
+        ids = np.concatenate([self._first[level] + np.arange(n, dtype=np.int64)
+                              for level, n in enumerate(np.diff(store.level_starts))])
+        covers = [self._covers(level) for level in range(self.num_levels)]
+        given = None
+        if any(piece._ghosts is not None for pieces in leaves for piece in pieces):
+            given = [None] * len(store)
+            for level, pieces in enumerate(leaves):     # a level's leaves come first
+                at = int(store.level_starts[level])
+                given[at:at + len(pieces)] = [piece._ghosts for piece in pieces]
+        store.marks = {"cells": [], "points": []}
+        for p, device in enumerate(store.devices):
+            ks, met = store.members[p], {}
+            for kind, starts in store.starts.items():
+                store.marks[kind].append(_device_marks(
+                    device, kind, starts[p],
+                    None if given is None else [getattr(given[k], kind, None) for k in ks],
+                    store.boxes[ks], ids[ks], store.level_of[ks], covers, self.dimension, met))
+        self._store = store
+        self.levels = tuple(StoredPieces(store, level, self.world)
+                            for level in range(self.num_levels))
+
+    @classmethod
+    def from_leaves(cls, levels, ratios=(), domain=None, world=None):
+        """Makes a hierarchy from its leaves alone, adding the coarser boxes under them.
+
+        Many block-structured codes (Athena++ and other codes whose blocks are an
+        octree's) keep only the leaves: a refined block is replaced by its
+        children, and nothing coarser lies under them. VTK holds such data as
+        ``vtkNonOverlappingAMR``. This completes one: from the finest level down,
+        each level gets the boxes of the next finer level, coarsened, where it
+        holds none, so the result is an ordinary, properly nested hierarchy that
+        every algorithm takes.
+
+        - Where the leaves are an octree's blocks (all of one size ``n`` at
+          multiples of ``n``), an added box is one parent block of ``n`` cells.
+          Otherwise the coarsened boxes are joined where two share a whole face.
+        - An added box's cells are all marked ``REFINEDCELL``. Its values are the
+          finer data's: a floating-point cell the volume-weighted mean, an extensive
+          cell field's (``Field.kind.extent``) sum, any other integer cell (a
+          label) the fine cell's at its low corner, and a point the fine point's
+          at its location. The leaves' values are not changed.
+        - A level's boxes (each rank's) are those given, in their order, then those added.
+          ``added(level)`` tells them apart. An added box has no sets or global ids.
+        - Over ranks, each gives its own leaves. An added box is on the rank of its
+          first child in the finer level's global order, and on that child's device.
+
+        Parameters
+        ----------
+        levels : sequence of PartitionedDataSet or sequence of list of DataSet
+            The leaves of each level, coarsest first; a level may have none. All
+            have the same fields, on points or cells. They are left as they are:
+            the hierarchy's fields are copies, in one array per device.
+        ratios, domain, world
+            As the constructor's. By default the domain is the bounding box of
+            level 0's boxes, the added ones included.
+
+        Returns
+        -------
+        AMRDataSet
+            The completed hierarchy; as the constructor gives it if nothing is
+            missing.
+
+        Raises
+        ------
+        ValueError
+            As the constructor; or if a box, coarsened, lies partly on a box of the
+            coarser level, or boxes cover only part of a coarser cell no box
+            holds; if a box is neither an axis-aligned image nor a rectilinear grid; if
+            the levels' lattices are not the ratio apart; or if the boxes' fields
+            differ, or one is an extensive point field.
+        TypeError
+            As the constructor; or if a field is not on points or cells.
+        """
+        from tack.dataset._amr_leaves import complete
+
+        levels = list(levels)
+        if not levels:
+            raise ValueError("an AMRDataSet has at least one level")
+        world = _world(levels, world)
+        return complete(cls, [list(lvl) for lvl in levels], ratios, domain, world)
+
+    @classmethod
+    def from_arrays(cls, boxes, fields, spacing, origin=(0.0, 0.0, 0.0), ratios=(), *,
+                    domain=None, leaves=False, units=None, kinds=None, unit=None, time=None,
+                    time_unit=None, dtype=None, device=None, world=None):
+        """Makes a hierarchy of images from its boxes' indices and one array for each field.
+
+        For a reader or a simulation that has its data in arrays: no ``DataSet`` is
+        made for a box until it is asked for (``amr.levels[l][k]``, or iterating), so
+        tens of thousands of boxes cost little.
+
+        A field's array holds every box's values end to end, level 0's boxes first, each
+        level's in the order of ``boxes``. Within a box, x runs fastest. So an array of
+        blocks of one size, of shape ``(blocks, nz, ny, nx)``, is taken as it is.
+
+        Parameters
+        ----------
+        boxes : sequence of array_like of int
+            Each level's ``(n, 2, d)`` cell-index boxes ``[lo, hi)``, coarsest level
+            first, or ``(n, 2, 3)`` with ``[0, 1)`` on the axes there are not, as
+            ``boxes(level)`` gives them; this rank's. A level may have none.
+        fields : mapping of str to tack.Array
+            The fields: by name on cells, or by ``(name, space)``, with
+            ``td.Constant`` for cells and ``td.H1`` for points. A stored array of any
+            shape is shared, not copied. An implicit or structure-of-arrays one is
+            copied into one buffer.
+        spacing : float or sequence of float
+            Level 0's cell size along each axis: as many numbers as the hierarchy has
+            dimensions. A finer level's is this over the ratios.
+        origin : sequence of float, optional
+            Where every level's index 0 is (default zero). It becomes the boxes'
+            ``origin``, kept in double precision.
+        ratios, domain, world
+            As the constructor's. Over ranks each gives its own boxes and arrays; one
+            without boxes gives empty arrays of the same types.
+        leaves : bool, optional
+            Whether the boxes are leaves alone, to be completed as ``from_leaves``
+            completes them (default false). If boxes are added, the fields are copied to
+            make room for theirs.
+        units : dict, optional
+            Each field's unit, or units by component, by its key in ``fields`` or name.
+        kinds : dict, optional
+            Each field's ``Kind``, or a registered name, by its key or name.
+        unit : str or sequence of str or None, optional
+            Coordinate units in x, y, z order, or one shared unit.
+        time, time_unit : float and str, optional
+            When the data are, as a ``DataSet``'s.
+        dtype : tack.ScalarType, optional
+            Type of the positions; by default the default float type.
+        device : str or tack.Device, optional
+            Where the hierarchy is; by default the fields' device, or the default device
+            without fields.
+
+        Returns
+        -------
+        AMRDataSet
+            The hierarchy.
+
+        Raises
+        ------
+        ValueError
+            As the constructor; or if a box has no cells, an array does not hold a
+            value for each cell or point of this rank's boxes, the arrays are on two
+            devices, or the ranks do not give the same fields, spacing and ratios. With
+            ``leaves``, as ``from_leaves``.
+        TypeError
+            If a field is not a Tack array, or is in another space than ``td.Constant``
+            and ``td.H1``; or if the device has no arrays of ``dtype``.
+        KeyError
+            If ``units`` or ``kinds`` names a field not given.
+        """
+        from tack.dataset._amr_arrays import build
+
+        return build(cls, boxes, fields, spacing, origin, ratios, domain, leaves,
+                     _world((), world), units, kinds, unit, time, time_unit, dtype, device)
+
+    def added(self, level):
+        """Says which of a level's boxes ``from_leaves`` added (or ``from_arrays``, of leaves).
+
+        Parameters
+        ----------
+        level : int
+            The level.
+
+        Returns
+        -------
+        numpy.ndarray
+            A boolean per box of ``boxes(level)``: true for the boxes added under
+            the leaves, all false in a hierarchy given whole.
+        """
+        return self._added[level].copy()
+
+    def _indices(self, given):
+        """This rank's cell-index boxes of each level, of the ``DataSet``s ``given``."""
+        return [np.array([_box(piece, self.dimension) for piece in pieces],
+                         np.int64).reshape(-1, 2, 3) for pieces in given]
+
+    def _gather(self, given):
+        """Every rank's boxes of each level (``_boxes``) and where this rank's start
+        (``_first``), from this rank's (``given``); gives each level's count of boxes a
+        rank."""
+        self._boxes, self._first, counts = [], [], []
+        for mine in given:
+            every = self.world._allgather(mine)
+            counts.append([len(part) for part in every])
+            self._first.append(int(sum(counts[-1][:self.world.rank])))
+            self._boxes.append(np.concatenate(every).reshape(-1, 2, 3))
+        return counts
 
     @classmethod
     def _grown(cls, base, levels, extents, layers, fills):
@@ -141,6 +337,7 @@ class AMRDataSet:
         out._boxes, out._first, out.domain = base._boxes, base._first, base.domain
         out._mixed_axis_units = base._mixed_axis_units
         out._extents, out.layers, out._fills = extents, layers, fills
+        out._added = base._added
         out._image_lattice = base._image_lattice
         out.levels = tuple(PartitionedDataSet(pieces, base.world) for pieces in levels)
         return out
@@ -194,7 +391,10 @@ class AMRDataSet:
 
     def __repr__(self):
         counts = [len(self._boxes[level]) for level in range(self.num_levels)]
-        return f"AMRDataSet({self.num_levels} levels, boxes {counts})"
+        store = self.__dict__.get("_store")
+        edited = store is not None and not store.intact()
+        return (f"AMRDataSet({self.num_levels} levels, boxes {counts}"
+                f"{', read box by box since one was edited' if edited else ''})")
 
     def box_set(self, fields=None, level=None, level_field=False, refined=False,
                 layers=0):
@@ -280,6 +480,7 @@ class AMRDataSet:
         NotImplementedError
             If the field is not on cells or points.
         """
+        from tack.dataset._box_store import StoredPieces, store_of
         from tack.dataset.box_set import _parts
         from tack.dataset.dataset import DataSet, Field
         from tack.dataset.sets import Sets
@@ -310,6 +511,25 @@ class AMRDataSet:
                  np.prod(np.where(live, topology.box_cells + 1, 1), axis=1))
         starts = np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(np.int64)
         values = field.values
+        out = AMRDataSet.__new__(AMRDataSet)
+        out.__dict__.update({k: v for k, v in self.__dict__.items()
+                             if not k.startswith(("_box_set", "_advection", "_probe", "_store"))})
+        # The same boxes make the same set; what a rank without boxes knows of the
+        # fields gains this one.
+        parts = _parts(self)
+        entry = (name, on, arrays.dtype_of(values), arrays.width_of(values), field.unit,
+                 on if isinstance(space, Values) else None)
+        # Every field of that name is replaced, as on the boxes.
+        schema = [e for e in parts[5] if e[0] != name]
+        out._box_set_parts = {None: (*parts[:5], [*schema, entry])}
+        store = store_of(self)
+        if (store is not None and store.part() is not None
+                and type(values) is tack.Array and values.layout == "aos" and values.ndim == 1
+                and field.gradient is None):
+            out._store = store.with_field(name, field, on, values)
+            out.levels = tuple(StoredPieces(out._store, level, self.world)
+                               for level in range(self.num_levels))
+            return out
         levels = [[] for _ in range(self.num_levels)]
         for k, (level, box) in enumerate(self):
             count = box.num_cells if on == "cells" else box.num_points
@@ -328,17 +548,6 @@ class AMRDataSet:
             # A copy: a set added to the new box is not on the old one.
             made._sets = Sets(box.topology, box._sets)
             levels[level].append(made)
-        out = AMRDataSet.__new__(AMRDataSet)
-        out.__dict__.update({k: v for k, v in self.__dict__.items()
-                             if not k.startswith(("_box_set", "_advection", "_probe"))})
-        # The same boxes make the same set; what a rank without boxes knows of the
-        # fields gains this one.
-        parts = _parts(self)
-        entry = (name, on, arrays.dtype_of(values), arrays.width_of(values), field.unit,
-                 on if isinstance(space, Values) else None)
-        # Every field of that name is replaced, as on the boxes.
-        schema = [e for e in parts[5] if e[0] != name]
-        out._box_set_parts = {None: (*parts[:5], [*schema, entry])}
         out.levels = tuple(PartitionedDataSet(pieces, self.world) for pieces in levels)
         return out
 
@@ -454,9 +663,17 @@ class AMRDataSet:
             raise ValueError(f"level 0's boxes reach outside the domain {domain!r}")
         return tuple(int(v) for v in lo), tuple(int(v) for v in hi)
 
-    def _check(self, given):
+    def _check(self, given, store=None, nested=False):
+        """Refuse boxes that make no hierarchy: ``given``, this rank's of each level; of
+        a ``store``, the leaves its boxes were made from, if any. ``nested``: they are
+        known to nest."""
         from tack.dataset import units
         from tack.dataset.partitioned import agree
+
+        # The boxes' units and times: a table's have one of each.
+        said = ({(piece.unit, piece.time, piece.time_unit) for pieces in given for piece in pieces}
+                if store is None else
+                {tuple(store.frame[k] for k in ("unit", "time", "time_unit"))})
 
         def mine():                         # refused on every rank, not only this one
             for level, pieces in enumerate(given):
@@ -466,33 +683,43 @@ class AMRDataSet:
                             (marks.cells.numpy() & Ghosts.DUPLICATECELL).any():
                         raise ValueError(f"box {k} of level {level} has ghost cells "
                                          "(DUPLICATECELL): give the boxes without them")
-            return sorted({piece.unit for pieces in given for piece in pieces}, key=repr)
+            return sorted({unit for unit, _, _ in said}, key=repr)
 
         spatial = agree(self.world, mine)
         labels = [unit for part in spatial for unit in part]
         units.common("an AMRDataSet's boxes' geometry", labels)
         self._mixed_axis_units = next((u for u in labels if isinstance(u, tuple)), None)
         _one_time("an AMRDataSet's boxes", [t for part in self.world._allgather(
-            sorted({(piece.time, piece.time_unit) for pieces in given for piece in pieces},
-                   key=repr)) for t in part])
-        device = next((pieces[0].device for pieces in given if pieces), None)
-        with device if device is not None else contextlib.nullcontext():
-            self._check_nesting()
+            sorted({(time, unit) for _, time, unit in said}, key=repr)) for t in part])
+        if not nested:
+            device = (next((pieces[0].device for pieces in given if pieces), None)
+                      if store is None else store.devices[0])
+            with device if device is not None else contextlib.nullcontext():
+                self._check_nesting()
         # Keep level zero's world lattice on every rank, including those that
         # own only fine boxes or no boxes. VTK can then convert a rank locally.
         self._image_lattice = None
         for level, pieces in enumerate(given):
-            lattices = self.world._allgather([_lattice(piece, 3)
-                                              for piece in pieces])
-            lattices = [entry for part in lattices for entry in part if entry is not None]
-            if level == 0 and lattices:
-                self._image_lattice = lattices[0]
+            if store is None:
+                mine = [found for found in (_lattice(piece, 3) for piece in pieces)
+                        if found is not None]
+                mine = np.array(mine, np.float64).reshape(-1, 2, 3)
+            else:
+                at = slice(*store.level_starts[level:level + 2])
+                offset = np.zeros((at.stop - at.start, 3))
+                offset[:, :self.dimension] = store.boxes[at, 0, :self.dimension]
+                spacing = store.spacing[at]
+                corner = store.corners[at] + np.asarray(store.frame["origin"], np.float64)
+                mine = np.stack([spacing, corner - offset * spacing], axis=1)
+            lattices = np.concatenate(self.world._allgather(mine))
+            if level == 0 and len(lattices):
+                self._image_lattice = (lattices[0, 0], lattices[0, 1])
             if len(lattices) != len(self._boxes[level]):
                 self._image_lattice = None
             if len(lattices) < 2:
                 continue
-            spacings = np.array([entry[0][:self.dimension] for entry in lattices])
-            origins = np.array([entry[1][:self.dimension] for entry in lattices])
+            spacings = lattices[:, 0, :self.dimension]
+            origins = lattices[:, 1, :self.dimension]
             ref_spacing, ref_origin = spacings[0], origins[0]
             tolerance = 1e-6 * float(np.max(np.abs(ref_spacing)))
             # ``np.allclose`` of each against the first, every box at once.
@@ -507,11 +734,8 @@ class AMRDataSet:
                     f"{tuple(ref_spacing)} and {tuple(ref_origin)} (VTK's model: one "
                     "spacing per level and one origin)")
 
-    def _check_nesting(self):
-        """Refuse boxes of a level that overlap, and a box that, coarsened, is not
-        within the coarser level's boxes: on the current device, from the pairs of
-        boxes that meet (`_box_pairs`); only a count comes back, and the pairs only
-        to name what is refused."""
+    def _check_overlaps(self):
+        """Refuse boxes of a level that overlap (`_check_nesting`)."""
         d = self.dimension
         for level, boxes in enumerate(self._boxes):
             found = _box_pairs.pairs(boxes, boxes, d, closed=False, distinct=True)
@@ -522,6 +746,14 @@ class AMRDataSet:
                 a, b = int(i[lower][k]), int(j[lower][k])
                 raise ValueError(f"boxes {a} and {b} of level {level} overlap: {_text(boxes[a])} "
                                  f"and {_text(boxes[b])}")
+
+    def _check_nesting(self):
+        """Refuse boxes of a level that overlap, and a box that, coarsened, is not
+        within the coarser level's boxes: on the current device, from the pairs of
+        boxes that meet (`_box_pairs`); only a count comes back, and the pairs only
+        to name what is refused."""
+        d = self.dimension
+        self._check_overlaps()
         for level in range(1, self.num_levels):
             ratio = np.asarray(self.ratios[level - 1], np.int64)
             fine = self._boxes[level]
@@ -550,17 +782,17 @@ class AMRDataSet:
         ``lower``, only one of lower global index). ``REFINEDCELL`` where a child
         box, coarsened, covers cells; ``REFINEDPOINT`` where a child has a point at
         a point's location; ``DUPLICATEPOINT`` on the faces, edges and corners a
-        sibling of lower global index shares."""
+        sibling of lower global index shares. Where the children start and end on
+        the ratio's multiples, the first two have one array of boxes."""
         out = []
         if level + 1 < self.num_levels:
             ratio = np.asarray(self.ratios[level], np.int64)
             children = self._boxes[level + 1]
-            out.append((Ghosts.REFINEDCELL, "cells",
-                        np.stack([children[:, 0] // ratio, -(-children[:, 1] // ratio)], 1),
-                        False, False))
+            covered = np.stack([children[:, 0] // ratio, -(-children[:, 1] // ratio)], 1)
+            inside = np.stack([-(-children[:, 0] // ratio), children[:, 1] // ratio], 1)
+            out.append((Ghosts.REFINEDCELL, "cells", covered, False, False))
             out.append((Ghosts.REFINEDPOINT, "points",
-                        np.stack([-(-children[:, 0] // ratio), children[:, 1] // ratio], 1),
-                        True, False))
+                        covered if np.array_equal(covered, inside) else inside, True, False))
         out.append((Ghosts.DUPLICATEPOINT, "points", self._boxes[level], True, True))
         return out
 
@@ -615,6 +847,19 @@ def _mark_rows(rows, count, offsets, table, bit, marks):
             marks[at + x] = marks[at + x] | bit
 
 
+@tack.kernel
+def _mark_parts(count, offsets, table, bit, marks):
+    # As _mark_rows, one thread a part: no search for each row's part.
+    for a in range(count):
+        for r in range(offsets[a + 1] - offsets[a]):
+            y = r % table[a, 7]
+            z = r // table[a, 7]
+            at = table[a, 0] + (table[a, 5] + z) * table[a, 2] + \
+                (table[a, 4] + y) * table[a, 1] + table[a, 3]
+            for x in range(table[a, 6]):
+                marks[at + x] = marks[at + x] | bit
+
+
 @tack.func
 def _part_along(lo, hi, blo, bhi, i, j, a, d, closed):
     """Along axis ``a``: box ``i``'s marks' extent, and the start (relative to the
@@ -628,6 +873,10 @@ def _part_along(lo, hi, blo, bhi, i, j, a, d, closed):
         start = low - lo[i, a]
         size = max(min(hi[i, a], bhi[j, a]) - low + closed, 0)
     return extent, start, size
+
+
+#: `_mark` launches by part where no part has more than one in this many of the rows.
+_PARTS_A_ROW = 64
 
 
 @tack.kernel
@@ -665,19 +914,19 @@ def _mark(marks, bit, found, d, closed, lower, ids, starts):
     offsets = tack.empty(count + 1, tack.i64)
     _part_rows(found.first, found.second, found.lo, found.hi, found.blo, found.bhi, d,
                int(closed), int(lower), ids, starts, table, offsets)
+    # On the CPU a thread takes whole parts, unless one holds much of the rows.
+    most = None if marks.device.type != "cpu" else int(offsets.numpy()[:count].max())
     rows = exclusive_scan(offsets, offsets, count, close=True)
-    if rows:
+    if rows and most is not None and most * _PARTS_A_ROW <= rows:
+        _mark_parts(count, offsets, table, int(bit), marks)
+    elif rows:
         _mark_rows(rows, count, offsets, table, int(bit), marks)
 
 
-def _with_marks(amr, levels):
+def _with_marks(amr, levels, own=False):
     """``levels``' boxes (this rank's, per level) with their marks, made on their
-    devices: each kind of mark in one array per device for the whole hierarchy,
-    the levels in order and each box's marks a view of it. The given marks' other
-    bits are kept (one launch where they are one stretch of an array, as a
-    hierarchy's are). Where boxes meet is found on the device (`_box_pairs`), and
-    each kind of mark is set by one launch a level (`_mark_rows`), whatever the
-    number of boxes. Only the box lists are on the host."""
+    devices (`_device_marks`), each box's a view of its device's. With ``own``, the
+    boxes themselves get their marks, not copies of them."""
     d = amr.dimension
     every = [box for pieces in levels for box in pieces]
     mine = [amr._boxes[level][amr._first[level]:amr._first[level] + len(pieces)]
@@ -692,31 +941,15 @@ def _with_marks(amr, levels):
     points[:, :d] += 1
     dims = {"cells": cells, "points": points}
     covers = [amr._covers(level) for level in range(len(levels))]
-    kept = {"cells": 0xFF & ~Ghosts.REFINEDCELL,
-            "points": 0xFF & ~(Ghosts.REFINEDPOINT | Ghosts.DUPLICATEPOINT)}
     ghosts = [None] * len(every)
     for device, ks in _by_device(every):
         ks = np.asarray(ks, np.int64)
-        views = {}
+        views, met = {}, {}
         for kind in ("cells", "points"):
-            counts = dims[kind][ks].prod(axis=1)
-            starts = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-            given = [getattr(every[k].ghosts, kind, None) if every[k].ghosts is not None
-                     else None for k in ks]
-            with device:
-                whole = _kept(given, counts, kept[kind])
-                for level in range(len(levels)):
-                    here = np.flatnonzero(level_of[ks] == level)
-                    if not len(here):
-                        continue
-                    level_ids = tack.array(ids[ks[here]])
-                    level_starts = tack.array(starts[here])
-                    for bit, what, boxes, closed, lower in covers[level]:
-                        if what != kind:
-                            continue
-                        found = _box_pairs.pairs(extents[ks[here]], boxes, d, closed)
-                        _mark(whole, bit, found, d, closed, lower, level_ids, level_starts)
-            views[kind] = whole._row_views(starts)
+            starts = np.concatenate([[0], np.cumsum(dims[kind][ks].prod(axis=1))]).astype(np.int64)
+            given = [getattr(every[k].ghosts, kind, None) for k in ks]
+            views[kind] = _device_marks(device, kind, starts, given, extents[ks], ids[ks],
+                                        level_of[ks], covers, d, met)._row_views(starts)
         for i, k in enumerate(ks):
             # Made here, a view a box of its size on its device: unchecked.
             ghosts[k] = Ghosts._assembled(views["cells"][i], views["points"][i])
@@ -724,17 +957,60 @@ def _with_marks(amr, levels):
     for pieces in levels:
         level = []
         for piece in pieces:
-            level.append(piece._with_ghosts(ghosts[k], check=False))
+            if own:
+                piece._ghosts, piece._ghosts_lost = ghosts[k], False
+            else:
+                piece = piece._with_ghosts(ghosts[k], check=False)
+            level.append(piece)
             k += 1
         out.append(level)
     return out
 
 
+#: The bits of the marks given that a hierarchy keeps; it makes the others itself.
+_KEPT = {"cells": 0xFF & ~Ghosts.REFINEDCELL,
+         "points": 0xFF & ~(Ghosts.REFINEDPOINT | Ghosts.DUPLICATEPOINT)}
+
+
+def _device_marks(device, kind, starts, given, extents, ids, level_of, covers, d, met):
+    """The marks of ``kind`` of a device's boxes (``extents``, their ``ids`` in their
+    levels, ``level_of``), the levels in order, in one array: box ``i``'s from
+    ``starts[i]``. The ``given`` marks' other bits are kept (one launch where they are
+    one stretch of an array, as a hierarchy's are; None where no box has any). Where boxes meet is found on the
+    device (`_box_pairs`), and each kind of mark (``covers``, a level's `_covers`) is
+    set by one launch a level (`_mark_rows`), whatever the number of boxes. Only the
+    box lists are on the host. ``met``: a dict of the device's, where the pairs of
+    boxes that two kinds of mark use wait for the second."""
+    with device:
+        whole = _kept(given, np.diff(starts), _KEPT[kind])
+        for level, marks in enumerate(covers):
+            here = np.flatnonzero(level_of == level)
+            if not len(here):
+                continue
+            level_ids = tack.array(ids[here])
+            level_starts = tack.array(starts[here])
+            for bit, what, boxes, closed, lower in marks:
+                if what != kind:
+                    continue
+                # Boxes that share a point (closed) are among them those that share
+                # cells; a pair without any marks none.
+                twice = sum(other is boxes for _, _, other, _, _ in marks) > 1
+                found = met.pop(level, None) if twice else None
+                if found is None:
+                    found = _box_pairs.pairs(extents[here], boxes, d, closed or twice)
+                    if twice:
+                        met[level] = found
+                _mark(whole, bit, found, d, closed, lower, level_ids, level_starts)
+    return whole
+
+
 def _kept(given, counts, mask):
     """The marks ``given`` (each box's, or None) end to end in one new array on the
     current device, with only the bits of ``mask``; zeros for a box without
-    (``counts`` its marks' number)."""
-    n = int(sum(counts))
+    (``counts`` its marks' number), and for all where ``given`` is None."""
+    n = int(np.sum(counts))
+    if given is None:
+        return tack.zeros(n, tack.u8)
     if n and all(g is not None for g in given):
         joined = arrays._joined_view(given)
         if joined is not None:
@@ -786,9 +1062,13 @@ def _box_bins(boxes, lo, hi, d, most=None):
                 ids.append(np.flatnonzero(ok))
     bins = np.concatenate(bins) if bins else np.zeros(0, np.int64)
     ids = np.concatenate(ids) if ids else np.zeros(0, np.int64)
-    order = np.lexsort((ids, bins))
-    offsets = np.concatenate([[0], np.cumsum(np.bincount(bins, minlength=int(np.prod(dims))))])
-    return size, dims, offsets, ids[order]
+    count = int(np.prod(dims))
+    if count * max(n, 1) < 2 ** 63:             # sorting one key a place is much faster
+        ids = np.sort(bins * n + ids) % max(n, 1)
+    else:
+        ids = ids[np.lexsort((ids, bins))]
+    offsets = np.concatenate([[0], np.cumsum(np.bincount(bins, minlength=count))])
+    return size, dims, offsets, ids
 
 def _box_device(piece):
     """A box's device: its marks' where it has them, as every box of a hierarchy
@@ -858,6 +1138,16 @@ def in_device_buffers(levels):
             for field, view in zip(fields, views):
                 field.values = view
     return levels
+
+
+def _world(levels, world):
+    """``world``, or by default the levels' own, or else this process."""
+    if world is None:
+        world = next((lvl.world for lvl in levels if isinstance(lvl, PartitionedDataSet)), None)
+    if world is None:
+        from tack.communication import World
+        world = World()
+    return world
 
 
 def _box(piece, dimension):

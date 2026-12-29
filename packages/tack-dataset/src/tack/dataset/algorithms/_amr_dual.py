@@ -565,9 +565,10 @@ def _agreed(amr, compute):
     that raised its own, the others one of its kind and message), so no rank leaves
     the others waiting in an exchange; in situ, a hang is worse than an error.
     ``ValueError`` where no rank has boxes."""
+    from tack.dataset._box_store import each_box, store_of
     from tack.dataset.partitioned import agree
 
-    boxes = list(amr)
+    boxes = each_box(amr, store_of(amr))
     answers = agree(amr.world, lambda: ("ok", compute(boxes)) if boxes else None)
     answer = next((a for a in answers if a is not None), None)
     if answer is None:
@@ -575,18 +576,19 @@ def _agreed(amr, compute):
     return answer[1]
 
 
-def _described(names, rows):
+def _described(names, rows, store=None):
     """What every rank needs of the boxes (``_agreed``'s ``compute``): their element
     type, frame (origin, unit, time) and device type, and each field ``(name, key)``'s
     element type and unit; refusing boxes other than images along the axes of one
     element type, origin and unit (``rows``, this rank's ``_image_rows``), or on more
     than one device (``_box_device``: a box's marks', 1 us; ``DataSet.device``
-    searches every part, 27 us a box, 0.4 s on AMR-Wind)."""
+    searches every part, 27 us a box, 0.4 s on AMR-Wind; a table's, ``store``, once)."""
     def compute(boxes):
         from tack.dataset.amr import _box_device
 
         first = boxes[0][1]
-        if len({_box_device(box) for _, box in boxes}) > 1:
+        if (len({_box_device(box) for _, box in boxes}) if store is None
+                else len(store.devices)) > 1:
             raise NotImplementedError("the dual mesh of a hierarchy takes its boxes on one "
                                       "device")
         if rows is None:
@@ -635,19 +637,20 @@ def _needs(amr, owner, scale, device):
     return {rank: np.unique(second[owner[first] == rank]) for rank in range(amr.world.size)}
 
 
-def _halo(amr, owner, scale, boxes, names, device):
+def _halo(amr, owner, scale, own, names, device):
     """The halo this rank needs (``_needs``), received whole through
     ``tack.communication`` (one block a rank, one exchange): ``(ids, marks,
     {name: values})``, a list each, one entry a source rank in order: its boxes'
     global ids, and their cells' marks and values of the fields ``names``, one box
-    after another in that order. This rank's boxes go to the ranks that need them.
+    after another in that order. This rank's boxes go to the ranks that need them:
+    ``own(k, key)`` its box ``k``'s values of the field ``key``, or its cells' marks for None.
     A contour asks for the field it crosses alone; the fields it carries come for the
     halo cells its dual cells use (`_carried_halo`)."""
     from tack import communication as tc
 
     world = amr.world
     needs = _needs(amr, owner, scale, device)
-    mine = {int(g): box for g, (_, box) in zip(np.flatnonzero(owner == world.rank), boxes)}
+    mine = {g: k for k, g in enumerate(np.flatnonzero(owner == world.rank).tolist())}
     outgoing = {}
     for rank in range(world.size):
         send = [int(g) for g in needs[rank] if owner[g] == world.rank]
@@ -655,10 +658,10 @@ def _halo(amr, owner, scale, boxes, names, device):
             continue
         with device:
             message = {"ids": tack.array(np.asarray(send, np.int64), tack.i64),
-                       "marks": tack.concat([mine[g].ghosts.cells for g in send])}
+                       "marks": tack.concat([own(mine[g], None) for g in send])}
             for name, key in names:
                 message["field " + name] = tack.concat(
-                    [arrays.materialize(mine[g].fields[key].values) for g in send])
+                    [arrays.materialize(own(mine[g], key)) for g in send])
         outgoing[rank] = message
     received = tc.Blocks([device], world).exchange({world.rank: outgoing})[world.rank]
     del outgoing
@@ -720,6 +723,7 @@ def dual_mesh(amr, names, crossing=None):
     this rank's own leaves' dual cells, its points its own cells' centres and then
     its halo's."""
     from tack.dataset import shapes
+    from tack.dataset._box_store import each_box, store_of
     from tack.dataset._box_table import box_table
     from tack.dataset.algorithms._amr_advection import _owners
     from tack.dataset.algorithms._amr_probe import _image_rows
@@ -732,9 +736,11 @@ def dual_mesh(amr, names, crossing=None):
     if amr.dimension != 3:
         raise NotImplementedError("the dual mesh of a hierarchy is 3D")
     world = amr.world
-    boxes = list(amr)
-    rows = _image_rows([box for _, box in boxes]) if boxes else np.zeros((0, 9))
-    known = _agreed(amr, _described(names, rows))
+    store = store_of(amr)               # this rank's: what goes to others is the same
+    boxes = each_box(amr, store)
+    rows = (store.images() if store is not None else
+            _image_rows([box for _, box in boxes]) if boxes else np.zeros((0, 9)))
+    known = _agreed(amr, _described(names, rows, store))
     dtype = known["dtype"]
     if world.size > 1:
         frames = [f for f in world._allgather(
@@ -749,7 +755,7 @@ def dual_mesh(amr, names, crossing=None):
         scale[level] = scale[level + 1] * np.asarray(amr.ratios[level], np.int64)
     # Every rank's boxes in the hierarchy's order (each level's, rank by rank): their
     # images, gathered, and ranks.
-    level_of = np.asarray([level for level, _ in boxes], np.int64)
+    level_of = np.repeat(np.arange(nlevels), [len(pieces) for pieces in amr.levels])
     parts = [[rows[level_of == level] for level in range(nlevels)]]
     if world.size > 1:
         parts = world._allgather(parts[0])
@@ -762,8 +768,15 @@ def dual_mesh(amr, names, crossing=None):
     # A contour fetches the halo of the field it crosses alone (D4); the whole dual
     # mesh, of every field, since all its points are its output.
     fetched = names if crossing is None else [(n, k) for n, k in names if n == crossing[0]]
+    def own(k, key):
+        if store is not None:
+            return (store.one_marks("cells", k) if key is None else
+                    store.one(store.field(key), k))
+        box = boxes[k][1]
+        return box.ghosts.cells if key is None else box.fields[key].values
+
     if world.size > 1:
-        halo_ids, halo_marks, halo_values = _halo(amr, owner, scale, boxes, fetched, device)
+        halo_ids, halo_marks, halo_values = _halo(amr, owner, scale, own, fetched, device)
     else:
         halo_ids, halo_marks, halo_values = [], [], {}
     # Slots: this rank's boxes, then its halo's, each box's cells one after another.
@@ -785,13 +798,16 @@ def dual_mesh(amr, names, crossing=None):
     def own_of(name, key):
         # This rank's boxes' values of field ``name`` (``key`` in each box), read
         # where they are.
+        if store is not None:
+            return store.values(store.field(key))
         return _in_place([box.fields[key].values for _, box in boxes], own_starts,
                          known["fields"][name][0])
 
     with device:
         table = box_table(amr, device)
         snap = _Snap(table, slot_start, scale, nlevels, idt)
-        marks = _slots(_in_place([box.ghosts.cells for _, box in boxes], own_starts, tack.u8),
+        marks = _slots(store.marks_of("cells") if store is not None else
+                       _in_place([box.ghosts.cells for _, box in boxes], own_starts, tack.u8),
                        _in_place(halo_marks, halo_starts, tack.u8), n_own, tack.u8)
         row_box, row_local, nrows = _rows(mine, extent, idt)
         width = int(extent[mine, 0].max()) if len(mine) else 1
@@ -837,12 +853,15 @@ def dual_mesh(amr, names, crossing=None):
             m = n
             fields = {}
             for name, key in names:
-                own = [arrays.materialize(box.fields[key].values) for _, box in boxes]
-                own = [arrays._joined(own)] if own else []
+                if store is not None:
+                    mine_of = [own_of(name, key)]
+                else:
+                    mine_of = [arrays.materialize(box.fields[key].values) for _, box in boxes]
+                    mine_of = [arrays._joined(mine_of)] if mine_of else []
                 halo = halo_values.get(name, [])
                 fields[name] = (tack.empty((0,), known["fields"][name][0])
-                                if not own and not halo
-                                else own[0] if not halo else tack.concat([*own, *halo]))
+                                if not mine_of and not halo
+                                else mine_of[0] if not halo else tack.concat([*mine_of, *halo]))
         else:
             connectivity, total, kept, at, m = _crossed_duals(duals, n, n_own, idt, test)
             del marks, u, test
@@ -877,10 +896,10 @@ def dual_mesh(amr, names, crossing=None):
                                      tack.array(owner_start, tack.i64))
             for name, key in carried:
                 values = own_of(name, key)
-                own = gather(values, kept, m_own)
+                gathered = gather(values, kept, m_own)
                 del values
                 parts = [p for p in halo.get(name, []) if p.shape[0]]
-                fields[name] = tack.concat([own, *parts]) if parts else own
+                fields[name] = tack.concat([gathered, *parts]) if parts else gathered
             del kept
         types, offsets = uniform_cells(shapes.HEXAHEDRON, total // 8, tack.i64)
         topology = UnstructuredTopology(types, offsets, connectivity, num_points=m)

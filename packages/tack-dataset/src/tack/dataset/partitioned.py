@@ -31,6 +31,8 @@ class PartitionedDataSet:
     algorithm given the partitioned dataset runs on each piece where the
     piece is. It is a container, not a dataset: iterate over it
     (``for piece in pds``), index it (``pds[i]``) or take its length.
+    ``cuts`` is the ``tack.dataset.Cuts`` whose regions ``redistribute`` moved
+    the pieces into, else None.
 
     Parameters
     ----------
@@ -57,6 +59,8 @@ class PartitionedDataSet:
             from tack.communication import World
             world = World()
         self.world = world
+        #: The regions ``redistribute`` moved the pieces into, or None.
+        self.cuts = None
 
     @property
     def partitions(self):

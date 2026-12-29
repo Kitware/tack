@@ -70,6 +70,12 @@ class AMRDataSet:
     bits kept), sharing their topology, geometry and fields. Iterating over it
     gives ``(level, box)`` for this rank's boxes, coarsest level first.
 
+    ``cuts`` is the ``tack.dataset.Cuts`` whose regions the boxes were dealt
+    into, by ``redistribute`` or by a reader (``partition="space"`` or a
+    ``Cuts``), or None: another dataset redistributed into the same ``cuts``
+    (geometry drawn with the hierarchy) lands on the ranks that hold its
+    region.
+
     Parameters
     ----------
     levels : sequence of PartitionedDataSet or sequence of list of DataSet
@@ -126,6 +132,9 @@ class AMRDataSet:
         self._extents = [b.copy() for b in boxes]
         self.layers = 0
         self._fills = None
+        #: The regions the hierarchy was redistributed or read into (a
+        #: ``tack.dataset.Cuts``), or None.
+        self.cuts = None
         self.domain = self._domain(domain)
         self._check(given)
         self.levels = tuple(PartitionedDataSet(pieces, world)
@@ -142,6 +151,7 @@ class AMRDataSet:
         out._mixed_axis_units = base._mixed_axis_units
         out._extents, out.layers, out._fills = extents, layers, fills
         out._image_lattice = base._image_lattice
+        out.cuts = getattr(base, "cuts", None)
         out.levels = tuple(PartitionedDataSet(pieces, base.world) for pieces in levels)
         return out
 

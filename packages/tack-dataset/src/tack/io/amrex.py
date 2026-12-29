@@ -106,15 +106,19 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
         the node's ranks (``16 // ranks on the node``, at least 1), so many ranks
         a node do not crowd a parallel file system's metadata server. A value of 1
         reads serially.
-    partition : {"space", "file"}, optional
-        How ranks share the boxes, each balanced by cells. ``"space"`` (the
-        default) deals them by a kd-tree of the domain, each rank the boxes whose
-        centres lie in its region, at every level: what filters over ranks read of
-        their neighbours stays a few boxes deep, and the volume renderer's regions
-        are these, so its ranks hold their data already. ``"file"`` gives each rank
-        one stretch of the files in offset order, the fewest file regions a rank,
-        but a rank's boxes then lie anywhere: on AMR-Wind (15,598 boxes) at 16 ranks
-        a rank's neighbours' boxes it needs were most of the hierarchy.
+    partition : {"space", "file"} or tack.dataset.Cuts, optional
+        How ranks share the boxes. ``"space"`` (the default) deals them by a
+        kd-tree of the domain balanced by cells (``tack.dataset.kd_cuts``), each
+        rank the boxes whose centres lie in its region, at every level: what
+        filters over ranks read of their neighbours stays a few boxes deep, and
+        the volume renderer's regions are these, so its ranks hold their data
+        already. The hierarchy carries the cuts (``cuts``). A ``Cuts`` (another
+        hierarchy's ``cuts``, a mesh's ``kd_cuts``) deals the boxes into its
+        regions the same way, as ``tack.dataset.redistribute`` would move them,
+        each box read where it belongs. ``"file"`` gives each rank one stretch of
+        the files in offset order, the fewest file regions a rank, but a rank's
+        boxes then lie anywhere: on AMR-Wind (15,598 boxes) at 16 ranks a rank's
+        neighbours' boxes it needs were most of the hierarchy.
 
     mode : {"mesh", "particles"}, optional
         Read mesh fields or particle point clouds.
@@ -164,4 +168,23 @@ def read_plotfile(path, fields=None, *, max_level=None, vectors=None, dtype=None
     # while another is still handling a short FAB read or a device allocation error.
     agree(world, load_local)
     lo, hi = header.domains[0]
-    return AMRDataSet(levels, header.ratios, domain=(lo, tuple(x + 1 for x in hi)), world=world)
+    amr = AMRDataSet(levels, header.ratios, domain=(lo, tuple(x + 1 for x in hi)), world=world)
+    amr.cuts = _cuts_of(amr, partition)
+    return amr
+
+
+def _cuts_of(amr, partition):
+    """The regions a hierarchy was read into: the ``Cuts`` given, or for
+    ``"space"`` its own ``kd_cuts`` (the regions ``deal`` dealt by; from the boxes
+    every rank holds, no message), or None."""
+    from tack.dataset.algorithms.redistribute import Cuts, kd_cuts
+
+    if isinstance(partition, Cuts):
+        return partition
+    if partition != "space":
+        return None
+    try:
+        return kd_cuts(amr)
+    except (ValueError, NotImplementedError):
+        # A domain too small for a region a rank is dealt along an axis instead.
+        return None

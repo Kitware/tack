@@ -11,7 +11,9 @@ simulated by threads sharing a hub (`_ThreadWorld`), each with its own
 """
 
 import os
+import queue
 import threading
+import time
 
 import _communication_cases as cases
 import numpy as np
@@ -59,6 +61,39 @@ class _Hub:
         self.size = size
         self.barrier = threading.Barrier(size, timeout=60)
         self.slots = [None] * size
+        self.lock = threading.Lock()
+        self.boxes = {}                 # (from, to) -> a queue of what was sent
+        self.flags = {}                 # number -> [raised, closed]
+        self.arrived = {}               # until_all's number -> ranks arrived
+
+    def box(self, sender, receiver):
+        with self.lock:
+            return self.boxes.setdefault((sender, receiver), queue.Queue())
+
+
+class _ThreadFlag:
+    """A flag over the hub, as `tack.communication.Flag` is over MPI."""
+
+    def __init__(self, world, root, state):
+        self.world, self.root, self.state = world, root, state
+
+    def raise_(self):
+        if self.world.rank != self.root:
+            raise ValueError("only the flag's root raises it")
+        self.state[0] = True
+
+    def raised(self):
+        return self.state[0]
+
+    def close(self):
+        if self.world.rank == self.root:
+            self.state[1] = True
+        deadline = time.monotonic() + 60
+        while not (self.state[0] or self.state[1]):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the flag's root never closed it")
+            time.sleep(0.0005)
+        return self.state[0]
 
 
 class _ThreadWorld:
@@ -74,7 +109,59 @@ class _ThreadWorld:
         self.hub.barrier.wait()
         return every
 
-    def _exchange(self, messages, rank_of, device_of, keep=False):
+    def _flag(self, root):
+        self._flags = getattr(self, "_flags", 0) + 1
+        with self.hub.lock:
+            state = self.hub.flags.setdefault(self._flags, [False, False])
+        return _ThreadFlag(self, root, state)
+
+    def _until_all(self, poll=None):
+        self._waits = getattr(self, "_waits", 0) + 1
+        with self.hub.lock:
+            self.hub.arrived[self._waits] = self.hub.arrived.get(self._waits, 0) + 1
+        deadline = time.monotonic() + 60
+        while True:
+            if poll is not None:
+                poll()
+            if self.hub.arrived[self._waits] == self.size:
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError("until_all: a rank never came")
+            time.sleep(0.0005)
+
+    def _arrivals(self, messages, rank_of, device_of, sources, keep=False):
+        def moved(sent):
+            return [(source, destination,
+                     {name: _delivered(values, device_of(destination), keep)
+                      for name, values in message.items()})
+                    for source, destination, message in sent]
+        remote = {}
+        for triple in messages:
+            remote.setdefault(rank_of(triple[1]), []).append(triple)
+        for rank, sent in remote.items():
+            if rank != self.rank:
+                self.hub.box(self.rank, rank).put(sent)
+        waiting, deadline = set(sources) - {self.rank}, time.monotonic() + 60
+        try:
+            yield from moved(remote.get(self.rank, []))
+            while waiting:
+                for rank in sorted(waiting):
+                    try:
+                        sent = self.hub.box(rank, self.rank).get_nowait()
+                    except queue.Empty:
+                        continue
+                    waiting.discard(rank)
+                    yield from moved(sent)
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"rank {self.rank} never heard from {sorted(waiting)}")
+                time.sleep(0.0005)
+        finally:
+            for rank in waiting:
+                self.hub.box(rank, self.rank).get(timeout=60)
+
+    def _exchange(self, messages, rank_of, device_of, sources=None, keep=False):
+        if sources is not None:
+            return list(self._arrivals(messages, rank_of, device_of, sources, keep))
         every = self._allgather(messages)
         delivered = [(source, destination,
                       {name: _delivered(values, device_of(destination), keep)
@@ -157,6 +244,26 @@ def test_a_sender_that_keeps_its_arrays_writes_them_again(cpu, second):
         got = incoming[1][0]["halo"]
         assert got._buffer is not halo._buffer and got.numpy().tolist() == [step] * 3
         assert incoming[2][0]["halo"].numpy().tolist() == [step] * 3
+    assert halo._writable
+
+
+def test_an_exchange_between_named_partners_hands_over_unless_kept(cpu):
+    """``sources=`` (no collective) hands the sent arrays over as the plain exchange
+    does, once every send has completed; ``keep=True`` keeps them writable, and a
+    receiver on the sender's rank then gets a copy."""
+    blocks = tc.Blocks([cpu, cpu])
+    sent = tack.array(np.arange(4, dtype=np.float32), device=cpu)
+    incoming = blocks.exchange({0: {1: {"v": sent}}, 1: {}}, sources={0: [], 1: [0]})
+    assert incoming[1][0]["v"].numpy().tolist() == [0, 1, 2, 3]
+    with pytest.raises(RuntimeError, match="sent through Blocks.exchange.*keep=True"):
+        sent.fill(0.0)
+    halo = tack.array(np.zeros(3, np.float32), device=cpu)
+    for step in range(3):
+        tack.copyto(halo, np.full(3, step, np.float32))
+        arrived = {(d, s): m for d, s, m in blocks.arrivals(
+            {0: {1: {"halo": halo}}, 1: {}}, {0: [], 1: [0]}, keep=True)}
+        got = arrived[(1, 0)]["halo"]
+        assert got._buffer is not halo._buffer and got.numpy().tolist() == [step] * 3
     assert halo._writable
 
 

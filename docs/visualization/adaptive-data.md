@@ -254,8 +254,7 @@ each point to the rank whose trees hold it.
 - An AMR dataset refuses boxes that overlap within a level, boxes not properly
   nested in the level below, image boxes off their level's lattice, and boxes
   that already have ghost cells. A code that keeps only its leaves gives boxes
-  that are not nested: `td.AMRDataSet.from_leaves` completes them, in one process
-  and not yet over MPI ranks.
+  that are not nested: `td.AMRDataSet.from_leaves` completes them.
 
 ## Where to go next
 

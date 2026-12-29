@@ -9,7 +9,7 @@ model, properly nested, and every algorithm relies on that. So the hierarchy is
 given what it lacks: from the finest level down, each level gets the next finer
 level's boxes, coarsened, where it holds nothing itself. Their cells are marked
 ``REFINEDCELL`` as any covered cell is, and their values are the finer data
-averaged down (#640's plan, D1 to D6).
+averaged down (#640's plan, D1 to D7).
 
 Which boxes are added is decided from the box lists on the host, alike on every
 rank. An added box is the rank's of its first child, whose device, coordinate
@@ -321,27 +321,33 @@ class _Axes:
 
     def done(self, level, boxes):
         """Keep the level's coordinates for the next coarser one."""
+        def merged(parts):
+            """Each index of ``(index, low, high)`` parts once, its least and greatest
+            coordinate."""
+            index, low, high = (np.concatenate(each) for each in zip(*parts))
+            order = np.argsort(index, kind="stable")
+            found, starts = np.unique(index[order], return_index=True)
+            return (found, np.minimum.reduceat(low[order], starts),
+                    np.maximum.reduceat(high[order], starts))
+
         self.finer = []
         for a in range(self.d):
-            mine = [self._along(box, a) for box in boxes]
-            every = [part for rank in self.world._allgather(mine) for part in rank]
+            mine = [(start + np.arange(len(v)), v, v)
+                    for start, v in (self._along(box, a) for box in boxes)]
+            # Each rank's boxes as one first: their number is not sent.
+            every = [part for part in self.world._allgather(merged(mine) if mine else None)
+                     if part is not None]
             if not every:
                 self.finer.append((np.zeros(0, np.int64), np.zeros(0)))
                 continue
-            index = np.concatenate([start + np.arange(len(v)) for start, v in every])
-            values = np.concatenate([v for _, v in every])
-            order = np.argsort(index, kind="stable")
-            index, values = index[order], values[order]
-            found, starts = np.unique(index, return_index=True)
-            low = np.minimum.reduceat(values, starts)
-            high = np.maximum.reduceat(values, starts)
+            found, low, high = merged(every)
             size = (high.max() - low.min()) / max(found[-1] - found[0], 1)
             if (high - low > 1e-3 * size).any():
                 k = int(np.argmax(high - low))
                 raise ValueError(
                     f"level {level}'s rectilinear boxes disagree on the coordinate of point "
                     f"{int(found[k])} along axis {a}: {low[k]!r} and {high[k]!r}")
-            self.finer.append((found, values[starts]))
+            self.finer.append((found, low))
 
 
 # -- their fields -----------------------------------------------------------------------
@@ -432,6 +438,8 @@ def _average(amr, schema):
     coarse cell's low corner."""
     from tack.dataset.algorithms.amr_ghosts import _average_level, _Groups
 
+    dtypes = next(([field.values.dtype for _, field in box.fields.entries()]
+                   for _, box in amr), None)
     for level in range(amr.num_levels - 2, -1, -1):
         onto = amr._added[level]
         if not onto.any():
@@ -442,7 +450,8 @@ def _average(amr, schema):
             how = ("points" if on == "points" else "sum" if extensive else
                    "average" if np.dtype(code).kind == "f" else "first")
             values = [listed[e][1].values for listed in entries]
-            dtype = values[0].dtype if values else None
+            # From any box: a rank may have none on these two levels.
+            dtype = dtypes[e] if dtypes else None
             _average_level(amr, groups, level, how, values, dtype, onto=onto)
 
 

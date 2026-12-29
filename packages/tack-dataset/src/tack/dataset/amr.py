@@ -140,8 +140,10 @@ class AMRDataSet:
           cell field's (``Field.kind.extent``) sum, any other integer cell (a
           label) the fine cell's at its low corner, and a point the fine point's
           at its location. The leaves' values are not changed.
-        - A level's boxes are those given, in their order, then those added.
+        - A level's boxes (each rank's) are those given, in their order, then those added.
           ``added(level)`` tells them apart. An added box has no sets or global ids.
+        - Over ranks, each gives its own leaves. An added box is on the rank of its
+          first child in the finer level's global order, and on that child's device.
 
         Parameters
         ----------
@@ -169,8 +171,6 @@ class AMRDataSet:
             differ, or one is an extensive point field.
         TypeError
             As the constructor; or if a field is not on points or cells.
-        NotImplementedError
-            If ``world`` has more than one rank.
         """
         from tack.dataset._amr_leaves import complete
 
@@ -178,8 +178,6 @@ class AMRDataSet:
         if not levels:
             raise ValueError("an AMRDataSet has at least one level")
         world = _world(levels, world)
-        if world.size > 1:
-            raise NotImplementedError("from_leaves completes a hierarchy in one process for now")
         return complete(cls, [list(lvl) for lvl in levels], ratios, domain, world)
 
     def added(self, level):

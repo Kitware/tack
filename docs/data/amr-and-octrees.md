@@ -122,7 +122,8 @@ assert np.array_equal(parent.fields["density"].values.numpy().reshape(4, 4)[0], 
 ```
 
 The leaves are images or rectilinear grids, with the same fields on points or cells.
-It runs in one process for now, not over MPI ranks.
+Over MPI ranks, each rank gives its own leaves, and an added block goes to the rank
+of its first child.
 
 ### Reading AMReX plotfiles
 

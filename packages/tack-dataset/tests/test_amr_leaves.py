@@ -9,12 +9,14 @@ and point holds what ``average_down`` puts there in the original. Random octrees
 of blocks check the added boxes against the tree's internal nodes."""
 
 import itertools
+import os
 
 import numpy as np
 import pytest
 
 import tack
 import tack.dataset as td
+from tack import communication as tc
 from tack.dataset import Ghosts
 from tack.dataset._amr_leaves import _disjoint, _joined, _without
 from tack.runtime import dispatch
@@ -445,6 +447,89 @@ def test_leaves_on_two_devices():
     got = td.AMRDataSet.from_leaves(moved, ratios)
     assert len({id(box.device) for _, box in got}) == 2
     _same(got, expected)
+
+
+# -- over MPI ranks ---------------------------------------------------------------------
+
+def _tree_leaves(kind):
+    tree, _ = _octree(2, 8, 3, 7)
+    return [[_leaf(tuple(8 * a for a in p), (8, 8), 0.5 ** level, kind)
+             for p in sorted(tree[level])] for level in range(4)], (2, 2, 2)
+
+
+#: How the leaves are dealt: a box's rank from its level, its place there and the
+#: number of ranks. "levels": a rank has one level's leaves, so none on some pairs of
+#: levels. "one": every rank but the last has none.
+_DEALS = {"turns": lambda level, k, ranks: k % ranks,
+          "levels": lambda level, k, ranks: level % ranks,
+          "one": lambda level, k, ranks: ranks - 1}
+
+
+def completed_across(world):
+    """This rank's boxes of each case completed over ``world``: ``{(case, deal, level, lo,
+    hi): (added, marks, fields)}``."""
+    out = {}
+    cases = {f"{name} {kind}": (_made(_stripped(*_NESTED[name]), _NESTED[name][1], kind),
+                                _NESTED[name][1])
+             for name in _NESTED for kind in ("image", "rectilinear")}
+    cases["octree"] = _tree_leaves("image")
+    for name, (levels, ratios) in cases.items():
+        for deal, rank_of in _DEALS.items():
+            mine = [[box for k, box in enumerate(given)
+                     if rank_of(level, k, world.size) == world.rank]
+                    for level, given in enumerate(levels)]
+            amr = td.AMRDataSet.from_leaves(mine, ratios, world=world)
+            for level, pieces in enumerate(amr.levels):
+                first = amr._first[level]
+                added = amr.added(level)
+                assert len(added) == len(amr.boxes(level))
+                assert not added[first:first + len(mine[level])].any()
+                assert added[first + len(mine[level]):first + len(pieces)].all()
+                for k, box in enumerate(pieces):
+                    lo, hi = amr.boxes(level)[first + k].tolist()
+                    out[(name, deal, level, tuple(lo), tuple(hi))] = (
+                        bool(added[first + k]), box.ghosts.cells.numpy(), box.world_positions(),
+                        {n: box.fields[n].values.numpy() for n in _FIELDS})
+    return out
+
+
+def refused_across(world):
+    """What one rank's leaves alone are wrong in is refused on every rank."""
+    box = _leaf((8 * world.rank, 0), (4, 4), 1.0, fields=world.rank == 0)
+    fine = _leaf((16 * world.rank + 8, 0), (4, 4), 0.5, fields=world.rank == 0)
+    with pytest.raises(ValueError, match="the same fields"):
+        td.AMRDataSet.from_leaves([[box], [fine]], (2,), world=world)
+    coarse = _leaf((8 * world.rank, 0), (4, 4), 1.0, fields=False)
+    if world.rank == 0:
+        coarse = td.DataSet(coarse.topology, coarse.positions())
+    fine = _leaf((16 * world.rank + 8, 0), (8, 8), 0.5, fields=False)
+    with pytest.raises(ValueError, match="image or rectilinear"):
+        td.AMRDataSet.from_leaves([[coarse], [fine]], (2,), world=world)
+
+
+def check_across(parts):
+    """The ranks' boxes together are one process's: the same boxes, each on one rank, with
+    the same marks, places and values (sums in another order of boxes aside)."""
+    whole = completed_across(tc.World())
+    together = {}
+    for part in parts:
+        assert not together.keys() & part.keys()
+        together.update(part)
+    assert together.keys() == whole.keys()
+    for key, (added, marks, points, fields) in together.items():
+        other = whole[key]
+        assert added == other[0], key
+        np.testing.assert_array_equal(marks, other[1], err_msg=str(key))
+        np.testing.assert_allclose(points, other[2], rtol=1e-12, err_msg=str(key))
+        for name in _FIELDS:
+            np.testing.assert_allclose(fields[name], other[3][name], rtol=1e-6,
+                                       atol=1e-7, err_msg=f"{name} {key}")
+
+
+@pytest.mark.parametrize("ranks", [2, 3])
+def test_ranks_complete_one_process_s_hierarchy(mpiexec, ranks):
+    run = mpiexec(ranks, os.path.join(os.path.dirname(__file__), "_amr_leaves_mpi.py"))
+    assert run.returncode == 0 and "ok" in run.stdout, run.stdout + run.stderr
 
 
 # -- the boxes added --------------------------------------------------------------------

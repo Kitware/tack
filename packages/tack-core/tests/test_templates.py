@@ -605,3 +605,97 @@ def test_a_template_passed_to_what_cannot_take_it_is_refused(backend):
         _template_recursion(source, out)
     with pytest.raises(TypeError, match="binds to 'copy_of' the device-class object 'source'"):
         _template_kept(source, out)
+
+
+@tack.device_class
+class _Underscored:
+    _scale = 2.0
+
+    def __init__(self, value, base=None):
+        self._value = value
+        self._base = base
+
+    @tack.func
+    def number(self, i):
+        return self._value
+
+    @tack.func
+    def constant(self, i):
+        return self._scale
+
+    @tack.func
+    def nested(self, i):
+        return self._base.get(i)
+
+
+@tack.kernel
+def _underscored_number(obj, out):
+    for i in range(out.shape[0]):
+        out[i] = obj.number(i)
+
+
+@tack.kernel
+def _underscored_constant(obj, out):
+    for i in range(out.shape[0]):
+        out[i] = obj.constant(i)
+
+
+@tack.kernel
+def _underscored_nested(obj, out):
+    for i in range(out.shape[0]):
+        out[i] = obj.nested(i)
+
+
+@tack.kernel
+def _underscored_in_kernel(obj, out):
+    for i in range(out.shape[0]):
+        out[i] = obj._value
+
+
+@pytest.mark.parametrize("kernel, path, public", [
+    (_underscored_number, "self._value", "value"),
+    (_underscored_constant, "self._scale", "scale"),
+    (_underscored_nested, "self._base", "base"),
+    (_underscored_in_kernel, "obj._value", "value"),
+])
+def test_an_attribute_named_with_an_underscore_says_to_rename_it(backend, kernel, path, public):
+    obj = _Underscored(3.0, _Source(tack.array(np.zeros(2, np.float32))))
+    out = tack.zeros((2,), tack.f32)
+    with pytest.raises(ValueError, match=f"{path}: kernels do not see .* start with an "
+                                         f"underscore; rename .* to '{public}'"):
+        kernel(obj, out)
+
+
+@tack.device_class
+class _UnderscoredMethod:
+    def __init__(self, value):
+        self.value = value
+
+    @tack.func
+    def _twice(self):
+        return 2.0 * self.value
+
+    @tack.func
+    def number(self, i):
+        return self._twice()
+
+
+def test_a_method_may_be_named_with_an_underscore(backend):
+    out = tack.zeros((2,), tack.f32)
+    _underscored_number(_UnderscoredMethod(3.0), out)
+    np.testing.assert_array_equal(out.numpy(), [6.0, 6.0])
+
+
+@tack.device_class
+class _ForgottenDecorator:
+    def _helper(self):
+        return 1.0
+
+    @tack.func
+    def number(self, i):
+        return self._helper()
+
+
+def test_an_undecorated_method_with_an_underscore_is_not_told_to_be_renamed(backend):
+    with pytest.raises(ValueError, match="self._helper which is neither .* a @tack.func method"):
+        _underscored_number(_ForgottenDecorator(), tack.zeros((2,), tack.f32))

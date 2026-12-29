@@ -82,6 +82,8 @@ class DeclaredTypes:
 
     @staticmethod
     def _component_as(kind, value):
+        if kind.scalar is None and kind.like is None and kind.shape is None:
+            return value                # float, int: a scalar
         if kind.scalar is None and kind.like is None:
             # tack.vec3: floating components, of the precision they meet.
             if isinstance(value, ir.IRConstant) and type(value.value) is int:
@@ -107,6 +109,36 @@ class DeclaredTypes:
             return VectorValue([self._component_as(kind, c) for c in value],
                                getattr(value, "shape", None) or (len(value),))
         return self._as_type(node, kind, value, f"{ast.unparse(node.func)}()")
+
+    # ── Device functions' parameters ──
+
+    def _declared_parameters(self, funcdef, bindings):
+        """The `KernelType` each annotated parameter of a device function declares, and
+        its result's under ``"return"``. ``float`` and ``int`` say a scalar."""
+        kinds = {}
+        given = [(a.arg, a.annotation) for a in funcdef.args.args]
+        for name, node in [*given, ("return", funcdef.returns)]:
+            if node is None:
+                continue
+            kind = from_node(node, bindings.resolve)
+            if kind is None and ast.unparse(node).strip("'\"") in ("float", "int"):
+                kind = KernelType()
+            if kind is None:
+                raise self._source_error(
+                    node, "annotation", f"'{ast.unparse(node)}' of '{name}' is not a type a "
+                    "device function's value can have: a Tack type (tack.f64, tack.vec3), "
+                    "float or int")
+            kinds[name] = kind
+        return kinds
+
+    def _as_declared_argument(self, call, func, name, renamed, kind, arg, value):
+        """The argument ``value`` of a device function's declared parameter."""
+        if isinstance(arg, ast.Name) and arg.id in self._vector_arrays:
+            raise self._source_error(call, "call", f"gives the array '{arg.id}' to '{name}' of "
+                                     f"'{func}', declared {kind}")
+        value = self._as_type(call, kind, value, f"'{name}' of '{func}'")
+        self._declare(call, renamed, kind)
+        return value
 
     # ── Declared locals ──
 

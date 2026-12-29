@@ -122,8 +122,8 @@ class Inlining:
         self._inline_counter = 0  # unique suffix for inlined variables
         self._inline_stack: list[str] = []   # names of the device functions being inlined
         # What each callee's source gives, found at its first inlined call of this
-        # lowering, by id: (funcdef, bindings, return count, assigned names).
-        # A large kernel inlines a few hundred calls of far fewer functions.
+        # lowering, by id: (funcdef, bindings, return count, assigned names,
+        # declared parameters). A large kernel inlines a few hundred calls of far fewer functions.
         self._callees = {}
 
     def _inline_func_call(self, func_obj, call_node: ast.Call):
@@ -152,7 +152,7 @@ class Inlining:
         """
         func_name = func_obj.name
         funcdef = func_obj._funcdef
-        _, bindings, n_returns, assigned_names = self._callee(func_obj)
+        _, bindings, n_returns, assigned_names, kinds = self._callee(func_obj)
         callee_bindings = bindings.copy()       # takes this call's renamed locals
 
         # Save and reset _pre_stmts so nested inlining doesn't interfere
@@ -251,6 +251,10 @@ class Inlining:
             if renamed in self._soa_arrays:
                 continue
             arg_val = self.visit(arg_ast)
+            kind = kinds.get(param_name)
+            if kind is not None:
+                arg_val = self._as_declared_argument(call_node, func_name, param_name, renamed,
+                                                     kind, arg_ast, arg_val)
             # Capture any stmts from visiting this arg (e.g. nested inlines)
             stmts.extend(self._pre_stmts)
             self._pre_stmts = []
@@ -285,6 +289,13 @@ class Inlining:
         # Void function: no return value
         if result_var is None:
             return None
+        returned = kinds.get("return")
+        if returned is not None:
+            if isinstance(result_var, list):
+                raise TypeError(f"@tack.func '{func_name}' returns several values and declares "
+                                f"one, {returned}")
+            return self._as_type(call_node, returned, self._result_value(result_var),
+                                 f"the result of '{func_name}'")
 
         # Multi-return: one value per element, a vector element as its
         # components (a nested list)
@@ -304,7 +315,8 @@ class Inlining:
             validate_source(funcdef, kind='Device function', call_bindings=bindings)
             facts = self._callees[id(funcdef)] = (
                 funcdef, bindings, self._detect_return_count(funcdef),
-                self._collect_assigned_names(funcdef.body))
+                self._collect_assigned_names(funcdef.body),
+                self._declared_parameters(funcdef, bindings))
         return facts
 
     def _result_value(self, result_var: str):

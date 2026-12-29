@@ -3,6 +3,8 @@
 
 """Types written in kernels: ``total: tack.f64 = 0``, ``x.dtype(0)``."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 from compiler_tools import require_clang
@@ -21,6 +23,13 @@ def _supported(*dtypes):
     from tack.runtime.dispatch import get_backend
     if any(getattr(d, "scalar_dtype", d) not in get_backend().supported_dtypes for d in dtypes):
         pytest.skip("the device lacks the type")
+
+
+def _variants(kernel):
+    """How many variants of ``kernel`` the CPU device has, built or read from disk."""
+    from tack.runtime import dispatch
+    with tack.device("cpu"):
+        return len(dispatch.get_backend()._cache.get(kernel, ()))
 
 
 # ── x.dtype(v) ──────────────────────────────────────────────────────
@@ -339,10 +348,194 @@ def test_mistakes_name_the_source():
     assert "not for an element" in _refused(element, x, out)
 
 
+# ── Kernel parameters ───────────────────────────────────────────────
+
+@tack.kernel
+def _scaled(x, out, s: tack.f64, n: tack.i64):
+    for i in range(out.shape[0]):
+        out[i] = tack.i64(s) + n + x[i]
+
+
+def test_a_declared_scalar_keeps_its_type_whatever_the_arrays_are(backend):
+    """An f64 with no f64 array was f32, so 16777217 arrived as 16777216."""
+    _supported(tack.f64)
+    x, out = tack.zeros(2, tack.i32), tack.zeros(2, tack.i64)
+    _scaled(x, out, 16777217.0, 1)
+    assert np.array_equal(out.numpy(), [16777218, 16777218])
+    _scaled(x, out, 5, 2**40)                                 # an integer is a float too
+    assert np.array_equal(out.numpy(), [5 + 2**40] * 2)
+
+
+def test_an_integers_value_no_longer_picks_the_variant():
+
+    @tack.kernel
+    def declared(out, n: tack.i64):
+        for i in range(out.shape[0]):
+            out[i] = n
+
+    @tack.kernel
+    def plain(out, n):
+        for i in range(out.shape[0]):
+            out[i] = n
+    out = tack.zeros(2, tack.i64, device="cpu")
+    for kernel, variants in ((declared, 1), (plain, 2)):
+        for n in (1, 2**40, 3, 2**41):
+            kernel(out, n)
+            assert out.numpy()[0] == n
+        assert _variants(kernel) == variants
+
+
+@tack.kernel
+def _byte(out, b: tack.u8):
+    for i in range(out.shape[0]):
+        out[i] = b
+
+
+def test_a_value_outside_the_declared_type_is_refused_every_call(backend):
+    out = tack.zeros(1, tack.i32)
+    for good, bad in ((3, 300), (200, -1), (3, 256)):       # repeats take the fast path
+        _byte(out, good)
+        assert out.numpy()[0] == good
+        assert f"'b' is declared tack.u8, which does not hold {bad}" in _refused(_byte, out, bad)
+    assert "is declared tack.u8 and is given the float 3.0" in _refused(_byte, out, 3.0)
+    assert "a scalar, and is given an array" in _refused(_byte, out, out)
+
+
+@tack.kernel
+def _hints(out, a: float, n: int):
+    for i in range(out.shape[0]):
+        out[i] = a / 2 + n / 2
+
+
+def test_plain_hints_say_the_kind_and_leave_the_width(backend):
+    out = tack.zeros(1, tack.f32)
+    _hints(out, 1, 3)
+    assert out.numpy()[0] == 2.0
+    assert "'n' is declared int and is given the float 3.0" in _refused(_hints, out, 1.0, 3.0)
+
+
+@tack.kernel
+def _along(origin: tack.vec3, steps: tack.vec3(tack.i32), turn: tack.mat3, out):
+    for i in range(steps[0] * steps.y):
+        out[i] = turn @ (origin + i * steps) + origin.x
+
+
+@pytest.mark.parametrize("dtype", FLOATS)
+def test_vectors_pass_by_value(backend, dtype):
+    _supported(dtype)
+    turn = np.array([[0, 1, 0], [1, 0, 0], [0, 0, 1.0]])
+    origin = np.array([0.1, 0.2, 0.3])
+    for given in (tuple(origin), list(origin), origin):
+        out = tack.empty((6,), tack.vec3(dtype))
+        _along(given, (2, 3, 4), turn, out)
+        x = origin.astype(dtype.numpy_dtype)
+        points = x + np.arange(6, dtype=dtype.numpy_dtype)[:, None] * np.array(
+            [2, 3, 4], dtype.numpy_dtype)
+        np.testing.assert_allclose(out.numpy(), points[:, [1, 0, 2]] + x[0],
+                                   rtol=8 * np.finfo(dtype.numpy_dtype).eps)
+
+
+def test_a_vector_of_another_width_is_refused(backend):
+    out = tack.empty((6,), tack.vec3(tack.f32))
+    eye = np.eye(3)
+    assert "'origin' is declared tack.vec(3, ...) and is given (1.0, 2.0)" in \
+        _refused(_along, (1.0, 2.0), (1, 1, 1), eye, out)
+    assert "passed by value: give it a tuple" in _refused(_along, 1.0, (1, 1, 1), eye, out)
+    assert "'steps[1]' is declared tack.i32 and is given the float 1.5" in \
+        _refused(_along, (1, 2, 3), (1, 1.5, 1), eye, out)
+    assert "expects 4 arguments, got 3" in _refused(_along, (1, 2, 3), (1, 1, 1), out)
+
+
+@tack.kernel
+def _shifts_its_origin(x, out, origin: tack.vec2, s: tack.f32):
+    for i in range(out.shape[0]):
+        origin += tack.vec2(i, 0)
+        s = s * x[i]
+        out[i] = origin.x + origin.y + s
+
+
+def test_a_declared_parameter_is_reassigned_per_iteration(backend):
+    out = tack.empty((3,), tack.f32)
+    _shifts_its_origin(tack.array(np.ones(3, np.float32)), out, (1, 2), 4)
+    assert np.array_equal(out.numpy(), [7, 8, 9])
+
+
+@tack.kernel
+def _returns(x, origin: tack.vec3, s: tack.f64) -> tack.f64:
+    for i in range(x.shape[0]):
+        x[i] = origin.z
+    return origin.x + s
+
+
+def test_a_returned_expression_reads_them(backend):
+    _supported(tack.f64)
+    x = tack.zeros(2, tack.f64)
+    assert _returns(x, (1.5, 2, 3), 0.1) == 1.6
+    assert np.array_equal(x.numpy(), [3, 3])
+
+
+@tack.kernel
+def _classed(mesh: "_Model", out):
+    for i in range(out.shape[0]):
+        out[i] = mesh.scale
+
+
+@tack.kernel
+def _nonsense(out, n: "nonsense"):
+    for i in range(out.shape[0]):
+        out[i] = n
+
+
+def test_a_class_is_checked_and_what_is_no_type_refused(backend):
+    out = tack.zeros(1, tack.f32)
+    _classed(_Model(2.0), out)
+    assert out.numpy()[0] == 2.0
+    assert "'mesh' is declared _Model and is given a float" in _refused(_classed, 2.0, out)
+    assert "the annotation of 'n', nonsense, is not a type" in _refused(_nonsense, out, 1)
+
+
+def test_inspect_takes_them(backend):
+    out = tack.empty((6,), tack.vec3(tack.f32))
+    assert "origin__0" in tack.inspect(_along, (0, 0, 0), (1, 1, 1), np.eye(3), out, mode="ir")
+
+
+# ── Device functions ────────────────────────────────────────────────
+
+@tack.func
+def _length(v: tack.vec3, scale: tack.f64) -> tack.f64:
+    return v.norm() * scale
+
+
+@tack.kernel
+def _lengths(v, s, out):
+    for i in range(out.shape[0]):
+        out[i] = _length(v[i], s)
+
+
+def test_a_device_functions_parameters(backend):
+    _supported(tack.f64)
+    out = tack.empty((1,), tack.f64)
+    v3 = tack.array(np.array([[3, 4, 0]], np.float32), tack.vec3(tack.f32))
+    _lengths(v3, 2, out)
+    assert out.numpy()[0] == 10
+    v2 = tack.array(np.array([[3, 4]], np.float32), tack.vec2(tack.f32))
+    assert "'v' of '_length'" in _refused(_lengths, v2, 2, out)
+    assert "is a 3-vector and is given a 2-vector" in _refused(_lengths, v2, 2, out)
+
+
+# ── Device classes ──────────────────────────────────────────────────
+
+@tack.device_class
+@dataclasses.dataclass
+class _Model:
+    scale: float
+    bias: float = 0.0
+
+
 # ── GPU code ────────────────────────────────────────────────────────
 
 @tack.kernel
-def _every_kind(v, x, out, n, s):
+def _every_kind(v, x, out, origin: tack.vec3, n: tack.i32, s: tack.f32):
     for i in range(n):
         lanes = tack.local_array_like(x, 2)
         lanes[0] = s.dtype(n)                       # a packed scalar's type
@@ -350,7 +543,7 @@ def _every_kind(v, x, out, n, s):
         part = lanes.dtype(1)
         for k in range(n):
             total += v[k] * part
-        out[i] = total * lanes[0] + _halves(x.dtype(i))
+        out[i] = total + origin * lanes[0] + _halves(x.dtype(i))
 
 
 def _gpu_ir():
@@ -359,7 +552,8 @@ def _gpu_ir():
     from tack.lang.ir_pack_scalars import pack_scalars
     from tack.lang.ir_type_annotate import annotate_types
     vectors = tack.zeros(2, tack.vec3(tack.f32), device="cpu")
-    args = (vectors, tack.zeros(2, tack.i32, device="cpu"), vectors, 2, 0.5)
+    args = (vectors, tack.zeros(2, tack.i32, device="cpu"), vectors,
+            (1.0, 2.0, 3.0), 2, 0.5)
     ir_func, effective = _prepare_ir(_every_kind, args)
     pack_scalars(ir_func, effective)
     annotate_types(ir_func)

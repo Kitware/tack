@@ -16,6 +16,7 @@ import ast
 from tack.lang import ir, ir_bounds, parallel_dims
 from tack.lang.constant import constant_components, constant_ir, constant_table
 from tack.lang.ir_names import fresh_name
+from tack.lang.kernel_types import KernelType
 from tack.lang.lowering.arrays import ArrayAccess
 from tack.lang.lowering.bounds import BoundsChecks
 from tack.lang.lowering.checks import LoweringChecks
@@ -132,6 +133,18 @@ class KernelTransformer(
                     name=name,
                     type_annotation=None,  # resolved during type inference
                 ))
+            # A declared scalar, or a component of a declared vector.
+            declared = getattr(arg, '_tack_scalar', None)
+            if declared is not None:
+                params[-1].declared = declared
+                if declared not in (int, float):
+                    self._pinned[arg.arg] = KernelType(None, declared)
+        # Vectors passed by value: variables whose components are parameters.
+        for name, (names, shape) in getattr(node, '_tack_vectors', {}).items():
+            self._vector_vars[name] = len(names)
+            if len(shape) == 2:
+                self._matrix_vars[name] = shape
+            self._component_names.update(((name, c), n) for c, n in enumerate(names))
         self._kernel_body = node.body
         body = self._visit_body(node.body)
         if not self._parallel_loop_seen:

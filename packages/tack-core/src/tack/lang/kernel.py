@@ -14,6 +14,7 @@ import weakref
 from tack.lang.ast_transform import transform_kernel
 from tack.lang.func import read_source, tag_origin
 from tack.lang.ir_verify import verify_ir
+from tack.lang.signature import Signature
 from tack.lang.source_validation import UnsupportedSyntaxError
 from tack.lang.types import ScalarType, f32, i32
 from tack.runtime import debug_bounds, dispatch
@@ -152,6 +153,10 @@ class Kernel:
             self._ast = ast.Module(body=[funcdef], type_ignores=[])
             self._funcdef = funcdef
         self.name = self._funcdef.name
+        # What its annotated parameters declare; None when none is annotated.
+        self._signature = None
+        if funcdef is None and any(a.annotation is not None for a in self._funcdef.args.args):
+            self._signature = Signature(func, self._funcdef)
         # Lazy IR: defer transform until first dispatch (vector arrays may be needed)
         self._ir = None
         self._ir_cache = {}  # vector_arrays key → IRModule
@@ -273,7 +278,13 @@ class Kernel:
             return self
         return types.MethodType(self, instance)
 
+    def _admit(self, args):
+        """The arguments its lowered parameters take, checked against its annotations."""
+        return args if self._signature is None else self._signature.admit(args)
+
     def __call__(self, *args, **kwargs):
+        if self._signature is not None and not kwargs:
+            args = self._signature.admit(args)
         # Where the arrays are: the default device if it can address them.
         backend = dispatch.launch_backend(self.name, args)
         if dispatch._open_run_on and dispatch.running_on() is backend:
@@ -403,6 +414,7 @@ def _split_result(kernel, func):
             posonlyargs=[], args=[*funcdef.args.args, ast.arg(arg=_RESULT_PARAM)],
             vararg=None, kwonlyargs=[], kw_defaults=[], kwarg=None, defaults=[]),
         body=[once], decorator_list=[], returns=None, type_params=[])
+    epilogue._tack_vectors = getattr(funcdef, '_tack_vectors', {})
     for node in ast.walk(epilogue):
         if not hasattr(node, "lineno"):
             ast.copy_location(node, returned)

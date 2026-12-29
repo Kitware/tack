@@ -3,7 +3,8 @@
 
 """The types kernel source names: ``tack.f64``, ``tack.vec3``, ``tack.vec3(tack.f64)``.
 
-A `KernelType` is what an annotation (``total: tack.f64 = 0``) or a conversion (``x.dtype(0)``) says: an element shape,
+A `KernelType` is what an annotation (``total: tack.f64 = 0``, a parameter's)
+or a conversion (``x.dtype(0)``) says: an element shape,
 and the type of its components, given (``scalar``), taken from a value
 (``like``, typed when the kernel is) or left to inference.
 """

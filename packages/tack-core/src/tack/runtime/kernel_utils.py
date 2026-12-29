@@ -37,8 +37,13 @@ from tack.lang.array_table import ArrayTable
 from tack.lang.atomic_support import check_atomic_alignment, check_atomic_support
 from tack.lang.ir_traversal import clone_ir
 from tack.lang.ir_traversal import walk_ir as _walk_ir
-from tack.lang.type_inference import check_dispatch_types, infer_param_types
-from tack.lang.types import integer_type_for_value
+from tack.lang.type_inference import (
+    check_declared_range,
+    check_dispatch_types,
+    infer_param_types,
+    integer_range,
+)
+from tack.lang.types import INTEGER_TYPES, integer_type_for_value
 from tack.lang.workgroup_participation import (
     check_workgroup_launch,
     check_workgroup_participation,
@@ -514,12 +519,14 @@ class _ProbeParam:
         "_is_array",
         "_is_texture",
         "_texture_shape",
+        "declared",
         "name",
         "type_annotation",
     )
 
-    def __init__(self, name):
+    def __init__(self, name, declared=None):
         self.name = name
+        self.declared = declared
         self.type_annotation = None
         self._is_array = False
         self._is_texture = False
@@ -546,7 +553,7 @@ class _KeyProbe:
 
     def __init__(self, ir_func):
         self.name = ir_func.name
-        self.params = [_ProbeParam(p.name) for p in ir_func.params]
+        self.params = [_ProbeParam(p.name, p.declared) for p in ir_func.params]
 
 
 class KernelVariant:
@@ -569,8 +576,8 @@ class KernelVariant:
     different variants still dispatch concurrently.
     """
 
-    __slots__ = ("atomic_targets", "dispatch_lock", "has_textures", "ir", "payload",
-                 "requires_full_workgroups", "written_arrays")
+    __slots__ = ("atomic_targets", "declared_integers", "dispatch_lock", "has_textures", "ir",
+                 "payload", "requires_full_workgroups", "written_arrays")
 
     def __init__(self, ir_func, payload, *, requires_full_workgroups=False,
                  atomic_targets=(), written_arrays=(), has_textures=False):
@@ -583,6 +590,12 @@ class KernelVariant:
         # skips the two walks that rebind textures.
         self.has_textures = has_textures
         self.dispatch_lock = threading.Lock()
+        # (index, name, type, lowest, highest) of each scalar declared an integer
+        # type, whose range every call is checked against: the fast path's signature
+        # has its width only.
+        self.declared_integers = tuple(
+            (k, p.name, p.declared, *integer_range(p.declared))
+            for k, p in enumerate(ir_func.params) if p.declared in INTEGER_TYPES)
 
 
 def _written_array_args(template, effective_args) -> tuple:
@@ -951,6 +964,9 @@ def _check_call(backend, variant, effective_args):
                                backend_label=backend.label)
     check_atomic_alignment(variant.ir.name, variant.atomic_targets, effective_args)
     check_writable_arrays(variant.ir.name, variant.written_arrays, effective_args)
+    for k, name, declared, lo, hi in variant.declared_integers:
+        if not lo <= effective_args[k] <= hi:
+            check_declared_range(variant.ir.name, name, declared, effective_args[k])
 
 
 # ── The dispatch fast path ──────────────────────────────────────────

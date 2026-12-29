@@ -73,6 +73,9 @@ class IRParam(IRNode):
     #: it from at kernel entry instead of taking it as an argument; None for
     #: an array passed as itself.
     _table_slot = None
+    #: The type an annotation gives a scalar parameter: a `ScalarType`, or
+    #: ``float`` or ``int`` for one of the inferred width; None when it declares none.
+    declared = None
 
     def __init__(self, name: str, type_annotation=None):
         self.name = name

@@ -550,7 +550,7 @@ def test_describe_hides_what_only_a_hierarchy_given_whole_takes():
 def test_dual_grid_takes_a_hierarchy():
     domain = _proxy_element(pv.TackDualGrid).getElementsByTagName("DataTypeDomain")[0]
     assert [d.getAttribute("value") for d in domain.getElementsByTagName("DataType")] == [
-        "vtkOverlappingAMR"]
+        "vtkOverlappingAMR", "vtkNonOverlappingAMR"]
 
 
 @quick

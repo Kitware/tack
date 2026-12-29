@@ -261,4 +261,5 @@ each point to the rank whose trees hold it.
 - [AMR hierarchies and octrees](../data/amr-and-octrees.md) explains the
   models, their marks and how to build them.
 - [Sample and trace](sample-and-trace.md) covers probing in general.
-- [VTK](vtk.md) converts `vtkOverlappingAMR` and `vtkHyperTreeGrid` both ways.
+- [VTK](vtk.md) converts `vtkOverlappingAMR`, `vtkNonOverlappingAMR` and
+  `vtkHyperTreeGrid` both ways.

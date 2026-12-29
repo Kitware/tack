@@ -152,8 +152,8 @@ def _with_room(values, sizes, starts, total):
 
 
 def build(cls, boxes, fields, spacing, origin, ratios, domain, leaves, world, units, kinds,
-          unit, time, time_unit, dtype, device):
-    """``AMRDataSet.from_arrays``."""
+          unit, time, time_unit, dtype, device, start=(0.0, 0.0, 0.0)):
+    """``AMRDataSet.from_arrays``; ``start``: where index 0 is, relative to ``origin``."""
     from tack.dataset.partitioned import agree
 
     amr = cls.__new__(cls)
@@ -182,8 +182,8 @@ def build(cls, boxes, fields, spacing, origin, ratios, domain, leaves, world, un
         counts = {"cells": int(span.prod(axis=1).sum()),
                   "points": int((span[:, :d] + 1).prod(axis=1).sum())}
         stored = _stored_fields(fields, counts, units, kinds)
-        made.update(boxes=given, size=size, device=target, dtype=kind, frame=frame,
-                    fields=stored)
+        made.update(start=np.asarray(start, np.float64), boxes=given, size=size,
+                    device=target, dtype=kind, frame=frame, fields=stored)
         # What every rank says alike; its arrays' element types as text.
         return (len(given), d, tuple(size.tolist()), amr.ratios, tuple(frame.items()), str(kind),
                 bool(leaves), tuple((f.name, f.on, str(f.values[0].dtype), f.unit, f.kind)
@@ -237,8 +237,8 @@ def _build(amr, made, domain, leaves):
     span = every[:, 1, :d] - every[:, 0, :d]
     reach = np.maximum((span + 1).prod(axis=1), 12 * span.prod(axis=1))
     wide = (reach > ids.LIMIT) | (ids.choose() == tack.i64)
-    store = BoxStore(every, starts, d, every[:, 0] * step, step, made["dtype"], made["frame"],
-                     wide, [made["device"]], np.zeros(len(every), np.int64))
+    store = BoxStore(every, starts, d, made["start"] + every[:, 0] * step, step, made["dtype"],
+                     made["frame"], wide, [made["device"]], np.zeros(len(every), np.int64))
     store.fields = fields
     if filled:
         sizes = {on: [int(n) for n in (

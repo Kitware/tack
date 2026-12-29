@@ -568,6 +568,12 @@ dataset per level. `td.amr_gaussian_pulse` makes VTK's Gaussian-pulse test
 hierarchy. In a VTK pipeline, Tack's AMR filters take a `vtkOverlappingAMR`
 whole (see [VTK](../visualization/vtk.md)).
 
+A `vtkNonOverlappingAMR` holds a hierarchy's leaves alone. `vtk_to_dataset`
+reads one of axis-aligned images, places each block by its origin and spacing,
+takes the refinement ratios from the levels' spacings, and completes the
+hierarchy as `from_leaves` does. `dataset_to_vtk(amr, leaves=True)` writes the
+leaves back, without the added boxes and the marks the hierarchy made.
+
 ## Tree-based AMR
 
 An `OctreeDataSet` holds a grid of trees. The *roots* are an image or a

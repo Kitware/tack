@@ -547,3 +547,18 @@ def test_a_merged_reads_point_fields_are_its_own_and_writable():
     tack.copyto(t, np.full(12, -1.0, np.float32))
     np.testing.assert_array_equal(data.fields["T"].values.numpy(), -1.0)
     np.testing.assert_array_equal(np.asarray(grid.point_data["T"]), x[:, 0] * 10)
+
+
+@pytest.mark.parametrize("copy", [True, False])
+def test_an_empty_dataset_with_units_goes_to_vtk(copy):
+    """VTK 9.7.1 reads an empty array as a missing one, which has no label to set."""
+    import tack.dataset as td
+
+    with tack.device("cpu"):
+        grid = td.uniform_grid((3, 3, 3))
+        grid.fields["p"] = td.Field(td.H1(grid), tack.zeros(27), unit="m")
+        grid.fields["c"] = td.Field(td.Constant(grid), tack.zeros(8), unit="K")
+        out = interop.dataset_to_vtk(td.contour(grid, "p", 7.0), copy=copy)
+    assert out.GetNumberOfCells() == 0
+    assert out.GetPointData().GetAbstractArray("p").GetNumberOfTuples() == 0
+    assert out.GetCellData().GetAbstractArray("c").GetNumberOfTuples() == 0

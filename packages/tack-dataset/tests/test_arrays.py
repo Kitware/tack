@@ -153,7 +153,7 @@ def test_refusals():
     with pytest.raises(TypeError, match="differ in type"):
         tack.arrays.Components(tack.arrays.CountingArray(3), tack.arrays.CountingArray(3, 0.25, 1.5))
     assert tack.arrays.Components(tack.arrays.Cast(tack.arrays.CountingArray(3), tack.f32),
-                         tack.arrays.CountingArray(3, 0.25, 1.5)).dtype == tack.f32
+                         tack.arrays.CountingArray(3, 0.25, 1.5)).scalar_dtype == tack.f32
 
 
 @pytest.mark.skipif(vtk is None, reason="needs VTK")

@@ -57,8 +57,8 @@ def test_implicit_arrays_follow_it(f64_default):
     assert ta.ConstantArray(1.5, 4).dtype is tack.f64
     assert ta.ConstantArray(2, 4).dtype is tack.i32
     assert ta.CountingArray(4, 0.0, 0.5).dtype is tack.f64
-    assert ta.UniformCoordinates((2, 2, 2)).dtype is tack.f64
-    assert ta.CartesianProduct([0.0, 1.0], [0.0, 1.0]).dtype is tack.f64
+    assert ta.UniformCoordinates((2, 2, 2)).dtype == tack.vec3(tack.f64)
+    assert ta.CartesianProduct([0.0, 1.0], [0.0, 1.0]).dtype == tack.vec3(tack.f64)
 
 
 def test_kernels_compute_in_their_arrays_type(f64_default):

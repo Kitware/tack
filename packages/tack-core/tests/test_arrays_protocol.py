@@ -303,3 +303,26 @@ def test_indices_and_sizes_are_integers_not_truncated(make, what):
         make(values)
     assert arrays.View(values, np.int64(1), np.int32(3)).length == 3
     assert arrays.CountingArray(np.uint32(4)).length == 4
+
+
+def test_dtype_is_the_element_type_as_a_stored_arrays_is(backend):
+    """What `materialize` stores has the same ``dtype`` and ``scalar_dtype``."""
+    x = tack.array(np.arange(4, dtype=np.float32))
+    points = arrays.UniformCoordinates((2, 2, 1), dtype=tack.f32)
+    vectors = tack.array(np.zeros((4, 3), np.float32), tack.vec3(tack.f32))
+    ids = tack.array(np.array([1, 0], np.int32))
+    for a in (points, arrays.CartesianProduct((0, 1), (0, 1), dtype=tack.f32),
+              arrays.ConstantArray((1.0, 2.0), 3, tack.f32), arrays.Components(x, x, x),
+              arrays.Permutation(ids, points), arrays.View(vectors, 1, 2),
+              arrays.Concatenate(points, vectors)):
+        stored = arrays.materialize(a)
+        assert a.dtype == stored.dtype == tack.vec(a.width, tack.f32), type(a)
+        assert a.scalar_dtype is stored.scalar_dtype is tack.f32
+    for a in (arrays.CountingArray(3), arrays.ExtractComponent(points, 0)):
+        assert a.dtype is a.scalar_dtype
+
+
+def test_a_component_type_is_asked_for_by_name():
+    points = arrays.UniformCoordinates((2, 2, 1), dtype=tack.f32)
+    with pytest.raises(TypeError, match="its scalar_dtype"):
+        arrays.UniformCoordinates((2, 2, 1), dtype=points.dtype)

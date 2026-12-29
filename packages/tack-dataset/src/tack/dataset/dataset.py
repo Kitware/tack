@@ -1364,11 +1364,11 @@ class DataSet:
             moved = UniformCoordinates(values.dims, np.asarray(values._origin) + offset,
                                        values._spacing,
                                        values._matrix if values.ORIENTED else None,
-                                       dtype=values.dtype, device=self.device)
+                                       dtype=values.scalar_dtype, device=self.device)
         elif isinstance(values, CartesianProduct):
             axes = [arrays.to_host(axis).astype(np.float64).reshape(-1) + offset[a]
                     for a, axis in enumerate((values.xs, values.ys, values.zs))]
-            moved = CartesianProduct(*axes, dtype=values.dtype, device=self.device)
+            moved = CartesianProduct(*axes, dtype=values.scalar_dtype, device=self.device)
         else:
             moved = _shifted(self, offset)
         out = _moved(self, moved)

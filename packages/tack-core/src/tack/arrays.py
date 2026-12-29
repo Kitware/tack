@@ -67,8 +67,10 @@ __all__ = ["CartesianProduct", "Cast", "Components", "Concatenate", "ConstantArr
 
 class _Implicit:
     """What every implicit array has: ``size``, ``width`` (components per value, or
-    None for scalars) and ``dtype``, kept as underscored attributes so that a
-    kernel holding the array does not receive them."""
+    None for scalars), ``dtype`` (a value's type, ``tack.vec(3, tack.f32)`` for
+    3-vectors) and ``scalar_dtype`` (a component's), as a stored array has them.
+    Kept as underscored attributes so that a kernel holding the array does not
+    receive them."""
 
     _width = None
 
@@ -82,6 +84,10 @@ class _Implicit:
 
     @property
     def dtype(self):
+        return tack.vec(self._width, self._dtype) if self._width else self._dtype
+
+    @property
+    def scalar_dtype(self):
         return self._dtype
 
     # Python's indexing protocol, so a kernel indexes any array as it does a
@@ -205,6 +211,7 @@ def _metadata(array, size, width, dtype):
     # share one device's memory (what `materialize` and kernels read).
     same_device(type(array).__name__, vars(array).values())
     size = _integer(size, f"{type(array).__name__}'s size")
+    _check_component_type(dtype)
     array._size, array._width, array._dtype = size, width, dtype
     # The length again, as an attribute a kernel receives, for `len(a)`.
     array.length = size
@@ -255,7 +262,14 @@ def _operands(*values):
     return [_operand(v, device) for v in values]
 
 
+def _check_component_type(dtype):
+    if getattr(dtype, "shape", None):
+        raise TypeError(f"an implicit array takes the type of a component, "
+                        f"{dtype.scalar_dtype}, not {dtype}: of another array, its scalar_dtype")
+
+
 def _store(host, dtype, device=None):
+    _check_component_type(dtype)
     host = np.ascontiguousarray(host, dtype=dtype.numpy_dtype)
     if host.ndim == 2:
         field = tack.empty((host.shape[0],), tack.vec(host.shape[1], dtype), device=device)
@@ -585,7 +599,7 @@ class UniformCoordinates(_Implicit):
         k, j, i = np.meshgrid(*(np.arange(n) for n in self.dims[::-1]), indexing="ij")
         ijk = np.stack([i, j, k], axis=-1).reshape(-1, 3) * np.asarray(self._spacing)
         points = np.asarray(self._origin) + ijk @ self._matrix.T
-        return points.astype(self.dtype.numpy_dtype)
+        return points.astype(self._dtype.numpy_dtype)
 
 
 # ── Arrays of arrays ────────────────────────────────────────────────
@@ -1370,15 +1384,13 @@ def dtype_of(values):
     tack.ScalarType
         The component type.
     """
-    return values.scalar_dtype if isinstance(values, _DeviceArray) else values.dtype
+    return values.scalar_dtype
 
 
 def element_type(values):
     """The element type an array of these values stores: ``tack.vec(3, f32)``
     for 3-vectors of f32, the component type for scalars (a stored array's
     ``dtype``)."""
-    if isinstance(values, _Implicit):
-        return tack.vec(values.width, values.dtype) if values.width else values.dtype
     return values.dtype
 
 

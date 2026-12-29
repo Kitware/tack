@@ -56,8 +56,9 @@ deprecated: `polyhedral="split"`, `polyhedral=True` and `False`, and
 `import tack_expr`.
 
 Validated on macOS (CPU, and Metal on an M1 Max) and Linux (CUDA on an A100, HIP
-on an MI210), with each GPU also the default device of the dataset and rendering
-tests. The CUDA and HIP rounds ran debug mode, every new array filled with
+on an MI210, Level Zero on a Data Center GPU Max 1100 with compute runtime 26.44),
+with each GPU also the default device of the dataset and rendering tests. The
+CUDA, HIP and Level Zero rounds ran debug mode, every new array filled with
 `0xFF`, 64-bit ids and the disk cache twice too. CI runs the suite on Linux's
 CPU, over MPI included, and the quick tests on CUDA, HIP and Level Zero. Windows
 was not part of this release's validation.
@@ -1107,6 +1108,13 @@ was not part of this release's validation.
   takes 4 ms.
 - `tack.expr` splits an expression into tokens in time linear in its length; it
   copied the rest of the text at each token.
+- On Level Zero in debug mode, `jump` of a point field on a 2D box set was wrong at
+  the boxes' boundaries: Intel's compiler miscompiled the choice of a face's side.
+  Results without debug mode were right.
+- On Level Zero with recent Intel drivers (compute runtimes 26.40 and 26.44),
+  `face_position` in a kernel over a 2D image or structured grid could give wrong
+  places, or lose the device: Intel's compiler miscompiled a branch these faces
+  never take. Structured grids no longer have it.
 - `subdivide` no longer refuses outputs of 179 to 268 million hexahedra (to 537
   million tetrahedra): it gave its topology i32 ids, which the topology's 12 ids a
   cell passed.

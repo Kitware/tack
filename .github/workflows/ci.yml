@@ -498,7 +498,7 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       TACK_REQUIRE_CLANG: "1"
       TACK_VERIFY_ALL: ${{ matrix.python-version == '3.12' && '0' || '1' }}

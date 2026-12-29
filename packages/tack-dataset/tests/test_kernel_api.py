@@ -637,7 +637,15 @@ def _wrong_places(cells, rows, wrong):
 
 @pytest.mark.parametrize("mesh", ["image 3D", "image 2D", "mixed shapes", "tetrahedra"])
 def test_face_position_finds_the_point_in_the_faces_own_order(mesh):
-    data = MESHES[mesh]()
+    _check_face_positions(MESHES[mesh]())
+
+
+def test_face_position_on_an_image_of_quads(backend):
+    # A branch these faces never take made Intel's compiler get this kernel wrong.
+    _check_face_positions(td.uniform_grid((9, 7)))
+
+
+def _check_face_positions(data):
     rows = tack.full((data.topology.faces().num_faces, 4), -1, tack.i32)
     td.for_each(_face_rows, data, "faces", rows)
     wrong = tack.full((data.num_cells,), -1, tack.i32)

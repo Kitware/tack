@@ -323,8 +323,11 @@ class _QuadFaces:
     @tack.func
     def face_slot(self, c, f):
         """The cell's side in the faces' tables, as ``_HexahedronFaces.face_slot``."""
-        at = c[1] % self.cy if f == 0 else c[0]
-        return 0 if f == 1 or f == 2 or at == 0 else 1
+        # As an i32: IGC 2.11.54 selected the wrong slot from 64-bit equality tests under
+        # debug mode's bounds checks (docs/design/vendor-workarounds.md).
+        e = tack.i32(f)
+        at = c[1] % self.cy if e == 0 else c[0]
+        return 0 if e == 1 or e == 2 or at == 0 else 1
 
     @tack.func
     def face_orientation(self, c, f):

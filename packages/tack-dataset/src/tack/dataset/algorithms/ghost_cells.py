@@ -838,10 +838,12 @@ def _appended(g, piece, host, identity, received, names, numbered, blocks):
             space = field.space
             if kind == "points":
                 out.fields[name] = Field(H1(out) if isinstance(space, H1)
-                                         else Values(out, "points"), values, field.unit)
+                                         else Values(out, "points"), values, field.unit,
+                                         kind=field.kind)
             else:
                 out.fields[name] = Field(Constant(out) if isinstance(space, Constant)
-                                         else Values(out, "cells"), values, field.unit)
+                                         else Values(out, "cells"), values, field.unit,
+                                         kind=field.kind)
         for name, members in piece.sets.items():
             if members.on in ("points", "cells"):
                 out.sets[name] = Set(out, members.on, members.ids)
@@ -918,14 +920,15 @@ def _placed_field(out, field, kind, label, own, nodes, sources, new_from, n_poin
             parts.append(_take(_joined(sent), tack.array(new_from, tack.i64)))
         made = H1(out, **space_spec(space, None))
         return Field(made, nodes_placed(made, field.values, nodes, label, _joined(parts)),
-                     field.unit)
+                     field.unit, kind=field.kind)
     spec = space_spec(space, lambda values: None)
     if space.varies:
         orders = [arrays.to_host(space.cell_keys())]
         orders += [arrays.to_host(message["order." + label]) for _, message in sources]
         spec["order"] = np.concatenate([np.asarray(o).reshape(-1) for o in orders])
     made = L2(out, **spec)
-    return Field(made, nodes_placed(made, field.values, nodes, label), field.unit)
+    return Field(made, nodes_placed(made, field.values, nodes, label), field.unit,
+                 kind=field.kind)
 
 
 def _polyhedra_with(rings, sources, maps, num_points, id_dtype, cells=None, piece=None):

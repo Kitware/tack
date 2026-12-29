@@ -240,3 +240,92 @@ def test_carrying_leaves_a_kind_that_no_longer_fits_unknown(grid):
     assert _with_kind(fluxes, td.Kind("Velocity")).kind is None
     pressures = td.Field(faces, tack.zeros((faces.size,)), "Pa")
     assert _with_kind(pressures, td.Kind("Pressure")).kind == td.Kind("Pressure")
+
+
+def _strips(unit="kg", kinds=("Mass", "Mass")):
+    """Two grids side by side with cell, point and quadratic fields, a kind each."""
+    out = []
+    for lo, kind in zip((0, 2), kinds):
+        piece = td.DataSet(td.StructuredTopology((3, 3), offset=(lo, 0)),
+                           tack.arrays.UniformCoordinates((3, 3), origin=(float(lo), 0.0),
+                                                          spacing=(1.0, 1.0)))
+        for name, space in (("cells", td.Constant(piece)), ("points", td.H1(piece)),
+                            ("nodes", td.H1(piece, 2)), ("blocks", td.L2(piece, 1))):
+            piece.fields[name] = td.Field(space, tack.ones((space.size,)), unit, kind=kind)
+        out.append(piece)
+    return td.PartitionedDataSet(out)
+
+
+def _as_mesh(pieces):
+    return td.PartitionedDataSet([td.extract_cells(p, list(range(p.num_cells)))
+                                  for p in pieces])
+
+
+@pytest.mark.parametrize("mesh", [False, True], ids=["structured", "unstructured"])
+@pytest.mark.parametrize("call", [lambda p: td.ghost_cells(p)[0], td.merge_pieces],
+                         ids=["ghost_cells", "merge_pieces"])
+def test_pieces_grown_or_merged_keep_the_kind(mesh, call):
+    pieces = _as_mesh(_strips()) if mesh else _strips()
+    names = list(pieces[0].fields)
+    out = call(pieces)
+    assert len(names) == 4
+    assert {name: out.fields[name].kind for name in names} == dict.fromkeys(names,
+                                                                            td.Kind("Mass"))
+
+
+def test_merged_pieces_have_the_one_kind_they_share():
+    assert td.merge_pieces(_strips(kinds=("Mass", None))).fields["cells"].kind is None
+    for call in (td.merge_pieces, td.ghost_cells):
+        with pytest.raises(ValueError, match="Mass.*Energy|Energy.*Mass"):
+            call(_strips(unit=None, kinds=("Mass", "Energy")))
+
+
+def _box(lo, dims, spacing, kind="Mass", stretched=False, position=tack.f32):
+    points = tuple(n + 1 for n in dims)
+    origin = tuple(a * spacing for a in lo)
+    geometry = tack.arrays.UniformCoordinates(points, origin=origin,
+                                              spacing=(spacing,) * len(dims), dtype=position)
+    if stretched:
+        geometry = tack.arrays.CartesianProduct(
+            *[[(a + i) * spacing for i in range(n)] for a, n in zip(lo, points)],
+            dtype=position)
+    box = td.DataSet(td.StructuredTopology(points, offset=lo), geometry)
+    box.fields["m"] = td.Field(td.Constant(box), tack.ones((box.num_cells,), tack.f32), "kg",
+                               kind=kind)
+    return box
+
+
+def _hierarchy(**fine):
+    return td.AMRDataSet([[_box((0, 0), (4, 4), 1.0, **fine), _box((4, 0), (4, 4), 1.0, **fine)],
+                          [_box((4, 4), (8, 4), 0.5, **fine)]], (2,))
+
+
+def test_a_grown_hierarchys_masses_are_summed():
+    grown = td.ghost_cells(_hierarchy())
+    td.average_down(grown, "m")
+    box = grown.levels[0][0]
+    refined = (box.ghosts.cells.numpy() & td.Ghosts.REFINEDCELL) != 0
+    owned = (box.ghosts.cells.numpy() & td.Ghosts.DUPLICATECELL) == 0
+    assert set(box.fields["m"].values.numpy()[refined & owned]) == {4.0}
+
+
+@pytest.mark.parametrize("layers", [0, 1])
+def test_a_box_set_and_its_fields_given_back_keep_the_kind(layers):
+    amr = _hierarchy()
+    for _ in range(2):          # the second from the arrays kept
+        boxes = amr.box_set(layers=layers) if layers else amr.box_set()
+        assert boxes.fields["m"].kind == td.Kind("Mass")
+    if not layers:
+        doubled = tack.array(2 * tack.arrays.to_host(boxes.fields["m"].values))
+        back = amr.with_field("again", td.Field(td.Constant(boxes), doubled, "kg", kind="Mass"))
+        assert back.levels[1][0].fields["again"].kind == td.Kind("Mass")
+
+
+def test_a_box_sets_kind_is_the_boxes_one():
+    def mixed(other):
+        return td.AMRDataSet([[_box((0, 0), (4, 4), 1.0),
+                               _box((4, 0), (4, 4), 1.0, kind=other)]], ())
+
+    assert mixed(None).box_set().fields["m"].kind is None
+    with pytest.raises(ValueError, match="box set's field 'm'"):
+        mixed(td.Kind(extent="extensive")).box_set()

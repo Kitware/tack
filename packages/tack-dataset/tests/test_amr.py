@@ -14,6 +14,8 @@ with boxes on a simulated second device.
 """
 
 
+import gc
+
 import numpy as np
 import pytest
 
@@ -514,6 +516,31 @@ def test_average_down_sums_an_extensive_cell_field(kind):
                                    td.cell_geometry(box).measure.values.numpy(), rtol=1e-5)
 
 
+@pytest.mark.parametrize("swapped", [False, True])
+def test_average_down_weighs_images_and_grids_alike(f64_backend, swapped):
+    """Image and rectilinear boxes on one device, a field in f32 and positions in f64:
+    the cells' measures join in one type (they did not, a ``TypeError``)."""
+    def box(lo, dims, h, stretched):
+        points = tuple(n + 1 for n in dims)
+        at = [np.array([(a + i) * h for i in range(n)]) for a, n in zip(lo, points)]
+        geometry = (tack.arrays.CartesianProduct(*at, dtype=tack.f64) if stretched else
+                    tack.arrays.UniformCoordinates(points, origin=[a[0] for a in at],
+                                                   spacing=(h,) * len(dims), dtype=tack.f64))
+        made = td.DataSet(td.StructuredTopology(points, offset=lo), geometry)
+        made.fields["c"] = td.Field(td.Constant(made), tack.array(
+            np.arange(made.num_cells, dtype=np.float32)))
+        return made
+
+    amr = td.AMRDataSet([[box((0, 0), (4, 4), 1.0, swapped)],
+                         [box((0, 0), (4, 4), 0.5, swapped),
+                          box((4, 0), (4, 4), 0.5, not swapped)]], (2,))
+    td.average_down(amr, "c")
+    got = amr.levels[0][0].fields["c"].values.numpy().reshape(4, 4)
+    of_a_box = np.arange(16).reshape(2, 2, 2, 2).mean(axis=(1, 3))
+    np.testing.assert_array_equal(got[:2], np.hstack([of_a_box, of_a_box]))
+    np.testing.assert_array_equal(got[2:], np.arange(8, 16).reshape(2, 4))
+
+
 def test_average_down_sums_an_extensive_count_exactly():
     """A count is extensive and integral: each refined coarse cell takes the count
     of the leaf cells under it (each holding 1), in the count's own type, as the
@@ -680,6 +707,7 @@ def test_average_down_holds_nothing_a_fine_cell(peak_memory, joined, name):
         box.fields["n"] = td.Field(td.Constant(box), tack.full((box.num_cells,), 1, tack.i32),
                                    kind=td.Kind(extent="extensive"))
     td.average_down(amr, name)                  # compiled, and the box table made
+    gc.collect()                                # not another test's garbage, freed below
     live = tack.memory_info().live
     _, peak = peak_memory(td.average_down, amr, name)
     fine_cells = sum(b.num_cells for b in amr.levels[1])

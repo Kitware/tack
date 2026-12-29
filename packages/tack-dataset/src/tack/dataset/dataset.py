@@ -156,16 +156,16 @@ class Field:
         return Field(space, values, self.unit, gradient=gradient, kind=self.kind)
 
     @classmethod
-    def _assembled(cls, space, values, unit=None):
-        """``Field(space, values, unit)`` without its checks: ``values`` an array of
-        ``space.size`` values on its topology's device, ``unit`` canonical or None, its
-        kind unknown. For the thousands of boxes of an AMR hierarchy."""
+    def _assembled(cls, space, values, unit=None, kind=None):
+        """``Field(space, values, unit, kind=kind)`` without its checks: ``values`` an array of
+        ``space.size`` values on its topology's device, ``unit`` canonical or None,
+        ``kind`` a ``Kind`` that fits them or None. For the thousands of boxes of an AMR hierarchy."""
         out = cls.__new__(cls)
         out.space = space
         out.values = values
         out._unit = unit
         out.gradient = None
-        out._kind = None
+        out._kind = kind
         return out
 
     @property

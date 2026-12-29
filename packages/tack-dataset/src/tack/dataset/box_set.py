@@ -34,7 +34,7 @@ import numpy as np
 import tack
 from tack import arrays
 from tack.arrays import _Implicit, _metadata
-from tack.dataset import ids, shapes
+from tack.dataset import ids, kinds, shapes
 from tack.dataset.topology import _Fixed, _sealed, _Topology
 from tack.dataset.views import DomainGroup
 
@@ -559,7 +559,7 @@ def _schema(box):
     """What a box set needs to make a field it has no values of (a rank without boxes),
     as plain data another rank can be sent (no space, whose key a field of a shared
     name would be keyed by): per field it carries, ``(name, place, element type, width,
-    unit, Values' place or None)``, in the box's order."""
+    unit, Values' place or None, kind)``, in the box's order."""
     from tack.dataset.spaces import Values
 
     out = []
@@ -569,7 +569,8 @@ def _schema(box):
             values = field.values
             out.append((name, kind, arrays.dtype_of(values), arrays.width_of(values),
                         field.unit,
-                        field.space.on if isinstance(field.space, Values) else None))
+                        field.space.on if isinstance(field.space, Values) else None,
+                        field.kind))
     return out
 
 
@@ -749,19 +750,24 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
 
     schemas = [s for s in agree(amr.world, build) if s is not None]
     if schemas:
-        expected = set(schemas[0])
+        expected = {entry[:-1] for entry in schemas[0]}
         for other in schemas[1:]:
-            difference = expected.symmetric_difference(other)
+            difference = expected.symmetric_difference(entry[:-1] for entry in other)
             if difference:
                 names = sorted({entry[0] for entry in difference})
                 raise ValueError(f"box-set fields differ between MPI ranks: {names}; name "
                                  f"the fields to carry (fields=[...]), or give every "
                                  f"rank's boxes the same fields")
+        # One kind a field, unknown where a rank's is; two known ones are refused.
+        given = [{entry[:-1]: entry[-1] for entry in schema} for schema in schemas]
+        agreed = [(*entry[:-1], kinds.common(f"a box set's field {entry[0]!r} on the ranks",
+                                             [kind[entry[:-1]] for kind in given]))
+                  for entry in schemas[0]]
         if local is not None:
             return local
         # Already selected, including any generated level. Empty ranks reproduce the
         # actual output fields, independent of the order they were added on each rank.
-        parts = (*parts[:5], schemas[0])
+        parts = (*parts[:5], agreed)
         fields = None
     return _local_box_set(amr, boxes, parts, fields, level, level_field, refined)
 
@@ -819,7 +825,8 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                     target = Values(data, space.on)
                 else:
                     target = Constant(data) if kind == "cells" else H1(data)
-                data.fields[_stored_key(name, target)] = Field(target, values, parts[0].unit)
+                data.fields[_stored_key(name, target)] = Field(target, values, parts[0].unit,
+                                                               kind=kept[5])
                 continue
             kind = _kind(parts[0])
             if kind is None:
@@ -843,14 +850,17 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                 target = Constant(data) if kind == "cells" else H1(data)
             together, stamp = _joined_and_stamp(values, [f.values for f in parts],
                                                 _entity_starts(topology, kind))
-            data.fields[_stored_key(name, target)] = Field(target, together, parts[0].unit)
+            quantity = kinds.common(f"a box set's field {name!r} on the boxes",
+                                    [f.kind for f in parts])
+            data.fields[_stored_key(name, target)] = Field(target, together, parts[0].unit,
+                                                           kind=quantity)
             if isinstance(together, _BoxTable) and arrays._outside(values):
                 # A table over memory Tack did not allocate (a simulation's) holds
                 # addresses the simulation may free or move after the step: made
                 # again each call, never kept (D1).
                 continue
             joined[(level, name)] = (tuple(parts), tuple(f.values for f in parts), kind,
-                                     together, stamp)
+                                     together, stamp, quantity)
         marks = [box.ghosts for box in boxes]
         kept = joined.get((level, None))
         if (kept is not None and len(kept[0]) == len(marks)
@@ -1116,7 +1126,7 @@ def stacked(data, fields=None, keep=None, copied=()):
                                                        nx * ny * nz, grid.num_points)
                     target = (Values(piece, "points") if isinstance(field.space, Values)
                               else H1(piece))
-                piece.fields[name] = Field(target, gathered, field.unit)
+                piece.fields[name] = Field(target, gathered, field.unit, kind=field.kind)
             cell_marks = tack.empty((grid.num_cells,), tack.u8)
             if marks is not None:
                 _stacked_marks(marks, boxes, topology.cell_start, layer, depth,
@@ -1202,6 +1212,8 @@ class Appending:
                 if name not in piece.fields:
                     del self.fields[name]           # not every piece has it
                     continue
+                if self.fields[name][4] != piece.fields[name].kind:     # no one kind
+                    self.fields[name] = (*self.fields[name][:4], None)
                 _placed(arrays.materialize(piece.fields[name].values), self.fields[name][0],
                         self.cell_at if self.fields[name][1] else self.base)
             for kind, at, count in (("cells", self.cell_at, self.num_cells),
@@ -1239,7 +1251,8 @@ class Appending:
                     (self.num_cells if on_cells else self.num_points,),
                     arrays.element_type(field.values)), on_cells,
                     "constant" if isinstance(field.space, Constant) else
-                    field.space.on if isinstance(field.space, Values) else None, field.unit)
+                    field.space.on if isinstance(field.space, Values) else None, field.unit,
+                    field.kind)
 
     def finish(self):
         """The joined dataset (the first piece given if none has cells; None if no
@@ -1258,12 +1271,12 @@ class Appending:
             topology = UnstructuredTopology(types, offsets, self.rows,
                                             num_points=self.num_points)
             out = DataSet(topology, self.positions, dtype=self.dtype, **self.frame)
-            for name, (values, _, on, unit) in self.fields.items():
+            for name, (values, _, on, unit, kind) in self.fields.items():
                 # Values on its entities, a constant a cell, or H1 (no piece's space
                 # held, which would hold the piece).
                 space = H1(out) if on is None else Constant(out) if on == "constant" \
                     else Values(out, on)
-                out.fields[name] = Field(space, values, unit)
+                out.fields[name] = Field(space, values, unit, kind=kind)
             if self.marks:
                 out.ghosts = Ghosts(cells=self.marks.get("cells"),
                                     points=self.marks.get("points"))
@@ -1314,7 +1327,8 @@ def _nothing_cut(data, fields):
                 space = Values(out, field.space.on)
             else:
                 space = Constant(out) if isinstance(field.space, Constant) else H1(out)
-            out.fields[name] = Field(space, tack.empty((0,), element), field.unit)
+            out.fields[name] = Field(space, tack.empty((0,), element), field.unit,
+                                     kind=field.kind)
     return out
 
 
@@ -1369,10 +1383,10 @@ def _add_empty_fields(data, schema):
     from tack.dataset.dataset import Field
 
     for entry in schema:
-        name, _, element, width, unit, _ = entry
+        name, _, element, width, unit, _, kind = entry
         space = _schema_space(data, entry)
         values = tack.empty((0,), tack.vec(width, element) if width else element)
-        data.fields[name, space] = Field(space, values, unit)
+        data.fields[name, space] = Field(space, values, unit, kind=kind)
 
 
 def field_keys(fields):

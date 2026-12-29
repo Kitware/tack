@@ -268,7 +268,8 @@ def common(what, kinds):
     ValueError
         If two known kinds differ.
     """
-    kinds = list(kinds)
+    # Each object once: thousands of boxes mostly share one.
+    kinds = list({id(kind): kind for kind in kinds}.values())
     known = [kind for kind in kinds if kind is not None]
     for kind in known[1:]:
         if kind != known[0]:

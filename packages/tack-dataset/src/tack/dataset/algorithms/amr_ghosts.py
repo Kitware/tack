@@ -32,6 +32,7 @@ from tack import communication as tc
 from tack.algorithms import exclusive_scan
 from tack.arrays import CartesianProduct, UniformCoordinates
 from tack.dataset import _box_pairs, _matching, ids
+from tack.dataset import kinds as field_kinds
 from tack.dataset.amr import AMRDataSet, _box_device, _mark
 from tack.dataset.carry import _point_values
 from tack.dataset.dataset import DataSet, Field, _split_key
@@ -1025,7 +1026,9 @@ def amr_ghost_box_set(amr, layers, fields):
             else:
                 space = Constant(data) if kind == "cells" else H1(data)
             data.fields[name] = Field(space, arrays._joined(
-                [grown.arrays[i][name] for i in order]), field.unit)
+                [grown.arrays[i][name] for i in order]), field.unit,
+                kind=field_kinds.common(f"a box set's field {name!r} on the boxes",
+                                        [piece.fields[name].kind for piece in pieces]))
         data.ghosts = Ghosts(cells=arrays._joined([marks[i].cells for i in order]),
                              points=arrays._joined([marks[i].points for i in order]))
     return data
@@ -1309,7 +1312,7 @@ def _grown_box(piece, device, box, ext, d, assembled, names, positions, hidden_p
             space = Constant(topology) if isinstance(field.space, Constant) else \
                 Values(topology, "cells")
         entries.append((_split_key(name)[0], Field._assembled(space, assembled[name],
-                                                              field.unit)))
+                                                              field.unit, field.kind)))
     return DataSet._assembled(topology, Field._assembled(H1(topology), geometry, piece.unit),
                               entries,
                               ghosts, origin=piece.origin, time=piece.time,
@@ -2065,8 +2068,16 @@ def _weighing(how, groups, g, level, count, device, dtype):
             measures = _PerBox(tack.array(volumes.astype(scalar.numpy_dtype), scalar))
             given = scalar
         else:
-            parts = [_measures(b, device, scalar) for b in boxes]
-            given = parts[0].dtype
+            # A grid's in its positions' type, which the images' take too: one array
+            # holds a device's boxes.
+            images = [isinstance(b.geometry.values, UniformCoordinates) for b in boxes]
+            parts = [None if image else _measures(b, device, scalar)
+                     for b, image in zip(boxes, images)]
+            given = tack.f64 if any(p is not None and p.dtype == tack.f64
+                                    for p in parts) else tack.f32
+            parts = [_measures(b, device, given) if p is None else
+                     p if p.dtype == given else p.astype(given)
+                     for b, p in zip(boxes, parts)]
             measures = _boxes_of(parts, ids, count, device, given)[0]
     rounded = (_same if given == scalar else
                {tack.f32: _to_f32, tack.f64: _to_f64}.get(scalar, _same))

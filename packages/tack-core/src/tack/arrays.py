@@ -1314,6 +1314,35 @@ def _joined_view(parts, extra=0):
                        all(p._writable for p in parts), first._device)
 
 
+def _copy_runs(parts, starts, out):
+    """Copy each of ``parts`` (stored 1-D arrays of ``out``'s element type, on its device)
+    to ``out`` from its place in ``starts``: one launch for each run of parts that abut
+    both in memory (views of one buffer) and in ``out``, not one a part. An AMR
+    hierarchy's boxes are thousands of such views."""
+    from tack.algorithms.copy import copy_with_offset
+
+    run, first, end, size = [], 0, 0, 0
+    root = at = None
+
+    def copied():
+        if run:
+            whole = run[0] if len(run) == 1 else _joined_view(run)
+            copy_with_offset(whole, out, first, size)
+
+    for part, start in zip(parts, starts):
+        buffer = part._buffer
+        mine = getattr(buffer, "_root", None)
+        if mine is None or mine is not root or buffer._start != at or start != end \
+                or type(part) is not type(run[0]):
+            copied()
+            run, first, size, root = [], start, 0, mine
+        run.append(part)
+        size += part.size
+        end = start + part.size
+        at = buffer._start + part.scalar_size if mine is not None else None
+    copied()
+
+
 def _joined(parts):
     """One 1-D array of ``parts`` (stored arrays of one element type, on one
     device) end to end: the stretch of memory they are, without a copy, where

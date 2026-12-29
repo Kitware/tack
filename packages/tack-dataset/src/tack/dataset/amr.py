@@ -103,22 +103,28 @@ class AMRDataSet:
         levels = list(levels)
         if not levels:
             raise ValueError("an AMRDataSet has at least one level")
-        self.world = world = _world(levels, world)
+        self.world = _world(levels, world)
         given = [list(lvl) for lvl in levels]
         self.dimension = self._dimension(given)
         self.ratios = self._ratios(ratios, len(given))
         self._gather(given)
+        self._made(given, domain)
+
+    def _made(self, given, domain, added=None, own=False):
+        """The rest of the hierarchy, from its boxes' indices (``_boxes``, ``_first``) and
+        ``given``, this rank's of each level. ``added``: the boxes ``from_leaves``
+        added, a mask a level. ``own``: the boxes are this hierarchy's to change."""
         #: Each box's arrays' cell-index box: the box itself, or grown by ghost
         #: layers (``ghost_cells``).
         self._extents = [b.copy() for b in self._boxes]
         #: Whether ``from_leaves`` added each box, a level.
-        self._added = [np.zeros(len(b), bool) for b in self._boxes]
+        self._added = added or [np.zeros(len(b), bool) for b in self._boxes]
         self.layers = 0
         self._fills = None
         self.domain = self._domain(domain)
         self._check(given)
-        self.levels = tuple(PartitionedDataSet(pieces, world)
-                            for pieces in _with_marks(self, given))
+        self.levels = tuple(PartitionedDataSet(pieces, self.world)
+                            for pieces in _with_marks(self, given, own))
 
     @classmethod
     def from_leaves(cls, levels, ratios=(), domain=None, world=None):
@@ -754,14 +760,15 @@ def _mark(marks, bit, found, d, closed, lower, ids, starts):
         _mark_rows(rows, count, offsets, table, int(bit), marks)
 
 
-def _with_marks(amr, levels):
+def _with_marks(amr, levels, own=False):
     """``levels``' boxes (this rank's, per level) with their marks, made on their
     devices: each kind of mark in one array per device for the whole hierarchy,
     the levels in order and each box's marks a view of it. The given marks' other
     bits are kept (one launch where they are one stretch of an array, as a
     hierarchy's are). Where boxes meet is found on the device (`_box_pairs`), and
     each kind of mark is set by one launch a level (`_mark_rows`), whatever the
-    number of boxes. Only the box lists are on the host."""
+    number of boxes. Only the box lists are on the host. With ``own``, the boxes
+    themselves get their marks, not copies of them."""
     d = amr.dimension
     every = [box for pieces in levels for box in pieces]
     mine = [amr._boxes[level][amr._first[level]:amr._first[level] + len(pieces)]
@@ -808,7 +815,11 @@ def _with_marks(amr, levels):
     for pieces in levels:
         level = []
         for piece in pieces:
-            level.append(piece._with_ghosts(ghosts[k], check=False))
+            if own:
+                piece._ghosts, piece._ghosts_lost = ghosts[k], False
+            else:
+                piece = piece._with_ghosts(ghosts[k], check=False)
+            level.append(piece)
             k += 1
         out.append(level)
     return out

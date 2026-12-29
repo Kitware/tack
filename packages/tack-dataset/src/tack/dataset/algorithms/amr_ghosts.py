@@ -2084,7 +2084,7 @@ def _weighing(how, groups, g, level, count, device, dtype):
 
 def _average_level(amr, groups, level, how, values, dtype, onto=None):
     """``average_down``'s step onto ``level``, in place, onto its boxes of the mask
-    ``onto`` (all by default). ``how``: ``"average"``, ``"sum"``, ``"points"`` or
+    ``onto`` (all by default), which finer boxes cover whole. ``how``: ``"average"``, ``"sum"``, ``"points"`` or
     ``"first"``, a coarse cell taking the value of the fine cell at its low corner. Each group's pairs of a box and a finer box over it
     (`_down_pairs`) are its coarse cells' (points') rows, a thread a row; the fine
     values other groups hold are staged by them first, the pairs' fine cells
@@ -2180,7 +2180,7 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
                                      first_row, count, g, fine_values, writer,
                                      staged["values"], on)
                 continue
-            marks = _level_marks(groups, g, level, ncoarse, device)
+            marks = None if onto is not None else _level_marks(groups, g, level, ncoarse, device)
             marked = (1, marks) if marks is not None else (
                 0, _InOne(tack.zeros((1,), tack.u8), tack.zeros((1,), tack.i64)))
             for writer, first_row, count in launches:

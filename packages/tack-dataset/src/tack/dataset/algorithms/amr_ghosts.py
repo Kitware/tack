@@ -36,7 +36,12 @@ from tack.dataset.amr import AMRDataSet, _box_device, _mark
 from tack.dataset.carry import _point_values
 from tack.dataset.dataset import DataSet, Field, _split_key
 from tack.dataset.ghosts import Ghosts
-from tack.dataset.partitioned import agree, common_origin, field_units
+from tack.dataset.partitioned import (
+    PartitionedDataSet,
+    agree,
+    common_origin,
+    field_units,
+)
 from tack.dataset.spaces import H1, Constant, Values
 from tack.dataset.topology import StructuredTopology
 from tack.runtime.dispatch import backend_of
@@ -146,14 +151,37 @@ class _Fill:
                     dtype = values[0].dtype if values else tack.f32
                     parts = [*parts, tack.zeros((box["m"],), dtype)]
                 combined[g] = tack.concat(parts) if len(parts) > 1 else parts[0].copy()
-        self.plan.run(combined)
-        self.fill_groups(combined, combine)
+        self.run_joined(combined, combine)
         for g in blocks.local:
             if g in in_place or not self.boxes[g]["rows"]:
                 continue
             with blocks.device(g):
                 for i, start in zip(groups.members[g], groups.starts(g, self.kind)):
                     _copy_into(combined[g], int(start), values[i])
+
+    def run_wholes(self, wholes):
+        """``run`` of each group's boxes' values end to end, one array a group (a table's,
+        `_box_store`), in place."""
+        combined, copied = {}, []
+        for g, whole in zip(self.groups.blocks.local, wholes, strict=True):
+            m = self.boxes[g]["m"]
+            joined = arrays._joined_view([whole], m) if m else whole
+            if joined is None:                  # no room after them, as ``run``
+                with self.groups.blocks.device(g):
+                    joined = tack.concat([whole, tack.zeros((m,), whole.dtype)])
+                copied.append((g, whole))
+            combined[g] = joined
+        self.run_joined(combined)
+        for g, whole in copied:
+            if self.boxes[g]["rows"]:
+                with self.groups.blocks.device(g):
+                    _copy_into(combined[g], 0, whole)
+
+    def run_joined(self, combined, combine=True):
+        """``run`` of each group's buffer: its boxes' values end to end, then room for
+        its staged sources."""
+        self.plan.run(combined)
+        self.fill_groups(combined, combine)
 
     def fill_groups(self, combined, combine=True):
         """The fill's kernel on each group's buffer (``combined[g]``: the group's
@@ -245,16 +273,29 @@ class _Groups:
     gathered over ranks, every box's group and the start of its arrays (of
     ``extents``, cells and points) in its group's."""
 
-    def __init__(self, amr, extents, levels=None):
+    def __init__(self, amr, extents, levels=None, store=None):
         """``levels``: the levels whose boxes are members (all by default); the groups
-        are the devices of every box, so every rank makes the same blocks."""
-        d = amr.dimension
+        are the devices of every box, so every rank makes the same blocks. With the
+        hierarchy's table ``store`` (`_box_store`), read off it, with no ``pieces``
+        (nor ``devices``), its groups in the order of the table's devices; a box holds
+        as many cells and points as ``extents`` says either way."""
         # In bulk: each box's device from its marks (`_box_device`; ``DataSet.device``
         # searches every part), sizes by level in NumPy, members by index arrays.
         # Box by box this was 0.12 s of AMR-Wind's 15,598 boxes.
         devices, of_box, levels_of, ks, lengths = [], [], [], [], {"cells": [], "points": []}
         self.local, self.pieces, self.devices = [], [], []
+        self.store = store
+        self._found = {}
+        if store is not None:
+            devices = list(store.devices)
         for level, pieces in enumerate(amr.levels):
+            if store is not None:
+                if levels is not None and level not in levels:
+                    continue
+                at = slice(*store.level_starts[level:level + 2])
+                of_box.append(store.part_of[at])
+                self._add(amr, extents, level, at.stop - at.start, lengths, levels_of, ks)
+                continue
             if levels is not None and level not in levels:
                 for box in pieces:          # every box's device makes the groups
                     device = _box_device(box)
@@ -270,24 +311,24 @@ class _Groups:
                 self.pieces.append(box)
                 self.devices.append(device)
                 of_box.append(devices.index(device) if len(devices) > 1 else 0)
-            ext = extents[level][first:first + len(pieces)]
-            span = ext[:, 1, :d] - ext[:, 0, :d]
-            lengths["cells"].append(np.prod(span, axis=1))
-            lengths["points"].append(np.prod(span + 1, axis=1))
-            levels_of.append(np.full(len(pieces), level, np.int64))
+            self._add(amr, extents, level, len(pieces), lengths, levels_of, ks)
         self.blocks = tc.Blocks(devices, amr.world)
         gids = np.asarray(list(self.blocks.local), np.int64)
+        if store is not None:
+            of_box = np.concatenate(of_box) if of_box else np.zeros(0, np.int64)
         of_box = np.asarray(of_box, np.int64)
+        self._ids = np.concatenate(ks) if ks else np.zeros(0, np.int64)
         self._level = np.concatenate(levels_of) if levels_of else np.zeros(0, np.int64)
         self.members = {int(g): np.flatnonzero(of_box == n).tolist()
                         for n, g in enumerate(gids)}
         self._sizes = {kind: (np.concatenate(v).astype(np.int64) if v else
                               np.zeros(0, np.int64)) for kind, v in lengths.items()}
-        base = {kind: np.zeros(len(self.local), np.int64) for kind in lengths}
+        base = {kind: np.zeros(len(self._level), np.int64) for kind in lengths}
         for g, members in self.members.items():
             for kind in lengths:
                 counts = self._sizes[kind][members]
                 base[kind][members] = np.concatenate([[0], np.cumsum(counts)[:-1]])
+        self._first = list(amr._first)
         # Per level, over every rank's boxes in the hierarchy's order: group and starts.
         group_of = gids[of_box] if len(of_box) else np.zeros(0, np.int64)
         self.group, self.cell_base, self.point_base = [], [], []
@@ -298,6 +339,47 @@ class _Groups:
             self.group.append(every[:, 0])
             self.cell_base.append(every[:, 1])
             self.point_base.append(every[:, 2])
+
+    @staticmethod
+    def _add(amr, extents, level, count, lengths, levels_of, ks):
+        """This rank's ``count`` boxes of ``level``: their sizes, level and ids."""
+        d, first = amr.dimension, amr._first[level]
+        ks.append(first + np.arange(count))
+        ext = extents[level][first:first + count]
+        span = ext[:, 1, :d] - ext[:, 0, :d]
+        lengths["cells"].append(np.prod(span, axis=1))
+        lengths["points"].append(np.prod(span + 1, axis=1))
+        levels_of.append(np.full(count, level, np.int64))
+
+    def rows(self, g, boxes):
+        """Of ``boxes`` (each level's ``(n, 2, 3)``, every rank's), group ``g``'s members',
+        in order."""
+        members = np.asarray(self.members[g], np.int64)
+        return self._of(members, boxes)
+
+    def every(self, boxes):
+        """``rows`` of all of this rank's boxes, in the hierarchy's order."""
+        return self._of(np.arange(len(self._level)), boxes)
+
+    def _of(self, members, boxes):
+        levels, ks = self._level[members], self._ids[members]
+        out = np.empty((len(members), 2, 3), np.int64)
+        for level in np.unique(levels):
+            at = levels == level
+            out[at] = boxes[level][ks[at]]
+        return out
+
+    def forget(self):
+        """Lets go of the hierarchy's boxes: a fill, which a grown hierarchy keeps, needs
+        only where they are."""
+        self.pieces, self.store = [], None
+        self._found = {}
+
+    def once(self, what, make):
+        """``make()``, kept as ``what``: what the fields of a level share."""
+        if what not in self._found:
+            self._found[what] = make()
+        return self._found[what]
 
     def size(self, g, kind):
         return int(self._sizes[kind][self.members[g]].sum())
@@ -310,8 +392,15 @@ class _Groups:
         """The group's boxes of ``level``: their places in the hierarchy's order of this
         rank's boxes, and their global indices in the level."""
         members = np.asarray(self.members[g], np.int64)
-        places = members[self._level[members] == level].tolist()
-        return places, np.asarray([self.local[i][1] for i in places], np.int64)
+        places = members[self._level[members] == level]
+        return places.tolist(), self._ids[places]
+
+    def in_store(self, g, level, ids):
+        """Group ``g``'s place among the table's devices, and the table's rows of its
+        boxes of ``level``, the level's ``ids``."""
+        store = self.store
+        return list(self.blocks.local).index(g), \
+            store.level_starts[level] + ids - self._first[level]
 
 
 @tack.device_class
@@ -827,8 +916,7 @@ def _index_type(amr, groups, extents):
         span = ext[:, 1, :d] - ext[:, 0, :d]
         most = max(most, int((groups.cell_base[level] + np.prod(span, axis=1)).max()),
                    int((groups.point_base[level] + np.prod(span + 1, axis=1)).max()))
-    mine = [extents[level][k] for level, k in groups.local]
-    entries = sum(int(np.prod(e[1, :d] - e[0, :d] + 1)) for e in mine)
+    entries = int(groups._sizes["points"].sum())
     return tack.i32 if most + 9 * entries < 2**31 - 1 else tack.i64
 
 
@@ -940,19 +1028,50 @@ def _hidden_by_box(groups, hidden, kind):
 
 def amr_ghost_cells(amr, layers, fields):
     """``ghost_cells`` of an ``AMRDataSet``: each box grown by ``layers`` cells within
-    its level's domain, its ghosts filled from its siblings or the coarser level."""
+    its level's domain, its ghosts filled from its siblings or the coarser level. Of a
+    table (`_box_store`), a table."""
     grown = _grow(amr, layers, fields)
-    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden, grown.fills)
+    groups = grown.groups
+    marks = _grown_marks(amr, groups, grown.extents, grown.hidden, grown.fills)
+    if grown.store is not None:
+        store = _grown_store(amr, grown, marks)
+        groups.forget()
+        return AMRDataSet._grown(amr, None, grown.extents, int(layers), grown.fills, store)
+    ghosts = _by_box(groups, marks)
     # Only curvilinear boxes' positions need their hidden points, on the host.
-    hidden_points = _hidden_by_box(grown.groups, grown.hidden, "points") if grown.need else {}
+    hidden_points = _hidden_by_box(groups, grown.hidden, "points") if grown.need else {}
     d = amr.dimension
     none = np.zeros(0, np.int64)
     out = [[] for _ in range(amr.num_levels)]
     for i, level, k, piece, box, ext in grown.boxes:
-        out[level].append(_grown_box(piece, grown.groups.devices[i], box, ext, d,
+        out[level].append(_grown_box(piece, groups.devices[i], box, ext, d,
                                      grown.arrays[i], grown.names, grown.positions[i],
-                                     hidden_points.get(i, none), marks[i]))
+                                     hidden_points.get(i, none), ghosts[i]))
+    groups.forget()
     return AMRDataSet._grown(amr, out, grown.extents, int(layers), grown.fills)
+
+
+def _grown_store(amr, grown, marks):
+    """The grown boxes as a table: the hierarchy's (``grown.store``) with the grown
+    boxes' rows, and the fills' arrays and the ``marks`` (`_grown_marks`') as they are."""
+    from tack.dataset._box_store import BoxStore, StoredField
+
+    store, d = grown.store, amr.dimension
+    ext = grown.groups.every(grown.extents)
+    corners = store.corners.copy()
+    corners[:, :d] -= (store.boxes[:, 0, :d] - ext[:, 0, :d]) * store.spacing[:, :d]
+    span = ext[:, 1, :d] - ext[:, 0, :d]
+    reach = np.maximum((span + 1).prod(axis=1), 12 * span.prod(axis=1))
+    if not store.wide.all():                    # refused where i32 ids do not reach
+        ids.choose(tack.i32, int(reach[~store.wide].max()))
+    out = BoxStore(ext, store.level_starts, d, corners, store.spacing, store.dtype,
+                   store.frame, store.wide, store.devices, store.part_of)
+    for name, wholes in zip(grown.names, grown.arrays):
+        f = store.field(name)
+        out.fields.append(StoredField(f.name, f.space, f.on, f.unit, None, wholes))
+    groups = list(grown.groups.blocks.local)
+    out.marks = {kind: [marks[g][kind] for g in groups] for kind in ("cells", "points")}
+    return out
 
 
 def amr_ghost_box_set(amr, layers, fields):
@@ -981,31 +1100,29 @@ def amr_ghost_box_set(amr, layers, fields):
     grown = _grow(amr, layers, fields)
     if grown.need or len(grown.groups.blocks.local) > 1:
         raise NotImplementedError("a grown box set takes image boxes on one device a rank")
-    marks = _grown_ghosts(amr, grown.groups, grown.extents, grown.hidden, grown.fills)
-    if not grown.boxes:
+    groups, store = grown.groups, grown.store
+    marks = _grown_marks(amr, groups, grown.extents, grown.hidden, grown.fills)
+    if not len(groups._level):
         return box_set(amr, fields)                 # a rank without boxes: empty, its schema
     d = amr.dimension
-    rows, cells, levels, order = [], [], [], []
-    for i, level, k, piece, box, ext in grown.boxes:
-        c = piece.geometry.values
-        own, (low, high) = box[0].tolist(), ext.tolist()
-        origin = [o - (own[a] - low[a]) * c._spacing[a] if a < d else o - 0.0
-                  for a, o in enumerate(c._origin)]
-        dims = [high[a] - low[a] + 1 if a < d else 1 for a in range(3)]
-        rows.append((*origin, *c._spacing, *dims))
-        cells.append([max(n - 1, 1) if a < d else 1 for a, n in enumerate(dims)])
-        levels.append(level)
-        order.append(i)
-    pieces = [piece for _, _, _, piece, _, _ in grown.boxes]
-    device = grown.groups.devices[order[0]] if order else None
-    dtype = pieces[0].dtype if pieces else tack.get_default_float()
-    rows = np.asarray(rows, np.float64).reshape(-1, 9)
-    cells = np.asarray(cells, np.int64).reshape(-1, 3)
+    if store is not None:
+        images = np.concatenate([store.corners, store.spacing], axis=1)
+        first = store.box(0)
+    else:
+        images = np.asarray([(*c._origin, *c._spacing) for c in (
+            piece.geometry.values for _, _, _, piece, _, _ in grown.boxes)], np.float64)
+        first = grown.boxes[0][3]
+    device, dtype = groups.blocks.device(groups.blocks.local[0]), first.dtype
+    own, ext = groups.every(amr._boxes), groups.every(grown.extents)
+    images[:, :d] -= (own[:, 0, :d] - ext[:, 0, :d]) * images[:, 3:3 + d]
+    cells = np.ones((len(ext), 3), np.int64)
+    cells[:, :d] = ext[:, 1, :d] - ext[:, 0, :d]
+    dims = np.where(np.arange(3) < d, cells + 1, 1)
+    rows = np.concatenate([images, dims.astype(np.float64)], axis=1)
     with device:
         topology = BoxSetTopology(cells, d, device)
-        topology.box_levels = np.asarray(levels, np.int64)
-        topology.box_lo = np.asarray([ext[0] for _, _, _, _, _, ext in grown.boxes],
-                                     np.int64).reshape(-1, 3)
+        topology.box_levels = groups._level.copy()
+        topology.box_lo = ext[:, 0].copy()
         live = np.arange(3) < d
         points = np.prod(np.where(live, cells + 1, 1), axis=1)
         starts = np.concatenate([[0], np.cumsum(points)]).astype(np.int64)
@@ -1016,25 +1133,27 @@ def amr_ghost_box_set(amr, layers, fields):
             tack.array(rows[:, 3:6].reshape(-1).astype(dtype.numpy_dtype), dtype),
             tack.array(rows[:, 6:9].reshape(-1).astype(np.int64), tack.i64),
             tack.array(_buckets(starts, shift), tack.i64), shift, dtype)
-        data = DataSet(topology, positions, dtype=dtype, **pieces[0]._frame())
-        for name in grown.names:
-            field = pieces[0].fields[name]
+        data = DataSet(topology, positions, dtype=dtype, **first._frame())
+        for n, name in enumerate(grown.names):
+            field = first.fields[name]
             kind = _kind(field)
             if isinstance(field.space, Values):
                 space = Values(data, field.space.on)
             else:
                 space = Constant(data) if kind == "cells" else H1(data)
-            data.fields[name] = Field(space, arrays._joined(
-                [grown.arrays[i][name] for i in order]), field.unit)
-        data.ghosts = Ghosts(cells=arrays._joined([marks[i].cells for i in order]),
-                             points=arrays._joined([marks[i].points for i in order]))
+            data.fields[name] = Field(
+                space, grown.arrays[n][0] if store is not None else arrays._joined(
+                    [assembled[name] for assembled in grown.arrays]), field.unit)
+        whole = marks[groups.blocks.local[0]]
+        data.ghosts = Ghosts(cells=whole["cells"], points=whole["points"])
     return data
 
 
 class _Grown:
     """What ``_grow`` made: the groups and extents, the fills, the carried names, each
     box's filled arrays and (grids other than images) positions, the hidden places,
-    and ``boxes`` as ``(place, level, k, piece, box, extent)``."""
+    and ``boxes`` as ``(place, level, k, piece, box, extent)``. Of a table, ``store``,
+    ``arrays`` are each name's, one a group, and there are no ``boxes``."""
 
     def __init__(self, **parts):
         self.__dict__.update(parts)
@@ -1043,15 +1162,19 @@ class _Grown:
 def _grow(amr, layers, fields):
     """Every local box grown by ``layers`` cells within its level's domain and its
     arrays filled from its siblings or the coarser level (``_Grown``)."""
+    from tack.dataset._box_store import store_of
     from tack.dataset.algorithms.ghost_cells import _carried, _kind
 
     if amr.layers:
         raise ValueError("the hierarchy already has ghost cells; give ghost_cells the "
                          "hierarchy without them")
     d = amr.dimension
-    pieces = [box for _, box in amr]
+    # This rank's own table: what it says and sends to others is the same without.
+    store = store_of(amr)
+    pieces = [box for _, box in amr] if store is None else [store.box(0)]
     names = []
-    common_origin(amr._as_pieces(), "ghost_cells of an AMRDataSet",  # agreed in its gather
+    common_origin(PartitionedDataSet(pieces, amr.world),    # agreed in its gather
+                  "ghost_cells of an AMRDataSet",
                   check=lambda: names.extend(_carried(pieces, fields, "ghost_cells")),
                   units_of=lambda: field_units("ghost_cells of an AMRDataSet", pieces, names))
     extents = []
@@ -1061,19 +1184,36 @@ def _grow(amr, layers, fields):
         grown[:, 0, :d] = np.maximum(grown[:, 0, :d] - layers, lo[:d])
         grown[:, 1, :d] = np.minimum(grown[:, 1, :d] + layers, hi[:d])
         extents.append(grown)
-    groups = _Groups(amr, extents)
+    # Only grids other than images read positions (an image keeps its lattice), but
+    # an image box can be a source of their ghosts: all or none, over every rank.
+    need = any(amr.world._allgather(
+        any(not isinstance(piece.geometry.values, UniformCoordinates) for piece in pieces)))
+    if need and store is not None:          # another rank's grids read this one's positions
+        store, pieces = None, [box for _, box in amr]
+    groups = _Groups(amr, extents, store=store)
     cell_parts, point_parts, hidden = _ghost_parts(amr, groups, extents)
     fills = {"cells": _Fill(groups, "cells", cell_parts),
              "points": _Fill(groups, "points", point_parts)}
 
     # The grown boxes: own values placed, ghosts filled; positions too, for grids
     # whose positions are not an image's.
-    # Only grids other than images read positions (an image keeps its lattice), but
-    # an image box can be a source of their ghosts: all or none, over every rank.
-    need = any(amr.world._allgather(
-        any(not isinstance(piece.geometry.values, UniformCoordinates) for piece in pieces)))
-    grown_boxes, arrays_by_kind, positions = [], [], []
     grown = _GroupArrays(groups, fills)
+    # Each field's kind, as a rank with boxes knows it: a rank without any runs the
+    # same fills, with nothing of its own to put in them.
+    mine = [_kind(pieces[0].fields[name]) for name in names] if pieces else None
+    kinds = next((k for k in amr.world._allgather(mine) if k is not None), [])
+    if store is not None:
+        wholes = []
+        for name, kind in zip(names, kinds):
+            buffers = {}
+            for g, values in zip(groups.blocks.local, store.field(name).values):
+                with groups.blocks.device(g):
+                    buffers[g] = grown.place(g, name, kind, values, amr, extents)
+            fills[kind].run_joined(buffers)
+            wholes.append([buffer[:groups.size(g, kind)] for g, buffer in buffers.items()])
+        return _Grown(groups=groups, extents=extents, fills=fills, names=names, arrays=wholes,
+                      hidden=hidden, need=False, store=store)
+    grown_boxes, arrays_by_kind, positions = [], [], []
     # A device's boxes' values in one launch where they are views of one array.
     placed = [{} for _ in pieces]
     for name in names:
@@ -1100,19 +1240,13 @@ def _grow(amr, layers, fields):
                                         tack.vec3(piece.dtype)) if need else None)
         arrays_by_kind.append(assembled)
         grown_boxes.append((i, level, k, piece, box, ext))
-    # Each field's kind, as a rank with boxes knows it: a rank without any runs the
-    # same fills, with nothing of its own to put in them.
-    mine = [_kind(pieces[0].fields[name]) for name in names] if pieces else None
-    kinds = next((k for k in amr.world._allgather(mine) if k is not None), [])
     for i, kind in enumerate(kinds):
         fills[kind].run([arrays[names[i]] for arrays in arrays_by_kind])
     if need:
         fills["points"].run(positions)
     return _Grown(groups=groups, extents=extents, fills=fills, names=names,
                   arrays=arrays_by_kind, positions=positions, hidden=hidden, need=need,
-                  boxes=grown_boxes)
-
-
+                  boxes=grown_boxes, store=None)
 
 
 def _placed_host(values, kind, box, ext, d):
@@ -1173,36 +1307,52 @@ class _GroupArrays:
         box (one launch a box was 1.3 s of AMR-Wind's five levels)."""
         if kind is None or any(type(v) is not tack.Array or v.ndim != 1 for v in values):
             return None
-        groups, d = self.groups, amr.dimension
-        members = groups.members[g]
-        where = [groups.local[i] for i in members]
-        own = np.stack([amr._boxes[level][k] for level, k in where])
-        grown = np.stack([extents[level][k] for level, k in where])
-        extra = int(kind == "points")
-        sizes = np.ones((len(where), 3), np.int64)
-        sizes[:, :d] = own[:, 1, :d] - own[:, 0, :d] + extra
-        spans = np.ones((len(where), 3), np.int64)
-        spans[:, :d] = grown[:, 1, :d] - grown[:, 0, :d] + extra
-        if any(int(v.shape[0]) != int(n) for v, n in zip(values, sizes.prod(axis=1))):
+        own = self.groups.rows(g, amr._boxes)
+        sizes = _spans(own, amr.dimension, int(kind == "points"))
+        if any(int(v.shape[0]) != n for v, n in zip(values, sizes.prod(axis=1).tolist())):
             return None                     # an order-2 field's values go past its points
         joined = arrays._joined_view(values)
         if joined is None:
             return None
-        buffer = self.buffer(g, name, kind, joined.dtype)
-        if buffer.dtype != joined.dtype:
+        if self.buffer(g, name, kind, joined.dtype).dtype != joined.dtype:
             return None
-        offset = np.zeros((len(where), 3), np.int64)
-        offset[:, :d] = own[:, 0, :d] - grown[:, 0, :d]
+        buffer = self.place(g, name, kind, joined, amr, extents)
+        return buffer._row_views(np.append(self.groups.starts(g, kind),
+                                           self.groups.size(g, kind)))
+
+    def place(self, g, name, kind, joined, amr, extents):
+        """Group ``g``'s buffer for ``name``, its boxes' values, end to end in ``joined``,
+        placed in their grown extents."""
+        groups, d = self.groups, amr.dimension
+        buffer = self.buffer(g, name, kind, joined.dtype)
+        own, grown = groups.rows(g, amr._boxes), groups.rows(g, extents)
+        extra = int(kind == "points")
+        sizes, spans = _spans(own, d, extra), _spans(grown, d, extra)
         starts = groups.starts(g, kind).astype(np.int64)
         sources = np.concatenate([[0], np.cumsum(sizes.prod(axis=1))]).astype(np.int64)
         row_starts = np.concatenate([[0], np.cumsum(sizes[:, 1] * sizes[:, 2])]).astype(np.int64)
-        table = np.ascontiguousarray(np.concatenate([spans[:, :2], offset, sizes[:, :2]],
-                                                    axis=1))
+        table = np.ascontiguousarray(np.concatenate(
+            [spans[:, :2], _offsets(own, grown, d), sizes[:, :2]], axis=1))
         if row_starts[-1]:
-            _place_rows(int(row_starts[-1]), len(where), tack.array(row_starts, tack.i64),
+            _place_rows(int(row_starts[-1]), len(own), tack.array(row_starts, tack.i64),
                         tack.array(starts, tack.i64), tack.array(table, tack.i64),
                         tack.array(sources[:-1], tack.i64), joined, buffer)
-        return buffer._row_views(np.append(starts, groups.size(g, kind)))
+        return buffer
+
+
+def _spans(boxes, d, extra):
+    """Each box's cells (points, with ``extra`` 1) along each axis, 1 on an axis past
+    ``d``."""
+    out = np.ones((len(boxes), 3), np.int64)
+    out[:, :d] = boxes[:, 1, :d] - boxes[:, 0, :d] + extra
+    return out
+
+
+def _offsets(own, grown, d):
+    """Where each box starts in its grown extent."""
+    out = np.zeros((len(own), 3), np.int64)
+    out[:, :d] = own[:, 0, :d] - grown[:, 0, :d]
+    return out
 
 
 def _placed(values, kind, box, ext, d, out_of=None):
@@ -1262,7 +1412,7 @@ def _place_into(values, out, nx, ny, gx, gy, sx, sy, sz):
 
 def _grown_box(piece, device, box, ext, d, assembled, names, positions, hidden_points, ghosts):
     """The box grown to ``ext``: its topology, geometry and fields, with its marks
-    (``ghosts``, `_grown_ghosts`'); ``hidden_points`` its points nothing filled."""
+    (``ghosts``, `_grown_marks`'); ``hidden_points`` its points nothing filled."""
     from tack.dataset.algorithms.ghost_cells import _kind
 
     # Plain Python numbers, not NumPy's: a box is a few dozen of them, and NumPy's
@@ -1320,9 +1470,21 @@ _DUPLICATE = {"cells": Ghosts.DUPLICATECELL, "points": Ghosts.DUPLICATEPOINT}
 _HIDDEN = {"cells": Ghosts.HIDDENCELL, "points": Ghosts.HIDDENPOINT}
 
 
-def _grown_ghosts(amr, groups, extents, hidden, fills):
-    """Each local box's grown marks, ``{place: Ghosts}``, made on its group's device:
-    each kind of mark one array a group, its boxes' views of it in the group's
+def _by_box(groups, marks):
+    """Each box's `Ghosts`, ``{place: Ghosts}``: views of its group's (`_grown_marks`)."""
+    out = {}
+    for g in groups.blocks.local:
+        views = [marks[g][kind]._row_views(np.append(groups.starts(g, kind),
+                                                     groups.size(g, kind)))
+                 for kind in ("cells", "points")]
+        for i, cells, points in zip(groups.members[g], *views):
+            out[i] = Ghosts._assembled(cells, points)
+    return out
+
+
+def _grown_marks(amr, groups, extents, hidden, fills):
+    """The grown boxes' marks, ``{group: {"cells", "points"}}``, made on the group's
+    device: each kind of mark one array a group, its boxes' end to end in the group's
     order, as the constructor lays them out. One launch a kind places the boxes'
     own marks and marks their ghosts duplicates (`_grown_own_marks`); the refined
     bits are set where a finer box, coarsened, meets a grown box, by the
@@ -1333,35 +1495,27 @@ def _grown_ghosts(amr, groups, extents, hidden, fills):
     a source is hidden (`_hidden_sources`, through ``fills``). Only the box lists
     are on the host."""
     d = amr.dimension
-    out, wholes, any_hidden = {}, {}, {"cells": False, "points": False}
-    for g in groups.blocks.local:
-        members = groups.members[g]
-        if not members:
-            continue
-        where = [groups.local[i] for i in members]
-        own = np.stack([amr._boxes[level][k] for level, k in where])
-        grown = np.stack([extents[level][k] for level, k in where])
-        levels = np.asarray([level for level, _ in where])
-        views = {}
+    wholes, any_hidden = {}, {"cells": False, "points": False}
+    for p, g in enumerate(groups.blocks.local):
+        members = np.asarray(groups.members[g], np.int64)
+        own, grown = groups.rows(g, amr._boxes), groups.rows(g, extents)
+        levels = groups._level[members]
         with groups.blocks.device(g):
             for c, kind in enumerate(("cells", "points")):
                 extra = int(kind == "points")
-                sizes = np.ones((len(where), 3), np.int64)
-                sizes[:, :d] = own[:, 1, :d] - own[:, 0, :d] + extra
-                spans = np.ones((len(where), 3), np.int64)
-                spans[:, :d] = grown[:, 1, :d] - grown[:, 0, :d] + extra
-                offset = np.zeros((len(where), 3), np.int64)
-                offset[:, :d] = own[:, 0, :d] - grown[:, 0, :d]
+                sizes, spans = _spans(own, d, extra), _spans(grown, d, extra)
+                offset = _offsets(own, grown, d)
                 starts = np.concatenate([[0], np.cumsum(spans.prod(axis=1))]).astype(np.int64)
                 sources = np.concatenate([[0], np.cumsum(sizes.prod(axis=1))]).astype(np.int64)
                 whole = tack.empty(int(starts[-1]), tack.u8)
                 if len(whole):
-                    given = _joined_marks([getattr(groups.pieces[i].ghosts, kind, None)
-                                           for i in members], sources)
+                    given = (groups.store.marks[kind][p] if groups.store is not None else
+                             _joined_marks([getattr(groups.pieces[i].ghosts, kind, None)
+                                            for i in members], sources))
                     table = np.ascontiguousarray(np.concatenate([spans[:, :2], offset, sizes],
                                                                 axis=1))
                     row_starts = np.concatenate([[0], np.cumsum(spans[:, 1] * spans[:, 2])])
-                    _grown_own_marks(int(row_starts[-1]), len(where),
+                    _grown_own_marks(int(row_starts[-1]), len(own),
                                      tack.array(row_starts.astype(np.int64), tack.i64),
                                      tack.array(starts, tack.i64), tack.array(table, tack.i64),
                                      tack.array(sources, tack.i64), given, _DUPLICATE[kind],
@@ -1383,14 +1537,11 @@ def _grown_ghosts(amr, groups, extents, hidden, fills):
                 at = hidden[g][c]
                 if at.shape[0]:
                     _set_bits(at, _HIDDEN[kind], whole)
-                views[kind] = whole._row_views(starts)
                 wholes.setdefault(g, {})[kind] = whole
-        for n, i in enumerate(members):
-            out[i] = Ghosts._assembled(views["cells"][n], views["points"][n])
     for kind in ("cells", "points"):
         if any(amr.world._allgather(any_hidden[kind])):
             _hidden_sources(groups, fills[kind], kind, wholes)
-    return out
+    return wholes
 
 
 def _hidden_sources(groups, fill, kind, wholes):
@@ -1401,22 +1552,16 @@ def _hidden_sources(groups, fill, kind, wholes):
     marks do. The marks' hidden bits are filled as values are, as 0 or 1 by weight;
     collective, as the fill is."""
     bit = int(_HIDDEN[kind])
-    values, flags = [None] * len(groups.local), {}
+    flags = {}
     for g in groups.blocks.local:
-        members = groups.members[g]
         n = groups.size(g, kind)
         with groups.blocks.device(g):
-            m = fill.boxes[g]["m"]
-            buffer = arrays._with_room(tack.zeros((n + m,), tack.f32), m)
-            if members and n:
-                _bit_flags(wholes[g][kind], bit, buffer)
-                for i, view in zip(members, buffer._row_views(
-                        np.append(groups.starts(g, kind), n))):
-                    values[i] = view
-            flags[g] = buffer
-    fill.run(values)
+            flags[g] = tack.zeros((n + fill.boxes[g]["m"],), tack.f32)
+            if n:
+                _bit_flags(wholes[g][kind], bit, flags[g])
+    fill.run_joined(flags)
     for g in groups.blocks.local:
-        if groups.members[g] and groups.size(g, kind):
+        if groups.size(g, kind):
             with groups.blocks.device(g):
                 _flagged_bits(flags[g], bit, wholes[g][kind])
 
@@ -1526,16 +1671,23 @@ def _extrapolated(grid, hidden, dims):
 
 def amr_update_ghosts(amr, names):
     """``update_ghosts`` of a hierarchy ``ghost_cells`` made."""
+    from tack.dataset._box_store import store_of
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if amr._fills is None:
         raise ValueError("update_ghosts needs the hierarchy ghost_cells made, which keeps "
                          "the exchanges")
-    layout_boxes = [box for _, box in amr]
+    store = store_of(amr)               # this rank's: what is said to others is the same
+    layout_boxes = [box for _, box in amr] if store is None else []
     values = {name: [] for name in names}
 
     def check():
         kinds = {}
+        if store is not None:
+            for name in names:
+                stored = store.field(name)
+                kinds[name], values[name] = stored.on, stored.values
+            return kinds
         for name in names:
             for box in layout_boxes:
                 field = box.fields[name]
@@ -1555,7 +1707,11 @@ def amr_update_ghosts(amr, names):
             raise TypeError(f"update_ghosts refreshes a field on one kind of entity; "
                             f"{name!r} is on {sorted(kinds)}")
         if kinds:
-            amr._fills[kinds.pop()].run(values[name])
+            fill = amr._fills[kinds.pop()]
+            if store is None:
+                fill.run(values[name])
+            else:
+                fill.run_wholes(values[name])
 
 
 # -- fine onto coarse -----------------------------------------------------------------
@@ -1592,6 +1748,7 @@ def average_down(amr, field):
         between, so give such a field as a density, or on cells. Or if a
         refinement ratio gives a coarse cell too many fine cells.
     """
+    from tack.dataset._box_store import store_of
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if not isinstance(amr, AMRDataSet):
@@ -1600,8 +1757,19 @@ def average_down(amr, field):
     used = {k for level in range(amr.num_levels - 1)
             if len(amr._boxes[level + 1]) and len(amr._boxes[level]) for k in (level, level + 1)}
 
+    store = store_of(amr)               # this rank's: what is said to others is the same
+
     def check():
         found, extents, integral = set(), set(), False
+        if store is not None:
+            of = store.field(field)
+            taking = any(store.level_starts[k + 1] > store.level_starts[k] for k in used)
+            code = arrays.dtype_of(of.values[0]).numpy_dtype.kind
+            if taking and code not in ("f", "i", "u"):
+                raise TypeError(f"average_down averages floating-point values of explicit "
+                                f"arrays; {field!r} is not one")
+            return ({of.on}, {of.kind.extent if of.kind is not None else None},
+                    taking and code != "f")
         for level, box in amr:
             found.add(_kind(box.fields[field]))
             given = box.fields[field].kind
@@ -1640,13 +1808,18 @@ def average_down(amr, field):
                         f"only of an extensive cell field; {field!r} is integers and not "
                         f"extensive")
     how = "points" if kind == "points" else ("sum" if extensive else "average")
-    dtype = next((box.fields[field].values.dtype for _, box in amr), None)
+    if store is not None:
+        stored = store.field(field)
+        dtype = stored.values[0].dtype
+    else:
+        dtype = next((box.fields[field].values.dtype for _, box in amr), None)
     for level in range(amr.num_levels - 2, -1, -1):
         if not len(amr._boxes[level + 1]) or not len(amr._boxes[level]):
             continue                         # nothing finer to average onto this level
         # Only this level's boxes and the next finer level's take part.
-        groups = _Groups(amr, amr._extents, levels=(level, level + 1))
-        values = [box.fields[field].values for box in groups.pieces]
+        groups = _Groups(amr, amr._extents, levels=(level, level + 1), store=store)
+        values = stored if store is not None else [box.fields[field].values
+                                                   for box in groups.pieces]
         _average_level(amr, groups, level, how, values, dtype)
 
 
@@ -1677,17 +1850,22 @@ _J, _S, _QLO, _QHI, _FLO, _FN, _AT, _FIRST, _END = (
 _COLUMNS = 16
 
 
-def _down_pairs(amr, level, kind):
-    """Every box of ``level`` and box of ``level + 1`` over some of its cells (points),
-    by coarse box then fine box, on the host and the same on every rank: ``(j, s,
-    qlo, qhi, flo, fn)``, the pairs' boxes, covered coarse cells (points) and the
-    entries a pair stages (`_COLUMNS`)."""
+def _down_pairs(amr, level, how, onto=None):
+    """Every box of ``level`` (those of the mask ``onto``) and box of ``level + 1`` over
+    some of its cells (points), by coarse box then fine box, on the host and the same
+    on every rank: ``(j, s, qlo, qhi, flo, fn)``, the pairs' boxes, covered coarse
+    cells (points) and the entries a pair stages (`_COLUMNS`). For ``"first"`` the
+    cells are those whose low corner's fine cell the fine box holds, ``[lo, hi]``
+    as points are."""
     d = amr.dimension
-    points = kind == "points"
+    points = how in ("points", "first")
     r = _ratio3(amr, level)
     coarse = np.asarray(amr._boxes[level], np.int64).reshape(-1, 2, 3).copy()
     fine = np.asarray(amr._boxes[level + 1], np.int64).reshape(-1, 2, 3)
-    if points:      # the coarse points a fine box holds: on its points, every r
+    if how == "first":      # the coarse cells whose first fine cell a fine box holds
+        lo, hi = -(-fine[:, 0] // r), -(-fine[:, 1] // r) - 1
+        coarse[:, 1] -= 1
+    elif points:    # the coarse points a fine box holds: on its points, every r
         lo, hi = -(-fine[:, 0] // r), fine[:, 1] // r
     else:           # the coarse cells a fine box's cells are in
         lo, hi = fine[:, 0] // r, -(-fine[:, 1] // r)
@@ -1702,7 +1880,10 @@ def _down_pairs(amr, level, kind):
             if found.count:
                 j = found.first.numpy()[:found.count].astype(np.int64)
                 s = kept[found.second.numpy()[:found.count]]
-    order = np.lexsort((s, j))
+    if onto is not None:
+        kept = onto[j]
+        j, s = j[kept], s[kept]
+    order = np.argsort(j * max(len(fine), 1) + s)       # by j, then s
     j, s = j[order], s[order]
     qlo = np.maximum(coarse[j, 0], lo[s])
     qhi = np.minimum(coarse[j, 1], hi[s])
@@ -1946,10 +2127,49 @@ def _down_cells(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, 
 
 
 @tack.kernel
+def _down_whole_cells(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, nrows,
+                      values, out, how, marked, marks):
+    # As _down_cells, where each pair's fine box holds every fine cell of the pair's
+    # coarse cells, on this device: they are read in place, x fastest, with no search.
+    for t in range(nrows):
+        row = first_row + t
+        k = _entry(row_starts, npairs, row)
+        j = pairs[k, _J]
+        s = pairs[k, _S]
+        lo0 = pairs[k, _QLO]
+        nx = pairs[k, _QHI] - lo0
+        ny = pairs[k, _QHI + 1] - pairs[k, _QLO + 1]
+        local = row - row_starts[k]
+        q1 = pairs[k, _QLO + 1] + local % ny
+        q2 = pairs[k, _QLO + 2] + local // ny
+        f0 = lo0 * r0
+        f1 = q1 * r1
+        f2 = q2 * r2
+        first = fine.at(s, f0, f1, f2, 0)
+        along1 = fine.at(s, f0, f1 + 1, f2, 0) - first
+        along2 = fine.at(s, f0, f1, f2 + 1, 0) - first
+        start = coarse.at(j, lo0, q1, q2, 0)
+        for i in range(nx):
+            at = start + i
+            if marked == 0 or (tack.i32(marks.get(j, at)) & _REFINED) != 0:
+                cell = first + i * r0
+                total, measure = how.weigh(values.get(s, cell), s, cell)
+                for k2 in range(r2):
+                    for k1 in range(r1):
+                        e = cell + k2 * along2 + k1 * along1
+                        for k0 in range(1 if k1 + k2 == 0 else 0, r0):
+                            term, part = how.weigh(values.get(s, e + k0), s, e + k0)
+                            total += term
+                            measure += part
+                out.put(j, at, how.result(total, measure))
+
+
+@tack.kernel
 def _down_points(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, nrows, g,
-                 values, out, staged):
+                 values, out, staged, on):
     # A thread a row (along x) of a pair's covered coarse points: a point whose
     # lowest fine box holding it is the pair's takes the fine point's value there.
+    # With ``on`` 0, coarse cells: each takes its low corner's fine cell's.
     for t in range(nrows):
         row = first_row + t
         k = _entry(row_starts, npairs, row)
@@ -1966,10 +2186,10 @@ def _down_points(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row,
             f0 = q0 * r0
             f1 = q1 * r1
             f2 = q2 * r2
-            if fine.find(f0, f1, f2, 1, -1, fine.big) == s:
-                at = coarse.at(j, q0, q1, q2, 1)
+            if fine.find(f0, f1, f2, on, -1, fine.big) == s:
+                at = coarse.at(j, q0, q1, q2, on)
                 if fine.group[s] == g:
-                    out.put(j, at, values.get(s, fine.at(s, f0, f1, f2, 1)))
+                    out.put(j, at, values.get(s, fine.at(s, f0, f1, f2, on)))
                 else:
                     out.put(j, at, staged[pairs[k, _AT] + local * nx + i])
 
@@ -1996,9 +2216,9 @@ def _stage_cells(fine, pairs, row_starts, npairs, nrows, values, how, out, out_m
 
 
 @tack.kernel
-def _stage_points(fine, r0, r1, r2, pairs, row_starts, npairs, nrows, values, out):
+def _stage_points(fine, r0, r1, r2, pairs, row_starts, npairs, nrows, values, out, on):
     # A thread a row (along x) of a pair's coarse points another group takes: the
-    # fine point's value at each.
+    # fine point's value at each (with ``on`` 0, coarse cells: `_down_points`).
     for row in range(nrows):
         k = _entry(row_starts, npairs, row)
         s = pairs[k, _S]
@@ -2010,7 +2230,7 @@ def _stage_points(fine, r0, r1, r2, pairs, row_starts, npairs, nrows, values, ou
         first = pairs[k, _AT] + local * nx
         for i in range(nx):
             q0 = pairs[k, _FLO] + i
-            out[first + i] = values.get(s, fine.at(s, q0 * r0, q1 * r1, q2 * r2, 1))
+            out[first + i] = values.get(s, fine.at(s, q0 * r0, q1 * r1, q2 * r2, on))
 
 
 def _boxes_of(parts, ids, count, device, dtype):
@@ -2036,10 +2256,25 @@ def _boxes_of(parts, ids, count, device, dtype):
         return _InTable(table, tack.array(member, tack.i64)), False
 
 
+def _stored(groups, g, level, ids, count, device, wholes, on, dtype):
+    """Group ``g``'s boxes of ``level`` (the level's ``ids``, of ``count``) read by box from
+    the table's ``wholes``, an array a device, of ``dtype``."""
+    base = np.full(max(count, 1), -1, np.int64)
+    with device:
+        if not len(ids):
+            return _InOne(tack.zeros((1,), dtype), tack.zeros((1,), tack.i64))
+        p, rows = groups.in_store(g, level, ids)
+        base[ids] = groups.store.base[on][rows]
+        return _InOne(wholes[p], tack.array(base, tack.i64))
+
+
 def _level_marks(groups, g, level, count, device):
     """The cell marks of group ``g``'s boxes of ``level`` read by box (`_boxes_of`), or
     None where a box of the group has none or lost them, whose cells are then all
     searched."""
+    if groups.store is not None:
+        return _stored(groups, g, level, groups.boxes(g, level)[1], count, device,
+                       groups.store.marks["cells"], "cells", tack.u8)
     pieces = [groups.pieces[i] for i in groups.members[g]]
     if not pieces or any(p.ghosts is None or p._ghosts_lost for p in pieces):
         return None
@@ -2054,8 +2289,15 @@ def _weighing(how, groups, g, level, count, device, dtype):
     if how == "sum":
         return _Sum()
     places, ids = groups.boxes(g, level)
-    boxes = [groups.pieces[i] for i in places]
     scalar = getattr(dtype, "scalar_dtype", dtype)
+    if groups.store is not None:
+        volumes = np.zeros(max(count, 1), np.float64)
+        spacing = groups.store.spacing[groups.in_store(g, level, ids)[1]]
+        volumes[ids] = np.prod(spacing[:, :groups.store.d], axis=1)
+        with device:
+            measures = _PerBox(tack.array(volumes.astype(scalar.numpy_dtype), scalar))
+        return _Average(measures, _same)
+    boxes = [groups.pieces[i] for i in places]
     with device:
         if all(isinstance(b.geometry.values, UniformCoordinates) for b in boxes):
             volumes = np.zeros(max(count, 1), np.float64)
@@ -2073,20 +2315,25 @@ def _weighing(how, groups, g, level, count, device, dtype):
     return _Average(measures, rounded)
 
 
-def _average_level(amr, groups, level, how, values, dtype):
-    """``average_down``'s step onto ``level``, in place (``how``: ``"average"``,
-    ``"sum"`` or ``"points"``). Each group's pairs of a box and a finer box over it
+def _average_level(amr, groups, level, how, values, dtype, onto=None):
+    """``average_down``'s step onto ``level``, in place, onto its boxes of the mask
+    ``onto`` (all by default), which finer boxes cover whole. ``how``: ``"average"``, ``"sum"``, ``"points"`` or
+    ``"first"``, a coarse cell taking the value of the fine cell at its low corner.
+    ``values``: each of the groups' boxes' arrays, or the field in their table (a
+    `StoredField`). Each group's pairs of a box and a finer box over it
     (`_down_pairs`) are its coarse cells' (points') rows, a thread a row; the fine
     values other groups hold are staged by them first, the pairs' fine cells
     (points) alone, and sent."""
     blocks, extents, d = groups.blocks, amr._extents, amr.dimension
-    points = how == "points"
-    kind = "points" if points else "cells"
+    points = how in ("points", "first")         # one fine value each, not a sum
+    on = 1 if how == "points" else 0
     r = _ratio3(amr, level)
     if not points and int(np.prod(r[:d])) > int(_MOST_FINE):
         raise ValueError(f"average_down takes refinement ratios of at most {int(_MOST_FINE)} "
                          f"fine cells a coarse cell, not {tuple(r[:d])}")
-    pairs = _down_pairs(amr, level, kind)
+    # The same for every field averaged one way (a sum's and an average's cells are).
+    which = (level, how if points else "cells", onto is not None)
+    pairs = groups.once(("pairs", *which), lambda: _down_pairs(amr, level, how, onto))
     of_coarse = groups.group[level][pairs[0]]
     of_fine = groups.group[level + 1][pairs[1]]
     crossing = bool((of_coarse != of_fine).any())
@@ -2097,7 +2344,11 @@ def _average_level(amr, groups, level, how, values, dtype):
         device = blocks.device(g)
         table = _tables(amr, groups, extents, g)
         places, ids = groups.boxes(g, level + 1)
-        fine_values = _boxes_of([values[i] for i in places], ids, nfine, device, dtype)[0]
+        if groups.store is not None:
+            fine_values = _stored(groups, g, level + 1, ids, nfine, device, values.values,
+                                  values.on, dtype)
+        else:
+            fine_values = _boxes_of([values[i] for i in places], ids, nfine, device, dtype)[0]
         weighing = None if points else _weighing(how, groups, g, level + 1, nfine, device,
                                                  dtype)
         state[g] = (table, fine_values, weighing)
@@ -2116,7 +2367,7 @@ def _average_level(amr, groups, level, how, values, dtype):
             fine = table(level + 1)
             if points:
                 _stage_points(fine, *map(int, r), rows_d, starts_d, len(sent),
-                              int(row_starts[-1]), fine_values, out)
+                              int(row_starts[-1]), fine_values, out, on)
             else:
                 _stage_cells(fine, rows_d, starts_d, len(sent), int(row_starts[-1]),
                              fine_values, weighing, out, measures)
@@ -2136,11 +2387,22 @@ def _average_level(amr, groups, level, how, values, dtype):
             continue
         device = blocks.device(g)
         table, fine_values, weighing = state[g]
-        staged_pairs = np.flatnonzero((of_coarse == g) & (of_fine != g))
-        at = np.full(len(pairs[0]), -1, np.int64)
-        at[staged_pairs] = _staged_at(staged_pairs, of_fine, pairs)[0]
-        rows = _pair_rows(mine, pairs, at[mine])
-        row_starts = _row_starts(rows, len(mine), points)
+
+        def of_group(g=g, mine=mine, device=device):
+            staged_pairs = np.flatnonzero((of_coarse == g) & (of_fine != g))
+            at = np.full(len(pairs[0]), -1, np.int64)
+            at[staged_pairs] = _staged_at(staged_pairs, of_fine, pairs)[0]
+            rows = _pair_rows(mine, pairs, at[mine])
+            row_starts = _row_starts(rows, len(mine), points)
+            # Whether each pair's fine box holds all of its coarse cells' fine cells.
+            _, _, qlo, qhi, flo, fn = (p[mine] for p in pairs)
+            whole = not points and not len(staged_pairs) and bool(
+                (flo == qlo * r)[:, :d].all() and (fn == (qhi - qlo) * r)[:, :d].all())
+            with device:
+                return rows, row_starts, tack.array(rows, tack.i64), \
+                    tack.array(row_starts, tack.i64), whole
+
+        rows, row_starts, rows_d, starts_d, whole = groups.once(("rows", g, *which), of_group)
         coarse_places, coarse_ids = groups.boxes(g, level)
         with device:
             got = [received[g][source] for source in sorted(received.get(g, {}))]
@@ -2149,12 +2411,15 @@ def _average_level(amr, groups, level, how, values, dtype):
                              got[0][name] if got else
                              tack.zeros((1,), dtype if name == "values" else scalar))
                       for name in names}
-            rows_d = tack.array(rows, tack.i64)
-            starts_d = tack.array(row_starts, tack.i64)
             coarse = table(level)
             fine = table(level + 1)
-            parts = [values[i] for i in coarse_places]
-            out, joined = _boxes_of(parts, coarse_ids, ncoarse, device, dtype)
+            if groups.store is not None:
+                joined = True
+                out = _stored(groups, g, level, coarse_ids, ncoarse, device, values.values,
+                              values.on, dtype)
+            else:
+                parts = [values[i] for i in coarse_places]
+                out, joined = _boxes_of(parts, coarse_ids, ncoarse, device, dtype)
             if joined:
                 launches = [(out, 0, int(row_starts[-1]))]
             else:           # a launch a coarse box, writing its own array
@@ -2168,13 +2433,16 @@ def _average_level(amr, groups, level, how, values, dtype):
                     if count:
                         _down_points(coarse, fine, *map(int, r), rows_d, starts_d, len(mine),
                                      first_row, count, g, fine_values, writer,
-                                     staged["values"])
+                                     staged["values"], on)
                 continue
-            marks = _level_marks(groups, g, level, ncoarse, device)
+            marks = None if onto is not None else _level_marks(groups, g, level, ncoarse, device)
             marked = (1, marks) if marks is not None else (
                 0, _InOne(tack.zeros((1,), tack.u8), tack.zeros((1,), tack.i64)))
             for writer, first_row, count in launches:
-                if count:
+                if count and whole:
+                    _down_whole_cells(coarse, fine, *map(int, r), rows_d, starts_d, len(mine),
+                                      first_row, count, fine_values, writer, weighing, *marked)
+                elif count:
                     _down_cells(coarse, fine, *map(int, r), rows_d, starts_d, len(mine),
                                 first_row, count, g, fine_values, writer, weighing,
                                 staged["values"], staged.get("measures", staged["values"]),

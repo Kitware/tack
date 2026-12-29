@@ -69,6 +69,7 @@ an image: its positions are computed from its origin and spacing, never stored.
 | `vtkPartitionedDataSet` | `PartitionedDataSet`, piece by piece |
 | `vtkPartitionedDataSetCollection` | a `dict` of `PartitionedDataSet`s, by block name |
 | `vtkOverlappingAMR` | `AMRDataSet` ([AMR and octrees](../data/amr-and-octrees.md)) |
+| `vtkNonOverlappingAMR` | `AMRDataSet`, the coarser boxes under its blocks added; `dataset_to_vtk(amr, leaves=True)` gives the blocks back |
 | `vtkHyperTreeGrid` | `OctreeDataSet` |
 | `vtkCellGrid` | `DataSet` with `H1`, `L2` and `Constant` fields (below) |
 
@@ -420,6 +421,12 @@ box their answers would mislead: ids repeated from level to level, paths
 ending where a finer box begins. Over MPI ranks, each rank holds its own blocks, the others'
 empty, as VTK spreads a hierarchy, and the ranks convert it together
 (`vtk_to_dataset(amr, world=...)` does the same).
+
+A `vtkNonOverlappingAMR`, a hierarchy's leaves alone, works in the same places.
+Tack adds the coarser boxes the algorithms need and keeps them to itself: an
+algorithm that gives a hierarchy gives a `vtkNonOverlappingAMR` of the input's
+blocks, and the partitioned datasets of the others hold the leaves' pieces.
+Its blocks are axis-aligned images.
 
 <!-- tack-check: vtk-pipeline-amr -->
 ```python

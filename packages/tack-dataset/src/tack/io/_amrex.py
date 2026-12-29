@@ -156,7 +156,7 @@ def select_fields(names, fields, vectors):
     selected = {}
     for name in fields:
         if name not in names and name not in groups:
-            raise KeyError(f"unknown AMReX field {name!r}; available: {[*names, *groups]}")
+            raise KeyError(f"unknown field {name!r}; available: {[*names, *groups]}")
         selected[name] = groups.get(name, (name,))
     return selected
 

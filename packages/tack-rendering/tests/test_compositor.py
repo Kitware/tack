@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: Copyright (c) Kitware Inc.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""The ordered compositor: radix-kr over sparse, interlaced pictures, against the
+serial composite, in one process (every piece a participant) and over MPI ranks."""
+
+import os
+
+import _compositing_cases as cases
+import numpy as np
+import pytest
+
+import tack
+from tack import communication as tc
+from tack.rendering._compositor import (
+    _factors,
+    _schedule,
+    _smooth,
+    composite_ordered,
+    composite_reentrant,
+)
+
+pytestmark = pytest.mark.quick
+
+W, H = 97, 61
+
+
+@pytest.fixture
+def cpu():
+    tack.set_default_device("cpu")
+    return tack.device("cpu")
+
+
+def test_the_schedule_folds_what_small_groups_cannot_take():
+    assert [_smooth(n) for n in (1, 7, 11, 13, 16, 17, 22)] == [1, 7, 10, 12, 16, 16, 21]
+    assert _factors(16) == [8, 2] and _factors(12) == [6, 2] and _factors(7) == [7]
+    folds, members, groups = _schedule(13)
+    assert folds == 1 and members[:3] == [0, 2, 3] and groups == [6, 2]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 5, 7, 8, 9, 12, 13, 17])
+@pytest.mark.parametrize("interlace", [True, False])
+def test_blend_matches_the_serial_composite(cpu, count, interlace):
+    every = cases.pieces(count, W, H, seed=count)
+    stats = {}
+    got = composite_ordered(tc.World(), [p[:3] for p in every], (W, H), cpu,
+                            interlace=interlace, tile=16, merge=False, stats=stats)
+    assert np.abs(got - cases.blended(every)).max() < 1e-6
+    assert stats["rounds"] == len(_schedule(count)[2]) + (_schedule(count)[0] > 0)
+
+
+@pytest.mark.parametrize("count", [1, 3, 9, 13])
+def test_zbuffer_takes_the_nearest(cpu, count):
+    every = cases.pieces(count, W, H, seed=count)
+    colour, depth = composite_ordered(tc.World(), every, (W, H), cpu, mode="zbuffer",
+                                      merge=False, tile=16)
+    expected, z = cases.nearest(every)
+    assert np.abs(colour - expected).max() < 1e-6 and np.abs(depth - z).max() < 1e-6
+
+
+def test_sparse_and_dense_pictures_composite_alike(cpu):
+    """A piece given the whole view as its rect, on the device, against its own rect:
+    empty tiles are dropped either way."""
+    every = cases.pieces(6, W, H, seed=4)
+    whole = [(p, tack.array(pic.reshape(-1, 4), tack.vec4(tack.f32)), None)
+             for p, pic, _, _ in every]
+    a = composite_ordered(tc.World(), whole, (W, H), cpu, merge=False)
+    b = composite_ordered(tc.World(), [p[:3] for p in every], (W, H), cpu, merge=False)
+    np.testing.assert_array_equal(a, b)
+
+
+def test_no_pieces_and_bad_arguments(cpu):
+    assert not composite_ordered(tc.World(), [], (W, H), cpu).any()
+    piece = cases.pieces(1, W, H)[0]
+    with pytest.raises(ValueError, match="share a place"):
+        composite_ordered(tc.World(), [piece[:3], piece[:3]], (W, H), cpu, merge=False)
+    with pytest.raises(ValueError, match="mode"):
+        composite_ordered(tc.World(), [], (W, H), cpu, mode="max")
+    with pytest.raises(ValueError, match="to is a rank"):
+        composite_ordered(tc.World(), [], (W, H), cpu, to=1)
+
+
+def test_over_mpi_ranks(mpiexec):
+    """On 2 and 3 ranks, pieces dealt round-robin (several participants a rank, the
+    last rank none), merged runs, blend to rank 0 and z-buffer to every rank
+    (``_compositor_mpi.py``)."""
+    script = os.path.join(os.path.dirname(__file__), "_compositor_mpi.py")
+    for ranks in (2, 3):
+        done = mpiexec(ranks, script)
+        assert done.returncode == 0 and "ok" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 5, 9, 13])
+@pytest.mark.parametrize("interlace", [True, False])
+def test_reentrant_merges_every_pieces_fragments_by_depth(cpu, count, interlace):
+    """Each piece's fragments interleave with the others' along a ray: merged by
+    depth over radix-kr, the serial front-to-back blend of them all."""
+    w, h = 37, 23
+    every = cases.fragment_pieces(count, w, h, seed=count)
+    pieces = [(cases.recorded(lists, w, h), None) for lists in every]
+    stats = {}
+    got = composite_reentrant(tc.World(), pieces, (w, h), cpu, interlace=interlace, tile=16,
+                              stats=stats)
+    np.testing.assert_allclose(got, cases.merged(every, w, h), atol=1e-6)
+    assert stats["fragments"] == sum(len(f) for lists in every for f in lists)
+
+
+def test_reentrant_with_no_fragments(cpu):
+    assert not composite_reentrant(tc.World(), [], (8, 5), cpu).any()

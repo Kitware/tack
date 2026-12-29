@@ -4,7 +4,7 @@
 """Volume renderers: a sampler, its macrocells, and the march that draws them.
 
 ``VolumeRenderer`` holds what every volume renders from (a sampler with
-``sample(p, first, stop)``, its bounds, its finest cell, its macrocells and their
+``sample(p, first, stop, hint)``, its bounds, its finest cell, its macrocells and their
 value and level ranges) and ``render`` draws a picture of it. ``AMRRenderer`` makes
 those from an ``AMRDataSet``'s cell field.
 
@@ -26,6 +26,7 @@ from tack.rendering._amr import _macro_grid, _sub_grids, amr_tents
 from tack.rendering._march import (
     _rays,
     _table_range,
+    going_on,
     macro_words,
     march,
     ray_coefficients,
@@ -33,6 +34,14 @@ from tack.rendering._march import (
     transfer_table,
     visible,
 )
+
+#: The first round's budget, in steps a ray, where ``render`` is given none and the
+#: renderer has not yet measured a round.
+_FIRST_BUDGET = 8
+#: The milliseconds a round's launch aims at by default.
+ROUND_MS = 50.0
+#: How often, in milliseconds, ``render`` calls ``progress`` by default.
+PROGRESS_MS = 250.0
 
 __all__ = ["AMRRenderer", "VolumeRenderer", "blend", "perspective", "vtk_table", "vtk_view"]
 
@@ -188,10 +197,11 @@ class VolumeRenderer:
     Parameters
     ----------
     sampler : object
-        A device class with ``sample(p, first, stop)``, which returns the
-        value at ``p``, the size of the data there (the march's step is
-        ``sample_distance`` of it), and 1 where any data reaches ``p`` (0 in
-        empty space, which shows nothing).
+        A device class with ``sample(p, first, stop, hint)``, which returns
+        the value at ``p``, the size of the data there (the march's step is
+        ``sample_distance`` of it), 1 where any data reaches ``p`` (0 in
+        empty space, which shows nothing), and the hint the ray's next sample
+        is given (-1 at its first; ``march``).
     bounds : tuple of float
         The volume's box, ``(x0, x1, y0, y1, z0, z1)``.
     cell : float
@@ -234,6 +244,9 @@ class VolumeRenderer:
         self._open_upper = 0
         self.extent = self.bounds if extent is None else tuple(float(v) for v in extent)
         self.cell = float(cell)
+        #: The smallest cell, which bounds a ray's steps (``_most_steps``): ``cell``,
+        #: unless a subclass's cells are smaller than its unit (a mesh's median).
+        self.finest = self.cell
         self.grid = grid
         self.lows, self.highs = lows, highs
         self.device = tack.device(device) if isinstance(device, str) else (
@@ -246,6 +259,10 @@ class VolumeRenderer:
         self._words = (None, None)
         #: Rays the last render stopped short of their end (``_most_steps``).
         self.truncated = 0
+        #: Whether ``stop`` gave the last render up before every ray reached its end.
+        self.interrupted = False
+        #: Ray-steps a millisecond the last first round took, for the next one's budget.
+        self._rate = None
         #: The last render's parts in ms: the rays and the tables (``rays_ms``), the
         #: march (``march_ms``), the read or the blend.
         self.timings = {}
@@ -268,8 +285,12 @@ class VolumeRenderer:
         return
 
     def _march(self, view, size, table, lo, hi, depth, sample_distance, unit_distance,
-               min_step, jitter, divide, region):
-        """The picture as a device array of ``w * h`` RGBA."""
+               min_step, jitter, divide, region, budget=None, round_ms=ROUND_MS, stop=None,
+               deadline=None, between=None):
+        """The picture as a device array of ``w * h`` RGBA, marched in rounds of
+        bounded launches (``_rounds``), or in one launch where ``budget`` and
+        ``round_ms`` are both ``None``; ``deadline`` (a ``time.perf_counter()``) and
+        ``between`` (called with the picture after each round) as ``_rounds``."""
         t0 = time.perf_counter()
         w, h = (int(v) for v in size)
         count = w * h
@@ -291,8 +312,10 @@ class VolumeRenderer:
             # The region misses the volume on some axis: nothing to march.
             with self.device:
                 out = tack.zeros((count,), tack.vec4(tack.f32))
-            self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0}
+            self.timings = {"rays_ms": 1000 * (time.perf_counter() - t0), "march_ms": 0.0,
+                            "rounds": 0}
             self.truncated = 0
+            self.interrupted = False
             return out
         coefficients, relative = ray_coefficients(view, self.extent, self.sample_origin,
                                                   box)
@@ -327,27 +350,108 @@ class VolumeRenderer:
             asked = divide if sub is not None else -1
             if sub is not None and min_step >= min(self.grid["size"]) / (1 << divide):
                 asked = -1
-            out = tack.empty((count,), tack.vec4(tack.f32))
+            # Each ray's state, from its start: the march goes on from it.
+            out = tack.zeros((count,), tack.vec4(tack.f32))
+            hints = tack.full((count,), -1, tack.i32)
+            steps_taken = tack.zeros((count,), tack.i32)
+            fresh = tack.full((count,), 1, tack.i32)
+            active = tack.arange(count, dtype=tack.i32)
             tf = tack.array(table, tack.vec4())
             truncated = tack.zeros((1,), tack.i32)
             most = self._most_steps(box, sample_distance, min_step, asked)
+            arguments = (tf, words, float(lo), float(hi), float(sample_distance),
+                         float(min_step), float(unit_distance * self.cell),
+                         *self.grid["dims"], *self.grid["origin"], *self.grid["size"],
+                         float(0.01 * self.cell), float(jitter), w, near, int(asked), most)
+            rays = (starts, dirs, tmins, tmaxs, out, hints, steps_taken, fresh)
+            #: Where the march records fragments (``_record``), or None.
+            self._recording = self._record(count)
             t1 = time.perf_counter()
-            march(self._marched, starts, dirs, tmins, tmaxs, tf, words, float(lo), float(hi),
-                  float(sample_distance), float(min_step), float(unit_distance * self.cell),
-                  *self.grid["dims"], *self.grid["origin"], *self.grid["size"],
-                  float(0.01 * self.cell), float(jitter), w, near, int(asked), most,
-                  truncated, out)
-            # The march timed by waiting for its picture alone.
-            out._buffer.synchronize()
+            if budget is None and round_ms is None:
+                rounds, interrupted = [], ((stop is not None and bool(stop()))
+                                           or (deadline is not None
+                                               and time.perf_counter() >= deadline))
+                if not interrupted:
+                    march(self._marched, *rays, active, count, *arguments, most, truncated,
+                          self._recording)
+                    # The march timed by waiting for its picture alone.
+                    out._buffer.synchronize()
+                    rounds = [1000 * (time.perf_counter() - t1)]
+            else:
+                rounds, interrupted = self._rounds(rays, active, count, arguments, most,
+                                                   truncated, budget, round_ms, stop,
+                                                   deadline, between)
             t2 = time.perf_counter()
             stopped = int(truncated[0])
-        self.timings = {"rays_ms": 1000 * (t1 - t0), "march_ms": 1000 * (t2 - t1)}
+        self.timings = {"rays_ms": 1000 * (t1 - t0), "march_ms": 1000 * (t2 - t1),
+                        "rounds": len(rounds), "rounds_ms": rounds}
         self.truncated = stopped
+        #: Whether ``stop`` gave the last render up before every ray reached its end.
+        self.interrupted = interrupted
         if stopped:
             warnings.warn(f"{stopped} rays stopped after {most} steps, short of the "
                           "volume's far side: their pictures are partial integrals",
                           RuntimeWarning, stacklevel=3)
         return out
+
+    def _record(self, count):
+        """Where a march of ``count`` rays records its fragments: nowhere (None), but
+        for a renderer whose pictures composite as fragments."""
+
+    def _rounds(self, rays, active, count, arguments, most, truncated, budget, round_ms,
+                stop, deadline=None, between=None):
+        """Marches ``rays`` in rounds: each launch takes the rays still going at most
+        ``budget`` steps each, following ``round_ms`` toward that many ms a launch;
+        ``stop`` is asked before each. Without a ``budget`` the first round's comes
+        from the rate the last render's first round took (ray-steps a millisecond),
+        else 8 steps. A ``deadline`` (a ``time.perf_counter()``) gives the rest up
+        once passed, and sizes each round to end by it at the last round's rate;
+        ``between(picture)`` is called after each round. Gives each round's ms and
+        whether ``stop`` or the deadline gave the rest up."""
+        if budget is not None:
+            steps = int(budget)
+        elif self._rate is not None:
+            steps = int(min(max(round_ms * self._rate / count, 1), most))
+        else:
+            steps = _FIRST_BUDGET
+        if steps < 1:
+            raise ValueError(f"a march's budget is at least one step, not {budget}")
+        if round_ms is not None and not round_ms > 0:
+            raise ValueError(f"round_ms is a positive time, not {round_ms}")
+        rounds = []
+        n = count
+        rate = self._rate                      # ray-steps a millisecond
+        while n:
+            if stop is not None and stop():
+                return rounds, True
+            t = time.perf_counter()
+            taken = min(steps, most)
+            if deadline is not None:
+                left = 1000 * (deadline - t)
+                if left <= 0:
+                    return rounds, True
+                if rate is not None:
+                    # The last round to end by the deadline, at the last round's rate.
+                    taken = min(taken, max(int(left * rate / n), 1))
+            march(self._marched, *rays, active, n, *arguments, taken, truncated,
+                  self._recording)
+            before = n
+            # Waits for the launch: the count of the rays still going is read.
+            active, n = going_on(rays[2], rays[3], rays[4], rays[6], active, n, most)
+            took = 1000 * (time.perf_counter() - t)
+            rate = before * taken / max(took, 0.01)
+            if between is not None:
+                between(rays[4])
+            if not rounds and round_ms is not None and budget is None:
+                self._rate = count * min(steps, most) / max(took, 0.01)
+            rounds.append(took)
+            if round_ms is not None:
+                # Toward round_ms a launch, at most doubling or halving a round: the
+                # last rays (through holes, along a long clear stretch) took as long a
+                # round as the first thousands, at a capped budget.
+                steps = int(min(max(steps * min(max(round_ms / max(took, 0.01), 0.5), 2.0),
+                                    1), most))
+        return rounds, False
 
     def _most_steps(self, box, sample_distance, min_step, shift):
         """A bound on a ray's steps, skips included: the samples the box's diagonal
@@ -356,7 +460,7 @@ class VolumeRenderer:
         axes) a skip into it and out of it, and within it out of each divided cell
         (``1 << shift`` along each axis), each re-entry possibly a short first step."""
         diagonal = float(np.linalg.norm(np.subtract(box[1::2], box[0::2])))
-        smallest = max(float(sample_distance) * self.cell, float(min_step))
+        smallest = max(float(sample_distance) * self.finest, float(min_step))
         if smallest <= 0.0:
             raise ValueError("sample_distance (or min_step) must be positive")
         samples = int(np.ceil(diagonal / smallest)) + 2
@@ -365,7 +469,9 @@ class VolumeRenderer:
         return samples + 2 * skips
 
     def render(self, view, size, table, lo=None, hi=None, depth=None, sample_distance=0.5,
-               unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None):
+               unit_distance=1.0, min_step=0.0, jitter=0.0, divide=3, region=None,
+               budget=None, round_ms=ROUND_MS, stop=None, deadline_ms=None, progress=None,
+               progress_ms=PROGRESS_MS):
         """Renders the volume seen through a view.
 
         Parameters
@@ -399,6 +505,33 @@ class VolumeRenderer:
         region : tuple of float, optional
             ``(x0, x1, y0, y1, z0, z1)``: only the part of the volume in that box,
             the rays clipped to it (a fragment, to composite pieces in order).
+        budget : int, optional
+            The most steps a ray takes a launch: the first round's with
+            ``round_ms``, every round's without. By default the first round's
+            comes from the rate the renderer's last render took.
+        round_ms : float or None, optional
+            The milliseconds a launch aims at (default 50): the rays are marched
+            in rounds of bounded launches, the budget following the rounds'
+            times, so no launch holds a GPU that drives a display long enough
+            for its driver to give it up. ``None``, with no ``budget``, marches
+            every ray to its end in one launch.
+        stop : callable, optional
+            Asked before each round: ``True`` gives the rest up, the rays
+            keeping what they gathered (``interrupted``), as for a press while
+            a still frame renders. Over ranks, rank 0's stops every rank.
+        deadline_ms : float, optional
+            Give the rest up this many milliseconds after the render starts
+            (``interrupted``), the last round sized to end by then; over ranks,
+            less the last frame's compositing, so the picture is composited by
+            then. A region that took too long comes out unfinished rather than
+            holding the frame.
+        progress : callable, optional
+            Called with the picture so far, as ``render`` returns it, every
+            ``progress_ms`` while the rays march: a picture that refines. Over
+            ranks, the ranks composite what they have at agreed times and rank 0
+            calls it. Each costs a read of the picture (and a composite).
+        progress_ms : float, optional
+            How often ``progress`` is called (default 250).
 
         Returns
         -------
@@ -418,47 +551,138 @@ class VolumeRenderer:
         Notes
         -----
         Over ranks, an error on any rank is raised on every rank, before any
-        enters the compositor.
+        enters the compositor. Rank 0's ``stop`` reaches every rank through a
+        flag (``tack.communication.Blocks.flag``) tested before each round, so
+        every rank stops within a round; a rank done first keeps asking while
+        it waits for the others. Another rank's own ``stop`` stops that rank
+        alone. ``interrupted`` is then the same on every rank: any rank's.
+        Compositing is never given up part way.
+
+        In rounds the picture is one launch's, bit for bit, at the cost of a
+        wait and a compaction of the rays still going each round (about 1 ms
+        on Metal).
         """
-        def read_local():
-            out = self._march(view, size, table, lo, hi, depth, sample_distance, unit_distance,
-                              min_step, jitter, divide, region)
+        w, h = (int(v) for v in size)
+        started = time.perf_counter()
+        march_args = (view, size, table, lo, hi, depth, sample_distance, unit_distance,
+                      min_step, jitter, divide, region, budget, round_ms)
+        if not self._over_ranks_path():
+            deadline = None if deadline_ms is None else started + deadline_ms / 1000
+            between = None
+            if progress is not None:
+                due = [started + progress_ms / 1000]
+
+                def between(out):
+                    if time.perf_counter() >= due[0]:
+                        with self.device:
+                            progress(out.numpy().reshape(h, w, 4))
+                        due[0] = time.perf_counter() + progress_ms / 1000
+            out = self._march(*march_args, stop, deadline, between)
             t = time.perf_counter()
             with self.device:
-                picture = out.numpy().reshape(int(size[1]), int(size[0]), 4)
+                picture = out.numpy().reshape(h, w, 4)
             self.timings["read_ms"] = 1000 * (time.perf_counter() - t)
             return picture
+        return self._render_over_ranks(march_args, stop, started, deadline_ms, progress,
+                                       progress_ms)
 
-        if getattr(self, "region", None) is None:
-            return read_local()
+    def _render_over_ranks(self, march_args, stop, started, deadline_ms, progress,
+                           progress_ms):
+        """``render`` over ranks: each rank marches its region, rank 0's ``stop``
+        reaching every rank through a flag, and the pictures are composited."""
+        from tack import communication as tc
         from tack.dataset.partitioned import _agreed, _attempt
 
+        view, size = march_args[0], march_args[1]
+        w, h = (int(v) for v in size)
+        world = self.world
+        blocks = tc.Blocks([self.device], world)
+        flag = blocks.flag(root=0)
+        root = world.rank == 0
+
+        def asked():
+            if root:
+                if stop is not None and stop():
+                    flag.raise_()
+                return flag.raised()
+            return flag.raised() or (stop is not None and bool(stop()))
+
+        deadline = None
+        if deadline_ms is not None:
+            last = getattr(self, "_composite_ms", 0.0)
+            deadline = started + max(deadline_ms - last, 0.0) / 1000
+        # Progress: at agreed times every rank composites what its rays have
+        # gathered. Each point starts with a gather of who is done, so the ranks
+        # still marching and the ones waiting pass the same points.
+        due = [started + (progress_ms or 0) / 1000]
+
+        def point(done, out):
+            every = world._allgather(done)
+            if all(every):
+                return True
+            picture = self._composited(view, size, out, final=False)
+            if root:
+                progress(picture)
+            due[0] = max(due[0] + progress_ms / 1000, time.perf_counter())
+            return False
+
+        between = None
+        if progress is not None:
+            def between(out):
+                if time.perf_counter() >= due[0]:
+                    point(False, out)
+
+        previous = self.timings, self.truncated
+        out, error, said = _attempt(self._march, *march_args, asked, deadline, between)
+        marched = out
+        if marched is None:
+            with self.device:
+                marched = tack.zeros((w * h,), tack.vec4(tack.f32))
+        if progress is not None:
+            # Done: pass the points until every rank is, asking for a press.
+            while True:
+                while time.perf_counter() < due[0]:
+                    asked()
+                    time.sleep(0.001)
+                if point(True, marched):
+                    break
+        # A rank done first still hears a press while the others march.
+        blocks.until_all(asked)
+        interrupted = flag.close() or (error is None and self.interrupted)
         # A rank with a bad depth buffer or a failed march must report it
         # before its peers enter the compositor. Keep the pixels on this rank.
-        previous = self.timings, self.truncated
-        picture, error, said = _attempt(read_local)
-        shape = None if error is not None else picture.shape
-        outcomes = self.world._allgather((shape, said))
-        if any(failure is not None for _, failure in outcomes):
+        outcomes = world._allgather(((w, h), said, interrupted))
+        if any(failure is not None for _, failure, _ in outcomes):
             self.timings, self.truncated = previous
-            _agreed([failure for _, failure in outcomes], error)
-        if any(other != shape for other, _ in outcomes):
+            _agreed([failure for _, failure, _ in outcomes], error)
+        if any(other != (w, h) for other, _, _ in outcomes):
             self.timings, self.truncated = previous
             raise ValueError("all ranks must render the same picture size")
-        return self._composited(view, size, picture)
+        self.interrupted = any(gone for _, _, gone in outcomes)
+        picture = self._composited(view, size, out)
+        self._composite_ms = self.timings["composite_ms"]
+        return picture
 
-    def _composited(self, view, size, picture):
-        """Over ranks, every rank's picture composited front to back on rank 0."""
+    def _over_ranks_path(self):
+        """Whether ``render`` composites over ranks."""
+        return getattr(self, "region", None) is not None
+
+    def _composited(self, view, size, picture, final=True):
+        """Over ranks, every rank's picture composited front to back on rank 0
+        (``final``: the frame's, not a progressive one)."""
         from tack.rendering._ranks import composite, front_to_back, screen_rect
 
         t = time.perf_counter()
         rect = screen_rect(view, size, self.bounds)
         order = front_to_back(self.tree, view, *self._lattice)
-        out = composite(self.world, picture, rect, order, size, self.device)
+        stats = {}
+        out = composite(self.world, picture, rect, order, size, self.device, stats)
         self.timings["composite_ms"] = 1000 * (time.perf_counter() - t)
+        self.timings["composite"] = stats
         return out
 
-    def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None, **options):
+    def render_over(self, frame, view, size, table, lo=None, hi=None, depth=None,
+                    geometry_first=False, **options):
         """Renders the volume blended over a frame, on the device.
 
         Parameters
@@ -480,6 +704,15 @@ class VolumeRenderer:
         depth : numpy.ndarray, optional
             The frame's ``(h, w)`` depth buffer, row 0 at the top, 0 at the near
             plane; each ray ends at the surface drawn there.
+        geometry_first : bool, optional
+            Over ranks: each rank's ``frame`` and ``depth`` are its own geometry's
+            (1 where it drew nothing), not the whole scene's. They are composited
+            first, the nearest surface a pixel over every rank to every rank; each
+            rank's rays end at it, and the volume is blended over the composited
+            frame (rank 0's where no rank drew). Default ``False``: every rank's
+            ``frame`` and ``depth`` are the scene's, or its geometry is cut by
+            the renderer's regions (``cuts``), so its own depth is the scene's in
+            its region.
         **options
             ``render``'s other options.
 
@@ -495,19 +728,31 @@ class VolumeRenderer:
             If an option is not ``render``'s.
         ValueError
             As ``render``, or if the frame is not ``(h, w, 4)`` (over ranks, on
-            any rank).
+            any rank), or ``geometry_first`` is given without a depth or in one
+            process.
         """
-        if getattr(self, "region", None) is not None:
+        if self._over_ranks_path():
             from tack.dataset.partitioned import agree
 
             agree(self.world, _frame_shape, "the frame", frame, size, 4)
+            if geometry_first:
+                frame, depth = self._geometry_first(frame, depth, size)
+            if options.get("progress") is not None:
+                shown = options["progress"]
+                options["progress"] = lambda picture: shown(blend(frame, picture))
             picture = self.render(view, size, table, lo, hi, depth, **options)
             return None if picture is None else blend(frame, picture)
+        if geometry_first:
+            raise ValueError("geometry_first composites the ranks' geometry; this is one "
+                             "process")
         _frame_shape("the frame", frame, size, 4)
         out = self._march(view, size, table, lo, hi, depth,
                           options.pop("sample_distance", 0.5), options.pop("unit_distance", 1.0),
                           options.pop("min_step", 0.0), options.pop("jitter", 0.0),
-                          options.pop("divide", 3), options.pop("region", None))
+                          options.pop("divide", 3), options.pop("region", None),
+                          options.pop("budget", None), options.pop("round_ms", ROUND_MS),
+                          options.pop("stop", None), *self._timing_options(options, frame,
+                                                                          size))
         if options:
             raise TypeError(f"render_over got unexpected options {sorted(options)}")
         t = time.perf_counter()
@@ -518,6 +763,52 @@ class VolumeRenderer:
             picture = blended.numpy().reshape(int(size[1]), int(size[0]), 4)
         self.timings["blend_ms"] = 1000 * (time.perf_counter() - t)
         return picture
+
+
+    def _geometry_first(self, frame, depth, size):
+        """Every rank's geometry, ``frame`` and ``depth``, composited by depth to every
+        rank (``mode="zbuffer"``): the frame and depth of the nearest surface a pixel,
+        rank 0's frame where none drew."""
+        from tack.dataset.partitioned import agree
+        from tack.rendering._compositor import composite_ordered
+
+        def check(depth):
+            if depth is None:
+                raise ValueError("geometry_first needs each rank's depth")
+            _frame_shape("depth", depth, size)
+        agree(self.world, check, depth)
+        w, h = (int(v) for v in size)
+        z = np.ascontiguousarray(depth, np.float32).reshape(h, w)
+        colour = frame.astype(np.float32) / 255
+        colour[..., 3] = 1.0
+        colour[z >= 1.0] = 0.0
+        with self.device:
+            rgba, nearest = composite_ordered(self.world, [(self.world.rank, colour, None, z)],
+                                              size, self.device, mode="zbuffer", to="all")
+        drawn = nearest < 1.0
+        out = frame.copy()
+        out[drawn] = np.round(np.clip(rgba[drawn], 0, 1) * 255).astype(np.uint8)
+        return out, nearest
+
+    def _timing_options(self, options, frame, size):
+        """``render_over``'s ``deadline_ms`` and ``progress`` (given each picture so far
+        blended over ``frame``) as ``_march``'s deadline and ``between``."""
+        deadline_ms = options.pop("deadline_ms", None)
+        progress = options.pop("progress", None)
+        progress_ms = options.pop("progress_ms", PROGRESS_MS)
+        started = time.perf_counter()
+        deadline = None if deadline_ms is None else started + deadline_ms / 1000
+        if progress is None:
+            return deadline, None
+        w, h = (int(v) for v in size)
+        due = [started + progress_ms / 1000]
+
+        def between(out):
+            if time.perf_counter() >= due[0]:
+                with self.device:
+                    progress(blend(frame, out.numpy().reshape(h, w, 4)))
+                due[0] = time.perf_counter() + progress_ms / 1000
+        return deadline, between
 
 
 class AMRRenderer(VolumeRenderer):

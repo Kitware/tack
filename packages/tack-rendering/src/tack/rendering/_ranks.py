@@ -21,11 +21,10 @@ grown by ``_REACH`` cells of the box's level, received once from the ranks that 
 them (``region_boxes``). Each source masks its coarse cells against the global child
 boxes before exchange, including children outside the receiving region's halo.
 
-**Compositing** (``composite``): direct send. Each rank's picture is nonzero only where
-its region projects (``screen_rect``); the image's rows are dealt to the ranks in
-bands, each rank sends each band's owner its part of that band, each owner composites
-what it receives front to back, and rank 0 gathers the bands. Every message goes
-through ``tack.communication``."""
+**Compositing** (``composite``): the ordered compositor (``_compositor``), radix-kr over
+sparse pictures in the regions' visibility order. Each rank's picture is nonzero only
+where its region projects (``screen_rect``). Every message goes through
+``tack.communication``."""
 
 
 import numpy as np
@@ -102,63 +101,15 @@ def screen_rect(view, size, bounds):
     return r0, max(r1, r0), c0, max(c1, c0)
 
 
-@tack.kernel
-def _under(acc, frag, ar0, ac0, fcols, rows, cols, width):
-    # Front to back: what ``acc`` (a band, ``width`` pixels a row) holds already covers
-    # ``frag`` (``rows`` by ``cols`` pixels, ``fcols`` a row) by its opacity, the
-    # fragment's first pixel at the band's row ``ar0`` and column ``ac0``.
-    for n in range(rows * cols):
-        i = n // cols
-        j = n - i * cols
-        a = (ar0 + i) * width + ac0 + j
-        f = frag[i * fcols + j]
-        acc[a] = acc[a] + f * (1.0 - acc[a][3])
-
-
-def _bands(h, size):
-    """Each rank's band of rows ``(start, stop)``."""
-    edges = np.linspace(0, h, size + 1).round().astype(int)
-    return [(int(edges[r]), int(edges[r + 1])) for r in range(size)]
-
-
-def composite(world, picture, rect, order, size, device):
+def composite(world, picture, rect, order, size, device, stats=None):
     """The ranks' pictures composited, on rank 0 (``None`` on the others): ``picture``
-    this rank's ``(h, w, 4)`` premultiplied RGBA, nonzero only in ``rect`` (its
-    region's ``screen_rect``), ``order`` the regions (one a rank) nearest first."""
-    w, h = (int(v) for v in size)
-    me, n = world.rank, world.size
-    blocks = tc.Blocks([device], world)
-    bands = _bands(h, n)
-    r0, r1, c0, c1 = rect
-    outgoing = {me: {}}
-    with device:
-        for rank, (b0, b1) in enumerate(bands):
-            a, z = max(r0, b0), min(r1, b1)
-            if a >= z or c0 >= c1:
-                continue
-            part = np.ascontiguousarray(picture[a:z, c0:c1], np.float32).reshape(-1, 4)
-            outgoing[me][rank] = {"rect": tack.array(np.array([a, z, c0, c1], np.int64),
-                                                     tack.i64),
-                                  "rgba": tack.array(part, tack.vec4(tack.f32))}
-    received = blocks.exchange(outgoing)[me]
-    b0, b1 = bands[me]
-    rank_of_region = {region: k for k, region in enumerate(order)}
-    with device:
-        band = tack.zeros(((b1 - b0) * w,), tack.vec4(tack.f32))
-        for source in sorted(received, key=lambda s: rank_of_region[s]):
-            message = received[source]
-            fa, fz, fc0, fc1 = (int(v) for v in message["rect"].numpy())
-            rows, cols = fz - fa, fc1 - fc0
-            if rows and cols:
-                _under(band, message["rgba"], fa - b0, fc0, cols, rows, cols, w)
-        gathered = blocks.exchange({me: {0: {"band": band}}})[me]
-    if me != 0:
-        return None
-    out = np.zeros((h, w, 4), np.float32)
-    for rank, (a, z) in enumerate(bands):
-        if rank in gathered and z > a:
-            out[a:z] = gathered[rank]["band"].numpy().reshape(z - a, w, 4)
-    return out
+    this rank's premultiplied RGBA (a flat device array of ``w * h`` or ``(h, w, 4)``),
+    nonzero only in ``rect`` (its region's ``screen_rect``), ``order`` the regions (one
+    a rank) nearest first. The ordered compositor (``_compositor.composite_ordered``)."""
+    from tack.rendering._compositor import composite_ordered
+
+    place = list(order).index(world.rank)
+    return composite_ordered(world, [(place, picture, rect)], size, device, stats=stats)
 
 
 @tack.kernel

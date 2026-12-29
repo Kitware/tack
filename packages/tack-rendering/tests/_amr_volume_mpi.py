@@ -173,11 +173,98 @@ def check_refined_halo(world):
         np.testing.assert_array_equal(got, expected)
 
 
+def check_interrupts(world):
+    """Rank 0's stop, pressed while it waits for ranks still marching, stops every
+    rank; the next frame is the whole picture, bit for bit; a deadline gives a frame
+    up on every rank; progressive pictures refine to the whole picture."""
+    import time
+
+    ranks = tr.AMRRenderer(hierarchy(world, case._blobs), "f")
+    eye, up = VIEWS[0]
+    view = tr.perspective(eye, (0.5, 0.5, 0.5), up, 40, 4 / 3, 0.05, 10.0)
+    args = (view, case.SIZE, case._ramp_table(), 0.0, 1.0)
+    fine = {"unit_distance": 4.0, "sample_distance": 0.05}
+    whole = ranks.render(*args, round_ms=None, **fine)
+    assert not ranks.interrupted
+    # Rank 0 marches in one launch and is pressed after it; the others take two
+    # steps a round, so they are still going.
+    asked = [0]
+
+    def stop():
+        asked[0] += 1
+        return asked[0] > 1
+
+    if world.rank == 0:
+        ranks.render(*args, round_ms=None, stop=stop, **fine)
+    else:
+        ranks.render(*args, budget=2, round_ms=None, **fine)
+    assert ranks.interrupted, world.rank
+    # No message of the stop is left for the next frame.
+    again = ranks.render(*args, budget=2, round_ms=None, **fine)
+    assert not ranks.interrupted
+    if world.rank == 0:
+        np.testing.assert_array_equal(again, whole)
+    t = time.perf_counter()
+    ranks.render(*args, deadline_ms=1.0, budget=2, round_ms=None, **fine)
+    assert ranks.interrupted and time.perf_counter() - t < 5.0
+    shown = []
+    got = ranks.render(*args, budget=2, round_ms=None, progress=shown.append, progress_ms=1.0,
+                       **fine)
+    if world.rank == 0:
+        assert shown and all(p.shape == whole.shape for p in shown)
+        assert all((p[..., 3] <= whole[..., 3] + 1e-6).all() for p in shown)
+        assert shown[0][..., 3].sum() < whole[..., 3].sum()
+        np.testing.assert_array_equal(got, whole)
+        print(f"ok: interrupts, {world.size} ranks, {len(shown)} progressive pictures",
+              flush=True)
+    else:
+        assert got is None and not shown
+
+
+def check_geometry_first(world):
+    """Each rank's own geometry, a square at its own depth (rank 1's over rank 0's in
+    part, nearer), composited first: one process's render over the scene's frame and
+    depth, every surface hiding the volume behind it."""
+    ranks = tr.AMRRenderer(hierarchy(world, case._blobs), "f")
+    eye, up = VIEWS[0]
+    view = tr.perspective(eye, (0.5, 0.5, 0.5), up, 40, 4 / 3, 0.05, 10.0)
+    w, h = case.SIZE
+    background = np.array([10, 20, 30, 255], np.uint8)
+
+    def geometry(rank):
+        frame = np.tile(background, (h, w, 1))
+        depth = np.ones((h, w), np.float32)
+        r0, c0 = h // 4 + rank * h // 8, w // 4 + rank * w // 8
+        frame[r0:r0 + h // 3, c0:c0 + w // 3] = (200 - 60 * rank, 40 * rank, 90, 255)
+        depth[r0:r0 + h // 3, c0:c0 + w // 3] = 0.9 - 0.05 * rank
+        return frame, depth
+
+    frame, depth = geometry(world.rank)
+    got = ranks.render_over(frame, view, (w, h), case._ramp_table(), 0.0, 1.0, depth=depth,
+                            geometry_first=True, unit_distance=4.0)
+    if world.rank != 0:
+        assert got is None
+        return
+    scene, nearest = geometry(0)
+    for rank in range(1, world.size):
+        other, z = geometry(rank)
+        nearer = z < nearest
+        scene[nearer], nearest[nearer] = other[nearer], z[nearer]
+    alone = tr.AMRRenderer(hierarchy(tc.World(), case._blobs), "f")
+    expected = alone.render_over(scene, view, (w, h), case._ramp_table(), 0.0, 1.0,
+                                 depth=nearest, unit_distance=4.0)
+    worst = int(np.abs(got.astype(int) - expected).max())
+    assert worst <= 3, worst
+    print(f"ok: geometry first, {world.size} ranks, largest difference {worst}", flush=True)
+
+
 def main():
     comm = MPI.COMM_WORLD
     tack.set_default_device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
     world = tc.World(comm)
     check_faces_and_balance(world)
+    check_interrupts(world)
+    check_geometry_first(world)
     if world.size == 2:
         check_refined_halo(world)
     for name, field, table in (("blobs", case._blobs, case._ramp_table()),
@@ -295,4 +382,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        # A failure on one rank must not leave the others waiting in a collective.
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        MPI.COMM_WORLD.Abort(1)

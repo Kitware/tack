@@ -133,6 +133,43 @@ something on a box (a field, its marks, its time) works too, but the hierarchy i
 read box by box, which `print(amr)` tells you. To give every box a new field, use
 `amr.with_field(name, field)`, which keeps the table.
 
+### From arrays
+
+A simulation or a file reader often has its boxes as a list of indices, and each field
+as one array. `AMRDataSet.from_arrays` takes them as they are, without a `DataSet` for
+each box:
+
+<!-- tack-check: amr-from-arrays -->
+```python
+import numpy as np
+import tack
+import tack.dataset as td
+
+tack.set_default_device("cpu")
+
+# The hierarchy of the last section: blocks of 4 x 4 cells, [lo, hi) in their level.
+lo = [np.array([[0, 0]]), np.array([[8, 0], [12, 0], [8, 4], [12, 4]])]
+boxes = [np.stack([corner, corner + 4], axis=1) for corner in lo]
+# A value for each cell of every block, of shape (blocks, ny, nx).
+density = tack.array(np.repeat([1.0, 2.0, 3.0, 2.0, 3.0], 16).reshape(5, 4, 4).astype(np.float32))
+
+amr = td.AMRDataSet.from_arrays(boxes, {"density": density}, spacing=(1.0, 1.0), ratios=[2],
+                                leaves=True, units={"density": "kg/m**3"})
+print(amr, amr.added(0))
+parent = amr.levels[0][1]
+assert np.array_equal(parent.fields["density"].values.numpy().reshape(4, 4)[0], [2, 2, 3, 3])
+```
+
+- **The arrays** hold every box's values end to end, level 0's boxes first, with x
+  fastest within a box. A field is on cells; name it `("velocity", td.H1)` for one on
+  points.
+- **The boxes** are images. `spacing` is level 0's cell size, and `origin` is where every
+  level's index 0 is.
+- **Nothing is copied**, so writing to your array writes the hierarchy's. The exception
+  is `leaves=True` where boxes are added: the fields are then copied, to make room.
+- **Over MPI ranks**, each rank gives its own boxes and arrays. A rank without boxes
+  gives empty arrays of the same types.
+
 ### Reading AMReX plotfiles
 
 The `tack-dataset` package reads AMReX plotfiles directly into an `AMRDataSet`.

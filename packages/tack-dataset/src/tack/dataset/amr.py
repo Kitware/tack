@@ -107,7 +107,7 @@ class AMRDataSet:
         given = [list(lvl) for lvl in levels]
         self.dimension = self._dimension(given)
         self.ratios = self._ratios(ratios, len(given))
-        self._gather(given)
+        self._gather(self._indices(given))
         self._made(given, domain)
 
     def _made(self, given, domain, added=None, own=False):
@@ -128,11 +128,11 @@ class AMRDataSet:
 
     def _made_of(self, store, leaves, domain, added):
         """As `_made`, of a table (``_box_store``): ``leaves`` the boxes of each level it
-        was made from, for their checks and marks."""
+        was made from, for their checks and marks; none where it was made of arrays."""
         from tack.dataset._box_store import StoredPieces
 
         self._extents = [b.copy() for b in self._boxes]
-        self._added = added
+        self._added = added or [np.zeros(len(b), bool) for b in self._boxes]
         self.layers = 0
         self._fills = None
         self.domain = self._domain(domain)
@@ -215,8 +215,83 @@ class AMRDataSet:
         world = _world(levels, world)
         return complete(cls, [list(lvl) for lvl in levels], ratios, domain, world)
 
+    @classmethod
+    def from_arrays(cls, boxes, fields, spacing, origin=(0.0, 0.0, 0.0), ratios=(), *,
+                    domain=None, leaves=False, units=None, kinds=None, unit=None, time=None,
+                    time_unit=None, dtype=None, device=None, world=None):
+        """Makes a hierarchy of images from its boxes' indices and one array for each field.
+
+        For a reader or a simulation that has its data in arrays: no ``DataSet`` is
+        made for a box until it is asked for (``amr.levels[l][k]``, or iterating), so
+        tens of thousands of boxes cost little.
+
+        A field's array holds every box's values end to end, level 0's boxes first, each
+        level's in the order of ``boxes``. Within a box, x runs fastest. So an array of
+        blocks of one size, of shape ``(blocks, nz, ny, nx)``, is taken as it is.
+
+        Parameters
+        ----------
+        boxes : sequence of array_like of int
+            Each level's ``(n, 2, d)`` cell-index boxes ``[lo, hi)``, coarsest level
+            first, or ``(n, 2, 3)`` with ``[0, 1)`` on the axes there are not, as
+            ``boxes(level)`` gives them; this rank's. A level may have none.
+        fields : mapping of str to tack.Array
+            The fields: by name on cells, or by ``(name, space)``, with
+            ``td.Constant`` for cells and ``td.H1`` for points. A stored array of any
+            shape is shared, not copied. An implicit or structure-of-arrays one is
+            copied into one buffer.
+        spacing : float or sequence of float
+            Level 0's cell size along each axis: as many numbers as the hierarchy has
+            dimensions. A finer level's is this over the ratios.
+        origin : sequence of float, optional
+            Where every level's index 0 is (default zero). It becomes the boxes'
+            ``origin``, kept in double precision.
+        ratios, domain, world
+            As the constructor's. Over ranks each gives its own boxes and arrays; one
+            without boxes gives empty arrays of the same types.
+        leaves : bool, optional
+            Whether the boxes are leaves alone, to be completed as ``from_leaves``
+            completes them (default false). If boxes are added, the fields are copied to
+            make room for theirs.
+        units : dict, optional
+            Each field's unit, or units by component, by its key in ``fields`` or name.
+        kinds : dict, optional
+            Each field's ``Kind``, or a registered name, by its key or name.
+        unit : str or sequence of str or None, optional
+            Coordinate units in x, y, z order, or one shared unit.
+        time, time_unit : float and str, optional
+            When the data are, as a ``DataSet``'s.
+        dtype : tack.ScalarType, optional
+            Type of the positions; by default the default float type.
+        device : str or tack.Device, optional
+            Where the hierarchy is; by default the fields' device, or the default device
+            without fields.
+
+        Returns
+        -------
+        AMRDataSet
+            The hierarchy.
+
+        Raises
+        ------
+        ValueError
+            As the constructor; or if a box has no cells, an array does not hold a
+            value for each cell or point of this rank's boxes, the arrays are on two
+            devices, or the ranks do not give the same fields, spacing and ratios. With
+            ``leaves``, as ``from_leaves``.
+        TypeError
+            If a field is not a Tack array, or is in another space than ``td.Constant``
+            and ``td.H1``; or if the device has no arrays of ``dtype``.
+        KeyError
+            If ``units`` or ``kinds`` names a field not given.
+        """
+        from tack.dataset._amr_arrays import build
+
+        return build(cls, boxes, fields, spacing, origin, ratios, domain, leaves,
+                     _world((), world), units, kinds, unit, time, time_unit, dtype, device)
+
     def added(self, level):
-        """Says which of a level's boxes ``from_leaves`` added.
+        """Says which of a level's boxes ``from_leaves`` added (or ``from_arrays``, of leaves).
 
         Parameters
         ----------
@@ -227,17 +302,21 @@ class AMRDataSet:
         -------
         numpy.ndarray
             A boolean per box of ``boxes(level)``: true for the boxes added under
-            the leaves, all false in a hierarchy made any other way.
+            the leaves, all false in a hierarchy given whole.
         """
         return self._added[level].copy()
 
+    def _indices(self, given):
+        """This rank's cell-index boxes of each level, of the ``DataSet``s ``given``."""
+        return [np.array([_box(piece, self.dimension) for piece in pieces],
+                         np.int64).reshape(-1, 2, 3) for pieces in given]
+
     def _gather(self, given):
         """Every rank's boxes of each level (``_boxes``) and where this rank's start
-        (``_first``); gives each level's count of boxes a rank."""
+        (``_first``), from this rank's (``given``); gives each level's count of boxes a
+        rank."""
         self._boxes, self._first, counts = [], [], []
-        for pieces in given:
-            mine = np.array([_box(piece, self.dimension) for piece in pieces],
-                            np.int64).reshape(-1, 2, 3)
+        for mine in given:
             every = self.world._allgather(mine)
             counts.append([len(part) for part in every])
             self._first.append(int(sum(counts[-1][:self.world.rank])))
@@ -582,12 +661,14 @@ class AMRDataSet:
 
     def _check(self, given, store=None):
         """Refuse boxes that make no hierarchy: ``given``, this rank's of each level; of
-        a ``store``, the leaves its boxes were made from, alike."""
+        a ``store``, the leaves its boxes were made from, if any."""
         from tack.dataset import units
         from tack.dataset.partitioned import agree
 
-        # Whose units and times to ask: a table's boxes have one of each.
-        said = [piece for pieces in given for piece in pieces][:None if store is None else 1]
+        # The boxes' units and times: a table's have one of each.
+        said = ({(piece.unit, piece.time, piece.time_unit) for pieces in given for piece in pieces}
+                if store is None else
+                {tuple(store.frame[k] for k in ("unit", "time", "time_unit"))})
 
         def mine():                         # refused on every rank, not only this one
             for level, pieces in enumerate(given):
@@ -597,15 +678,16 @@ class AMRDataSet:
                             (marks.cells.numpy() & Ghosts.DUPLICATECELL).any():
                         raise ValueError(f"box {k} of level {level} has ghost cells "
                                          "(DUPLICATECELL): give the boxes without them")
-            return sorted({piece.unit for piece in said}, key=repr)
+            return sorted({unit for unit, _, _ in said}, key=repr)
 
         spatial = agree(self.world, mine)
         labels = [unit for part in spatial for unit in part]
         units.common("an AMRDataSet's boxes' geometry", labels)
         self._mixed_axis_units = next((u for u in labels if isinstance(u, tuple)), None)
         _one_time("an AMRDataSet's boxes", [t for part in self.world._allgather(
-            sorted({(piece.time, piece.time_unit) for piece in said}, key=repr)) for t in part])
-        device = next((pieces[0].device for pieces in given if pieces), None)
+            sorted({(time, unit) for _, time, unit in said}, key=repr)) for t in part])
+        device = (next((pieces[0].device for pieces in given if pieces), None) if store is None
+                  else store.devices[0])
         with device if device is not None else contextlib.nullcontext():
             self._check_nesting()
         # Keep level zero's world lattice on every rank, including those that

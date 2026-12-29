@@ -78,6 +78,9 @@ are not nested. `AMRDataSet.from_leaves(levels, ratios)` completes them instead
 - **What it costs.** An octree gains fewer than 1/7 as many cells as it has leaves in
   3D, and 1/3 in 2D. `amr.added(level)` says which boxes were added.
 
+`AMRDataSet.from_arrays(..., leaves=True)` does the same for boxes given as indices and
+one array a field (`dataset/_amr_arrays.py`), which skips making a `DataSet` a leaf.
+
 ## The marks
 
 Making the hierarchy computes each box's ghost marks, so that every region of

@@ -560,7 +560,7 @@ def complete(cls, given, ratios, domain, world):
     amr.world = world
     amr.dimension = d = amr._dimension(given)
     amr.ratios = amr._ratios(ratios, len(given))
-    counts = amr._gather(given)
+    counts = amr._gather(amr._indices(given))
     amr._check_overlaps()
     ranks = [np.repeat(np.arange(len(n)), n) for n in counts]
     levels = completed(amr._boxes, ranks, amr.ratios, d)

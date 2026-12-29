@@ -245,16 +245,30 @@ class _Groups:
     gathered over ranks, every box's group and the start of its arrays (of
     ``extents``, cells and points) in its group's."""
 
-    def __init__(self, amr, extents, levels=None):
+    def __init__(self, amr, extents, levels=None, store=None):
         """``levels``: the levels whose boxes are members (all by default); the groups
-        are the devices of every box, so every rank makes the same blocks."""
+        are the devices of every box, so every rank makes the same blocks. With the
+        hierarchy's table ``store`` (`_box_store`), read off it, with no ``pieces``
+        (nor ``devices``): what `_average_level` takes."""
         d = amr.dimension
         # In bulk: each box's device from its marks (`_box_device`; ``DataSet.device``
         # searches every part), sizes by level in NumPy, members by index arrays.
         # Box by box this was 0.12 s of AMR-Wind's 15,598 boxes.
         devices, of_box, levels_of, ks, lengths = [], [], [], [], {"cells": [], "points": []}
         self.local, self.pieces, self.devices = [], [], []
+        self.store = store
+        if store is not None:
+            devices = list(store.devices)
         for level, pieces in enumerate(amr.levels):
+            if store is not None:
+                if levels is None or level in levels:
+                    at = slice(*store.level_starts[level:level + 2])
+                    of_box.append(store.part_of[at])
+                    lengths["cells"].append(store.cells[at].prod(axis=1))
+                    lengths["points"].append(store.point_dims[at].prod(axis=1))
+                    levels_of.append(store.level_of[at])
+                    ks.append(amr._first[level] + np.arange(at.stop - at.start))
+                continue
             if levels is not None and level not in levels:
                 for box in pieces:          # every box's device makes the groups
                     device = _box_device(box)
@@ -270,6 +284,7 @@ class _Groups:
                 self.pieces.append(box)
                 self.devices.append(device)
                 of_box.append(devices.index(device) if len(devices) > 1 else 0)
+            ks.append(first + np.arange(len(pieces)))
             ext = extents[level][first:first + len(pieces)]
             span = ext[:, 1, :d] - ext[:, 0, :d]
             lengths["cells"].append(np.prod(span, axis=1))
@@ -277,17 +292,21 @@ class _Groups:
             levels_of.append(np.full(len(pieces), level, np.int64))
         self.blocks = tc.Blocks(devices, amr.world)
         gids = np.asarray(list(self.blocks.local), np.int64)
+        if store is not None:
+            of_box = np.concatenate(of_box) if of_box else np.zeros(0, np.int64)
         of_box = np.asarray(of_box, np.int64)
+        self._ids = np.concatenate(ks) if ks else np.zeros(0, np.int64)
         self._level = np.concatenate(levels_of) if levels_of else np.zeros(0, np.int64)
         self.members = {int(g): np.flatnonzero(of_box == n).tolist()
                         for n, g in enumerate(gids)}
         self._sizes = {kind: (np.concatenate(v).astype(np.int64) if v else
                               np.zeros(0, np.int64)) for kind, v in lengths.items()}
-        base = {kind: np.zeros(len(self.local), np.int64) for kind in lengths}
+        base = {kind: np.zeros(len(self._level), np.int64) for kind in lengths}
         for g, members in self.members.items():
             for kind in lengths:
                 counts = self._sizes[kind][members]
                 base[kind][members] = np.concatenate([[0], np.cumsum(counts)[:-1]])
+        self._first = list(amr._first)
         # Per level, over every rank's boxes in the hierarchy's order: group and starts.
         group_of = gids[of_box] if len(of_box) else np.zeros(0, np.int64)
         self.group, self.cell_base, self.point_base = [], [], []
@@ -310,8 +329,15 @@ class _Groups:
         """The group's boxes of ``level``: their places in the hierarchy's order of this
         rank's boxes, and their global indices in the level."""
         members = np.asarray(self.members[g], np.int64)
-        places = members[self._level[members] == level].tolist()
-        return places, np.asarray([self.local[i][1] for i in places], np.int64)
+        places = members[self._level[members] == level]
+        return places.tolist(), self._ids[places]
+
+    def in_store(self, g, level, ids):
+        """Group ``g``'s place among the table's devices, and the table's rows of its
+        boxes of ``level``, the level's ``ids``."""
+        store = self.store
+        return list(self.blocks.local).index(g), \
+            store.level_starts[level] + ids - self._first[level]
 
 
 @tack.device_class
@@ -1592,6 +1618,7 @@ def average_down(amr, field):
         between, so give such a field as a density, or on cells. Or if a
         refinement ratio gives a coarse cell too many fine cells.
     """
+    from tack.dataset._box_store import store_of
     from tack.dataset.algorithms.ghost_cells import _kind
 
     if not isinstance(amr, AMRDataSet):
@@ -1600,8 +1627,19 @@ def average_down(amr, field):
     used = {k for level in range(amr.num_levels - 1)
             if len(amr._boxes[level + 1]) and len(amr._boxes[level]) for k in (level, level + 1)}
 
+    store = store_of(amr)               # this rank's: what is said to others is the same
+
     def check():
         found, extents, integral = set(), set(), False
+        if store is not None:
+            of = store.field(field)
+            taking = any(store.level_starts[k + 1] > store.level_starts[k] for k in used)
+            code = arrays.dtype_of(of.values[0]).numpy_dtype.kind
+            if taking and code not in ("f", "i", "u"):
+                raise TypeError(f"average_down averages floating-point values of explicit "
+                                f"arrays; {field!r} is not one")
+            return ({of.on}, {of.kind.extent if of.kind is not None else None},
+                    taking and code != "f")
         for level, box in amr:
             found.add(_kind(box.fields[field]))
             given = box.fields[field].kind
@@ -1640,13 +1678,18 @@ def average_down(amr, field):
                         f"only of an extensive cell field; {field!r} is integers and not "
                         f"extensive")
     how = "points" if kind == "points" else ("sum" if extensive else "average")
-    dtype = next((box.fields[field].values.dtype for _, box in amr), None)
+    if store is not None:
+        stored = store.field(field)
+        dtype = stored.values[0].dtype
+    else:
+        dtype = next((box.fields[field].values.dtype for _, box in amr), None)
     for level in range(amr.num_levels - 2, -1, -1):
         if not len(amr._boxes[level + 1]) or not len(amr._boxes[level]):
             continue                         # nothing finer to average onto this level
         # Only this level's boxes and the next finer level's take part.
-        groups = _Groups(amr, amr._extents, levels=(level, level + 1))
-        values = [box.fields[field].values for box in groups.pieces]
+        groups = _Groups(amr, amr._extents, levels=(level, level + 1), store=store)
+        values = stored if store is not None else [box.fields[field].values
+                                                   for box in groups.pieces]
         _average_level(amr, groups, level, how, values, dtype)
 
 
@@ -2045,10 +2088,25 @@ def _boxes_of(parts, ids, count, device, dtype):
         return _InTable(table, tack.array(member, tack.i64)), False
 
 
+def _stored(groups, g, level, ids, count, device, wholes, on, dtype):
+    """Group ``g``'s boxes of ``level`` (the level's ``ids``, of ``count``) read by box from
+    the table's ``wholes``, an array a device, of ``dtype``."""
+    base = np.full(max(count, 1), -1, np.int64)
+    with device:
+        if not len(ids):
+            return _InOne(tack.zeros((1,), dtype), tack.zeros((1,), tack.i64))
+        p, rows = groups.in_store(g, level, ids)
+        base[ids] = groups.store.base[on][rows]
+        return _InOne(wholes[p], tack.array(base, tack.i64))
+
+
 def _level_marks(groups, g, level, count, device):
     """The cell marks of group ``g``'s boxes of ``level`` read by box (`_boxes_of`), or
     None where a box of the group has none or lost them, whose cells are then all
     searched."""
+    if groups.store is not None:
+        return _stored(groups, g, level, groups.boxes(g, level)[1], count, device,
+                       groups.store.marks["cells"], "cells", tack.u8)
     pieces = [groups.pieces[i] for i in groups.members[g]]
     if not pieces or any(p.ghosts is None or p._ghosts_lost for p in pieces):
         return None
@@ -2063,8 +2121,15 @@ def _weighing(how, groups, g, level, count, device, dtype):
     if how == "sum":
         return _Sum()
     places, ids = groups.boxes(g, level)
-    boxes = [groups.pieces[i] for i in places]
     scalar = getattr(dtype, "scalar_dtype", dtype)
+    if groups.store is not None:
+        volumes = np.zeros(max(count, 1), np.float64)
+        spacing = groups.store.spacing[groups.in_store(g, level, ids)[1]]
+        volumes[ids] = np.prod(spacing[:, :groups.store.d], axis=1)
+        with device:
+            measures = _PerBox(tack.array(volumes.astype(scalar.numpy_dtype), scalar))
+        return _Average(measures, _same)
+    boxes = [groups.pieces[i] for i in places]
     with device:
         if all(isinstance(b.geometry.values, UniformCoordinates) for b in boxes):
             volumes = np.zeros(max(count, 1), np.float64)
@@ -2085,7 +2150,9 @@ def _weighing(how, groups, g, level, count, device, dtype):
 def _average_level(amr, groups, level, how, values, dtype, onto=None):
     """``average_down``'s step onto ``level``, in place, onto its boxes of the mask
     ``onto`` (all by default), which finer boxes cover whole. ``how``: ``"average"``, ``"sum"``, ``"points"`` or
-    ``"first"``, a coarse cell taking the value of the fine cell at its low corner. Each group's pairs of a box and a finer box over it
+    ``"first"``, a coarse cell taking the value of the fine cell at its low corner.
+    ``values``: each of the groups' boxes' arrays, or the field in their table (a
+    `StoredField`). Each group's pairs of a box and a finer box over it
     (`_down_pairs`) are its coarse cells' (points') rows, a thread a row; the fine
     values other groups hold are staged by them first, the pairs' fine cells
     (points) alone, and sent."""
@@ -2107,7 +2174,11 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
         device = blocks.device(g)
         table = _tables(amr, groups, extents, g)
         places, ids = groups.boxes(g, level + 1)
-        fine_values = _boxes_of([values[i] for i in places], ids, nfine, device, dtype)[0]
+        if groups.store is not None:
+            fine_values = _stored(groups, g, level + 1, ids, nfine, device, values.values,
+                                  values.on, dtype)
+        else:
+            fine_values = _boxes_of([values[i] for i in places], ids, nfine, device, dtype)[0]
         weighing = None if points else _weighing(how, groups, g, level + 1, nfine, device,
                                                  dtype)
         state[g] = (table, fine_values, weighing)
@@ -2163,8 +2234,13 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
             starts_d = tack.array(row_starts, tack.i64)
             coarse = table(level)
             fine = table(level + 1)
-            parts = [values[i] for i in coarse_places]
-            out, joined = _boxes_of(parts, coarse_ids, ncoarse, device, dtype)
+            if groups.store is not None:
+                joined = True
+                out = _stored(groups, g, level, coarse_ids, ncoarse, device, values.values,
+                              values.on, dtype)
+            else:
+                parts = [values[i] for i in coarse_places]
+                out, joined = _boxes_of(parts, coarse_ids, ncoarse, device, dtype)
             if joined:
                 launches = [(out, 0, int(row_starts[-1]))]
             else:           # a launch a coarse box, writing its own array

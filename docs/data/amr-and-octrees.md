@@ -125,6 +125,14 @@ The leaves are images or rectilinear grids, with the same fields on points or ce
 Over MPI ranks, each rank gives its own leaves, and an added block goes to the rank
 of its first child.
 
+A hierarchy of image leaves is kept as a table: one array for each field, every box's
+values end to end. A box becomes a `DataSet` when you ask for it (`amr.levels[0][1]`, or
+`for level, box in amr`), so filters that run over the whole hierarchy need not make
+tens of thousands of them. Writing into a box's array writes the hierarchy's. Replacing
+something on a box (a field, its marks, its time) works too, but the hierarchy is then
+read box by box, which `print(amr)` tells you. To give every box a new field, use
+`amr.with_field(name, field)`, which keeps the table.
+
 ### Reading AMReX plotfiles
 
 The `tack-dataset` package reads AMReX plotfiles directly into an `AMRDataSet`.

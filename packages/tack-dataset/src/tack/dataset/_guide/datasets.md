@@ -105,7 +105,9 @@ boxes, coarsest first, and `amr.levels[k]` is one level. Coarse cells a finer
 box covers keep their values but are marked `td.Ghosts.REFINEDCELL`, so
 reductions count each region once. A code that keeps only its leaves (Athena++)
 gives boxes that are not nested: `td.AMRDataSet.from_leaves(levels, ratios)` adds
-the coarse boxes under them, averaged down. `amr.box_set()` is every box as one
+the coarse boxes under them, averaged down; its boxes become `DataSet`s only when
+asked for, so work on `amr.box_set()` and `amr.with_field`, not on each box, where
+there are many. `amr.box_set()` is every box as one
 `DataSet` (over a `BoxSetTopology`), and most filters take the hierarchy
 itself, running over its box set in one launch. A field computed there goes
 back onto the boxes with `amr.with_field(name, field)`. `td.OctreeDataSet`

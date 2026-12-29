@@ -24,6 +24,7 @@ import tack
 from tack import arrays
 from tack.arrays import CartesianProduct, UniformCoordinates
 from tack.dataset import _box_pairs, ids
+from tack.dataset._box_store import BoxStore, alike
 from tack.dataset.amr import _box_device, _by_device
 from tack.dataset.dataset import DataSet, Field
 from tack.dataset.spaces import H1, Constant, Values
@@ -276,22 +277,24 @@ class _Images:
                     f"{tuple(expected[0][:d])} from {tuple(expected[1][:d])}")
         self.lattice = found[0] if found else (expected if finer is not None else None)
 
+    def corners(self, boxes, origin):
+        """The added ``boxes``' corners relative to ``origin`` (one, or one a box)."""
+        spacing, start = self.lattice
+        return start + boxes[:, 0] * spacing - np.asarray(origin, np.float64).reshape(-1, 3)
+
     def coordinates(self, boxes, likes):
         """The coordinates of added ``boxes``, each with the origin, element type and
         device of the leaf in ``likes``."""
-        spacing, start = self.lattice
-        corners = start + boxes[:, 0] * spacing
-        if likes:
-            corners = corners - np.array([like.origin for like in likes], np.float64)
+        if not likes:
+            return []
+        spacing = self.lattice[0]
+        corners = self.corners(boxes, [like.origin for like in likes])
         dims = boxes[:, 1] - boxes[:, 0]
         dims[:, :self.d] += 1
         spacing = tuple(spacing.tolist())
         return [UniformCoordinates._assembled(tuple(n), tuple(corner), spacing,
                                               like.geometry.values.dtype, _box_device(like))
                 for n, corner, like in zip(dims.tolist(), corners.tolist(), likes)]
-
-    def done(self, level, leaves, added):
-        pass
 
 
 class _Axes:
@@ -382,9 +385,10 @@ def _entry(name, field):
             str(element), extent == "extensive")
 
 
-def _schema(world, given):
+def _schema(world, given, one=False):
     """The fields every leaf has, in one order (`_entry`); refused on every rank where
-    the leaves' differ or one cannot be averaged onto a parent."""
+    the leaves' differ or one cannot be averaged onto a parent. ``one``: this rank's
+    leaves are known to be alike, so the first says it for all."""
     from tack.dataset.partitioned import agree
 
     def mine():
@@ -393,6 +397,10 @@ def _schema(world, given):
             for k, piece in enumerate(pieces):
                 found.setdefault(tuple(_entry(n, f) for n, f in piece.fields.entries()),
                                  (level, k))
+                if one:
+                    break
+            if one and found:
+                break
         if len(found) > 1:
             (a, at), (b, other) = list(found.items())[:2]
             names = sorted({e[0] for e in set(a) ^ set(b)}) or [e[0] for e in a]
@@ -416,26 +424,72 @@ def _schema(world, given):
     return every[0] if every else ()
 
 
+def _joined_values(device, starts, given):
+    """A field's values on ``device`` in one new array: ``given`` each box's own, from
+    its place in ``starts``, or None for an added box, left to `_average`."""
+    with device:
+        given = [(start, arrays.materialize(values))
+                 for start, values in zip(starts, given) if values is not None]
+        # Every added box has a leaf under it on its device.
+        whole = tack.empty((int(starts[-1]),), given[0][1].dtype)
+        arrays._copy_runs([v for _, v in given], [int(at) for at, _ in given], whole)
+    return whole
+
+
 def _values(leaves, likes, counts, fields):
     """Every box's fields' values, a list of each field's: this rank's boxes' views of
     one new array a field and device, the boxes in the hierarchy's order. ``leaves``:
-    each box's leaf, whose values are copied, or None for an added box, whose values
-    are left to `_average`; ``likes``: each box's leaf, or the first under it;
-    ``counts``: how many values each box has of each field."""
+    each box's leaf, whose values are copied, or None for an added box; ``likes``: each
+    box's leaf, or the first under it; ``counts``: how many values each box has of each
+    field."""
     out = [[None] * len(likes) for _ in range(fields)]
-    entries = [like.fields.entries() for like in likes]
+    entries = [None if leaf is None else leaf.fields.entries() for leaf in leaves]
     for device, ks in _by_device(likes):
         for e in range(fields):
             starts = list(itertools.accumulate((counts[e][k] for k in ks), initial=0))
-            with device:
-                given = [(start, arrays.materialize(entries[k][e][1].values))
-                         for k, start in zip(ks, starts) if leaves[k] is not None]
-                # Every added box has a leaf under it on its device.
-                whole = tack.empty((starts[-1],), given[0][1].dtype)
-                arrays._copy_runs([v for _, v in given], [at for at, _ in given], whole)
+            whole = _joined_values(device, starts, [
+                None if entries[k] is None else entries[k][e][1].values for k in ks])
             for k, view in zip(ks, whole._row_views(starts)):
                 out[e][k] = view
     return out
+
+
+def _store(leaves, known, amr, counts, corners, spacing, like):
+    """The hierarchy's boxes as a table (`_box_store`), its fields' values the leaves'
+    and, for the added boxes, still to be averaged. ``leaves``: the rank's, ``known``
+    what a table needs of them (`_box_store.alike`), ``counts`` each level's; ``corners``
+    and ``spacing``: each level's added boxes' images; ``like``: each box's leaf (its own,
+    or the first under it), by its place in ``leaves``."""
+    starts = np.concatenate([[0], np.cumsum([len(at) for at in like])])
+    every = np.concatenate(like)
+    # A level's leaves come first, then the boxes added.
+    own = np.concatenate([np.arange(len(at)) < n for n, at in zip(counts, like)])
+    corner, step = known.corners[every], known.spacing[every]
+    for level, n in enumerate(counts):
+        if starts[level] + n < starts[level + 1]:
+            at = slice(starts[level] + n, starts[level + 1])
+            corner[at], step[at] = corners[level], spacing[level]
+    boxes = np.concatenate([amr._boxes[level][amr._first[level]:amr._first[level] + len(at)]
+                            for level, at in enumerate(like)])
+    span = boxes[:, 1, :amr.dimension] - boxes[:, 0, :amr.dimension]
+    reach = np.maximum((span + 1).prod(axis=1), 12 * span.prod(axis=1))
+    devices, part_of = [], np.zeros(len(leaves), np.int64)
+    # In the order the hierarchy's boxes come to them.
+    order = every[np.sort(np.unique(every, return_index=True)[1])]
+    for p, (device, ks) in enumerate(_by_device([leaves[k] for k in order])):
+        devices.append(device)
+        part_of[order[ks]] = p
+    store = BoxStore(boxes, starts, amr.dimension, corner, step, known.dtype, known.frame,
+                     known.wide[every] | (reach > ids.LIMIT), devices, part_of[every])
+    store.fields = known.fields
+    for field, values in zip(known.fields, known.values):
+        for p, device in enumerate(devices):
+            ks = store.members[p]
+            field.values.append(_joined_values(
+                device, store.starts[field.on][p].tolist(),
+                [values[k] if mine else None
+                 for k, mine in zip(every[ks].tolist(), own[ks].tolist())]))
+    return store
 
 
 def _with_values(leaf, values):
@@ -473,11 +527,11 @@ def _parent(cells, like, coordinates, values, d):
                               time_unit=like.time_unit)
 
 
-def _average(amr, schema, values):
+def _average(amr, schema, values, store=None):
     """Fill the added boxes' fields (``values``, each field's of this rank's boxes in the
-    hierarchy's order), finest level first, by ``average_down``'s rules; an
-    integer cell field that is not extensive (a label) takes the fine cell's at the
-    coarse cell's low corner."""
+    hierarchy's order, or its `StoredField` in ``store``), finest level first, by
+    ``average_down``'s rules; an integer cell field that is not extensive (a label) takes
+    the fine cell's at the coarse cell's low corner."""
     from tack.dataset.algorithms.amr_ghosts import _average_level, _Groups
 
     starts = list(itertools.accumulate((len(pieces) for pieces in amr.levels), initial=0))
@@ -485,14 +539,17 @@ def _average(amr, schema, values):
         onto = amr._added[level]
         if not onto.any():
             continue
-        groups = _Groups(amr, amr._extents, levels=(level, level + 1))
+        groups = _Groups(amr, amr._extents, levels=(level, level + 1), store=store)
         for e, (_, on, _, code, _, extensive) in enumerate(schema):
             how = ("points" if on == "points" else "sum" if extensive else
                    "average" if np.dtype(code).kind == "f" else "first")
             # The type from any box: a rank may have none on these two levels.
-            dtype = values[e][0].dtype if values[e] else None
-            _average_level(amr, groups, level, how, values[e][starts[level]:starts[level + 2]],
-                           dtype, onto=onto)
+            if store is not None:
+                given, dtype = values[e], values[e].values[0].dtype
+            else:
+                given = values[e][starts[level]:starts[level + 2]]
+                dtype = values[e][0].dtype if values[e] else None
+            _average_level(amr, groups, level, how, given, dtype, onto=onto)
 
 
 def complete(cls, given, ratios, domain, world):
@@ -511,41 +568,69 @@ def complete(cls, given, ratios, domain, world):
         amr._made(given, domain)
         return amr
 
-    kinds = set().union(*agree(world, lambda: _kinds_of_geometry(given)))
-    geometry = _Images(world, d) if kinds == {"image"} else _Axes(world, d)
-    schema = _schema(world, given)
-    # Each level's boxes of this rank: its leaves, then those added, each with its
-    # coordinates and the leaf it is made like (its first child's, down to a leaf).
-    likes, places, new = [None] * len(given), [None] * len(given), [None] * len(given)
-    for level in range(len(given) - 1, -1, -1):
+    every = [leaf for pieces in given for leaf in pieces]
+    known = alike(every, d)             # this rank's: a table of its boxes, or none
+    kinds = set().union(*agree(world, lambda: {"image"} if known is not None else
+                               _kinds_of_geometry(given)))
+    images = kinds == {"image"}
+    geometry = _Images(world, d) if images else _Axes(world, d)
+    schema = _schema(world, given, one=known is not None)
+    first = list(itertools.accumulate((len(pieces) for pieces in given), initial=0))
+    # Each level's boxes of this rank: its leaves, then those added; ``like`` the leaf each
+    # is made like (its own, or its first child's, down to a leaf), by its place in ``every``.
+    n = len(given)
+    like, places, new, corners, spacing = ([None] * n for _ in range(5))
+    for level in range(n - 1, -1, -1):
         here, leaves = levels[level], given[level]
-        geometry.level(level, leaves, amr.ratios[level] if level < len(given) - 1 else (1, 1, 1))
+        geometry.level(level, leaves, amr.ratios[level] if level < n - 1 else (1, 1, 1))
         mine = np.flatnonzero(here.rank == world.rank)
         # A rank's boxes are together in a level's order, the added ones last.
         amr._first[level] = int(np.searchsorted(here.rank, world.rank))
         amr._boxes[level] = here.boxes
         made = mine[here.added[mine]]
-        under = [] if not len(made) else [
-            likes[level + 1][k] for k in (here.child[made] - amr._first[level + 1]).tolist()]
-        places[level] = geometry.coordinates(here.boxes[made], under)
-        geometry.done(level, leaves, list(zip(here.boxes[made], places[level], under)))
-        likes[level], new[level] = [*leaves, *under], here.boxes[made]
+        under = (like[level + 1][here.child[made] - amr._first[level + 1]] if len(made)
+                 else np.zeros(0, np.int64))
+        like[level] = np.concatenate([np.arange(first[level], first[level + 1]), under])
+        new[level] = here.boxes[made]
+        if images:
+            places[level] = geometry.lattice
+            if known is not None and len(made):
+                corners[level] = geometry.corners(new[level], known.frame["origin"])
+                spacing[level] = geometry.lattice[0]
+        else:
+            under = [every[k] for k in under]
+            places[level] = geometry.coordinates(new[level], under)
+            geometry.done(level, leaves, list(zip(new[level], places[level], under)))
+    added = [level.added for level in levels]
+    if images and known is not None:
+        store = _store(every, known, amr, [len(pieces) for pieces in given], corners, spacing,
+                       like)
+        amr._made_of(store, given, domain, added)
+        _average(amr, schema, store.fields, store)
+        return amr
 
-    every = [leaf for given_, added in zip(given, new) for leaf in (*given_, *[None] * len(added))]
+    if images:
+        for level, lattice in enumerate(places):
+            geometry.lattice = lattice
+            places[level] = geometry.coordinates(new[level],
+                                                 [every[k] for k in like[level][len(given[level]):]])
+    likes = [[every[k] for k in at] for at in like]
+    own = [leaf for pieces, boxes in zip(given, new) for leaf in (*pieces, *[None] * len(boxes))]
     mine = np.concatenate([amr._boxes[level][amr._first[level]:amr._first[level] + len(at)]
                            for level, at in enumerate(likes)])
     span = mine[:, 1, :d] - mine[:, 0, :d]
     sizes = {"cells": span.prod(axis=1).tolist(), "points": (span + 1).prod(axis=1).tolist()}
-    values = _values(every, [like for level in likes for like in level],
+    values = _values(own, [leaf for level in likes for leaf in level],
                      [sizes[on] for _, on, *_ in schema], len(schema))
     boxes, k = [], 0
     for level, leaves in enumerate(given):
         row = [_with_values(leaf, [v[k + n] for v in values]) for n, leaf in enumerate(leaves)]
         k += len(row)
-        for cells, coordinates, like in zip(new[level], places[level], likes[level][len(leaves):]):
-            row.append(_parent(cells, like, coordinates, [v[k] for v in values], d))
+        for cells, coordinates, leaf in zip(new[level], places[level],
+                                            likes[level][len(leaves):]):
+            row.append(_parent(cells, leaf, coordinates, [v[k] for v in values], d))
             k += 1
         boxes.append(row)
-    amr._made(boxes, domain, [level.added for level in levels], own=True)
+    amr._made(boxes, domain, added, own=True)
     _average(amr, schema, values)
     return amr

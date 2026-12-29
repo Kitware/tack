@@ -257,6 +257,7 @@ class _Groups:
         devices, of_box, levels_of, ks, lengths = [], [], [], [], {"cells": [], "points": []}
         self.local, self.pieces, self.devices = [], [], []
         self.store = store
+        self._found = {}
         if store is not None:
             devices = list(store.devices)
         for level, pieces in enumerate(amr.levels):
@@ -317,6 +318,12 @@ class _Groups:
             self.group.append(every[:, 0])
             self.cell_base.append(every[:, 1])
             self.point_base.append(every[:, 2])
+
+    def once(self, what, make):
+        """``make()``, kept as ``what``: what the fields of a level share."""
+        if what not in self._found:
+            self._found[what] = make()
+        return self._found[what]
 
     def size(self, g, kind):
         return int(self._sizes[kind][self.members[g]].sum())
@@ -1753,7 +1760,7 @@ def _down_pairs(amr, level, how, onto=None):
     if onto is not None:
         kept = onto[j]
         j, s = j[kept], s[kept]
-    order = np.lexsort((s, j))
+    order = np.argsort(j * max(len(fine), 1) + s)       # by j, then s
     j, s = j[order], s[order]
     qlo = np.maximum(coarse[j, 0], lo[s])
     qhi = np.minimum(coarse[j, 1], hi[s])
@@ -1997,6 +2004,44 @@ def _down_cells(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, 
 
 
 @tack.kernel
+def _down_whole_cells(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, nrows,
+                      values, out, how, marked, marks):
+    # As _down_cells, where each pair's fine box holds every fine cell of the pair's
+    # coarse cells, on this device: they are read in place, x fastest, with no search.
+    for t in range(nrows):
+        row = first_row + t
+        k = _entry(row_starts, npairs, row)
+        j = pairs[k, _J]
+        s = pairs[k, _S]
+        lo0 = pairs[k, _QLO]
+        nx = pairs[k, _QHI] - lo0
+        ny = pairs[k, _QHI + 1] - pairs[k, _QLO + 1]
+        local = row - row_starts[k]
+        q1 = pairs[k, _QLO + 1] + local % ny
+        q2 = pairs[k, _QLO + 2] + local // ny
+        f0 = lo0 * r0
+        f1 = q1 * r1
+        f2 = q2 * r2
+        first = fine.at(s, f0, f1, f2, 0)
+        along1 = fine.at(s, f0, f1 + 1, f2, 0) - first
+        along2 = fine.at(s, f0, f1, f2 + 1, 0) - first
+        start = coarse.at(j, lo0, q1, q2, 0)
+        for i in range(nx):
+            at = start + i
+            if marked == 0 or (tack.i32(marks.get(j, at)) & _REFINED) != 0:
+                cell = first + i * r0
+                total, measure = how.weigh(values.get(s, cell), s, cell)
+                for k2 in range(r2):
+                    for k1 in range(r1):
+                        e = cell + k2 * along2 + k1 * along1
+                        for k0 in range(1 if k1 + k2 == 0 else 0, r0):
+                            term, part = how.weigh(values.get(s, e + k0), s, e + k0)
+                            total += term
+                            measure += part
+                out.put(j, at, how.result(total, measure))
+
+
+@tack.kernel
 def _down_points(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, nrows, g,
                  values, out, staged, on):
     # A thread a row (along x) of a pair's covered coarse points: a point whose
@@ -2163,7 +2208,9 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
     if not points and int(np.prod(r[:d])) > int(_MOST_FINE):
         raise ValueError(f"average_down takes refinement ratios of at most {int(_MOST_FINE)} "
                          f"fine cells a coarse cell, not {tuple(r[:d])}")
-    pairs = _down_pairs(amr, level, how, onto)
+    # The same for every field averaged one way (a sum's and an average's cells are).
+    which = (level, how if points else "cells", onto is not None)
+    pairs = groups.once(("pairs", *which), lambda: _down_pairs(amr, level, how, onto))
     of_coarse = groups.group[level][pairs[0]]
     of_fine = groups.group[level + 1][pairs[1]]
     crossing = bool((of_coarse != of_fine).any())
@@ -2217,11 +2264,22 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
             continue
         device = blocks.device(g)
         table, fine_values, weighing = state[g]
-        staged_pairs = np.flatnonzero((of_coarse == g) & (of_fine != g))
-        at = np.full(len(pairs[0]), -1, np.int64)
-        at[staged_pairs] = _staged_at(staged_pairs, of_fine, pairs)[0]
-        rows = _pair_rows(mine, pairs, at[mine])
-        row_starts = _row_starts(rows, len(mine), points)
+
+        def of_group(g=g, mine=mine, device=device):
+            staged_pairs = np.flatnonzero((of_coarse == g) & (of_fine != g))
+            at = np.full(len(pairs[0]), -1, np.int64)
+            at[staged_pairs] = _staged_at(staged_pairs, of_fine, pairs)[0]
+            rows = _pair_rows(mine, pairs, at[mine])
+            row_starts = _row_starts(rows, len(mine), points)
+            # Whether each pair's fine box holds all of its coarse cells' fine cells.
+            _, _, qlo, qhi, flo, fn = (p[mine] for p in pairs)
+            whole = not points and not len(staged_pairs) and bool(
+                (flo == qlo * r)[:, :d].all() and (fn == (qhi - qlo) * r)[:, :d].all())
+            with device:
+                return rows, row_starts, tack.array(rows, tack.i64), \
+                    tack.array(row_starts, tack.i64), whole
+
+        rows, row_starts, rows_d, starts_d, whole = groups.once(("rows", g, *which), of_group)
         coarse_places, coarse_ids = groups.boxes(g, level)
         with device:
             got = [received[g][source] for source in sorted(received.get(g, {}))]
@@ -2230,8 +2288,6 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
                              got[0][name] if got else
                              tack.zeros((1,), dtype if name == "values" else scalar))
                       for name in names}
-            rows_d = tack.array(rows, tack.i64)
-            starts_d = tack.array(row_starts, tack.i64)
             coarse = table(level)
             fine = table(level + 1)
             if groups.store is not None:
@@ -2260,7 +2316,10 @@ def _average_level(amr, groups, level, how, values, dtype, onto=None):
             marked = (1, marks) if marks is not None else (
                 0, _InOne(tack.zeros((1,), tack.u8), tack.zeros((1,), tack.i64)))
             for writer, first_row, count in launches:
-                if count:
+                if count and whole:
+                    _down_whole_cells(coarse, fine, *map(int, r), rows_d, starts_d, len(mine),
+                                      first_row, count, fine_values, writer, weighing, *marked)
+                elif count:
                     _down_cells(coarse, fine, *map(int, r), rows_d, starts_d, len(mine),
                                 first_row, count, g, fine_values, writer, weighing,
                                 staged["values"], staged.get("measures", staged["values"]),

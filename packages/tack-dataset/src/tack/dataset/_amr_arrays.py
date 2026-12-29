@@ -250,9 +250,9 @@ def _build(amr, made, domain, leaves):
                                        at[starts[:-1]].tolist(), int(at[-1]))]
     none = [[] for _ in mine]
     if len(every):
-        amr._made_of(store, none, domain, added)
+        amr._made_of(store, none, domain, added, nested=leaves)
     else:                                   # as every rank without boxes
-        amr._made(none, domain, added)
+        amr._made(none, domain, added, nested=leaves)
         amr.levels = tuple(PartitionedDataSet([], world) for _ in mine)
     if filled:
         schema = [(f.name, f.on, None, arrays.dtype_of(f.values[0]).numpy_dtype.str, None,

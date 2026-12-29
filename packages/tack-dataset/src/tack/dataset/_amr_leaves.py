@@ -111,29 +111,49 @@ def _disjoint(boxes, d):
     return np.concatenate(out)
 
 
-def _joined(boxes, d):
+def _order(columns):
+    """The order ``np.lexsort`` gives rows of ``columns`` (integers), the last one first,
+    by one packed key where their ranges fit in 64 bits, which is much faster."""
+    if not len(columns[0]):
+        return np.zeros(0, np.int64)
+    low = [int(c.min()) for c in columns]
+    size = [int(c.max()) - at + 1 for c, at in zip(columns, low)]
+    if math.prod(size) >= 2 ** 63:
+        return np.lexsort(columns)
+    key = columns[-1] - low[-1]
+    for c, at, n in zip(columns[-2::-1], low[-2::-1], size[-2::-1]):
+        key = key * n + (c - at)
+    return np.argsort(key, kind="stable")
+
+
+def _joined(boxes, d, first=None):
     """``boxes`` (disjoint) with those that share a whole face joined, again until none
     do, as AMReX's ``BoxList::simplify``: without it every fine box would have an
-    ancestor of its own on each coarser level, shrinking down to single cells."""
-    while True:
-        before = len(boxes)
-        for a in range(d):
-            across = [boxes[:, side, b] for b in range(d) if b != a for side in (0, 1)]
-            order = np.lexsort([boxes[:, 0, a], *across])
-            boxes = boxes[order]
-            same = np.ones(len(boxes), bool)
-            same[0] = False
-            for b in range(d):
-                if b != a:
-                    same[1:] &= (boxes[1:, :, b] == boxes[:-1, :, b]).all(axis=1)
-            same[1:] &= boxes[1:, 0, a] == boxes[:-1, 1, a]
-            starts = np.flatnonzero(~same)
+    ancestor of its own on each coarser level, shrinking down to single cells. With
+    ``first``, a number a box, also the least of each joined box's."""
+    a = quiet = 0
+    while quiet < d or a != 0:          # ends in one order, whichever axis joined last
+        across = [boxes[:, side, b] for b in range(d) if b != a for side in (0, 1)]
+        order = _order([boxes[:, 0, a], *across])
+        boxes = boxes[order]
+        same = boxes[1:, 0, a] == boxes[:-1, 1, a]
+        for b in range(d):
+            for side in (0, 1) if b != a else ():
+                same &= boxes[1:, side, b] == boxes[:-1, side, b]
+        if first is not None:
+            first = first[order]
+        if same.any():
+            starts = np.concatenate([[0], np.flatnonzero(~same) + 1])
             ends = np.append(starts[1:], len(boxes)) - 1
-            run = boxes[starts].copy()
+            run = boxes[starts]
             run[:, 1, a] = boxes[ends, 1, a]
             boxes = run
-        if len(boxes) == before:
-            return boxes
+            if first is not None:
+                first = np.minimum.reduceat(first, starts)
+            quiet = 0
+        quiet += 1
+        a = (a + 1) % d
+    return boxes if first is None else (boxes, first)
 
 
 def _text(box, d):
@@ -156,9 +176,13 @@ def _parents(level, own, fine, ratio, block, d):
             f"a box of level {level + 1} ({_text(fine[k], d)}), coarsened, lies partly on box "
             f"{other} of level {level} ({_text(own[other], d)}): each box of a leaves-only "
             f"hierarchy is over none of the coarser level's, or wholly over them")
-    wanted = coarsened[held == 0]
+    alone = np.flatnonzero(held == 0)
+    wanted = coarsened[alone]
     if not len(wanted):
         return wanted, np.zeros(0, np.int64)
+    if (fine[alone][:, :, :d] % ratio[:d] == 0).all():
+        return _aligned_parents(wanted, alone, block, d)
+
     def covered(boxes):
         """The first fine box under each of ``boxes``, and whether they fill it."""
         i, j, shared = _meeting(boxes * ratio[None, None], fine, d)
@@ -186,6 +210,36 @@ def _parents(level, own, fine, ratio, block, d):
                 f"level {level + 1}'s boxes cover only part of some cells of level {level}, "
                 f"which has no box there (within {_text(at, d)} of level {level}): a "
                 f"leaves-only hierarchy's boxes refine whole cells")
+        added, first = np.concatenate([added, rest]), np.concatenate([first, under])
+    order = np.argsort(first, kind="stable")
+    return added[order], first[order]
+
+
+def _aligned_parents(wanted, alone, block, d):
+    """`_parents`' boxes where the fine boxes start and end on the ratio's multiples:
+    ``wanted``, those of index ``alone`` coarsened, are then disjoint and of whole
+    coarse cells, so nothing is searched for."""
+    added, first = np.zeros((0, 2, 3), np.int64), np.zeros(0, np.int64)
+    if block is not None:                       # an octree: a block a parent
+        of, last = wanted[:, 0] // block, (wanted[:, 1] - 1) // block
+        order = _order([of[:, a] for a in range(d)])
+        new = np.ones(len(order), bool)
+        new[1:] = (of[order[1:]] != of[order[:-1]]).any(axis=1)
+        starts, which = np.flatnonzero(new), np.cumsum(new) - 1
+        parent = np.empty(len(order), np.int64)
+        parent[order] = which
+        # A hole stays one: of a block whose children do not fill it, only their part.
+        # A box over two blocks came of such a hole, so neither is full.
+        inside = np.where((of == last)[:, :d].all(axis=1), _volumes(wanted, d), 0)
+        full = np.add.reduceat(inside[order], starts) == int(block[:d].prod())
+        at = of[order[starts[full]]]
+        added = np.stack([at * block, at * block + block], 1)
+        added[:, 0, d:], added[:, 1, d:] = 0, 1
+        first = alone[np.minimum.reduceat(order, starts)[full]]
+        left = ~full[parent]
+        wanted, alone = wanted[left], alone[left]
+    if len(wanted):
+        rest, under = _joined(wanted, d, alone)
         added, first = np.concatenate([added, rest]), np.concatenate([first, under])
     order = np.argsort(first, kind="stable")
     return added[order], first[order]
@@ -565,7 +619,7 @@ def complete(cls, given, ratios, domain, world):
     ranks = [np.repeat(np.arange(len(n)), n) for n in counts]
     levels = completed(amr._boxes, ranks, amr.ratios, d)
     if not any(level.added.any() for level in levels):
-        amr._made(given, domain)
+        amr._made(given, domain, nested=True)
         return amr
 
     every = [leaf for pieces in given for leaf in pieces]
@@ -605,7 +659,7 @@ def complete(cls, given, ratios, domain, world):
     if images and known is not None:
         store = _store(every, known, amr, [len(pieces) for pieces in given], corners, spacing,
                        like)
-        amr._made_of(store, given, domain, added)
+        amr._made_of(store, given, domain, added, nested=True)
         _average(amr, schema, store.fields, store)
         return amr
 
@@ -631,6 +685,6 @@ def complete(cls, given, ratios, domain, world):
             row.append(_parent(cells, leaf, coordinates, [v[k] for v in values], d))
             k += 1
         boxes.append(row)
-    amr._made(boxes, domain, added, own=True)
+    amr._made(boxes, domain, added, own=True, nested=True)
     _average(amr, schema, values)
     return amr

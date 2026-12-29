@@ -18,7 +18,7 @@ import tack
 import tack.dataset as td
 from tack import communication as tc
 from tack.dataset import Ghosts
-from tack.dataset._amr_leaves import _disjoint, _joined, _without
+from tack.dataset._amr_leaves import _disjoint, _joined, _order, _without
 from tack.runtime import dispatch
 from tack.runtime.cpu import CPUBackend
 
@@ -272,6 +272,7 @@ def test_an_octree_gains_its_internal_nodes(d, n, depth, seed):
     levels = [[_leaf(tuple(n * a for a in p), (n,) * d, 0.5 ** level, fields=False)
                for p in sorted(tree[level])] for level in range(depth + 1)]
     amr = td.AMRDataSet.from_leaves(levels, (2,) * depth)
+    amr._check_nesting()                # which from_leaves does not check of its own boxes
     leaf_cells = added_cells = 0
     for level in range(depth + 1):
         boxes, added = amr.boxes(level), amr.added(level)
@@ -290,9 +291,50 @@ def test_a_hole_in_an_octree_stays_one():
     leaves = [[_leaf((8, 0), (8, 8), 1.0)],
               [_leaf(lo, (8, 8), 0.5) for lo in ((0, 0), (8, 0), (0, 8))]]
     amr = td.AMRDataSet.from_leaves(leaves, (2,))
+    amr._check_nesting()
     added = amr.boxes(0)[amr.added(0)]
     assert _cells(added, 2) == {(x, y) for x in range(8) for y in range(8) if x < 4 or y < 4}
     assert amr.added(0).tolist() == [False, True, True]
+
+
+@pytest.mark.parametrize("d", [1, 2, 3])
+@pytest.mark.parametrize("odd", [False, True])
+def test_a_completed_hierarchy_nests(d, odd):
+    """Refined parts of random boxes, split at random places, on the ratio's multiples
+    (whose parents take no search) or anywhere: the boxes made nest."""
+    rng = np.random.default_rng(10 * d + odd)
+    for _ in range(6):
+        tiles = [np.stack([np.array(at), np.array(at) + 6]) for at in
+                 itertools.product(*[range(0, 18, 6)] * d)]
+        leaves = [[], []]
+        for tile in tiles:
+            box = np.array([[0] * 3, [1] * 3])
+            box[:, :d] = tile
+            if rng.random() < 0.5:
+                leaves[0].append(box)
+                continue
+            part = box.copy()
+            lo = rng.integers(0, 5, d)
+            part[0, :d] += lo
+            part[1, :d] = part[0, :d] + rng.integers(1, 7 - lo)
+            leaves[0].extend(_without(box, [part], d))
+            fine = part.copy()
+            fine[:, :d] *= 2
+            a = int(rng.integers(d))
+            at = int(rng.integers(fine[0, a] + 1, fine[1, a]))
+            at = at if odd else at // 2 * 2
+            if at > fine[0, a]:
+                left, right = fine.copy(), fine.copy()
+                left[1, a] = right[0, a] = at
+                leaves[1] += [left, right]
+            else:
+                leaves[1].append(fine)
+        if not leaves[1]:
+            continue
+        amr = td.AMRDataSet.from_arrays([np.array(b).reshape(-1, 2, 3) for b in leaves], {},
+                                        (1.0,) * d, ratios=(2,), leaves=True)
+        amr._check_nesting()
+        assert len(_cells(amr.boxes(0), d)) == 18 ** d
 
 
 def test_a_level_without_leaves_takes_the_finer_lattice():
@@ -554,6 +596,21 @@ def test_boxes_that_share_a_face_are_joined():
     assert _joined(tiles, 2).tolist() == _boxes([((0, 0), (8, 6))]).tolist()
     ell = _boxes([((0, 0), (2, 2)), ((2, 0), (4, 2)), ((0, 2), (2, 4))])
     assert len(_joined(ell, 2)) == 2 and _cells(_joined(ell, 2), 2) == _cells(ell, 2)
+    # With a number a box, the least of those each joined box is made of.
+    joined, first = _joined(ell, 2, np.array([7, 5, 3]))
+    assert joined.tolist() == _joined(ell, 2).tolist()
+    for box, k in zip(joined, first):
+        assert k == min(n for part, n in zip(ell, (7, 5, 3))
+                        if (box[0] <= part[0]).all() and (part[1] <= box[1]).all())
+
+
+@pytest.mark.parametrize("reach", [5, 2 ** 40])
+def test_rows_are_ordered_as_lexsort_does(reach):
+    """By one packed key where the ranges fit in 64 bits, else by ``np.lexsort``."""
+    rng = np.random.default_rng(1)
+    columns = [rng.integers(-reach, reach, 200) for _ in range(3)]
+    np.testing.assert_array_equal(_order(columns), np.lexsort(columns))
+    assert _order([np.zeros(0, np.int64)] * 2).size == 0
 
 
 @pytest.mark.parametrize("d", [1, 2, 3])

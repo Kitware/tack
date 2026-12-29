@@ -127,9 +127,52 @@ def _ghosted(amr, layers):
     return out
 
 
+def _points(amr, n):
+    low, high = np.asarray(amr.domain, float)
+    return low + (high - low) * np.random.default_rng(5).random((n, 3))
+
+
+def _pieces_arrays(data):
+    """Every array of a dataset or of pieces."""
+    out = {}
+    for k, piece in enumerate([data] if isinstance(data, td.DataSet) else data):
+        out[f"{k} positions"] = piece.world_positions()
+        for name, field in piece.fields.entries():
+            out[f"{k} {name}"] = field.values.numpy()
+            out[f"{k} {name}'s"] = np.array([f"{field.space!r} {field.unit}"])
+    return out
+
+
+def _numbers(amr):
+    out = {}
+    for name, weights in (("c", None), ("c", "volume"), ("c", "m"), ("n", None), ("p", None),
+                          ("p", "p")):
+        for what, call, given in (("statistics", td.statistics, (name, weights)),
+                                  ("entropy", td.entropy, (name, 7, weights))):
+            try:
+                got = call(amr, *given)
+            except ValueError as error:         # of no values, where every cell is a ghost
+                got = error
+            out[f"{what} {name} {weights}"] = np.array([repr(got)])
+    return out
+
+
+def _reads(amr, velocity="v"):
+    """What reads the boxes' values where they are: statistics, entropy, ``probe``,
+    ``voxelize`` and advection."""
+    grid = td.uniform_grid((7, 6, 5), spacing=(1.1, 1.3, 1.7), dtype=tack.f64)
+    seeds = _points(amr, 40)
+    return {"numbers": _numbers(amr), "probe": _pieces_arrays(td.probe(amr, _points(amr, 300))),
+            "probe of some": _pieces_arrays(td.probe(amr, seeds, fields=["p", "label"])),
+            "voxels": _pieces_arrays(td.voxelize(amr, grid, samples=2)),
+            "advected": _pieces_arrays(td.advect(amr, velocity, seeds, 0.05, 20)),
+            "paths": _pieces_arrays(td.streamlines(amr, velocity, seeds, 0.05, 20))}
+
+
 def _results(amr, layers=()):
-    """Everything that reads the table: box sets, a contour of cells, ghosts, averages."""
-    out = {"set": _set_arrays(amr.box_set()), "contour": {"c": _surface(amr)}}
+    """Everything that reads the table: box sets, a contour of cells, ghosts, averages,
+    statistics, probes and advection."""
+    out = {"set": _set_arrays(amr.box_set()), "contour": {"c": _surface(amr)}} | _reads(amr)
     for n in layers:
         out |= {f"{n} {what}": values for what, values in _ghosted(amr, n).items()}
     for level in range(amr.num_levels):
@@ -168,6 +211,7 @@ def test_the_filters_make_one_box_at_most():
     td.update_ghosts(grown, "c", "p")
     grown.box_set()
     amr.box_set(layers=2)
+    _reads(amr)
     assert store_of(grown) is not None and _made(grown) <= amr.num_levels
     assert _made(amr) <= amr.num_levels
     assert len(amr.levels[2]) == len(amr.boxes(2)) and _made(amr) <= amr.num_levels
@@ -267,6 +311,51 @@ def test_with_field_keeps_the_table():
     assert "d" not in amr.levels[0][0].fields
 
 
+def test_advection_by_a_velocity_on_points():
+    def moving(amr):
+        whole = amr.box_set()
+        x = whole.world_positions()
+        v = np.stack([np.sin(x[:, 1]), np.cos(x[:, 0]), 0.1 * x[:, 2]], 1)
+        return amr.with_field("w", td.Field(td.H1(whole), tack.array(v, tack.vec3(tack.f64))))
+
+    ours, theirs = moving(_completed()), moving(_by_boxes(_completed()))
+    assert store_of(ours) is not None and store_of(theirs) is None
+    _agree(_reads(ours, "w"), _reads(theirs, "w"))
+    assert _made(ours) == 1
+
+
+def test_a_search_is_kept_when_a_box_is_edited():
+    """The search is the boxes' alone; the values and marks are read at each call."""
+    amr = _completed()
+    _reads(amr)
+    search = amr._lattice_search
+    _EDITS["a field"](amr.levels[2][1])
+    assert store_of(amr) is None
+    got = _reads(amr)
+    assert amr._lattice_search is search
+    fresh = _by_boxes(_completed())
+    _EDITS["a field"](fresh.levels[2][1])
+    _agree(got, _reads(fresh))
+
+
+@pytest.mark.parametrize("call, error", [
+    (lambda amr: td.statistics(amr, "v"), TypeError),
+    (lambda amr: td.entropy(amr, "v"), TypeError),
+    (lambda amr: td.statistics(amr, "nothing"), KeyError),
+    (lambda amr: td.statistics(amr, "p", weights="volume"), TypeError),
+    (lambda amr: td.statistics(amr, "c", weights="p"), TypeError),
+    (lambda amr: td.statistics(amr, "c", weights="v"), TypeError),
+    (lambda amr: td.probe(amr, np.zeros((1, 3)), fields=["nothing"]), KeyError),
+    (lambda amr: td.advect(amr, "nothing", np.zeros((1, 3)), 0.1, 2), KeyError),
+])
+def test_a_table_refuses_what_the_boxes_do(call, error):
+    with pytest.raises(error) as ours:
+        call(_completed())
+    with pytest.raises(error) as theirs:
+        call(_by_boxes(_completed()))
+    assert str(ours.value) == str(theirs.value)
+
+
 @pytest.mark.parametrize("edit", list(_EDITS))
 def test_an_edited_grown_box_is_refreshed_as_it_is(edit):
     def refreshed(amr):
@@ -363,6 +452,12 @@ def test_a_table_on_two_devices():
     second = dispatch.as_device(_SecondCPU())
     amr, one = _completed(second=second), _completed()
     assert len(store_of(amr).devices) == 2
+    # Read box by box, a level's boxes being on both.
+    apart = _by_boxes(_completed(second=second))
+    _agree({"numbers": _numbers(_completed(second=second))}, {"numbers": _numbers(apart)})
+    probed = [_pieces_arrays(td.probe(a, _points(a, 100)))
+              for a in (_completed(second=second), apart)]
+    _agree({"probe": probed[0]}, {"probe": probed[1]})
     td.average_down(amr, "c")
     td.average_down(one, "c")
     grown = [td.ghost_cells(hierarchy, 1) for hierarchy in (amr, one)]

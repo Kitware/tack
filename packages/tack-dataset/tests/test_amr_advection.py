@@ -112,12 +112,13 @@ def test_paths_across_levels_are_rk4_through_the_finest_box(on):
     the host through ``probe``, through all three levels. Advection and probe use the
     one search the hierarchy keeps."""
     from tack.dataset.algorithms._amr_probe import _search
+    from tack.dataset.algorithms._rank_boxes import rank_boxes
 
     amr = _hierarchy(on)
     ours = _paths(td.streamlines(amr, "v", SEEDS, STEP, STEPS))
     search = amr._lattice_search
     expected = _reference(amr, SEEDS)
-    assert _search(amr, [box for _, box in amr]) is search
+    assert _search(amr, rank_boxes(amr)) is search
     assert [k for k in vars(amr) if "search" in k or "mesh" in k] == ["_lattice_search"]
     assert sorted(ours) == list(range(len(SEEDS)))
     for s, path in ours.items():

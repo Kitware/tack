@@ -306,18 +306,29 @@ def _amr_counts(amr, field, bins, weights):
     histogram a level and device, rather than a box at a time, of the values the
     marks leave (refined and ghost ones left out, read in place); every rank's
     gathered in the blocks' order, as ``statistics`` gathers its moments. Boxes
-    `_level_arrays` does not serve go box by box."""
+    `_level_arrays` does not serve go box by box. A hierarchy kept as a table is read
+    from it (`statistics._stored_groups`)."""
     from tack import communication as tc
-    from tack.dataset.algorithms.statistics import _level_arrays, _level_groups, _per_piece
+    from tack.dataset.algorithms.statistics import (
+        _level_arrays,
+        _level_groups,
+        _per_piece,
+        _stored_groups,
+    )
 
-    given = _per_piece(amr._as_pieces(), field, weights, "entropy")
-    groups = _level_groups(amr)
-    blocks = tc.Blocks([device for device, _ in groups], amr.world)
+    stored = _stored_groups(amr, field, weights)
+    if stored is not None:              # each group's boxes: none made
+        groups = [(device, (), read, id_dtype) for device, read, id_dtype in stored[1]]
+    else:
+        given = _per_piece(amr._as_pieces(), field, weights, "entropy")
+        groups = [(device, boxes, lambda boxes=boxes: _level_arrays(boxes, given, amr.dimension),
+                   boxes[0].id_dtype) for device, boxes in _level_groups(amr)]
+    blocks = tc.Blocks([device for device, *_ in groups], amr.world)
     taken = {}
 
-    def extrema(g, boxes):
-        with boxes[0].device:
-            taken[g] = _level_arrays(boxes, given, amr.dimension)
+    def extrema(g, device, boxes, read, id_dtype):
+        with device:
+            taken[g] = read()
             if taken[g] is None:
                 found = [e for e in (_extrema(b, given[id(b)][0]) for b in boxes)
                          if e is not None]
@@ -329,17 +340,17 @@ def _amr_counts(amr, field, bins, weights):
             taken[g] += (0 if found is None else found[0],)
             return None if found is None else found[1:]
 
-    found = [e for e in blocks.all_gather({g: extrema(g, boxes) for g, (_, boxes)
+    found = [e for e in blocks.all_gather({g: extrema(g, *group) for g, group
                                            in zip(blocks.local, groups)}) if e is not None]
     if not found:
         raise ValueError("entropy of no values")
     value_range = (float(np.min([e[0] for e in found])), float(np.max([e[1] for e in found])))
 
-    def counts(g, boxes):
+    def counts(g, device, boxes, read, id_dtype):
         from tack.dataset.ghosts import owned_ids
         from tack.dataset.ids import at_least
 
-        with boxes[0].device:
+        with device:
             if taken[g] is None:
                 total = np.zeros(bins)
                 for b in boxes:
@@ -354,12 +365,12 @@ def _amr_counts(amr, field, bins, weights):
                 return _owned_histogram(values, marks, int(skipped), bins, value_range)
             # Weighted sums are made by blocks of the owned values in order: those
             # are listed, by their count, and read through the list.
-            ids = owned_ids(marks, skipped, at_least(boxes[0].id_dtype, marks.shape[0]))
+            ids = owned_ids(marks, skipped, at_least(id_dtype, marks.shape[0]))
             if ids is not None:
                 values, w = Permutation(ids, values), Permutation(ids, w)
             return _weighted_counts(values, w, bins, value_range)
 
-    return sum(blocks.all_gather({g: counts(g, boxes) for g, (_, boxes)
+    return sum(blocks.all_gather({g: counts(g, *group) for g, group
                                   in zip(blocks.local, groups)}))
 
 

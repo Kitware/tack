@@ -390,7 +390,8 @@ works a cell or a point at a time runs over the whole hierarchy. Algorithms
 that need the hierarchy itself, its levels, nesting and coarse-fine
 neighbours, are AMR's own: the fills, `average_down`, `probe`, advection,
 `statistics` and `entropy` a level at a time. They are written on the box
-table and the joined arrays.
+table and the joined arrays, so on a hierarchy kept as a table they make one
+box, for the frame and units, rather than all of them (`_rank_boxes.py`).
 
 **Advection's halo across ranks spans a step.** Advection over MPI ranks reads
 the parts of other ranks' boxes that a particle can reach in one step from

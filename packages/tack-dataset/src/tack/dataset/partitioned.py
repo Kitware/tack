@@ -58,6 +58,10 @@ class PartitionedDataSet:
             world = World()
         self.world = world
 
+    def _frames(self):
+        """Pieces with every origin, spatial unit and time this rank's have."""
+        return self
+
     @property
     def partitions(self):
         """Gives the pieces, a tuple of ``DataSet``s."""
@@ -263,9 +267,10 @@ def common_origin(data, what, world=None, check=None, units_of=None):
     local_units = None
     if units_of is not None and error is None:
         local_units, error, said = _attempt(units_of)
-    mine = sorted({piece.origin for piece in data})
-    spatial = sorted({piece.unit for piece in data}, key=repr)
-    times = sorted({(piece.time, piece.time_unit) for piece in data}, key=repr)
+    frames = data._frames() if isinstance(data, PartitionedDataSet) else data
+    mine = sorted({piece.origin for piece in frames})
+    spatial = sorted({piece.unit for piece in frames}, key=repr)
+    times = sorted({(piece.time, piece.time_unit) for piece in frames}, key=repr)
     gathered = world._allgather((mine, spatial, times, said, local_units))
     _agreed([g[3] for g in gathered], error)
     agreed_units = None if units_of is None else _agreed_units(what, [g[4] for g in gathered])

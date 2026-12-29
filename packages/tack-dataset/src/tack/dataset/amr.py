@@ -617,6 +617,11 @@ class AMRDataSet:
         """This rank's boxes of every level, as one ``PartitionedDataSet``: what a
         reduction over the hierarchy reduces, each box's marks saying what it
         owns."""
+        from tack.dataset._box_store import EveryStored, store_of
+
+        store = store_of(self)
+        if store is not None:
+            return EveryStored(store, self.world)
         return PartitionedDataSet([box for _, box in self], self.world)
 
     # -- checks ----------------------------------------------------------

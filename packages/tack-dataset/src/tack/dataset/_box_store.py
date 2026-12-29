@@ -35,7 +35,7 @@ from tack.dataset.partitioned import PartitionedDataSet
 from tack.dataset.spaces import H1, Constant, Values
 from tack.dataset.topology import StructuredTopology
 
-__all__ = ["BoxStore", "StoredPieces", "each_box", "store_of"]
+__all__ = ["BoxStore", "EveryStored", "StoredPieces", "each_box", "store_of"]
 
 ON = ("cells", "points")
 
@@ -298,6 +298,22 @@ class StoredPieces(PartitionedDataSet):
             return tuple(self._store.box(self._first + k)
                          for k in range(*index.indices(self._count)))
         return self._store.box(self._first + range(self._count)[index])
+
+
+class EveryStored(StoredPieces):
+    """Every level's boxes of a table as one partitioned dataset, made as asked for."""
+
+    def __init__(self, store, world):
+        self._store, self.world = store, world
+        self._first, self._count = 0, len(store)
+
+    def __iter__(self):
+        for level in range(len(self._store.level_starts) - 1):
+            yield from StoredPieces(self._store, level, self.world)
+
+    def _frames(self):
+        # The boxes of a table have one frame, unless one was edited.
+        return [self._store.box(0)] if self._count and self._store.intact() else self
 
 
 class _EachBox(Sequence):

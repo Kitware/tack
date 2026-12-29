@@ -27,7 +27,11 @@ Each nested class is part of the cache key, as the outer one is.
 
 import ast
 import contextlib
+import dataclasses
+import inspect
+import math
 import re
+import sys
 import threading
 import weakref
 
@@ -35,6 +39,8 @@ from tack.lang.array import Array
 from tack.lang.ast_copy import copy_ast
 from tack.lang.func import Func
 from tack.lang.ir_names import fresh_name
+from tack.lang.kernel_types import from_object
+from tack.lang.types import ElementType, ScalarType
 
 
 def _method_call_name(name):
@@ -231,6 +237,114 @@ def _prefix(path):
 UNREAD = object()
 
 
+def names_type(name, value) -> bool:
+    """Whether an attribute names a type kernels read, so is compiled in: a type held
+    by a public name, or an implicit array's ``_dtype`` and ``_width``."""
+    if name == "_width":
+        return type(value) is int
+    return isinstance(value, ScalarType if name == "_dtype" else (ScalarType, ElementType)) and (
+        name == "_dtype" or not name.startswith('_'))
+
+
+class _FieldsOf(weakref.WeakKeyDictionary):
+    """``class -> found(class)``, found once."""
+
+    def __init__(self, find):
+        super().__init__()
+        self.find = find
+
+    def __call__(self, cls):
+        found = self.get(cls)
+        if found is None:
+            found = self[cls] = self.find(cls)
+        return found
+
+
+#: Python's own hints a field may have: the kind of number, its width inferred.
+_HINTS = (float, int)
+
+
+def _find_declared(cls):
+    found = {}
+    for klass in reversed(cls.__mro__):
+        try:
+            given = inspect.get_annotations(klass)
+        except Exception:               # a deferred annotation that does not resolve
+            continue
+        for name, annotation in given.items():
+            found.pop(name, None)
+            if isinstance(annotation, str):
+                module = sys.modules.get(klass.__module__)
+                try:
+                    annotation = eval(annotation, dict(vars(module)))
+                except Exception:       # not a Tack type, or not one this can see
+                    continue
+            kind = annotation if annotation in _HINTS else from_object(annotation)
+            if kind is not None and not name.startswith('_'):
+                found[name] = kind
+    return found
+
+
+#: The fields a device class declares a type for, ``origin: tack.vec3`` or
+#: ``radius: float`` in its body: ``{name: KernelType, float or int}``.
+declared_fields = _FieldsOf(_find_declared)
+
+
+def _find_runtime(cls):
+    names = {name for name, kind in declared_fields(cls).items() if kind not in _HINTS}
+    if dataclasses.is_dataclass(cls):
+        names.update(f.name for f in dataclasses.fields(cls))
+    return frozenset(names)
+
+
+#: The attributes a class says each instance has its own of -- those declared with a
+#: Tack type and a dataclass's -- so a class-level default is a default, not a
+#: compile-time constant. ``N: int = 8`` in a class that is no dataclass stays one.
+runtime_fields = _FieldsOf(_find_runtime)
+
+
+def _check_field(obj, name, kind, value):
+    """Refuse a declared field's value its type cannot hold."""
+    cls = type(obj).__name__
+    if kind in _HINTS or kind.shape is None:
+        said = kind.__name__ if kind in _HINTS else kind
+        if not isinstance(value, (int, float)):
+            raise TypeError(f"{cls}.{name} is declared {said} and holds a "
+                            f"{type(value).__name__}, not a Python number")
+        if kind is int and not isinstance(value, int):
+            raise TypeError(f"{cls}.{name} is declared int and holds the float {value!r}")
+        return
+    size = math.prod(kind.shape)
+    if len(kind.shape) != 1:
+        raise TypeError(f"{cls}.{name} is declared {kind}: a field is a scalar or a vector")
+    if not (_number_tuple(value) and len(value) == size):
+        raise TypeError(f"{cls}.{name} is declared {kind} and holds {value!r}: give it a "
+                        f"tuple of {size} numbers")
+
+
+def template_types(obj) -> dict:
+    """The types a template object and those it holds have as attributes, flattened by
+    path: ``self.real = tack.f64``, and an implicit array's ``dtype``, its element
+    type. They are compiled in."""
+    return _memo("types", obj, lambda: {
+        _prefix(path) + name: value for path, node in template_tree(obj)
+        for name, value in _own_types(node).items()})
+
+
+def _own_types(obj):
+    found = {}
+    attributes = vars(obj)
+    scalar = attributes.get("_dtype")
+    if isinstance(scalar, ScalarType):
+        width = attributes.get("_width")
+        found["scalar_dtype"] = scalar
+        found["dtype"] = ElementType(scalar, (width,)) if type(width) is int else scalar
+    for name, value in attributes.items():
+        if name[0] != '_' and names_type(name, value):
+            found[name] = value
+    return found
+
+
 def _classify_own(obj, read=getattr, inspecting=False):
     """One object's own constants, arrays and runtime scalars (not its children's).
 
@@ -242,6 +356,8 @@ def _classify_own(obj, read=getattr, inspecting=False):
     scalars = _class_constants(type(obj), inspecting)
     arrays = {}
     runtime_scalars = {}
+    fields = runtime_fields(type(obj))
+    declared = declared_fields(type(obj))
 
     # Scan instance variables (runtime parameters)
     for name in vars(obj):
@@ -253,8 +369,10 @@ def _classify_own(obj, read=getattr, inspecting=False):
         if _TUPLE_ENTRY.match(name):
             raise TypeError(f"{type(obj).__name__}.{name}: an attribute name ending in "
                             "'__' and digits is how a tuple's entries are named; rename it")
+        if name in declared:
+            _check_field(obj, name, declared[name], val)
         if name in scalars:
-            if isinstance(val, (int, float)):
+            if isinstance(val, (int, float)) and name not in fields:
                 # Instance overrides a class variable — use the instance value
                 # but keep it as a compile-time constant (class-level declaration wins)
                 scalars[name] = val
@@ -272,7 +390,7 @@ def _classify_own(obj, read=getattr, inspecting=False):
             # else drops it, as for a number above.
             for key in entries:
                 del scalars[key]
-            if _number_tuple(val):
+            if _number_tuple(val) and name not in fields:
                 for k, entry in enumerate(val):
                     scalars[f"{name}{_NESTED}{k}"] = entry
                 continue
@@ -283,6 +401,14 @@ def _classify_own(obj, read=getattr, inspecting=False):
         elif _number_tuple(val):
             for k, entry in enumerate(val):
                 runtime_scalars[f"{name}{_NESTED}{k}"] = entry
+    for key, value in scalars.items():
+        # A constant declared ``float`` is one, whatever number the class gives.
+        name, *entry = scalar_path(key)
+        kind = declared.get(name)
+        if kind in _HINTS:
+            _check_field(obj, name, kind, getattr(type(obj), name) if entry else value)
+            if kind is float:
+                scalars[key] = float(value)
     return scalars, arrays, runtime_scalars
 
 
@@ -681,8 +807,8 @@ class _Indexing(ast.NodeTransformer):
         if not isinstance(expr, ast.Attribute):
             return None
         owner = self._template(expr.value)
-        if owner is None:
-            return None
+        if owner is None or expr.attr in owner.declared:
+            return None                 # a declared vector is one; a number has no entries
         prefix = f"{expr.attr}{_NESTED}"
         count = sum(1 for key in (*owner.runtime, *owner.scalars)
                     if key.startswith(prefix) and key[len(prefix):].isdigit())
@@ -806,6 +932,7 @@ class _Node:
     def __init__(self, obj, path, extra=()):
         self.obj = obj
         self.path = path
+        self.tree_types = {}            # on a root: every node's `runtime_types`
         # The tree's synthetic parameters, which every method of the tree
         # takes, and which a function given this object takes too.
         self.extra = list(extra)
@@ -815,6 +942,17 @@ class _Node:
         self.methods = {}
         self.funcs = {}
         self.children = {}
+        self.types = _own_types(obj)
+        self.declared = declared_fields(type(obj))
+
+    def runtime_types(self):
+        """The declared type of each synthetic runtime scalar of this object's."""
+        found = {}
+        for name, synthetic in self.runtime.items():
+            kind = self.declared.get(scalar_path(name)[0])
+            if kind is not None:
+                found[synthetic] = kind if kind in _HINTS else kind.scalar or float
+        return found
 
 
 def _template_nodes(param_name, obj, used_names, resolved_funcs, held_arrays,
@@ -858,6 +996,7 @@ def _template_nodes(param_name, obj, used_names, resolved_funcs, held_arrays,
         node.scalars = scalars
         node.arrays = {name: array_names[prefix + name] for name in own_arrays}
         node.runtime = {name: runtime_names[prefix + name] for name in own_runtime}
+        nodes[()].tree_types.update(node.runtime_types())
         # Device functions held as attributes are called as they are: they
         # take no self and no synthetic parameters. An attribute shadows a
         # method of the same name, as it does in Python.
@@ -919,10 +1058,37 @@ def _resolve_call(node, call, names, root, extra):
     return None
 
 
+def _constant_field(value, kind):
+    """A class constant, converted to the type its class declares for it."""
+    constant = ast.Constant(value=value)
+    if kind is None or kind in _HINTS or kind.scalar is None:
+        return constant
+    convert = ast.Name(id="__tack_type__", ctx=ast.Load())
+    convert._tack_type = kind.scalar
+    return ast.Call(func=convert, args=[constant], keywords=[])
+
+
+def _vector_field(owner, name, kind):
+    """A field declared a vector, ``self.origin``, as the vector of its entries."""
+    entries = []
+    for k in range(math.prod(kind.shape)):
+        key = f"{name}{_NESTED}{k}"
+        entries.append(ast.Name(id=owner.runtime[key], ctx=ast.Load()) if key in owner.runtime
+                       else _constant_field(owner.scalars[key], kind))
+    return ast.List(elts=entries, ctx=ast.Load())
+
+
 def _own_attribute(owner, name):
     """An object's own constant, array or runtime scalar as an expression, or None."""
+    kind = owner.declared.get(name)
+    if kind is not None and kind not in _HINTS and kind.shape is not None:
+        return _vector_field(owner, name, kind)
+    if name in owner.types:
+        found = ast.Name(id="__tack_type__", ctx=ast.Load())
+        found._tack_type = owner.types[name]
+        return found
     if name in owner.scalars:
-        return ast.Constant(value=owner.scalars[name])
+        return _constant_field(owner.scalars[name], kind)
     if name in owner.arrays:
         return ast.Name(id=owner.arrays[name], ctx=ast.Load())
     if name in owner.runtime:
@@ -1228,7 +1394,11 @@ class _KernelTemplateRewriter(ast.NodeTransformer):
         present = {a.arg for a in node.args.args}
         for synth_name in self.extra:
             if synth_name not in present:
-                node.args.args.append(ast.arg(arg=synth_name))
+                arg = ast.arg(arg=synth_name)
+                declared = self.root.tree_types.get(synth_name)
+                if declared is not None:
+                    arg._tack_scalar = declared
+                node.args.args.append(arg)
 
         # Visit the body
         self.generic_visit(node)

@@ -3,8 +3,8 @@
 
 """The types kernel source names: ``tack.f64``, ``tack.vec3``, ``tack.vec3(tack.f64)``.
 
-A `KernelType` is what an annotation (``total: tack.f64 = 0``, a parameter's)
-or a conversion (``x.dtype(0)``) says: an element shape,
+A `KernelType` is what an annotation (``total: tack.f64 = 0``, a parameter's, a
+device class's field) or a conversion (``x.dtype(0)``) says: an element shape,
 and the type of its components, given (``scalar``), taken from a value
 (``like``, typed when the kernel is) or left to inference.
 """
@@ -66,6 +66,9 @@ def from_node(node, resolve, scalar_of=None):
             node = ast.parse(node.value, mode="eval").body
         except SyntaxError:
             return None
+    marked = getattr(node, "_tack_type", None)
+    if marked is not None:
+        return from_object(marked)
     if scalar_of is not None:
         found = scalar_of(node)
         if found is not None:

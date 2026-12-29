@@ -709,7 +709,7 @@ class KernelTransformer(
                 return self._vector_component(node, named)
 
         # A component of a vector-valued expression: vf[i][c], f(x)[c], (a @ b)[0, 1]
-        if isinstance(node.value, (ast.Subscript, ast.Call, ast.BinOp)):
+        if isinstance(node.value, (ast.Subscript, ast.Call, ast.BinOp, ast.List)):
             inner, statements = self._visit_expression(node.value)
             self._pre_stmts.extend(statements)
             if isinstance(inner, list):

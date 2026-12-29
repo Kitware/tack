@@ -78,6 +78,7 @@ def _template_key(obj):
         classify_template_attrs,
         template_func_attrs,
         template_structure,
+        template_types,
     )
     scalars, arrays, runtime = classify_template_attrs(obj)
     # Only class-level scalars (constants) are part of the cache key.
@@ -101,6 +102,8 @@ def _template_key(obj):
         # Which device function each function-valued attribute
         # holds is compiled in, so it identifies the IR.
         tuple(sorted(template_func_attrs(obj).items(), key=lambda item: item[0])),
+        # So are the types it holds, an implicit array's dtype among them.
+        tuple(sorted(template_types(obj).items(), key=lambda item: item[0])),
         # Templates it holds, by path and class: a different nesting is
         # different code.
         tuple((path, _class_token(cls)) for path, cls in template_structure(obj)),

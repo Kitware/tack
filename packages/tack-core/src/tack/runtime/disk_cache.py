@@ -402,7 +402,11 @@ _CLASS_FINGERPRINTS = weakref.WeakKeyDictionary()
 def _class_fingerprint(cls) -> tuple:
     """A template class: its method resolution order by name, its device-function
     methods by source, and what a loop over it runs through."""
-    from tack.lang.template_rewrite import template_func_methods
+    from tack.lang.template_rewrite import (
+        declared_fields,
+        runtime_fields,
+        template_func_methods,
+    )
 
     found = _CLASS_FINGERPRINTS.get(cls)
     if found is None:
@@ -411,6 +415,7 @@ def _class_fingerprint(cls) -> tuple:
             tuple((name, func_fingerprint(f))
                   for name, f in sorted(template_func_methods(cls).items())),
             repr(getattr(cls, "__tack_iterate__", None)),
+            repr(sorted(declared_fields(cls).items())), tuple(sorted(runtime_fields(cls))),
         )
     return found
 
@@ -422,6 +427,7 @@ def _template_content(obj) -> tuple:
         classify_template_attrs,
         template_func_attrs,
         template_structure,
+        template_types,
     )
     scalars, arrays, runtime = classify_template_attrs(obj)
     return (
@@ -435,6 +441,7 @@ def _template_content(obj) -> tuple:
         tuple(sorted(runtime)),
         tuple((k, func_fingerprint(f)) for k, f in sorted(template_func_attrs(obj).items())),
         tuple((path, _class_fingerprint(cls)) for path, cls in template_structure(obj)),
+        repr(sorted(template_types(obj).items(), key=lambda item: item[0])),
     )
 
 

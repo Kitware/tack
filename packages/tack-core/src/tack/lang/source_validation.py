@@ -114,6 +114,8 @@ class _SourceValidator(ast.NodeVisitor):
     def _converts(self, func):
         """Whether ``func`` is ``x.dtype`` of a local or an array, or a type held by
         name, which a call converts to."""
+        if getattr(func, '_tack_type', None) is not None:
+            return True
         if isinstance(func, ast.Attribute) and func.attr in ('dtype', 'scalar_dtype'):
             return isinstance(func.value, ast.Name) and func.value.id in self.call_bindings.locals
         return isinstance(self.call_bindings.resolve(func), (ScalarType, ElementType))

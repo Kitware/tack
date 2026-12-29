@@ -277,7 +277,36 @@ def vector(out, v: tack.vec2(REAL)):
 
 def k(out, x):
     vector(out, (0.0, 16777217.0))
-"""], ids=["local", "conversion", "function_parameter", "function_result", "scalar", "vector"])
+""", """
+@tack.device_class
+class Model:
+    s: REAL
+
+@tack.kernel
+def field(out, m):
+    for i in range(1):
+        out[i] = tack.i64(m.s)
+
+def k(out, x):
+    m = Model()
+    m.s = 16777217.0
+    field(out, m)
+""", """
+@tack.device_class
+class Model:
+    pass
+
+@tack.kernel
+def held(out, x, m):
+    for i in range(1):
+        out[i] = tack.i64(m.real(x[0]))
+
+def k(out, x):
+    m = Model()
+    m.real = REAL
+    held(out, x, m)
+"""], ids=["local", "conversion", "function_parameter", "function_result", "scalar", "vector",
+        "field", "held_type"])
 def test_a_types_name_bound_to_another_type_misses(tmp_path, kernel):
     """The source says ``s: REAL``, and is the same for every REAL."""
     _cache_dir(tmp_path)

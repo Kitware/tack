@@ -402,7 +402,11 @@ _CLASS_FINGERPRINTS = weakref.WeakKeyDictionary()
 def _class_fingerprint(cls) -> tuple:
     """A template class: its method resolution order by name, its device-function
     methods by source, and what a loop over it runs through."""
-    from tack.lang.template_rewrite import template_func_methods
+    from tack.lang.template_rewrite import (
+        declared_fields,
+        runtime_fields,
+        template_func_methods,
+    )
 
     found = _CLASS_FINGERPRINTS.get(cls)
     if found is None:
@@ -411,6 +415,7 @@ def _class_fingerprint(cls) -> tuple:
             tuple((name, func_fingerprint(f))
                   for name, f in sorted(template_func_methods(cls).items())),
             repr(getattr(cls, "__tack_iterate__", None)),
+            repr(sorted(declared_fields(cls).items())), tuple(sorted(runtime_fields(cls))),
         )
     return found
 
@@ -422,6 +427,7 @@ def _template_content(obj) -> tuple:
         classify_template_attrs,
         template_func_attrs,
         template_structure,
+        template_types,
     )
     scalars, arrays, runtime = classify_template_attrs(obj)
     return (
@@ -435,6 +441,7 @@ def _template_content(obj) -> tuple:
         tuple(sorted(runtime)),
         tuple((k, func_fingerprint(f)) for k, f in sorted(template_func_attrs(obj).items())),
         tuple((path, _class_fingerprint(cls)) for path, cls in template_structure(obj)),
+        repr(sorted(template_types(obj).items(), key=lambda item: item[0])),
     )
 
 
@@ -454,6 +461,14 @@ def _closure_content(func) -> tuple:
     return tuple(content)
 
 
+def _declared_parameters(funcdef) -> tuple:
+    """What a kernel's annotated parameters declare. The source has the names it
+    declares them by (``s: REAL``), not the types those are."""
+    return (tuple((a.arg, repr(a._tack_scalar)) for a in funcdef.args.args
+                  if getattr(a, '_tack_scalar', None) is not None),
+            tuple(sorted(getattr(funcdef, '_tack_vectors', {}).items())))
+
+
 def lowered_key(kernel, vector_arrays, texture_arrays, template_args, debug=False) -> str:
     """The key of a kernel specialization's lowered IR. Debug mode lowers
     with bounds checks, so its IR, and every variant built from it, is
@@ -464,7 +479,7 @@ def lowered_key(kernel, vector_arrays, texture_arrays, template_args, debug=Fals
     content = (
         "ir", FORMAT, tack_fingerprint(),
         *_function_name(kernel.func), _digest(kernel._source), result,
-        _closure_content(kernel.func),
+        _closure_content(kernel.func), _declared_parameters(kernel._funcdef),
         tuple(sorted((vector_arrays or {}).items())),
         tuple(sorted((texture_arrays or {}).items())),
         tuple((idx, name, _template_content(obj))

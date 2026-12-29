@@ -39,7 +39,10 @@ time, so splitting a kernel into helpers costs nothing.
 
 Because it is inlined, a device function takes the types of the values each
 call passes. The same `lerp` works on `f32` and `f64` numbers, on integers,
-and on vectors, compiled separately for each. Calling a device function from
+and on vectors, compiled separately for each. To fix a type instead, declare
+it, as in `def length(v: tack.vec3) -> tack.f64:`. The argument or the result
+is converted to that type, as
+[Arrays and types](arrays-and-types.md#declare-a-type) explains. Calling a device function from
 Python, outside a kernel, raises `RuntimeError`. Write a NumPy version for
 host code when you need one, which also makes a good reference to test
 against.

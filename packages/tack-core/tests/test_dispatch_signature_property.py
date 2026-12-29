@@ -22,6 +22,7 @@ whichever earlier call recorded its signature, must be the same variant
 with the same expanded arguments. The seed is fixed, so a failure repeats.
 """
 
+import dataclasses
 import random
 
 import numpy as np
@@ -66,13 +67,40 @@ class _Grid:
     SHAPE = (2, 3)            # a class tuple of numbers: one constant per entry
 
 
+@tack.device_class
+@dataclasses.dataclass
+class _Fields:
+    a: float                  # a dataclass's fields are runtime values, defaults too
+    LIMIT: int = 4
+    b: object = (1, 2)
+
+
+@tack.device_class
+class _Declared:
+    LIMIT: tack.i64 = 4       # declared: a runtime i64, whatever its value's width
+    SHAPE: tack.vec2 = (2, 3)
+
+
+@tack.device_class
+class _Hinted:
+    SCALE: float = 2          # declared, and constants still: no dataclass
+    LIMIT: int = 4
+    a: float                  # a runtime float, given an integer too
+
+
 @tack.kernel
 def _touch(t, x, s):
     for i in range(x.shape[0]):
         x[i] = x[i]
 
 
-_NAMES = ("a", "b", "c", "SCALE", "LIMIT", "SHAPE", "_hidden")
+_NAMES = ("a", "b", "c", "SCALE", "LIMIT", "SHAPE", "_hidden", "_dtype", "_width")
+# What a declared field may hold: another value is refused (`test_declared_types.py`).
+_INTEGERS = (1, 7, 2**40, True)
+_NUMBERS = (*_INTEGERS, 1.0, 2.5, np.float64(1.0))
+_HELD_BY = {_Declared: {"LIMIT": _INTEGERS, "SHAPE": ((1, 2), (2.5, 3), (1, 2**40))},
+            _Fields: {"a": _NUMBERS, "LIMIT": _INTEGERS},
+            _Hinted: {"SCALE": _NUMBERS, "a": _NUMBERS, "LIMIT": _INTEGERS}}
 
 
 def _arrays():
@@ -100,12 +128,14 @@ _SCALARS = (1, 7, 2**40, -1, True, False, 1.0, 2.5, np.int32(1), np.int64(2**40)
 _OTHERS = (None, "text", [1, 2], {}, ("x",))
 # Tuples of numbers: runtime scalars per entry, or, replacing a class tuple
 # such as _Grid.SHAPE, compiled-in constants; same widths, other values too.
+# Types an object holds (``self.real``): compiled in.
+_TYPES = (tack.f32, tack.f64, tack.i32, tack.vec3(tack.f32), tack.vec3(tack.f64))
 _TUPLES = ((1, 2), (2, 3), (4, 4), (1.0, 2), (1, 2**40), (2, 3, 4))
 
 
 def _value(rng, depth):
     kind = rng.choice(("array", "held", "held", "scalar", "scalar", "func", "child", "other",
-                       "tuple"))
+                       "tuple", "type"))
     if kind == "array":
         return rng.choice(_arrays())()
     if kind == "held":
@@ -114,6 +144,8 @@ def _value(rng, depth):
         return rng.choice(_SCALARS)
     if kind == "func":
         return rng.choice((_one, _two))
+    if kind == "type":
+        return rng.choice(_TYPES)
     if kind == "tuple":
         return rng.choice(_TUPLES)
     if kind == "child" and depth < 2:
@@ -122,9 +154,11 @@ def _value(rng, depth):
 
 
 def _template(rng, depth=0):
-    obj = rng.choice((_Leaf, _Node, _Other, _Grid))()
+    cls = rng.choice((_Leaf, _Node, _Other, _Grid, _Fields, _Declared, _Hinted))
+    obj = cls(rng.choice(_NUMBERS)) if cls is _Fields else cls()
     for name in rng.sample(_NAMES, rng.randint(0, 3)):
-        setattr(obj, name, _value(rng, depth))
+        declared = _HELD_BY.get(cls, {}).get(name)
+        setattr(obj, name, rng.choice(declared) if declared else _value(rng, depth))
     return obj
 
 

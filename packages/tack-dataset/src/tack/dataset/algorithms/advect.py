@@ -78,8 +78,9 @@ def advect(data, field, seeds, step_size, steps, integrator="rk4", locator=None,
         The length after which a path stops, its last step landing on it in
         the length unit.
     neighbors : bool, optional
-        Whether to try the face neighbours of the cell a particle was last
-        found in before searching the locator's bins (default false): the
+        Whether to walk from the cell a particle was last found in, across
+        the faces it lies beyond, before searching the locator's bins
+        (default false): the
         same particles, bit for bit, in about half the time on large meshes,
         for a table of six ids a cell kept with the locator
         (``CellLocator.cell_neighbors``). On an image or a rectilinear grid it

@@ -206,12 +206,15 @@ def _piece(shape, world):
     return [(off, size)] if b > a else []
 
 
-def _space_deal(levels, ratios, world):
+def _space_deal(levels, ratios, world, cuts=None):
     """Each level's chunk indices this rank reads, ``[[k, ...] a level]``: the chunks of
     every level dealt together by space (``tack.dataset._kd.deal``), each weighing its
     cells, so a rank's coarse and fine chunks cover one region, the region the volume
     renderer cuts from the same boxes. ``levels`` is ``(grid, chunks, shift)`` a level,
-    a chunk ``(offset, size)`` in its grid's storage order, ``ratios`` the levels'."""
+    a chunk ``(offset, size)`` in its grid's storage order, ``ratios`` the levels'.
+    With ``cuts`` (a ``tack.dataset.Cuts``), each chunk goes to the rank of the region
+    its centre is in, in world coordinates, as ``tack.dataset.redistribute`` deals a
+    hierarchy's boxes."""
     from tack.dataset._kd import deal, level0_extents
 
     by_level = []
@@ -223,7 +226,7 @@ def _space_deal(levels, ratios, world):
             hi = lo + np.asarray(size)[order]
             rows.append((tuple(lo) + (0,) * (3 - len(lo)), tuple(hi) + (1,) * (3 - len(hi))))
         by_level.append(np.array(rows, np.int64).reshape(-1, 2, 3))
-    if world.size == 1:
+    if world.size == 1 and cuts is None:
         return [list(range(len(b))) for b in by_level]
     spatial = [r[-len(levels[0][0].order):] if levels[0][0].modes else r for r in ratios]
     padded = [tuple(r) + (1,) * (3 - len(r)) for r in spatial]
@@ -232,10 +235,41 @@ def _space_deal(levels, ratios, world):
     cells = np.prod(every[:, 1] - every[:, 0], axis=1)
     g0 = levels[0][0]
     dims = np.array(g0.shape)[list(g0.order)]
-    owner = deal((0, 0, 0), tuple(dims) + (1,) * (3 - len(dims)), extents, cells, world.size)
+    if cuts is not None:
+        owner = _cuts_owner(g0, extents, cuts, world.size)
+    else:
+        owner = deal((0, 0, 0), tuple(dims) + (1,) * (3 - len(dims)), extents, cells,
+                     world.size)
     starts = np.cumsum([0] + [len(b) for b in by_level])
     return [list(np.flatnonzero(owner[starts[l]:starts[l + 1]] == world.rank))
             for l in range(len(by_level))]
+
+
+def _cuts_owner(g0, extents, cuts, ranks):
+    """Each chunk's rank by ``cuts``: the region its centre is in, its level-0 cell
+    coordinates (``extents``, in ``g0.order``) placed in the world as ``_box`` places
+    a box, the regions shared out to the ranks in order."""
+    centres = extents.mean(axis=1)
+    world = np.zeros((len(centres), 3))
+    used = set()
+    for k, storage in enumerate(g0.order):
+        axis = g0.axes[k]
+        world[:, axis] = g0.origin[storage] + centres[:, k] * g0.spacing[storage]
+        used.add(axis)
+    spare = [axis for axis in range(3) if axis not in used]
+    for k, axis in zip(range(len(g0.order), 3), spare):
+        world[:, axis] = centres[:, k]
+    region = np.asarray(cuts.region_of(world), np.int64)
+    if (region < 0).any():
+        raise ValueError("a chunk's centre is in no region of the cuts given as partition")
+    parts = len(cuts.regions)
+    if parts < ranks:
+        raise ValueError(f"partition's cuts have {parts} regions for {ranks} ranks; every "
+                         f"rank needs one")
+    rank_of = np.empty(parts, np.int64)
+    for rank, share in enumerate(np.array_split(np.arange(parts), ranks)):
+        rank_of[share] = rank
+    return rank_of[region]
 
 
 def _cartesian_values(series, layouts, name, offsets, dtype):
@@ -312,7 +346,7 @@ def _reconstructed(series, mesh, g, blocks, staggered, angles):
     return arrays
 
 
-def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
+def mesh_levels(series, it, fields, max_level, ntheta, world, dtype, cuts=None):
     base = [n for n in it.meshes if split_level(n)[1] == 0]
     if not base:
         raise ValueError("this openPMD iteration has no mesh records")
@@ -377,9 +411,13 @@ def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
         shift = np.rint(shift).astype(int)
         blocks = _chunks(next(iter(first.items()))[1], g) if refined else None
         found.append((g, meshes, blocks, shift, pos, staggered))
+    if cuts is not None and (not refined or found[0][0].modes):
+        raise NotImplementedError("openPMD's partition takes a Cuts for a refined Cartesian "
+                                  "mesh; a single level or a thetaMode mesh is cut into "
+                                  "blocks by space (#707)")
     if refined:
         mine = _space_deal([(g, blocks, shift) for g, _, blocks, shift, _, _ in found],
-                           ratios, world)
+                           ratios, world, cuts)
     for level, (g, meshes, blocks, shift, pos, staggered) in enumerate(found):
         blocks = [blocks[k] for k in mine[level]] if refined else _piece(g.shape, world)
         pieces = [_box(g, off, size, shift, refined, pos, planes, dtype, it.time * it.time_unit_SI)
@@ -405,4 +443,7 @@ def mesh_levels(series, it, fields, max_level, ntheta, world, dtype):
             values = tack.array(host, tack.vec(host.shape[1], typ) if host.ndim == 2 else typ)
             for box, v in zip(pieces, values._row_views(offsets)):
                 box.fields[name] = Field(Constant(box) if refined else H1(box), v, unit=unit)
-    return levels, ratios, domain
+    # Chunks dealt by space are in the hierarchy's own kd cuts; a single level's
+    # blocks, cut by points, and a thetaMode mesh's are not.
+    by_space = refined and not found[0][0].modes
+    return levels, ratios, domain, by_space

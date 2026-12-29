@@ -200,12 +200,13 @@ def structured_ghost_cells(blocks, pieces, layers, names):
                 elif kind_of(field) == "points":
                     data.fields[name] = Field(H1(data) if isinstance(space, H1)
                                               else Values(data, "points"),
-                                              spread["points"][field_label(name)], field.unit)
+                                              spread["points"][field_label(name)], field.unit,
+                                              kind=field.kind)
                 else:
                     data.fields[name] = Field(Constant(data) if isinstance(space, Constant)
                                               else Values(data, "cells"),
                                               spread["cells"][field_label(name)],
-                                              field.unit)
+                                              field.unit, kind=field.kind)
             if "\0ids" in spread["points"] or "\0ids" in spread["cells"]:
                 data.global_ids = GlobalIds(cells=spread["cells"].get("\0ids"),
                                             points=spread["points"].get("\0ids"))
@@ -240,12 +241,14 @@ def _grown_nodes(data, field, label, own_cells, point_index, spread):
         points = arrays.materialize(_point_values(field.values, space.topology.num_points))
         out = tack.empty((data.num_points,), points.dtype)
         scatter(points, point_index, out)
-        return Field(made, nodes_placed(made, field.values, [own], label, out), field.unit)
+        return Field(made, nodes_placed(made, field.values, [own], label, out), field.unit,
+                     kind=field.kind)
     spec = space_spec(space, lambda values: None)
     if space.varies:
         spec["order"] = spread["cells"]["\0order " + label]
     made = L2(data, **spec)
-    return Field(made, nodes_placed(made, field.values, [own], label), field.unit)
+    return Field(made, nodes_placed(made, field.values, [own], label), field.unit,
+                 kind=field.kind)
 
 
 def _point_values(values, n):

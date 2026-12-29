@@ -137,7 +137,9 @@ record.
 Filters keep a kind where they keep the values (see [What keeps a
 unit](#what-keeps-a-unit)): `carry` keeps a carried field's kind where it
 still fits the field, `project` keeps it, and so do `to_device` and
-`convert`. A derived unit's kind is unknown: a gradient of a `Pressure` has
+`convert`. `ghost_cells` keeps each piece's; `merge_pieces` and an
+`AMRDataSet`'s box set have the one kind their pieces share, unknown where a
+piece's is, and refuse two known ones. A derived unit's kind is unknown: a gradient of a `Pressure` has
 no kind. `units.named` still folds a unit by its dimensions alone, so a
 torque in `N*m` shows as `J`; telling them apart by kind is planned
 (`docs/design/plans/field-quantities.md`).

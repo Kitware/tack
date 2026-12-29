@@ -318,7 +318,8 @@ class AMRDataSet:
                 target = Values(box, on)
             else:
                 target = Constant(box) if on == "cells" else H1(box)
-            share = Field._assembled(target, values[start:start + count], field.unit)
+            share = Field._assembled(target, values[start:start + count], field.unit,
+                                     field.kind)
             # Every field of that name goes, whatever its space: the new one is the
             # name's (a point field replaced by a cell field leaves none on points).
             kept = [(n, f) for n, f in box.fields.entries() if n != name]
@@ -335,7 +336,7 @@ class AMRDataSet:
         # fields gains this one.
         parts = _parts(self)
         entry = (name, on, arrays.dtype_of(values), arrays.width_of(values), field.unit,
-                 on if isinstance(space, Values) else None)
+                 on if isinstance(space, Values) else None, field.kind)
         # Every field of that name is replaced, as on the boxes.
         schema = [e for e in parts[5] if e[0] != name]
         out._box_set_parts = {None: (*parts[:5], [*schema, entry])}

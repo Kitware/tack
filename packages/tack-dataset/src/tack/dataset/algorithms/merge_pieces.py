@@ -11,6 +11,7 @@ from tack import arrays
 from tack import communication as tc
 from tack.algorithms import exclusive_scan
 from tack.arrays import CartesianProduct, UniformCoordinates
+from tack.dataset import kinds
 from tack.dataset.algorithms._cell_nodes import (
     add_nodes,
     by_piece,
@@ -104,7 +105,7 @@ def merge_pieces(data, root=0, fields=None, device=None, tolerance=0.0):
     world = blocks.world
     if not 0 <= root < world.size:
         raise ValueError(f"root is a rank, 0 to {world.size - 1}, not {root}")
-    _same_spaces(blocks, pieces, names)
+    agreed_kinds = _same_spaces(blocks, pieces, names)
     firsts = blocks.all_gather({g: g == blocks.local.start for g in blocks.local})
     starts = [g for g, first in enumerate(firsts) if first]
     if not starts:
@@ -124,10 +125,11 @@ def merge_pieces(data, root=0, fields=None, device=None, tolerance=0.0):
         merged = _merged_unstructured(blocks, pieces, names, _kind, target, out_device,
                                       tolerance)
     if merged is not None:
-        # The units every piece's values are in (unknown where one piece's is).
+        # The unit and kind of every piece's values (unknown where one piece's is).
         for name, unit in agreed_units.items():
             field = merged.fields[name]
-            merged.fields[name] = Field(field.space, field.values, unit)
+            merged.fields[name] = Field(field.space, field.values, unit,
+                                        kind=agreed_kinds.get(name))
     source = blocks.rank_of(target)
     if source == root:
         return merged
@@ -182,8 +184,8 @@ def _described(data):
         space = type(field.space).__name__
         on = getattr(field.space, "on", None)
         spec = space_spec(field.space, _putter(put, f"orders {len(fields)}"))
-        fields.append((name, space, on, field.unit, put(f"field {len(fields)}", field.values),
-                       spec))
+        fields.append((name, space, on, field.unit, field.kind,
+                       put(f"field {len(fields)}", field.values), spec))
     if field_kind(data.geometry) == "nodes":
         geometry = ("curved", space_spec(data.geometry.space, None),
                     put("\0geometry", data.geometry.values))
@@ -228,7 +230,7 @@ def _rebuilt(description, received):
                   if cell_ids is not None or point_ids is not None else None, **frame)
     if geometry[0] == "curved":
         out.geometry = Field(H1(out, **geometry[1]), received[geometry[2]])
-    for name, space, on, unit, key, spec in fields:
+    for name, space, on, unit, kind, key, spec in fields:
         if space == "H1":
             made = H1(out, **(spec or {}))
         elif space == "L2":
@@ -238,7 +240,7 @@ def _rebuilt(description, received):
             made = Constant(out)
         else:
             made = Values(out, on)
-        out.fields[name] = Field(made, received[key], unit)
+        out.fields[name] = Field(made, received[key], unit, kind=kind)
     return out
 
 
@@ -653,13 +655,16 @@ def _space_key(space):
 
 
 def _same_spaces(blocks, pieces, names):
-    """Every piece's fields (and geometry) in one space, on every rank alike."""
+    """Every piece's fields (and geometry) in one space, on every rank alike. Returns
+    ``{name: kind}``, each field's one kind (``kinds.common``: ``None`` where a piece's
+    is unknown; two known ones are refused)."""
     keys = blocks.all_gather({g: (_space_key(p.geometry.space),
-                                  tuple(_space_key(p.fields[n].space) for n in names))
+                                  tuple(_space_key(p.fields[n].space) for n in names),
+                                  tuple(p.fields[n].kind for n in names))
                               for g, p in zip(blocks.local, pieces)})
     if not keys:
-        return
-    for g, (geometry, spaces) in enumerate(keys):
+        return {}
+    for g, (geometry, spaces, _) in enumerate(keys):
         if geometry != keys[0][0]:
             raise ValueError(f"merge_pieces merges pieces of one geometry: partition {g}'s "
                              f"is {geometry}, partition 0's {keys[0][0]}")
@@ -667,3 +672,5 @@ def _same_spaces(blocks, pieces, names):
             if mine != first:
                 raise ValueError(f"merge_pieces merges a field in one space: {name!r} is "
                                  f"{mine} on partition {g}, {first} on partition 0")
+    return {name: kinds.common(f"merge_pieces's field {name!r} on the pieces", given)
+            for name, given in zip(names, zip(*(key[2] for key in keys)))}

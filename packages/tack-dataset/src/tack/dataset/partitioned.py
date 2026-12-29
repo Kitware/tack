@@ -286,9 +286,12 @@ def common_origin(data, what, world=None, check=None, units_of=None):
 def field_units(what, pieces, names):
     """``{name: unit}``: each of ``names``' one unit over ``pieces`` (``units.common``:
     ``None`` if one is unknown), refusing two known units -- values ``what``
-    combines must be in one."""
-    from tack.dataset import units
+    combines must be in one -- and two known kinds (``kinds.common``)."""
+    from tack.dataset import kinds, units
 
+    for name in names:
+        kinds.common(f"{what}'s field {name!r} on the pieces",
+                     [piece.fields[name].kind for piece in pieces])
     return {name: units.common(f"{what}'s field {name!r} on the pieces",
                                [piece.fields[name].unit for piece in pieces])
             for name in names}

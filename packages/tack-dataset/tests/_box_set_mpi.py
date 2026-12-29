@@ -205,6 +205,17 @@ def main():
                   replaced.box_set(["p"]).fields.items()
                   if (k if isinstance(k, str) else k[0]) == "p"]
             assert ps == ["Constant"], ps
+            # A field's kind, on every rank; unknown where one rank's boxes lack it.
+            kinds = shared(world, d, deal)
+            for _, box in kinds:
+                c = box.fields["c"].values
+                box.fields["m"] = td.Field(td.Constant(box), c, "kg", kind="Mass")
+            assert kinds.box_set(["m"]).fields["m"].kind == td.Kind("Mass")
+            assert next(iter(td.mask(kinds, 1, fields=["m"]))).fields["m"].kind == \
+                td.Kind("Mass")
+            assert td.ghost_cells(kinds, 1).box_set(["m"]).fields["m"].kind == td.Kind("Mass")
+            again = kinds.with_field("again", kinds.box_set(["m"]).fields["m"])
+            assert again.box_set(["again"]).fields["again"].kind == td.Kind("Mass")
             # Two Values fields of one name, on points and on cells: a rank without boxes
             # makes both, and either may be asked for.
             placed = shared(world, d, deal)

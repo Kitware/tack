@@ -971,7 +971,10 @@ class _HostStaging:
                 self._free.setdefault(block.capacity, []).append(block)
                 self._kept += block.capacity
                 return
-        _get_ze().zeMemFree(self._context, block.ptr)
+            # Under the launch lock, as every free (`_free`): a free walks the
+            # driver's deferred frees, and two walking them at once freed one
+            # twice (a segfault in freeSVMAllocDeferImpl, three threads).
+            _get_ze().zeMemFree(self._context, block.ptr)
 
 
 class _L0Storage(DeviceBuffer):
@@ -1337,7 +1340,7 @@ class L0TextureImage:
                 host_ptr, None,
                 None, 0, None), "zeCommandListAppendImageCopyFromMemory")
             backend.synchronize()
-        ze.zeMemFree(backend._context, host_ptr)
+            ze.zeMemFree(backend._context, host_ptr)        # under the lock, as `_free`
 
     def __del__(self):
         if getattr(self, 'handle', None):

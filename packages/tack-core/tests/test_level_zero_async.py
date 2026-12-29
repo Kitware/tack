@@ -356,3 +356,51 @@ def test_threads_launch_and_free_at_once():
     for t in threads:
         t.join()
     tack.sync()
+
+
+def test_every_free_holds_the_launch_lock(monkeypatch):
+    """A staging block the pool does not keep, and a texture's staging memory, are
+    freed under the launch lock, as arrays are: a free walks the driver's deferred
+    frees, and two threads walking them at once freed one twice (a segfault in
+    freeSVMAllocDeferImpl, with three threads simulating ranks)."""
+    backend = get_backend()
+    ze = l0._get_ze()
+    held = []
+    free = ze.zeMemFree
+
+    def watched(context, ptr):
+        held.append(backend._launch_lock._is_owned())
+        return free(context, ptr)
+
+    monkeypatch.setattr(ze, "zeMemFree", watched)
+    monkeypatch.setattr(backend._staging, "_KEEP_BYTES", 0)
+    for _ in range(3):
+        a = tack.array(np.arange(1000, dtype=np.float32))      # staged: the block freed
+        np.testing.assert_array_equal(a.numpy(), np.arange(1000, dtype=np.float32))
+    assert held and all(held)
+
+
+def test_threads_copy_launch_and_free_at_once(monkeypatch):
+    """Three threads upload through staging blocks the pool frees at once, launch,
+    read and drop arrays: staged and deferred frees from every thread."""
+    monkeypatch.setattr(get_backend()._staging, "_KEEP_BYTES", 0)
+    failures = []
+
+    def work(k):
+        try:
+            for i in range(150):
+                a = tack.array(np.full(512, i, np.int32))
+                _add_into(a, k)
+                if a[3] != i + k + 3:
+                    failures.append((k, i))
+                del a
+        except Exception as e:
+            failures.append(e)
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    tack.sync()
+    assert not failures

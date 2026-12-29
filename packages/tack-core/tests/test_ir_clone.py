@@ -105,6 +105,25 @@ def test_metadata_cycles_and_node_attribute_dictionary_are_preserved():
     assert clone.list is not node.list
 
 
+def test_an_attribute_added_while_cloning_is_not_an_error():
+    """A thread memoizing onto a template node (``_shape_deps``, ``_written_params``)
+    while another clones it: three threads first calling one kernel failed with
+    "dictionary changed size during iteration". Here the node grows as one of its
+    attributes is copied; the clone has what the node had when it began."""
+    class Memoizing:
+        def __deepcopy__(self, memo):
+            self.owner._shape_deps = ()
+            return Memoizing()
+
+    node = ir.IRConstant(3, f32)
+    node.first = Memoizing()
+    node.first.owner = node
+    node.last = 1
+    clone = clone_ir(node)
+    assert clone.last == 1 and isinstance(clone.first, Memoizing)
+    assert '_shape_deps' in vars(node) and '_shape_deps' not in vars(clone)
+
+
 def test_structural_cycles_remain_rejected_by_verification():
     value = ir.IRUnaryOp('-', ir.IRConstant(1))
     value.operand = value

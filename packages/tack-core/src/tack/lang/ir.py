@@ -284,7 +284,14 @@ class IRReturn(IRNode):
 
 
 class IRCast(IRNode):
-    """Type cast: cast value to dtype."""
+    """Type cast: cast value to dtype.
+
+    With ``like``, an expression that is never evaluated, the type is that
+    expression's (an array's name: its elements'), which ``ir_type_annotate``
+    finds and writes to ``dtype``, dropping ``like``: ``x.dtype(v)``.
+    """
+
+    like = None
 
     def __init__(self, value, dtype):
         self.value = value
@@ -529,6 +536,8 @@ def dump(node, indent=0) -> str:
         return f"{prefix}Return {dump(node.value)}"
     if isinstance(node, IRCast):
         dtype_str = node.dtype.name if hasattr(node.dtype, 'name') else node.dtype
+        if node.like is not None:
+            dtype_str = f"typeof {dump(node.like)}"
         return f"{prefix}Cast({dump(node.value)}, {dtype_str})"
     if isinstance(node, IRSharedAlloc):
         return f"{prefix}SharedAlloc {node.name}: {node.dtype}[{dump(node.size)}]"

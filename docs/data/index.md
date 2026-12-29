@@ -136,7 +136,7 @@ The table pairs the VTK names you know with Tack's. The
 | `vtkPolyData` | an `UnstructuredTopology` of its polygons, triangles and quads, or a `td.PolylineTopology` |
 | `vtkSelection` | a `td.Set` in `data.sets` |
 | `vtkPartitionedDataSet` | `td.PartitionedDataSet` |
-| `vtkOverlappingAMR` | `td.AMRDataSet` |
+| `vtkOverlappingAMR`, `vtkNonOverlappingAMR` | `td.AMRDataSet` |
 | `vtkHyperTreeGrid` | `td.OctreeDataSet` |
 | `vtkGhostType` | ghost marks, `data.ghosts` |
 | `UNITS_LABEL` | a field's unit, `field.unit` |

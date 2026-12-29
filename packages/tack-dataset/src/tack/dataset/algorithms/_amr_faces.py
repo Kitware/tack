@@ -38,7 +38,7 @@ def _global_layout(amr):
     level by level, each level's rank by rank, as ``amr._boxes``), each global box's
     rank, and this rank's boxes' global ids in its own order (``for level, box in
     amr``), the box set's."""
-    counts = amr.world._allgather([len(list(level)) for level in amr.levels])
+    counts = amr.world._allgather([len(level) for level in amr.levels])
     level_start, owner, local = [], [], []
     start = 0
     for level in range(amr.num_levels):

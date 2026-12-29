@@ -61,6 +61,7 @@ names the VTK class you may already use.
 | `vtkPolyData` of lines | `td.PolylineTopology` | a position per point |
 | `vtkPolyData` of vertices | `td.point_cloud(positions, fields)` | a position per point |
 | `vtkOverlappingAMR` | `td.AMRDataSet` ([AMR and octrees](amr-and-octrees.md)) | per box |
+| `vtkNonOverlappingAMR` | `td.AMRDataSet.from_leaves` ([AMR and octrees](amr-and-octrees.md)) | per box |
 | `vtkHyperTreeGrid` | `td.OctreeDataSet` ([AMR and octrees](amr-and-octrees.md)) | per root cell |
 | `vtkPartitionedDataSet` | `td.PartitionedDataSet` ([Data in pieces](pieces.md)) | per piece |
 

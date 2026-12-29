@@ -249,6 +249,24 @@ def test_marks_given_on_some_boxes_only_are_kept():
     np.testing.assert_array_equal(got, expected)
 
 
+def test_marks_by_part_and_by_row_are_alike(monkeypatch):
+    """`_mark` launches a thread a part or a thread a row; both mark the same."""
+    from tack.dataset import amr as module
+
+    marks, parts = [], []
+    launch = module._mark_parts
+    monkeypatch.setattr(module, "_mark_parts", lambda *a: (parts.append(1), launch(*a)))
+    for share in (0, 1 << 40):              # always by part on the CPU, never
+        monkeypatch.setattr(module, "_PARTS_A_ROW", share)
+        parts.clear()
+        with tack.device("cpu"):
+            marks.append([m.numpy() for _, box in hierarchy()
+                          for m in (box.ghosts.cells, box.ghosts.points)])
+        assert bool(parts) == (share == 0)
+    for a, b in zip(*marks):
+        np.testing.assert_array_equal(a, b)
+
+
 @pytest.mark.parametrize("d", [1, 2, 3])
 @pytest.mark.parametrize("closed", [False, True])
 def test_box_pairs_are_every_pair_that_meets(d, closed):

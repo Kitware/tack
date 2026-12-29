@@ -50,6 +50,34 @@ The constructor refuses, on every rank alike:
 - ratios below 1, boxes of mixed dimension, and boxes in different units or at
   different times.
 
+### Leaves alone
+
+Codes whose blocks are an octree's (Athena++, codes built on p4est) keep only the
+leaves: a refined block is replaced by its children, and nothing coarser lies under
+them, as in VTK's `vtkNonOverlappingAMR`. The constructor refuses such boxes, which
+are not nested. `AMRDataSet.from_leaves(levels, ratios)` completes them instead
+(`dataset/_amr_leaves.py`), so no algorithm learns a second kind of hierarchy.
+
+- **Which boxes.** From the finest level down, each level gets the coarsened boxes
+  of the next finer level (its leaves and the boxes already added there) where it
+  holds none. Where the leaves are blocks of one size `n` at multiples of `n`, an
+  added box is one parent block. Otherwise the coarsened boxes are joined where two
+  share a whole face, as AMReX's `BoxList::simplify` joins them; without that, each
+  level would keep a shrinking copy of every finer box. A hole in the leaves stays a
+  hole. This runs on the host, from the box lists alone, alike on every rank. An added
+  box is on the rank and device of its first child, so making it needs no
+  communication; averaging fetches the fine cells other ranks hold, as `average_down`
+  does.
+- **Their values.** An added box's fields are made once, with the hierarchy, finest
+  level first, by `average_down`'s rules. An integer cell field that is not
+  extensive, such as a label, takes the fine cell's value at the coarse cell's low
+  corner. The leaves' values are untouched.
+- **Their geometry.** An added image is on its level's lattice, found from the
+  leaves of that level or from the finer level's. A rectilinear one takes every
+  `ratio`-th coordinate. Curvilinear leaves are refused.
+- **What it costs.** An octree gains fewer than 1/7 as many cells as it has leaves in
+  3D, and 1/3 in 2D. `amr.added(level)` says which boxes were added.
+
 ## The marks
 
 Making the hierarchy computes each box's ghost marks, so that every region of

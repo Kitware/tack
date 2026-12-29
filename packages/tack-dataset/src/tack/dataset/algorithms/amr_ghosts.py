@@ -1677,17 +1677,22 @@ _J, _S, _QLO, _QHI, _FLO, _FN, _AT, _FIRST, _END = (
 _COLUMNS = 16
 
 
-def _down_pairs(amr, level, kind):
-    """Every box of ``level`` and box of ``level + 1`` over some of its cells (points),
-    by coarse box then fine box, on the host and the same on every rank: ``(j, s,
-    qlo, qhi, flo, fn)``, the pairs' boxes, covered coarse cells (points) and the
-    entries a pair stages (`_COLUMNS`)."""
+def _down_pairs(amr, level, how, onto=None):
+    """Every box of ``level`` (those of the mask ``onto``) and box of ``level + 1`` over
+    some of its cells (points), by coarse box then fine box, on the host and the same
+    on every rank: ``(j, s, qlo, qhi, flo, fn)``, the pairs' boxes, covered coarse
+    cells (points) and the entries a pair stages (`_COLUMNS`). For ``"first"`` the
+    cells are those whose low corner's fine cell the fine box holds, ``[lo, hi]``
+    as points are."""
     d = amr.dimension
-    points = kind == "points"
+    points = how in ("points", "first")
     r = _ratio3(amr, level)
     coarse = np.asarray(amr._boxes[level], np.int64).reshape(-1, 2, 3).copy()
     fine = np.asarray(amr._boxes[level + 1], np.int64).reshape(-1, 2, 3)
-    if points:      # the coarse points a fine box holds: on its points, every r
+    if how == "first":      # the coarse cells whose first fine cell a fine box holds
+        lo, hi = -(-fine[:, 0] // r), -(-fine[:, 1] // r) - 1
+        coarse[:, 1] -= 1
+    elif points:    # the coarse points a fine box holds: on its points, every r
         lo, hi = -(-fine[:, 0] // r), fine[:, 1] // r
     else:           # the coarse cells a fine box's cells are in
         lo, hi = fine[:, 0] // r, -(-fine[:, 1] // r)
@@ -1702,6 +1707,9 @@ def _down_pairs(amr, level, kind):
             if found.count:
                 j = found.first.numpy()[:found.count].astype(np.int64)
                 s = kept[found.second.numpy()[:found.count]]
+    if onto is not None:
+        kept = onto[j]
+        j, s = j[kept], s[kept]
     order = np.lexsort((s, j))
     j, s = j[order], s[order]
     qlo = np.maximum(coarse[j, 0], lo[s])
@@ -1947,9 +1955,10 @@ def _down_cells(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, 
 
 @tack.kernel
 def _down_points(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row, nrows, g,
-                 values, out, staged):
+                 values, out, staged, on):
     # A thread a row (along x) of a pair's covered coarse points: a point whose
     # lowest fine box holding it is the pair's takes the fine point's value there.
+    # With ``on`` 0, coarse cells: each takes its low corner's fine cell's.
     for t in range(nrows):
         row = first_row + t
         k = _entry(row_starts, npairs, row)
@@ -1966,10 +1975,10 @@ def _down_points(coarse, fine, r0, r1, r2, pairs, row_starts, npairs, first_row,
             f0 = q0 * r0
             f1 = q1 * r1
             f2 = q2 * r2
-            if fine.find(f0, f1, f2, 1, -1, fine.big) == s:
-                at = coarse.at(j, q0, q1, q2, 1)
+            if fine.find(f0, f1, f2, on, -1, fine.big) == s:
+                at = coarse.at(j, q0, q1, q2, on)
                 if fine.group[s] == g:
-                    out.put(j, at, values.get(s, fine.at(s, f0, f1, f2, 1)))
+                    out.put(j, at, values.get(s, fine.at(s, f0, f1, f2, on)))
                 else:
                     out.put(j, at, staged[pairs[k, _AT] + local * nx + i])
 
@@ -1996,9 +2005,9 @@ def _stage_cells(fine, pairs, row_starts, npairs, nrows, values, how, out, out_m
 
 
 @tack.kernel
-def _stage_points(fine, r0, r1, r2, pairs, row_starts, npairs, nrows, values, out):
+def _stage_points(fine, r0, r1, r2, pairs, row_starts, npairs, nrows, values, out, on):
     # A thread a row (along x) of a pair's coarse points another group takes: the
-    # fine point's value at each.
+    # fine point's value at each (with ``on`` 0, coarse cells: `_down_points`).
     for row in range(nrows):
         k = _entry(row_starts, npairs, row)
         s = pairs[k, _S]
@@ -2010,7 +2019,7 @@ def _stage_points(fine, r0, r1, r2, pairs, row_starts, npairs, nrows, values, ou
         first = pairs[k, _AT] + local * nx
         for i in range(nx):
             q0 = pairs[k, _FLO] + i
-            out[first + i] = values.get(s, fine.at(s, q0 * r0, q1 * r1, q2 * r2, 1))
+            out[first + i] = values.get(s, fine.at(s, q0 * r0, q1 * r1, q2 * r2, on))
 
 
 def _boxes_of(parts, ids, count, device, dtype):
@@ -2073,20 +2082,21 @@ def _weighing(how, groups, g, level, count, device, dtype):
     return _Average(measures, rounded)
 
 
-def _average_level(amr, groups, level, how, values, dtype):
-    """``average_down``'s step onto ``level``, in place (``how``: ``"average"``,
-    ``"sum"`` or ``"points"``). Each group's pairs of a box and a finer box over it
+def _average_level(amr, groups, level, how, values, dtype, onto=None):
+    """``average_down``'s step onto ``level``, in place, onto its boxes of the mask
+    ``onto`` (all by default), which finer boxes cover whole. ``how``: ``"average"``, ``"sum"``, ``"points"`` or
+    ``"first"``, a coarse cell taking the value of the fine cell at its low corner. Each group's pairs of a box and a finer box over it
     (`_down_pairs`) are its coarse cells' (points') rows, a thread a row; the fine
     values other groups hold are staged by them first, the pairs' fine cells
     (points) alone, and sent."""
     blocks, extents, d = groups.blocks, amr._extents, amr.dimension
-    points = how == "points"
-    kind = "points" if points else "cells"
+    points = how in ("points", "first")         # one fine value each, not a sum
+    on = 1 if how == "points" else 0
     r = _ratio3(amr, level)
     if not points and int(np.prod(r[:d])) > int(_MOST_FINE):
         raise ValueError(f"average_down takes refinement ratios of at most {int(_MOST_FINE)} "
                          f"fine cells a coarse cell, not {tuple(r[:d])}")
-    pairs = _down_pairs(amr, level, kind)
+    pairs = _down_pairs(amr, level, how, onto)
     of_coarse = groups.group[level][pairs[0]]
     of_fine = groups.group[level + 1][pairs[1]]
     crossing = bool((of_coarse != of_fine).any())
@@ -2116,7 +2126,7 @@ def _average_level(amr, groups, level, how, values, dtype):
             fine = table(level + 1)
             if points:
                 _stage_points(fine, *map(int, r), rows_d, starts_d, len(sent),
-                              int(row_starts[-1]), fine_values, out)
+                              int(row_starts[-1]), fine_values, out, on)
             else:
                 _stage_cells(fine, rows_d, starts_d, len(sent), int(row_starts[-1]),
                              fine_values, weighing, out, measures)
@@ -2168,9 +2178,9 @@ def _average_level(amr, groups, level, how, values, dtype):
                     if count:
                         _down_points(coarse, fine, *map(int, r), rows_d, starts_d, len(mine),
                                      first_row, count, g, fine_values, writer,
-                                     staged["values"])
+                                     staged["values"], on)
                 continue
-            marks = _level_marks(groups, g, level, ncoarse, device)
+            marks = None if onto is not None else _level_marks(groups, g, level, ncoarse, device)
             marked = (1, marks) if marks is not None else (
                 0, _InOne(tack.zeros((1,), tack.u8), tack.zeros((1,), tack.i64)))
             for writer, first_row, count in launches:

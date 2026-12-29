@@ -95,7 +95,7 @@ deliberately small, with no loops, statements or user functions. A kernel with s
 compiles once, in 0.6 s at order 3 and up to about 5 s for large expressions.
 
 **Packaging.** `tack.expr` is a module of the `tack-dataset` package, released with it. It began as
-a package of its own, `tack-expr` (`tack_expr`, a deprecated name until 0.9). It uses only
+a package of its own, `tack-expr` (`tack_expr`, a name removed in 0.9). It uses only
 `tack-core`'s and `tack.dataset`'s public interfaces: a field argument may be an
 expression (`fx.field(text)`), and Tack evaluates it where it reads it.
 

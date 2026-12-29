@@ -8,9 +8,8 @@ is text in the calculator's syntax, or the same expression written with
 Python's operators on fields. `tack.expr` checks its types and units and
 compiles it to one Tack kernel, which runs wherever the dataset lives.
 
-It began as a package of its own, `tack-expr`, imported as `tack_expr`.
-That name still imports `tack.expr`, with a `tack.TackDeprecationWarning`,
-until 0.9.
+It began as a package of its own, `tack-expr`, imported as `tack_expr`, a
+name removed in 0.9.
 
 ## Evaluate an expression
 

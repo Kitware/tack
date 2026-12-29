@@ -1795,7 +1795,7 @@ wheels = [
 
 [[package]]
 name = "tack-core"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "packages/tack-core" }
 dependencies = [
     { name = "numpy" },
@@ -1849,7 +1849,7 @@ provides-extras = ["cpu", "cuda", "metal", "mpi", "hip", "level-zero", "warp", "
 
 [[package]]
 name = "tack-dataset"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "packages/tack-dataset" }
 dependencies = [
     { name = "tack-core", extra = ["cpu"] },
@@ -1877,7 +1877,7 @@ provides-extras = ["openpmd", "warp"]
 
 [[package]]
 name = "tack-rendering"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "packages/tack-rendering" }
 dependencies = [
     { name = "tack-dataset" },

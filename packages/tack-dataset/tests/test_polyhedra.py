@@ -1542,85 +1542,13 @@ def _mixed_vtu_grid():
     return grid
 
 
-def _split(grid, **options):
-    """``vtk_to_dataset(grid, polyhedral="split")``, which warns that it is deprecated,
-    at this line."""
-    from tack.interop.vtk import vtk_to_dataset
-
-    with pytest.warns(tack.TackDeprecationWarning, match='polyhedral="split"') as caught:
-        out = vtk_to_dataset(grid, polyhedral="split", **options)
-    assert {w.filename for w in caught} == {__file__}
-    return out
-
-
 @needs_vtk
-def test_polyhedral_as_a_flag_is_deprecated():
-    """``polyhedral=True`` and ``False``, ``"all"`` and the default as a flag, warn at
-    the caller's line and read as those do; anything else is refused."""
+@pytest.mark.parametrize("polyhedral", ["split", "every", True, False])
+def test_polyhedral_is_none_or_all(polyhedral):
     from tack.interop.vtk import vtk_to_dataset
 
-    grid = _mixed_vtu_grid()
-    for flag, spelled in ((True, "all"), (False, None)):
-        with pytest.warns(tack.TackDeprecationWarning, match="polyhedral=True or False") as caught:
-            read = vtk_to_dataset(grid, polyhedral=flag)
-        assert {w.filename for w in caught} == {__file__}
-        assert type(read.topology) is type(vtk_to_dataset(grid, polyhedral=spelled).topology)
-    with pytest.raises(ValueError, match='polyhedral is None, "all" or "split"'):
-        vtk_to_dataset(grid, polyhedral="every")
-
-
-@pytest.mark.parametrize("copy", [True, False])
-def test_split_reads_shapes_and_polyhedra_over_one_set_of_points(copy):
-    """``vtk_to_dataset(..., polyhedral="split")``: the shaped cells one piece and the
-    polyhedra another, over the same points (one positions array, one array per
-    point field), each point owned once, each cell its rows of the cell data; cut
-    as the whole read as polyhedra is."""
-    from tack.interop.vtk import vtk_to_dataset
-
-    grid = _mixed_vtu_grid()
-    types = np.asarray(grid.cell_types)
-    pieces = _split(grid, copy=copy)
-    shaped, polyhedral = pieces[0], pieces[1]
-    assert isinstance(shaped.topology, td.UnstructuredTopology)
-    assert isinstance(polyhedral.topology, td.PolyhedralTopology)
-    assert shaped.geometry.values is polyhedral.geometry.values
-    assert shaped.fields["T"].values is polyhedral.fields["T"].values
-    assert td.statistics(pieces, "T").n == grid.number_of_points
-    np.testing.assert_array_equal(shaped.fields["c"].values.numpy(), np.flatnonzero(types != 42))
-    np.testing.assert_array_equal(polyhedral.fields["c"].values.numpy(),
-                                  np.flatnonzero(types == 42))
-    np.testing.assert_array_equal(polyhedral.global_ids.cells.numpy(),
-                                  np.flatnonzero(types == 42))
-    for piece in pieces:                         # both "p"s, each in its own space
-        assert piece.fields["p", td.H1].values.numpy().tolist() == [1.0] * grid.number_of_points
-        assert set(piece.fields["p", td.Constant].values.numpy().tolist()) == {2.0}
-    whole = vtk_to_dataset(grid, polyhedral="all")
-
-    def area(data):
-        return float(td.cell_geometry(data).measure.values.numpy().sum()) if data.num_cells else 0
-
-    for level in (-2.0, 2.0, 6.0):
-        np.testing.assert_allclose(sum(area(td.contour(p, "T", level)) for p in pieces),
-                                   area(td.contour(whole, "T", level)), rtol=1e-6)
-
-
-def test_split_readings_outputs_reduce_once_marked():
-    """The split reading's pieces share points but no cells, so a contour of them
-    loses its marks and reductions refuse it; ``generate_global_ids`` of the
-    contours marks them by matching, and they reduce as the whole's contour."""
-    from tack.interop.vtk import vtk_to_dataset
-
-    grid = _mixed_vtu_grid()
-    pieces = _split(grid)
-    whole = vtk_to_dataset(grid, polyhedral="all")
-    for level in (-2.0, 2.0, 6.0):
-        cuts = td.PartitionedDataSet([td.contour(p, "T", level) for p in pieces])
-        with pytest.raises(NotImplementedError, match="generate_global_ids"):
-            td.statistics(cuts, "T")
-        expected = td.statistics(td.contour(whole, "T", level), "T")
-        got = td.statistics(td.generate_global_ids(cuts), "T")
-        assert got.n == expected.n
-        assert got.mean == pytest.approx(expected.mean, rel=1e-5)
+    with pytest.raises(ValueError, match='polyhedral is None or "all"'):
+        vtk_to_dataset(_mixed_vtu_grid(), polyhedral=polyhedral)
 
 
 def _repeated_points(grid):
@@ -1639,12 +1567,11 @@ def _repeated_points(grid):
     return append.GetOutput()
 
 
-@pytest.mark.parametrize("polyhedral", ["all", "split"])
-def test_reading_merges_repeated_points(polyhedral):
+def test_reading_merges_repeated_points():
     """``vtk_to_dataset(..., merge_points=True)`` reads a grid whose cells repeat
     their neighbours' points as the grid on shared points: the points once, each
-    keeping its data, the polyhedra's faces matched once (so the boundary is the
-    whole's), and, split, each point owned by one piece."""
+    keeping its data, and the polyhedra's faces matched once (so the boundary is the
+    whole's)."""
     from tack.interop.vtk import vtk_to_dataset
 
     grid = _mixed_vtu_grid()
@@ -1657,57 +1584,13 @@ def test_reading_merges_repeated_points(polyhedral):
                                   np.sort(expected.fields["T"].values.numpy()))
     assert (merged.topology.faces().boundary().size
             == expected.topology.faces().boundary().size)
-    pieces = (_split(repeated, merge_points=True) if polyhedral == "split" else
-              vtk_to_dataset(repeated, polyhedral=polyhedral, merge_points=True))
-    if polyhedral == "split":
-        assert td.statistics(pieces, "T").n == grid.number_of_points
-    else:
-        pieces = [pieces]
 
     def area(data):
         return float(td.cell_geometry(data).measure.values.numpy().sum()) if data.num_cells else 0
 
     for level in (-2.0, 2.0, 6.0):
-        np.testing.assert_allclose(sum(area(td.contour(p, "T", level)) for p in pieces),
+        np.testing.assert_allclose(area(td.contour(merged, "T", level)),
                                    area(td.contour(expected, "T", level)), rtol=1e-6)
-
-
-def test_split_readings_surface_is_the_wholes():
-    """The split reading's two pieces share points but no cells; extract_surface of
-    them is the whole's surface, the faces between them left out."""
-    from tack.interop.vtk import vtk_to_dataset
-
-    grid = _mixed_vtu_grid()
-    pieces = _split(grid)
-    surface = td.extract_surface(pieces)
-    whole = td.extract_surface(vtk_to_dataset(grid, polyhedral="all"))
-    assert sum(int(((p.ghosts.cells.numpy() & 1) == 0).sum()) for p in surface) == whole.num_cells
-    assert sum(td.extract_surface(p).num_cells for p in pieces) > whole.num_cells
-def test_split_reading_ghosted_as_polyhedra_reduces_exactly():
-    """The split reading's two pieces share points but no cells, so their filters'
-    outputs cannot be owned exactly; with the shaped piece made polyhedral,
-    ghost_cells gives both a ghost layer, and a contour of them reduces to the
-    whole's, point for point."""
-    from tack.interop.vtk import vtk_to_dataset
-
-    grid = _mixed_vtu_grid()
-    shaped, polyhedral = _split(grid)
-    pieces = td.ghost_cells(td.PartitionedDataSet([td.as_polyhedra(shaped), polyhedral]))
-    whole = vtk_to_dataset(grid, polyhedral="all")
-    for level in (-2.0, 2.0, 6.0):
-        cuts = td.PartitionedDataSet([td.contour(p, "T", level) for p in pieces])
-        assert td.statistics(cuts, "T").n == td.contour(whole, "T", level).num_points
-
-
-def test_split_of_one_kind_is_one_piece():
-    pytest.importorskip("vtkmodules.vtkCommonDataModel")
-    import vtkmodules.vtkCommonDataModel as dm
-    from vtkmodules.vtkFiltersSources import vtkCellTypeSource
-
-    for kind, topology in ((dm.VTK_HEXAHEDRON, td.UnstructuredTopology),
-                           (dm.VTK_POLYHEDRON, td.PolyhedralTopology)):
-        pieces = _split(vtkCellTypeSource(cell_type=kind, blocks_dimensions=(2, 2, 2))())
-        assert len(pieces) == 1 and isinstance(pieces[0].topology, topology)
 
 
 def _inside_out_wedges():

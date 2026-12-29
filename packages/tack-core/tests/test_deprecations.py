@@ -22,16 +22,9 @@ def test_no_deprecation_is_past_its_release():
         f"{d.what} ({d.package} {d.removed_in})" for d in late)
 
 
-def test_the_registry_holds_each_packages_declarations():
-    found = registry()
-    assert all(isinstance(d, Deprecation) for d in found)
-    try:
-        import tack.dataset  # noqa: F401
-    except ImportError:
-        return
-    assert any(d.what == 'vtk_to_dataset(..., polyhedral="split")' for d in found)
-    # Once a package reaches removed_in, due names it.
-    assert any(d.package == "tack-dataset" for d in due({"tack-dataset": "0.9"}))
+def test_the_registry_reads_the_packages_declarations():
+    """Every installed package's declaration module loads (``registry`` imports it)."""
+    assert all(isinstance(d, Deprecation) for d in registry())
 
 
 _SAMPLE = Deprecation("tack.something_old()", "0.8", "0.9", "tack.something_new()",

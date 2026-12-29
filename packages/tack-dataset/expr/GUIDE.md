@@ -1,8 +1,7 @@
 # tack.expr
 
 Usage guide for `tack.expr`, field expressions in the `tack-dataset` package. It began as a
-package of its own, `tack-expr`; `import tack_expr` still gives it, with a deprecation warning,
-until 0.9. The design, the checks and the measurements are in [README.md](README.md).
+package of its own, `tack-expr`, imported as `tack_expr` until 0.9. The design, the checks and the measurements are in [README.md](README.md).
 
 Field expressions for [Tack](https://github.com/Kitware/tack): VTK array calculator syntax over
 `tack.dataset` fields, compiled to one Tack kernel per expression.

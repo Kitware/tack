@@ -1,6 +1,6 @@
 [project]
 name = "tack-rendering"
-version = "0.8.0"
+version = "0.9.0"
 description = "Tack — volume rendering on every Tack backend: AMR hierarchies, any sampler, one march"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,7 +19,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Visualization",
 ]
 dependencies = [
-    "tack-dataset>=0.8.0",
+    "tack-dataset>=0.9.0",
 ]
 
 [build-system]

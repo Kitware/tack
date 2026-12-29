@@ -17,6 +17,11 @@ from tack.io.openpmd import read_series, read_steps
 pytestmark = pytest.mark.quick
 
 
+def _needs_f64():
+    if not tack.get_default_device()._backend.supports_f64:
+        pytest.skip("the device has no f64")
+
+
 def write_amrex_species(path, n, packed=False, ids=True):
     path.mkdir()
     names = ["id", "cpu", "tag"] if ids else []
@@ -318,6 +323,7 @@ def test_openpmd_refinement(tmp_path, consistent_units):
         with pytest.raises(ValueError, match="openPMD mesh 'E' across levels"):
             read_series(path)
         return
+    _needs_f64()
     data = read_series(path, dtype=tack.f64)
     assert data.num_levels == 2 and data.ratios == ((2, 2, 1),)
     for lv, box in data:
@@ -363,6 +369,7 @@ def test_openpmd_refined_chunks_dealt_by_space(tmp_path, mpiexec):
 
 def test_theta_mode_reconstruction(tmp_path):
     io = pytest.importorskip("openpmd_api")
+    _needs_f64()
     if not io.variants["hdf5"]:
         pytest.skip("uses openPMD HDF5")
     path = tmp_path / "rz.h5"

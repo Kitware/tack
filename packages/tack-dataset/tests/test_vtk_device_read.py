@@ -192,11 +192,19 @@ def _flipped(grid, kinds=(12, 13)):
     return grid
 
 
+def _needs_f64(on_device):
+    """Skip where the device has no f64 (Intel's Arc A770): the device path leaves f64
+    points, and polyhedra, whose volumes are f64, to the host conversion there."""
+    if not on_device.device._backend.supports_f64:
+        pytest.skip("the device has no f64: the host converts these")
+
+
 @pytest.mark.parametrize("merge", [None, True])
 @pytest.mark.parametrize("dtype", ["default", None])
 def test_the_device_reads_what_the_host_reads(on_device, merge, dtype):
     from tack.interop.vtk import vtk_to_dataset
 
+    _needs_f64(on_device)
     grid = _repeated(_mixed_grid()) if merge else _mixed_grid()
     options = {"merge_points": merge} if dtype == "default" else {"merge_points": merge,
                                                                   "dtype": None}
@@ -211,6 +219,7 @@ def test_the_device_reads_what_the_host_reads(on_device, merge, dtype):
 def test_far_points_keep_their_origin_on_the_device(on_device):
     from tack.interop.vtk import vtk_to_dataset
 
+    _needs_f64(on_device)
     grid = _repeated(_mixed_grid(far=True))
     expected = vtk_to_dataset(grid, merge_points=True)
     assert expected.origin is not None
@@ -222,6 +231,7 @@ def test_far_points_keep_their_origin_on_the_device(on_device):
 def test_inside_out_cells_warn_or_turn_on_the_device(on_device):
     from tack.interop.vtk import vtk_to_dataset
 
+    _needs_f64(on_device)
     grid = _flipped(_mixed_grid())
     with pytest.warns(UserWarning, match="cells are inside out") as host:
         expected = vtk_to_dataset(grid)
@@ -298,6 +308,8 @@ def test_what_the_device_does_not_do_the_host_does(on_device, case, options, war
     they are stay on the device path, with the host's warning."""
     from tack.interop.vtk import vtk_to_dataset
 
+    if warns:
+        _needs_f64(on_device)
     grid = {"collapsed hexahedra": _collapsed_hexahedra,
             "inside-out polyhedra": _inside_out_polyhedra,
             "polylines": _polylines}[case]()

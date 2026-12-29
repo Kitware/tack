@@ -110,8 +110,10 @@ class _Uniformity:
             return (descriptor or packed) and children[-1]
         if isinstance(node, (ir.IRThreadId, ir.IRTextureSample)):
             return False
+        if isinstance(node, ir.IRCast):
+            return children[0]          # `like` gives a type, not a value
         if isinstance(node, (ir.IRBinOp, ir.IRUnaryOp, ir.IRCompare,
-                             ir.IRBoolOp, ir.IRIfExp, ir.IRCast, ir.IRCall)):
+                             ir.IRBoolOp, ir.IRIfExp, ir.IRCall)):
             return all(children)
         return False
 

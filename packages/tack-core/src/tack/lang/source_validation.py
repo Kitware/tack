@@ -11,6 +11,7 @@ captured, dedented source; annotations and decorators are host metadata.
 import ast
 
 from tack.lang.call_bindings import CallBindings
+from tack.lang.types import ElementType, ScalarType
 
 
 class UnsupportedSyntaxError(NotImplementedError):
@@ -102,9 +103,28 @@ class _SourceValidator(ast.NodeVisitor):
         self.visit(node.body)
         self.visit(node.orelse)
 
+    def visit_AnnAssign(self, node):
+        if not isinstance(node.target, ast.Name):
+            self.reject(node, "a type is declared for a local, not for an element or a component")
+        if node.value is None:
+            self.reject(node, "a declared local needs a value: name: type = value")
+        self.visit(node.target)
+        self.visit(node.value)          # the annotation is a type, which lowering reads
+
+    def _converts(self, func):
+        """Whether ``func`` is ``x.dtype`` of a local or an array, or a type held by
+        name, which a call converts to."""
+        if isinstance(func, ast.Attribute) and func.attr in ('dtype', 'scalar_dtype'):
+            return isinstance(func.value, ast.Name) and func.value.id in self.call_bindings.locals
+        return isinstance(self.call_bindings.resolve(func), (ScalarType, ElementType))
+
     def visit_Call(self, node):
         if node.keywords:
             self.reject(node, "keyword arguments and **kwargs are not supported")
+        if isinstance(node.func, (ast.Name, ast.Attribute)) and self._converts(node.func):
+            for arg in node.args:
+                self.visit(arg)
+            return
         self.visit(node.func)
         intrinsic = self.call_bindings.device_func(node.func) is None
         try:

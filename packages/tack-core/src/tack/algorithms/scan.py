@@ -89,7 +89,7 @@ def _tile_sums(src, dst, sums, n, ntiles):
         tack.barrier()
         step = 1
         while step < 256:
-            below = lanes[t - step] if t >= step else lanes[t] * 0
+            below = lanes[t - step] if t >= step else lanes.dtype(0)
             tack.barrier()
             if t >= step:
                 lanes[t] = lanes[t] + below
@@ -115,7 +115,7 @@ def _tile_apply(data, offsets, n, ntiles, inclusive):
         tack.barrier()
         step = 1
         while step < 256:
-            below = lanes[t - step] if t >= step else lanes[t] * 0
+            below = lanes[t - step] if t >= step else lanes.dtype(0)
             tack.barrier()
             if t >= step:
                 lanes[t] = lanes[t] + below
@@ -143,10 +143,7 @@ def _scan_serial(src, dst, total, n, inclusive, close):
     offsets -- every value converted to ``dst``'s dtype on the copy so the
     sums form in it, as the chunk kernels' do."""
     for i in range(1):
-        # The zero is stored first, for its type: dst[0] * 0 is NaN for an
-        # infinity or a NaN.
-        total[0] = 0
-        running = total[0]
+        running: dst.dtype = 0
         for k in range(n):
             dst[k] = src[k]
             value = dst[k]

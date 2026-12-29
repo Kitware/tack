@@ -338,7 +338,7 @@ class Inlining:
                 if isinstance(node, ast.Assign):
                     for t in node.targets:
                         targets(t)
-                elif isinstance(node, ast.AugAssign):
+                elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
                     targets(node.target)
                 elif isinstance(node, ast.For):
                     targets(node.target)

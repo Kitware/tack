@@ -360,11 +360,13 @@ class Second:
         if self.constant(b):
             e = b[0]
             v = self.e(f"{a[0]} ** {e}")
-            return self.chain(v, a, f"tack.select({e} == 0.0, 0.0, {e} * {a[0]} ** ({e} - 1.0))",
+            slope = self.e(f"{e} * {a[0]} ** ({e} - 1.0)")
+            at_zero = f"tack.select({e} < 1.0, {self.per(e, a[0])}, {slope})"
+            return self.chain(v, a, f"tack.select({e} == 0.0, 0.0, tack.select({a[0]} == 0.0, {at_zero}, {slope}))",
                               f"tack.select({e} * ({e} - 1.0) == 0.0, 0.0, {e} * ({e} - 1.0) * {a[0]} ** ({e} - 2.0))")
         la = self.chain(self.e(f"log({a[0]})"), a, f"1.0 / {a[0]}", f"-1.0 / ({a[0]} * {a[0]})")
         x = self.mul(b, la)
-        v = self.e(f"exp({x[0]})")
+        v = self.e(f"{a[0]} ** {b[0]}")
         return self.chain(v, x, v, v)
 
     def select(self, c, a, b, pos):

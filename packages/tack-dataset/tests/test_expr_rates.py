@@ -310,3 +310,45 @@ def test_back_names_each_field_once_and_only_fields():
         fx.compile_vjp({"v": "a * u"}, data, {"a": 2.0}, fields=["u", "u"])
     with pytest.raises(ValueError, match="no field named 'nope'"):
         fx.compile_vjp({"v": "a * u"}, data, {"a": 2.0}, fields=["nope"])
+
+
+def _line():
+    """Points at x = -1, 0 and 1 on the x axis."""
+    return td.point_cloud(tack.array(np.array([[-1.0, 0, 0], [0, 0, 0], [1.0, 0, 0]]), dtype=tack.vec3(tack.f64)))
+
+
+def _both_modes(text, parameters, names):
+    """Each parameter's derivative at each point, forward (a unit rate) and reverse (a unit weight there)."""
+    data = _line()
+    rates = fx.compile_many({"v": text}, data, at="points", parameters=parameters, rates=True)(
+        data, rates=[{n: 1} for n in names])["rate(v)"].values.numpy()
+    back = fx.compile_vjp({"v": text}, data, parameters)
+    reverse = np.array([[back(data, {"v": np.eye(3)[k]})[0][n] for n in names] for k in range(3)])
+    return rates[:, :len(names)], reverse
+
+
+@pytest.mark.parametrize("text", ["c * (coordsX * a)^b", "c * (coordsX * a)^2"])
+def test_a_negative_base_with_a_whole_exponent(text):
+    """(-2)^2 is 4: its derivatives are finite there, with the exponent a parameter too."""
+    forward, reverse = _both_modes(text, {"a": 2.0, "b": 2.0, "c": 3.0}, ["c", "a"])
+    want = np.array([[4.0, 12.0], [0.0, 0.0], [4.0, 12.0]])
+    np.testing.assert_allclose(forward, want, rtol=1e-12)
+    np.testing.assert_allclose(reverse, want, rtol=1e-12)
+
+
+@pytest.mark.parametrize("text", ["abs(coordsX / a)^0.5", "abs(coordsX / a)^b", "pow(abs(coordsX / a), b)",
+                                  "sqrt(abs(coordsX / a))"])
+def test_a_zero_base_below_an_exponent_of_one(text):
+    """At a zero base an exponent below 1 has the square root's convention: 0, not NaN."""
+    forward, reverse = _both_modes(text, {"a": 2.0, "b": 0.5}, ["a"])
+    want = np.array([[-0.5 / 2 ** 1.5], [0.0], [-0.5 / 2 ** 1.5]])
+    np.testing.assert_allclose(forward, want, rtol=1e-12)
+    np.testing.assert_allclose(reverse, want, rtol=1e-12)
+
+
+def test_the_exponents_derivative_at_a_zero_base():
+    """d(u^b)/db = u^b log(u), 0 where u is 0."""
+    forward, reverse = _both_modes("abs(coordsX / a)^b", {"a": 2.0, "b": 0.5}, ["b"])
+    want = np.array([[np.sqrt(0.5) * np.log(0.5)], [0.0], [np.sqrt(0.5) * np.log(0.5)]])
+    np.testing.assert_allclose(forward, want, rtol=1e-12)
+    np.testing.assert_allclose(reverse, want, rtol=1e-12)

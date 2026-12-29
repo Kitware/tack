@@ -361,9 +361,18 @@ class Derivative:
 
     def power(self, a, da, b, db):
         v = self.emit(f"{a} ** {b}", S)
-        # 0, not 0 times infinity, where the exponent or the value is 0.
-        return v, S, self.sum([f"tack.select({b} == 0.0, 0.0, {b} * {a} ** ({b} - 1.0)) * {da}" if da else None,
-                               f"tack.select({v} == 0.0, 0.0, {v} * log({a})) * {db}" if db else None], S)
+        # 0, not 0 times infinity, where the exponent or the value is 0. Below an exponent of 1 a zero
+        # base has the square root's convention (per); the exponent's term is 0 where its rate is.
+        slope = self.emit(f"{b} * {a} ** ({b} - 1.0)", S)
+        at_zero = f"tack.select({b} < 1.0, {self.per(b, a)}, {slope})"
+        slope = f"tack.select({b} == 0.0, 0.0, tack.select({a} == 0.0, {at_zero}, {slope}))"
+        return v, S, self.sum([f"({slope}) * {da}" if da else None,
+                               self.moving(f"tack.select({v} == 0.0, 0.0, {v} * log({a}))", db) if db else None], S)
+
+    def moving(self, coef, d):
+        """coef times the derivative d (a vector), 0 in each direction d is 0 in, whatever coef is."""
+        c = self.emit(coef, S)
+        return "tack.vec3(" + ", ".join(f"tack.select(({d})[{i}] == 0.0, 0.0, {c} * ({d})[{i}])" for i in range(3)) + ")"
 
     def infix(self, tok, left):
         _, op, pos = tok

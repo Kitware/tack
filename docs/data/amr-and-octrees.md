@@ -85,6 +85,54 @@ points of those cells, the edge of the refined region included. The second
 coarse box shares its left column of 9 points with the first, which owns
 them.
 
+### Leaves alone
+
+Some block-structured codes, Athena++ among them, keep no coarse data under a
+refined block: its children replace it. `AMRDataSet.from_leaves` takes such boxes
+and adds the coarser ones under them. Their cells are marked refined, and their
+values are the finer data averaged down, so every algorithm takes the result:
+
+<!-- tack-check: amr-leaves -->
+```python
+import numpy as np
+import tack
+import tack.dataset as td
+
+tack.set_default_device("cpu")
+
+
+def block(lo, spacing, value):
+    """A block of 4 x 4 cells holding ``value``, its first cell at index ``lo``."""
+    corner = tuple(i * spacing for i in lo)
+    image = td.uniform_grid((5, 5), origin=corner, spacing=(spacing,) * 2)
+    out = td.DataSet(td.StructuredTopology((5, 5), offset=lo), image.geometry.values)
+    out.fields["density"] = td.Field(td.Constant(out), tack.full((16,), value, tack.f32))
+    return out
+
+
+# One block of level 0, and beside it the four that replaced its neighbour.
+amr = td.AMRDataSet.from_leaves(
+    [[block((0, 0), 1.0, 1.0)],
+     [block((8 + 4 * i, 4 * j), 0.5, 2.0 + i) for j in range(2) for i in range(2)]], ratios=[2])
+print(amr, amr.added(0))
+parent = amr.levels[0][1]                 # the block added under the four
+print(parent.fields["density"].values.numpy().reshape(4, 4)[0])
+assert amr.added(0).tolist() == [False, True] and not amr.added(1).any()
+assert np.array_equal(parent.fields["density"].values.numpy().reshape(4, 4)[0], [2, 2, 3, 3])
+```
+
+The leaves are images or rectilinear grids, with the same fields on points or cells.
+Over MPI ranks, each rank gives its own leaves, and an added block goes to the rank
+of its first child.
+
+A hierarchy of image leaves is kept as a table: one array for each field, every box's
+values end to end. A box becomes a `DataSet` when you ask for it (`amr.levels[0][1]`, or
+`for level, box in amr`), so filters that run over the whole hierarchy need not make
+tens of thousands of them. Writing into a box's array writes the hierarchy's. Replacing
+something on a box (a field, its marks, its time) works too, but the hierarchy is then
+read box by box, which `print(amr)` tells you. To give every box a new field, use
+`amr.with_field(name, field)`, which keeps the table.
+
 ### Reading AMReX plotfiles
 
 The `tack-dataset` package reads AMReX plotfiles directly into an `AMRDataSet`.

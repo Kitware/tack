@@ -150,7 +150,7 @@ def test_the_fixture_measures_one_calls_peak(backend, peak_memory):
     del keep
 
 
-def test_a_compiling_call_keeps_none_of_its_arrays(backend):
+def test_a_compiling_call_keeps_none_of_its_arrays(backend, no_debug):
     """An array given to a call that compiles a new variant is given back when it
     is dropped after the call, without waiting for the cycle collector: variant
     resolution's rewrite of the IR kept the call's arrays in a reference cycle

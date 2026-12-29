@@ -27,7 +27,7 @@ ignored** (D1). Today annotations are ignored: a parameter annotated
 `"nonsense"` is accepted, and so is a `vec2` given to `v: tack.vec3`.
 
 The gain is correctness and clarity, not speed. A prototype of every step but
-the last two is on the branch `core/kernel-types`; the numbers here are its.
+the last two gave the numbers here; the steps are draft pull requests (#829 to #834).
 
 ## Why
 
@@ -74,7 +74,11 @@ an annotation a tuple stays refused, since its width would otherwise be guessed.
 
 **D5. `a: float` and `n: int` check the kind and leave the width to inference.**
 *Recommendation: yes*, so that ordinary Python hints mean something true. For a
-local they are refused: `total: float` reads as f64 to a Python programmer.
+local they are refused: `total: float` reads as f64 to a Python programmer. A
+device class's field takes them the same way (decided 2026-12-29): `radius: float`
+holding `5` is a float in the kernel, and `n: int` holding `5.0` is refused. The hint
+alone does not make a constant a runtime value, so `N: int = 8` in a class that is no
+dataclass can still size a local array.
 
 **D6. An integer outside its declared type is refused at every call**, and so is a
 float given to a declared integer. An integer given to a declared float converts.
@@ -142,12 +146,14 @@ OpenCL is compiled by Clang, but nothing has run on a GPU.
 - Annotations that name no type, on kernels and device functions (D1).
 - Integers beyond an existing `tack.i32` annotation, and floats given to one (D6).
 - Dataclass defaults used as compile-time constants (D7).
+- Fields hinted `float` or `int` that hold another kind of value, `None` included (D5).
 - `Plane.ox` ... `Plane.nz` become `Plane.origin` and `Plane.normal`, if the
   library's own classes are converted (step 5).
 
 ## Not covered
 
 - A matrix as a device-class field: refused, with a message.
+- A field's other hints, `bool` or a class: not read.
 - `x.dtype` of a texture or of a table of arrays: refused.
 - The result of a call as the base of `.dtype`: bind it to a name first.
 - Static type checkers do not accept `x.dtype` or `tack.vec3`, a function, as an

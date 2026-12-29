@@ -288,8 +288,8 @@ def test_gpu_integer_helpers_use_unsigned_arithmetic(generate, dtype):
     annotate_types(func)
     source = generate(func)
     # A call boundary for OpenCL's i16 (IntegerCodeGen's opaque_signed).
-    assert (f'__tack_mul_{dtype.name}__' in source
-            or f'__tack_mul_{dtype.name}_noinline__' in source)
+    suffix = '_noinline' if generate is generate_opencl_source and dtype is tack.i16 else ''
+    assert f'__tack_mul_{dtype.name}{suffix}__(' in source
     assert f'__tack_min_{dtype.name}__' in source
     assert 'fmin' not in source and 'fabs' not in source
 

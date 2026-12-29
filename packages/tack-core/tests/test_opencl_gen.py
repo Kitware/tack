@@ -156,10 +156,10 @@ def test_widenable_negation_and_abs_are_noinline(dtype, opaque_neg, opaque_abs):
         assert (f"static inline {t} {name}__(" in src) == (not opaque)
 
 
-@pytest.mark.parametrize("dtype, opaque", [
-    (tack.i8, False), (tack.u8, False), (tack.i16, True), (tack.u16, False),
-    (tack.i32, False), (tack.i64, False)])
-def test_i16_sums_differences_and_products_are_noinline(dtype, opaque):
+@pytest.mark.parametrize("dtype, ctype", [
+    (tack.i8, "char"), (tack.u8, "uchar"), (tack.i16, "short"), (tack.u16, "ushort"),
+    (tack.i32, "int"), (tack.u32, "unsigned int"), (tack.i64, "long"), (tack.u64, "unsigned long")])
+def test_i16_sums_differences_and_products_are_noinline(dtype, ctype):
     """Compute runtime 26.44 on an Arc A770 shifts and compares these before
     wrapping them when it can see the helpers' bodies."""
 
@@ -173,8 +173,8 @@ def test_i16_sums_differences_and_products_are_noinline(dtype, opaque):
     src = _annotated_source(arithmetic, *(_array(dtype=dtype) for _ in range(4)))
     for op in ("add", "sub", "mul"):
         name = f"__tack_{op}_{dtype.name}"
-        assert (f"{name}_noinline__(" in src) == opaque
-        assert (f"{name}__(" in src) == (not opaque)
+        assert (f"__attribute__((noinline)) {ctype} {name}_noinline__(" in src) == (dtype is tack.i16)
+        assert (f"static inline {ctype} {name}__(" in src) == (dtype is not tack.i16)
 
 
 @pytest.mark.parametrize("op", ["sum", "min", "max"])

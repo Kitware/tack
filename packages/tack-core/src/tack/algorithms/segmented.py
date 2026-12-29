@@ -257,7 +257,7 @@ def _scan_chunks(values, starts, s0, stops, s1, nseg, n, chunk, nchunks, op, inc
                     if inclusive == 1:
                         out[first] = acc
                     else:
-                        out[first] = acc - acc
+                        out[first] = 0
                     for i in range(first + 1, min(e, hi)):
                         value = values[i]
                         if inclusive == 1:
@@ -382,7 +382,7 @@ def _scan_short(values, offsets, op, inclusive, limit, out, long_flags, long_cou
             if inclusive == 1:
                 out[b] = acc
             else:
-                out[b] = acc - acc
+                out[b] = 0
             for i in range(b + 1, e):
                 value = values[i]
                 if inclusive == 1:

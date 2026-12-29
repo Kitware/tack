@@ -733,7 +733,7 @@ PANELS = {
                              default=(1.0, 0.0, 0.0), doc="The constant velocity."),
         "name": _result()}),
     "AverageDown": Panel(),
-    "DualGrid": Panel(input_types=("vtkOverlappingAMR",)),
+    "DualGrid": Panel(input_types=("vtkOverlappingAMR", "vtkNonOverlappingAMR")),
 
     # Geometry and ids.
     "CellCenters": Panel(properties={"name": _result()}),

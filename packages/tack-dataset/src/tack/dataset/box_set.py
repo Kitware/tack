@@ -573,25 +573,57 @@ def _schema(box):
     return out
 
 
+def _described(boxes, store, d, level):
+    """This rank's boxes' ``(rows, cells)`` (`_image_rows`) with each corner in the set's
+    frame in double precision before the cast (a box may have an origin of its own),
+    the one device they are on (None on several), and what `_parts` says of them to
+    the other ranks."""
+    from tack.dataset.amr import _box_device
+
+    if store is not None:
+        at = slice(None) if level is None else slice(*store.level_starts[level:level + 2])
+        p = store.part(level)
+        return ((store.images()[at], store.cells[at]), None if p is None else store.devices[p],
+                (p is not None, store.dtype, dict(store.frame), _schema(boxes[0])))
+    found = _image_rows(boxes, d)
+    devices = {_box_device(box) for box in boxes}
+    mine = (found is not None and len(devices) == 1, boxes[0].dtype, boxes[0]._frame(),
+            _schema(boxes[0]))
+    if found is not None:
+        rows = found[0].copy()
+        rows[:, 0:3] += (np.asarray([box.origin for box in boxes], np.float64)
+                         - np.asarray(boxes[0].origin, np.float64))
+        found = rows, found[1]
+    return found, devices.pop() if len(devices) == 1 else None, mine
+
+
+def _set_boxes(amr, level):
+    """This rank's boxes of the set (of ``level``, or all), and its table where it has one
+    (`_box_store.store_of`), of which one box alone is given: they are alike."""
+    from tack.dataset._box_store import store_of
+
+    store = store_of(amr)
+    if store is None:
+        return [box for lv, box in amr if level is None or lv == level], None
+    first, last = ((0, len(store)) if level is None else
+                   store.level_starts[level:level + 2])
+    return ([store.box(int(first))] if last > first else []), store
+
+
 def _parts(amr, level=None):
     """``(topology, positions, frame, element type, device, fields)`` of ``amr``'s box
     set (of one ``level``, or all), made once and kept on it: collective, every rank
     checking its boxes are images on one device, and saying what its fields are, for a
     rank without boxes."""
-    from tack.dataset.amr import _box_device
-
     kept = amr.__dict__.setdefault("_box_set_parts", {})
     if level in kept:
         return kept[level]
     if level is not None and not 0 <= level < amr.num_levels:
         raise ValueError(f"the hierarchy has levels 0 to {amr.num_levels - 1}, not {level}")
-    placed = [(lv, box) for lv, box in amr if level is None or lv == level]
-    boxes = [box for _, box in placed]
-    found = _image_rows(boxes, amr.dimension) if boxes else (np.zeros((0, 9)),
-                                                             np.zeros((0, 3), np.int64))
-    devices = {_box_device(box) for box in boxes}
-    mine = None if not boxes else (found is not None and len(devices) == 1,
-                                   boxes[0].dtype, boxes[0]._frame(), _schema(boxes[0]))
+    boxes, store = _set_boxes(amr, level)
+    found, device, mine = ((np.zeros((0, 9)), np.zeros((0, 3), np.int64)), None, None)
+    if boxes:
+        found, device, mine = _described(boxes, store, amr.dimension, level)
     every = [m for m in amr.world._allgather(mine) if m is not None]
     if not all(m[0] for m in every):
         raise NotImplementedError(
@@ -601,13 +633,9 @@ def _parts(amr, level=None):
                             else (tack.get_default_float(), {}, []))
     rows, cells = found
     if boxes:
-        # Each box's corner in the set's frame (the first rank's first box's origin),
-        # in double precision before the cast: a box may have an origin of its own.
-        rows = rows.copy()
-        rows[:, 0:3] += (np.asarray([box.origin for box in boxes], np.float64)
+        # The set's frame is the first rank's: its first box's origin.
+        rows[:, 0:3] += (np.asarray(mine[2]["origin"], np.float64)
                          - np.asarray(frame["origin"], np.float64))
-    if boxes:
-        device = devices.pop()
         device = device if isinstance(device, tack.Device) else tack.device(device)
     else:
         # A rank without boxes makes its empty set where its filters will allocate.
@@ -621,16 +649,15 @@ def _parts(amr, level=None):
         starts = np.concatenate([[0], np.cumsum(points)]).astype(np.int64)
         shift = _bucket_shift(starts)
         first = _buckets(starts, shift)
-        topology.box_levels = np.asarray([lv for lv, _ in placed], np.int64)
+        # This rank's boxes of each level there is in the set.
+        counts = [len(pieces) if level is None or lv == level else 0
+                  for lv, pieces in enumerate(amr.levels)]
+        topology.box_levels = np.repeat(np.arange(amr.num_levels), counts).astype(np.int64)
         # Each box's stored lower corner in its level (cells), as the boxes are placed:
         # its grown extent's where it has ghost layers, which its stored cells start at.
-        firsts = {lv: amr._first[lv] for lv in range(amr.num_levels)}
-        seen = dict.fromkeys(range(amr.num_levels), 0)
-        lows = []
-        for lv, _ in placed:
-            lows.append(amr._extents[lv][firsts[lv] + seen[lv]][0])
-            seen[lv] += 1
-        topology.box_lo = np.asarray(lows, np.int64).reshape(-1, 3)
+        topology.box_lo = np.concatenate(
+            [np.asarray(amr._extents[lv], np.int64).reshape(-1, 2, 3)[first:first + n, 0]
+             for lv, (first, n) in enumerate(zip(amr._first, counts))])
         positions = _BoxSetPoints(
             tack.array(starts, tack.i64),
             tack.array(rows[:, 0:3].reshape(-1).astype(dtype.numpy_dtype), dtype),
@@ -731,9 +758,10 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
                          "the finer levels' cells would count each region again")
     first = level not in amr.__dict__.get("_box_set_parts", {})
     parts = _parts(amr, level)
-    boxes = [box for lv, box in amr if level is None or lv == level]
+    boxes, store = _set_boxes(amr, level)
     if amr.world.size == 1 or not (_collective or first):
-        return _local_box_set(amr, boxes, parts, field_keys(fields), level, level_field, refined)
+        return _local_box_set(amr, boxes, parts, field_keys(fields), level, level_field, refined,
+                              store)
 
     # Resolve and join the fields once, inside the agreement. A rank must report any
     # lookup or layout error before its peers go on to a filter's halo exchange.
@@ -743,7 +771,8 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
         nonlocal local, fields
         fields = field_keys(fields)
         if boxes:
-            local = _local_box_set(amr, boxes, parts, fields, level, level_field, refined)
+            local = _local_box_set(amr, boxes, parts, fields, level, level_field, refined,
+                                   store)
             return _schema(local)
         return None
 
@@ -766,8 +795,10 @@ def box_set(amr, fields=None, level=None, level_field=False, refined=False,
     return _local_box_set(amr, boxes, parts, fields, level, level_field, refined)
 
 
-def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
-    """Build this rank's dataset using only local operations."""
+def _local_box_set(amr, boxes, layout, fields, level, level_field, refined, store=None):
+    """Build this rank's dataset using only local operations. Of a table (``store``),
+    ``boxes`` is one box, which says what the fields are, and the table's arrays are the
+    set's as they are."""
     from tack.dataset.dataset import DataSet, Field, _fits, _split_key
     from tack.dataset.ghosts import Ghosts
     from tack.dataset.spaces import H1, Constant, Values
@@ -804,6 +835,12 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
             if not all(name in box.fields for box in boxes):
                 raise KeyError(f"field {name!r} is not in every box")
             parts = [box.fields[name] for box in boxes]     # a name two share: refused
+            if store is not None:
+                stored = store.fields[first._fields._index(name)]
+                target = stored.on_topology(topology)
+                data.fields[_stored_key(name, target)] = Field(
+                    target, store.values(stored, level), stored.unit)
+                continue
             # A field joined before, while every box holds the same field and values,
             # and, where the join is a copy, none of them was written since (their
             # revisions; a view of the boxes' buffer sees their writes): checking
@@ -853,7 +890,10 @@ def _local_box_set(amr, boxes, layout, fields, level, level_field, refined):
                                      together, stamp)
         marks = [box.ghosts for box in boxes]
         kept = joined.get((level, None))
-        if (kept is not None and len(kept[0]) == len(marks)
+        if store is not None:
+            data.ghosts = Ghosts(cells=store.marks_of("cells", level),
+                                 points=store.marks_of("points", level))
+        elif (kept is not None and len(kept[0]) == len(marks)
                 and all(a.cells is b and a.points is c
                         for a, b, c in zip(marks, kept[0], kept[1]))
                 and _unwritten(kept[4], kept[2], kept[0])

@@ -41,7 +41,10 @@ boxes as the pieces of a partitioned dataset, leaving out the cells finer boxes
 cover, as Tack's filters do on AMR: a filter that computes fields gives the
 hierarchy with them, one that makes a dataset a ``vtkPartitionedDataSetCollection``
 with a partitioned dataset per level (``level0``, ...), whose contours and slices do
-not join where the levels meet. ``GenerateGlobalIds``, ``Streamlines`` and
+not join where the levels meet. A ``vtkNonOverlappingAMR``, a hierarchy's leaves
+alone, is taken as one too, completed with the coarser boxes under them
+(``AMRDataSet.from_leaves``); a hierarchy out is then its leaves, a
+``vtkNonOverlappingAMR`` again. ``GenerateGlobalIds``, ``Streamlines`` and
 ``Advect``, whose answer box by box would mislead, refuse one.
 
 Filters of points, lines and surfaces (contours, slices, surfaces, edges, tubes,
@@ -181,6 +184,7 @@ from vtkmodules.vtkCommonDataModel import (
     vtkImageData,
     vtkMultiBlockDataSet,
     vtkMultiPieceDataSet,
+    vtkNonOverlappingAMR,
     vtkOverlappingAMR,
     vtkPartitionedDataSet,
     vtkPartitionedDataSetCollection,
@@ -192,6 +196,8 @@ from vtkmodules.vtkCommonExecutionModel import vtkAlgorithm
 _INPUT_TYPES = ("vtkDataSet", "vtkPartitionedDataSet", "vtkMultiBlockDataSet",
                 "vtkPartitionedDataSetCollection")
 _TREES = (vtkMultiBlockDataSet, vtkPartitionedDataSetCollection)
+#: What is one Tack ``AMRDataSet``: a hierarchy, or its leaves alone.
+_HIERARCHIES = (vtkOverlappingAMR, vtkNonOverlappingAMR)
 
 # ── Tack datasets kept per VTK dataset ──────────────────────────────
 #
@@ -246,8 +252,8 @@ def _key(vtk_data):
 def _holder(vtk_data):
     """What keeps ``vtk_data``'s entry: its wrapper; an AMR hierarchy's metadata, which
     its shallow copies share."""
-    if isinstance(vtk_data, vtkOverlappingAMR):
-        meta = vtk_data.GetOverlappingAMRMetaData()
+    if isinstance(vtk_data, _HIERARCHIES):
+        meta = vtk_data.GetAMRMetaData()
         if meta is not None:
             return meta
     return vtk_data
@@ -278,6 +284,11 @@ def _signature(amr):
                        for i in range(data.GetNumberOfArrays()))
         out.append((level, index, block.GetDimensions(), lattice, arrays))
     return tuple(out)
+
+
+def _hierarchy_type(amr):
+    """The VTK class of a hierarchy like ``amr``: every box's, or the leaves' alone."""
+    return vtkNonOverlappingAMR if isinstance(amr, vtkNonOverlappingAMR) else vtkOverlappingAMR
 
 
 def _blocks(amr):
@@ -322,7 +333,7 @@ def _as_dataset(vtk_data, device=None, world=None):
 
     if isinstance(device, str):
         device = tack.device(device)
-    if isinstance(vtk_data, vtkOverlappingAMR):
+    if isinstance(vtk_data, _HIERARCHIES):
         return _as_hierarchy(vtk_data, device, world)
     if isinstance(vtk_data, vtkPartitionedDataSet):
         pieces = [vtk_data.GetPartition(i) for i in range(vtk_data.number_of_partitions)]
@@ -374,9 +385,9 @@ def _image_in_f32(image):
 
 def _as_hierarchy(vtk_amr, device, world):
     """A ``vtkOverlappingAMR`` as its ``AMRDataSet``, this rank's boxes sharing VTK's
-    memory, the hierarchy in ``world`` (by default VTK's): the same one while the
-    hierarchy and its blocks are unchanged, in the same world; with ``device``, its
-    boxes moved there."""
+    memory (a ``vtkNonOverlappingAMR``'s leaves copied, and completed), the hierarchy in
+    ``world`` (by default VTK's): the same one while the hierarchy and its blocks are
+    unchanged, in the same world; with ``device``, its boxes moved there."""
     from tack.interop.vtk import vtk_to_dataset
 
     entry = _entry(vtk_amr)
@@ -424,10 +435,15 @@ def _device_of(data):
 
 
 def _amr_like(source):
-    """An empty ``vtkOverlappingAMR`` of ``source``'s hierarchy, with metadata of its own:
+    """An empty hierarchy of ``source``'s kind and blocks, with metadata of its own:
     ``CopyStructure`` shares the input's, which holds the input's entry."""
     from vtkmodules.vtkCommonDataModel import vtkOverlappingAMRMetaData
 
+    if isinstance(source, vtkNonOverlappingAMR):
+        out = vtkNonOverlappingAMR()
+        out.Initialize([source.GetNumberOfBlocks(level)
+                        for level in range(source.GetNumberOfLevels())])
+        return out
     out = vtkOverlappingAMR()
     out.CopyStructure(source)
     meta = vtkOverlappingAMRMetaData()
@@ -439,24 +455,38 @@ def _amr_like(source):
 def _amr_output(source, amr):
     """A ``vtkOverlappingAMR`` of ``source``'s hierarchy (its boxes, origin, spacings and
     ratios, on every rank) holding ``amr``'s boxes, sharing Tack's memory: this
-    rank's blocks of ``source`` in order, as they were converted. ``amr`` is
+    rank's blocks of ``source`` in order, as they were converted; of a
+    ``vtkNonOverlappingAMR``, one of the leaves alone. ``amr`` is
     remembered as its Tack hierarchy: one ``GhostCells`` grew could not be converted
     again, VTK's blocks with ghost layers being refused."""
     out = _amr_like(source)
     held = {}
     for level, index, _ in _blocks(source):
         held.setdefault(level, []).append(index)
-    from tack.interop.vtk import dataset_to_vtk
+    from tack.interop.vtk import _from_zero, dataset_to_vtk
+    from tack.interop.vtk._nonoverlapping import _own_marks
 
+    apart = isinstance(source, vtkNonOverlappingAMR)
     for level, pieces in enumerate(amr.levels):
         indices = held.get(level, [])
+        if apart:
+            pieces = [_own_marks(amr, pieces[k]) for k in _leaves(amr, level)]
         if len(indices) != len(pieces):
             raise ValueError(f"level {level} has {len(pieces)} boxes here, the input "
                              f"{len(indices)}")
         for index, box in zip(indices, pieces):
-            out.SetDataSet(level, index, dataset_to_vtk(box, copy=False))
+            block = dataset_to_vtk(box, copy=False)
+            out.SetDataSet(level, index, _from_zero(block) if apart else block)
     _remember(out, amr)
     return out
+
+
+def _leaves(amr, level):
+    """This rank's boxes of ``level`` that VTK gave: all but those completing leaves added,
+    by their place among the rank's."""
+    from tack.interop.vtk._nonoverlapping import leaves
+
+    return leaves(amr, level).tolist()
 
 
 class Parameter:
@@ -846,7 +876,7 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
     gives a ``vtkPolyData``, as VTK's polygonal filters keep it. ``INPUTS``
     counts the input ports, the first ``REQUIRED_INPUTS`` of them required.
     ``AMR_PORTS`` are the ports that take an AMR hierarchy
-    (``vtkOverlappingAMR``), the Tack function given the ``AMRDataSet``
+    (``_HIERARCHIES``), the Tack function given the ``AMRDataSet``
     whole; on port 0 of any other filter it runs box by box unless ``BY_BOX``
     is false, and anywhere else one is refused.
     """
@@ -1081,8 +1111,9 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         for kind in _INPUT_TYPES[1:]:
             info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), kind)
         if port in self.AMR_PORTS:
-            # A partitioned collection already, in VTK's model: named for what it is.
-            info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), "vtkOverlappingAMR")
+            # Partitioned collections already, in VTK's model: named for what they are.
+            for kind in ("vtkOverlappingAMR", "vtkNonOverlappingAMR"):
+                info.Append(vtkAlgorithm.INPUT_REQUIRED_DATA_TYPE(), kind)
         required = self.INPUTS if self.REQUIRED_INPUTS is None else self.REQUIRED_INPUTS
         if port >= required:
             info.Set(vtkAlgorithm.INPUT_IS_OPTIONAL(), 1)
@@ -1095,15 +1126,15 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         empty hierarchy, and no error."""
         if not isinstance(data, vtkUniformGridAMR):
             return
-        if not isinstance(data, vtkOverlappingAMR):
-            raise TypeError(f"{type(self).__name__}: Tack's AMR is overlapping "
-                            f"(vtkOverlappingAMR), not a {data.GetClassName()}")
+        if not isinstance(data, _HIERARCHIES):
+            raise TypeError(f"{type(self).__name__} takes a vtkOverlappingAMR or a "
+                            f"vtkNonOverlappingAMR, not a {data.GetClassName()}")
         if port not in self.AMR_PORTS and not (port == 0 and self.BY_BOX):
             raise TypeError(f"{type(self).__name__} takes no AMR hierarchy on port {port}"
                             + ("" if port else ": box by box, its answer would mislead"))
 
-    def _amr_output_type(self):
-        """The output's VTK class for a hierarchy filtered box by box."""
+    def _amr_output_type(self, input):
+        """The output's VTK class for the hierarchy ``input`` filtered box by box."""
         return vtkPartitionedDataSetCollection
 
     def _check_inputs(self, inInfo):
@@ -1116,9 +1147,9 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         dataset (trees keep their type)."""
         import vtkmodules.vtkCommonDataModel as dm
 
-        if isinstance(input, vtkOverlappingAMR):
+        if isinstance(input, _HIERARCHIES):
             # A hierarchy, unless the filter makes a type of its own.
-            return vtkOverlappingAMR if self.OUTPUT is None else getattr(dm, self.OUTPUT)
+            return _hierarchy_type(input) if self.OUTPUT is None else getattr(dm, self.OUTPUT)
         if isinstance(input, vtkPartitionedDataSet):
             return vtkPartitionedDataSet
         if self._gives_polydata(input):
@@ -1156,10 +1187,10 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         input = self.GetInputData(inInfo, 0, 0)
         if input is None:
             return 0
-        if isinstance(input, vtkOverlappingAMR) and 0 in self.AMR_PORTS:
+        if isinstance(input, _HIERARCHIES) and 0 in self.AMR_PORTS:
             kind = self._output_type(input)
-        elif isinstance(input, vtkOverlappingAMR) and self.BY_BOX:
-            kind = self._amr_output_type()
+        elif isinstance(input, _HIERARCHIES) and self.BY_BOX:
+            kind = self._amr_output_type(input)
         else:
             # A tree's type; a hierarchy this filter refuses (RequestData) its own.
             kind = type(input) if isinstance(input, _TREES) else self._output_type(input)
@@ -1209,9 +1240,9 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         self._prepare(inInfo)
         input = self.GetInputData(inInfo, 0, 0)
         output = self.GetOutputData(outInfo, 0)
-        if isinstance(input, vtkOverlappingAMR) and 0 not in self.AMR_PORTS:
+        if isinstance(input, _HIERARCHIES) and 0 not in self.AMR_PORTS:
             self._set_unit_output(output, self._by_box(input))
-        elif isinstance(input, _TREES) and not isinstance(input, vtkOverlappingAMR):
+        elif isinstance(input, _TREES) and not isinstance(input, _HIERARCHIES):
             # Shares the blocks: what was made, and remembered, is the output's.
             output.CompositeShallowCopy(self._tree(input))
         else:
@@ -1230,12 +1261,13 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
 
     def _by_box(self, vtk_amr):
         """The output for an AMR hierarchy this filter takes box by box: each level's
-        boxes, this rank's, as the pieces of a partitioned dataset (``_level``), the
-        cells finer boxes cover left out by the filter as their marks say; a
-        ``vtkPartitionedDataSetCollection`` of one partitioned dataset per level,
-        named ``level<l>``."""
+        boxes, this rank's (without those added to complete a hierarchy of leaves), as
+        the pieces of a partitioned dataset (``_level``), the cells finer boxes cover
+        left out by the filter as their marks say; a ``vtkPartitionedDataSetCollection``
+        of one partitioned dataset per level, named ``level<l>``."""
         from vtkmodules.vtkCommonDataModel import vtkCompositeDataSet
 
+        from tack.dataset import PartitionedDataSet
         from tack.interop.vtk import dataset_to_vtk
 
         amr = self._dataset(vtk_amr, self.device)
@@ -1244,6 +1276,9 @@ class TackAlgorithm(VTKPythonAlgorithmBase):
         # A box is an image, so only a filter that always gives polydata gives it here.
         polydata = self._gives_polydata(None)
         for level, pieces in enumerate(amr.levels):
+            if amr._added[level].any():
+                pieces = PartitionedDataSet([pieces[k] for k in _leaves(amr, level)],
+                                            pieces.world)
             result = self._level(pieces)
             if result is not None:
                 result = dataset_to_vtk(result, copy=False)
@@ -1440,25 +1475,28 @@ class _FieldAlgorithm(TackAlgorithm):
 
     OUTPUT = None
 
-    def _amr_output_type(self):
-        return vtkOverlappingAMR
+    def _amr_output_type(self, input):
+        return _hierarchy_type(input)
 
     def _by_box(self, vtk_amr):
         """The hierarchy with the fields computed on each box, its blocks shallow copies
         of the input's with the new arrays; its Tack hierarchy the input's with them,
-        on the same boxes and marks."""
+        on the same boxes and marks. A hierarchy of leaves is completed again when it is
+        next read: what its added boxes hold is the leaves' values, averaged."""
         from tack.dataset import AMRDataSet
 
         amr = self._dataset(vtk_amr, self.device)
         out = _amr_like(vtk_amr)
         levels = [[] for _ in range(amr.num_levels)]
         whole = True
-        for (level, index, block), (_, box) in zip(_blocks(vtk_amr), amr):
+        boxes = [(level, pieces[k]) for level, pieces in enumerate(amr.levels)
+                 for k in _leaves(amr, level)]
+        for (level, index, block), (_, box) in zip(_blocks(vtk_amr), boxes):
             one, kept = self._with_fields(block, box)
             out.SetDataSet(level, index, one)
             levels[level].append(kept)
             whole &= kept is not None
-        if whole:
+        if whole and isinstance(vtk_amr, vtkOverlappingAMR):
             _remember(out, AMRDataSet._grown(amr, levels, amr._extents, amr.layers,
                                              amr._fills))
         return out
@@ -2030,7 +2068,7 @@ class Probe(TackAlgorithm):
         import tack.dataset as td
 
         source = self.GetInputData(inInfo, 1, 0)
-        if isinstance(source, _TREES) and not isinstance(source, vtkOverlappingAMR):
+        if isinstance(source, _TREES) and not isinstance(source, _HIERARCHIES):
             # Every dataset in the tree, as the pieces of one partitioned dataset.
             leaves = vtkPartitionedDataSet()
             iterator = source.NewIterator()
@@ -3819,7 +3857,8 @@ class _OverPieces(TackAlgorithm):
         return self._function()(pieces, **self.arguments())
 
     def _output_type(self, input):
-        return vtkOverlappingAMR if isinstance(input, vtkOverlappingAMR) else vtkPartitionedDataSet
+        return (_hierarchy_type(input) if isinstance(input, _HIERARCHIES)
+                else vtkPartitionedDataSet)
 
 
 class GhostCells(_OverPieces):
@@ -3988,7 +4027,8 @@ class AverageDown(TackAlgorithm):
         from tack.dataset import AMRDataSet
 
         if not isinstance(data, AMRDataSet):
-            raise TypeError("AverageDown takes an AMR hierarchy (vtkOverlappingAMR), not a "
+            raise TypeError("AverageDown takes an AMR hierarchy (vtkOverlappingAMR or "
+                            "vtkNonOverlappingAMR), not a "
                             f"{type(data).__name__}")
         field = self.arguments()["field"]
         out = _with_copy_of(data, field)
@@ -4026,7 +4066,8 @@ class DualGrid(TackAlgorithm):
         from tack.dataset import AMRDataSet
 
         if not isinstance(data, AMRDataSet):
-            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR), not a "
+            raise TypeError("DualGrid takes an AMR hierarchy (vtkOverlappingAMR or "
+                            "vtkNonOverlappingAMR), not a "
                             f"{type(data).__name__}")
         return super().compute(data)
 
@@ -4086,7 +4127,7 @@ class _Reduction(TackAlgorithm):
         self._run_world = self._world()
         self._check_inputs(inInfo)
         input = self.GetInputData(inInfo, 0, 0)
-        if isinstance(input, vtkOverlappingAMR):
+        if isinstance(input, _HIERARCHIES):
             hierarchy = _as_dataset(input, self.device, self._run_world)
             self.GetOutputData(outInfo, 0).ShallowCopy(self.reduce(hierarchy._as_pieces()))
             return 1
@@ -4525,7 +4566,7 @@ class _Temporal(TackAlgorithm):
         self._run_world = self._world()
         self._check_inputs(inInfo)
         input = self.GetInputData(inInfo, 0, 0)
-        if isinstance(input, vtkOverlappingAMR):
+        if isinstance(input, _HIERARCHIES):
             raise TypeError(f"{type(self).__name__} takes no AMR hierarchy")
         output = self.GetOutputData(outInfo, 0)
         try:

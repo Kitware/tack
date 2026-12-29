@@ -249,6 +249,24 @@ def test_marks_given_on_some_boxes_only_are_kept():
     np.testing.assert_array_equal(got, expected)
 
 
+def test_marks_by_part_and_by_row_are_alike(monkeypatch):
+    """`_mark` launches a thread a part or a thread a row; both mark the same."""
+    from tack.dataset import amr as module
+
+    marks, parts = [], []
+    launch = module._mark_parts
+    monkeypatch.setattr(module, "_mark_parts", lambda *a: (parts.append(1), launch(*a)))
+    for share in (0, 1 << 40):              # always by part on the CPU, never
+        monkeypatch.setattr(module, "_PARTS_A_ROW", share)
+        parts.clear()
+        with tack.device("cpu"):
+            marks.append([m.numpy() for _, box in hierarchy()
+                          for m in (box.ghosts.cells, box.ghosts.points)])
+        assert bool(parts) == (share == 0)
+    for a, b in zip(*marks):
+        np.testing.assert_array_equal(a, b)
+
+
 @pytest.mark.parametrize("d", [1, 2, 3])
 @pytest.mark.parametrize("closed", [False, True])
 def test_box_pairs_are_every_pair_that_meets(d, closed):
@@ -1360,7 +1378,7 @@ def test_assembled_parts_are_constructed_ones(dims):
 @pytest.mark.parametrize("copy", [True, False])
 @pytest.mark.parametrize("source", ["pulse", "hierarchy", "ghosts"])
 def test_staged_boxes_are_the_boxes_converted_one_by_one(source, copy, monkeypatch):
-    """``vtk_to_dataset`` of a ``vtkOverlappingAMR`` stages its boxes' values in one
+    """``vtk_to_dataset`` of a ``vtkOverlappingAMR`` that no table holds stages its boxes' values in one
     array a field (copying; or shares blocks lying end to end, ``copy=False``) and
     makes each image box from parts made without their checks
     (``_ImageBoxes``, ``DataSet._assembled``). The boxes are the ones the long
@@ -1382,6 +1400,8 @@ def test_staged_boxes_are_the_boxes_converted_one_by_one(source, copy, monkeypat
             ids = vtkIdTypeArray(np.arange(block.GetNumberOfCells()))
             ids.SetName("ids")
             block.GetCellData().SetGlobalIds(ids)
+    # Block by block: these would be a table, with no box made (test_vtk_overlapping.py).
+    monkeypatch.setattr("tack.interop.vtk._overlapping.to_dataset", lambda *_: None)
     quick_box, made = interop._ImageBoxes.box, []
     monkeypatch.setattr(interop._ImageBoxes, "box",
                         lambda self, block, lo: made.append(quick_box(self, block, lo))

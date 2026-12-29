@@ -182,7 +182,7 @@ def test_an_image_shares_its_data_arrays():
     image = vtk.vtkRTAnalyticSource(whole_extent=(-4, 4, -4, 4, -4, 4))()
     data = vtk_to_dataset(image, dtype=None, copy=False)
     assert _shares(data.fields["RTData"].values, image.point_data["RTData"])
-    assert data.geometry.values.dtype == tack.f64           # VTK's image positions
+    assert data.geometry.values.dtype == tack.vec3(tack.f64)    # VTK's image positions
     np.testing.assert_allclose(data.positions(), np.asarray(
         [image.GetPoint(i) for i in range(image.number_of_points)]))
 

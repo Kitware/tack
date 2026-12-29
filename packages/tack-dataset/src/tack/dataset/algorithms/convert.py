@@ -162,11 +162,11 @@ def convert(data, unit, field=None):
                 spacing = spacing * factor
             moved = UniformCoordinates(values.dims, np.asarray(values._origin) * factor,
                                        spacing, direction,
-                                       dtype=values.dtype, device=data.device)
+                                       dtype=values.scalar_dtype, device=data.device)
         elif isinstance(values, CartesianProduct):
             axes = [arrays.to_host(axis).astype(np.float64).reshape(-1) * scale for axis, scale
                     in zip((values.xs, values.ys, values.zs), np.broadcast_to(factor, (3,)))]
-            moved = CartesianProduct(*axes, dtype=values.dtype, device=data.device)
+            moved = CartesianProduct(*axes, dtype=values.scalar_dtype, device=data.device)
         else:
             moved = _times(values, factor, offset)
         out = _moved(data, moved)

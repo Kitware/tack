@@ -463,7 +463,9 @@ array, such as a `CountingArray`, raises `TypeError` when the kernel
 compiles.
 
 An implicit array is not a `tack.Array`, but it has `numpy()`, `sum()`,
-`min()`, `max()` and `mean()`, which compute its values first. Your own
+`min()`, `max()` and `mean()`, which compute its values first. As on a stored
+array, `a.dtype` is the type of an element, a vector type for grid points, and
+`a.scalar_dtype` the type of one component. Your own
 classes join this family by defining `__getitem__` and `__len__` as device
 functions, as [Device classes](device-classes.md) shows.
 

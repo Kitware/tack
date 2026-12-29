@@ -132,13 +132,6 @@ def _with_ids(data, id_dtype):
     return td.DataSet(topology, np.asarray(data.positions()))
 
 
-def _element(values):
-    """An array's element type, a computed one's too."""
-    if isinstance(values, tack.Array):
-        return values.dtype
-    return tack.vec(values.width, values.dtype) if values.width else values.dtype
-
-
 @pytest.fixture(params=[False, True], ids=["plain", "debug"])
 def debug(request):
     from tack.runtime import dispatch
@@ -163,7 +156,7 @@ def test_the_computed_tables_are_the_explicit_ones(backend, debug, mesh, id_dtyp
     assert faces.num_faces == reference.num_faces
     for name in _TABLES:
         ours, theirs = getattr(faces, name), getattr(reference, name)
-        assert _element(ours) == theirs.dtype, name
+        assert ours.dtype == theirs.dtype, name
         np.testing.assert_array_equal(arrays.to_host(ours), theirs.numpy(), err_msg=name)
     stored = [n for n, v in vars(faces).items() if isinstance(v, tack.Array)]
     assert sorted(stored) == sorted(["side_face", "half_sides", "side_info", "kinds"]

@@ -1281,7 +1281,7 @@ def _grown_box(piece, device, box, ext, d, assembled, names, positions, hidden_p
         origin = tuple(o - (own[a] - low[a]) * spacing[a] if a < d else o - 0.0
                        for a, o in enumerate(coordinates._origin))
         geometry = UniformCoordinates._assembled(dims + (1,) * (3 - d), origin, spacing,
-                                                 coordinates.dtype, device)
+                                                 coordinates.scalar_dtype, device)
     else:
         grid = positions.numpy().reshape(-1, 3).astype(np.float64)
         grid = _extrapolated(grid, hidden_points, dims)
@@ -1296,7 +1296,7 @@ def _grown_box(piece, device, box, ext, d, assembled, names, positions, hidden_p
                     axes.append(np.asarray(
                         arrays.to_host((coordinates.x, coordinates.y, coordinates.z)[a]),
                         np.float64))
-            geometry = CartesianProduct(*axes, dtype=coordinates.dtype, device=device)
+            geometry = CartesianProduct(*axes, dtype=coordinates.scalar_dtype, device=device)
         else:
             with device:
                 geometry = tack.array(grid.astype(piece.dtype.numpy_dtype), tack.vec3(piece.dtype))

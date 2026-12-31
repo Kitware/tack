@@ -353,7 +353,10 @@ def refuse_collapsed_faces(space, faces, what):
     once per space."""
     if space.__dict__.get("_collapsed_checked"):
         return
-    if faces.num_faces and faces.side_orientation.max() >= views._COLLAPSED_SIDE:
+    # A structured grid's faces say they have none: their orientations are computed,
+    # and finding their greatest would compute all of them.
+    if (faces.num_faces and getattr(faces, "has_collapsed", True)
+            and faces.side_orientation.max() >= views._COLLAPSED_SIDE):
         raise NotImplementedError(
             f"{what} is not supported yet where a cell has a collapsed face (a "
             "hexahedron that names a corner twice, as clip writes one): the face is a "
@@ -438,7 +441,7 @@ def _only_order_one(family, order):
 
 @tack.kernel
 def _face_counts(kinds, per_quad, per_triangle, counts):
-    for f in range(kinds.shape[0]):
+    for f in range(len(kinds)):
         counts[f] = per_quad if kinds[f] == shapes.QUAD else (
             per_triangle if kinds[f] == shapes.TRIANGLE else 0)
 

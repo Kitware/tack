@@ -634,13 +634,24 @@ class _MeshSearch:
     #: ``marks`` is hidden or refined (``Ghosts.MASKED_CELLS``) hold no points.
     HIDDEN = 0
 
+    #: 1 (an instance's, compiled in): each cell's box read from the locator's
+    #: (``CellLocator.lo``, ``hi``), which it keeps for a curved geometry, whose
+    #: boxes hold control points; 0: its points' least and greatest, as the
+    #: locator makes them, read where the cell is tried (``_box``).
+    BOXES = 0
+
     def __init__(self, cells, present, positions, locator, tolerance, neighbors=None,
                  curved=None):
         self._hold_cells(cells, present, positions, locator, tolerance, neighbors, curved)
-        locator._boxes()
-        self.lo = locator.lo
-        self.hi = locator.hi
         self.bin_offsets, self.bin_cells = locator.cell_bins()
+        if locator.lo is not None:
+            self.lo = locator.lo
+            self.hi = locator.hi
+            self.BOXES = 1
+        else:
+            # The element type of the corners' local array; never read.
+            self.lo = tack.zeros((1,), tack.vec(3, locator.data.dtype), device=locator._device)
+            self.hi = self.lo
         self.leaf_dims, self.leaf_starts = locator.leaves()
         (self.ox, self.oy, self.oz, self.ix, self.iy, self.iz,
          self.nx, self.ny, self.nz) = locator._coarse_grid()
@@ -747,8 +758,8 @@ class _MeshSearch:
         search's own call (``locate``, with the search's slack), so its first
         sub-tetrahedron holding ``p`` and the coordinates there are the
         search's."""
-        a = self.lo[e]
-        c = self.hi[e]
+        pts = tack.local_array_like(self.lo, 24)
+        a, c, loaded = self._box(e, pts)
         s = self.tolerance * (c - a).norm()
         tet, tpc, held = self.cells.locate_held(e, p, s, 0)
         found = self.ncells
@@ -809,9 +820,42 @@ class _MeshSearch:
         return found, kind, pc
 
     @tack.func
+    def _box(self, e, pts):
+        """``(lo, hi, loaded)``: cell ``e``'s box, its points' least and greatest
+        (``CellLocator``'s, bit for bit: min and max are exact, in any order); a
+        cell with a reference element has its corners written to ``pts`` on the
+        way (``loaded`` 1), for its test. With ``BOXES``, the locator's (``loaded``
+        0)."""
+        a = self.lo[0]
+        c = a
+        loaded = 0
+        if self.BOXES == 1:
+            a = self.lo[e]
+            c = self.hi[e]
+        else:
+            if self.cells.NO_REFERENCE == 0:
+                loaded = 1
+            elif self.cells.NO_REFERENCE == 2:
+                loaded = 1 - self.cells.fanned(e)
+            a = self.positions[self.cells.point_id(e, 0)]
+            c = a
+            for j in range(self.cells.num_points(e)):
+                y = self.positions[self.cells.point_id(e, j)]
+                if loaded == 1:
+                    pts[3 * j] = y[0]
+                    pts[3 * j + 1] = y[1]
+                    pts[3 * j + 2] = y[2]
+                a = min(a, y)
+                c = max(c, y)
+        return a, c, loaded
+
+    @tack.func
     def find_ranked(self, p):
         """``find``'s ``(e, kind, pc, tet)`` and ``held``: 1 if the cell holds ``p``,
-        0 if it only comes within its tolerance (or there is none)."""
+        0 if it only comes within its tolerance (or there is none). A leaf's cells
+        are in increasing id (``CellLocator.cell_bins``), so its reading stops at
+        the first that could not rank ahead of the best found: a cell holding
+        ``p`` ends it."""
         best = self.ncells
         best_rank = 2 * self.ncells
         best_type = 0
@@ -832,11 +876,13 @@ class _MeshSearch:
             b = self.leaf_starts[c] + li + lx * (lj + ly * lk)
             for m in range(self.bin_offsets[b], self.bin_offsets[b + 1]):
                 e = self.bin_cells[m]
-                a = self.lo[e]
-                c = self.hi[e]
+                if e >= best_rank:
+                    break                        # neither it nor any after can rank
+                if self._left_out(e):
+                    continue
+                a, c, loaded = self._box(e, pts)
                 s = self.tolerance * (c - a).norm()
-                if (e < best_rank and not self._left_out(e) and p[0] >= a[0] - s
-                        and p[0] <= c[0] + s
+                if (p[0] >= a[0] - s and p[0] <= c[0] + s
                         and p[1] >= a[1] - s and p[1] <= c[1] + s
                         and p[2] >= a[2] - s and p[2] <= c[2] + s):
                     kind = self.cells.cell_type(e)
@@ -858,7 +904,7 @@ class _MeshSearch:
                                 best_tet = tet
                                 best_pc = tpc
                         continue
-                    if self.CURVED == 0:
+                    if self.CURVED == 0 and loaded == 0:
                         for j in range(self.cells.num_points(e)):
                             y = self.positions[self.cells.point_id(e, j)]
                             pts[3 * j] = y[0]

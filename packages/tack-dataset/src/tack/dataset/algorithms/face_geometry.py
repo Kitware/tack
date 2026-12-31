@@ -6,7 +6,8 @@
 from typing import NamedTuple
 
 import tack
-from tack.dataset import units
+from tack.dataset import _side_map, units
+from tack.dataset._side_map import side_zero_corners
 from tack.dataset.algorithms._common import _vectors
 from tack.dataset.dataset import Field, for_each
 from tack.dataset.spaces import Values
@@ -27,6 +28,27 @@ def _face_geometry(faces, normals, areas):
         length = n.norm()
         normals[faces.entity_id(f)] = n / length if length > 0.0 else n   # none: no area
         areas[faces.entity_id(f)] = 0.5 * length
+
+
+@tack.kernel
+def _face_geometry_by_cells(cells, stored, normals, areas):
+    # _face_geometry, each face computed by its side 0's cell from the cell's
+    # corners (_side_map.side_zero_corners): the same arithmetic in the same order,
+    # so the same bits. The first ``stored`` faces are the face groups'.
+    for c in cells:
+        for k in range(cells.NUM_FACES):
+            f = cells.face_id(c, k)
+            if cells.face_slot(c, k) == 0 and f >= stored:
+                size, x0, x1, x2, x3 = side_zero_corners(cells, c, k)
+                origin = x0
+                n = tack.vec3(0.0, 0.0, 0.0)
+                for j in range(1, size - 1):
+                    a = x1 if j == 1 else x2
+                    b = x2 if j == 1 else x3
+                    n += (a - origin).cross(b - origin)
+                length = n.norm()
+                normals[f] = n / length if length > 0.0 else n
+                areas[f] = 0.5 * length
 
 
 @tack.kernel
@@ -142,7 +164,16 @@ def _face_geometry_of(data):
             if group.count and group.shape.DIMENSION == dimension:
                 kernel(data.domain_view("cells", group, incidence="faces"), normals, areas)
     else:
-        for_each(_face_geometry, data, "faces", normals, areas)
+        walks = _side_map.side_zero_views(data)
+        if walks is None:
+            for_each(_face_geometry, data, "faces", normals, areas)
+        else:
+            # Each face by its side 0's cell, which reads its points in order.
+            cells, stored = walks
+            for view in cells:
+                _face_geometry_by_cells(view, stored, normals, areas)
+            for group in _side_map.stored_face_groups(data, stored):
+                _face_geometry(data.domain_view("faces", group), normals, areas)
     if isinstance(data.topology, BoxSetTopology):
         # Rows on a lower boundary wind outward; box fluxes use the opposite normal.
         from tack.dataset.carry import _negate_turned

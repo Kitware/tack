@@ -454,7 +454,7 @@ Explained in [connect a simulation's data](../data/connect-simulation-data.md).
 
 A search structure that finds the cell holding a point (`CellLocator`) or the
 points near a point (`PointLocator`). A topology keeps the locator it builds,
-so later searches reuse it.
+so later searches reuse it, until `release_locator()` frees the cell locator.
 
 *VTK:* `vtkCellLocator`, `vtkStaticCellLocator`, `vtkStaticPointLocator` ·
 *ParaView:* — · *Viskores:* `CellLocatorTwoLevel`, `CellLocatorUniformGrid`,

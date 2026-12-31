@@ -88,6 +88,49 @@ def test_cell_gradients_of_vectors_are_vtks(backend, kind):
                                atol=1e-4)
 
 
+#: Each solid shape's corners, by its VTK id.
+_SOLIDS = {
+    "tetrahedra": (10, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]),
+    "hexahedra": (12, [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+                       (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]),
+    "wedges": (13, [(0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, 1), (0, 1, 1), (1, 0, 1)]),
+    "pyramids": (14, [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0.5, 0.5, 1)]),
+}
+
+
+@pytest.mark.parametrize("dtype", [tack.f32, tack.f64], ids=["f32", "f64"])
+@pytest.mark.parametrize("cells", [*_SOLIDS, "all of them"])
+def test_a_linear_field_on_distorted_cells_of_every_shape(backend, cells, dtype):
+    """``2x - 3y + 5z`` has the gradient (2, -3, 5) at every point and cell of
+    separate, distorted cells of each shape, in f32 as in f64. LLVM 20 compiled the
+    wedges' f32 point gradients wrongly for AMD's Zen 2 (#794), and nothing said so."""
+    if dtype == tack.f64 and not tack.get_default_device()._backend.supports_f64:
+        pytest.skip("no f64")
+    kinds = list(_SOLIDS.values()) if cells == "all of them" else [_SOLIDS[cells]]
+    rng = np.random.default_rng(0)
+    points, types, offsets = [], [], [0]
+    for i in range(40):
+        for k, (vtk_id, corners) in enumerate(kinds):
+            points.append(np.array(corners, float) + rng.uniform(-0.12, 0.12, (len(corners), 3))
+                          + (3 * i, 0, 3 * k))
+            types.append(vtk_id)
+            offsets.append(offsets[-1] + len(corners))
+    x = np.concatenate(points).astype(dtype.numpy_dtype)
+    data = td.DataSet(td.UnstructuredTopology(
+        tack.array(np.array(types, np.uint8)), tack.array(np.array(offsets, np.int32)),
+        tack.array(np.arange(len(x), dtype=np.int32)), num_points=len(x)),
+        tack.array(x, tack.vec3(dtype)))
+    exact = np.array([2, -3, 5], x.dtype)
+    data.fields["u"] = td.Field(td.H1(data), tack.array(x @ exact))
+    # Coordinates reach 120: an f32 difference across a cell keeps about 1e-5 of itself.
+    tolerance = 5e-4 if dtype == tack.f32 else 1e-11
+    for at in ("points", "cells"):
+        found = td.gradients(data, "u", at=at).values.numpy()
+        np.testing.assert_allclose(found, np.broadcast_to(exact, found.shape), rtol=0,
+                                   atol=tolerance, err_msg=at)
+
+
+
 def test_a_linear_field_has_its_gradient_everywhere(backend):
     data = _two_hexes_and_a_pyramid()
     x = data.positions()
@@ -155,7 +198,7 @@ def test_a_corner_where_faces_meet_flat_is_left_out_of_the_points_average(backen
 
 
 @pytest.mark.parametrize("off", [1e-6, -1e-6])
-def test_a_corner_flat_but_for_rounding_is_left_out_too(off):
+def test_a_corner_flat_but_for_rounding_is_left_out_too(off, f64_backend):
     """A flat corner of the test above, moved off its edge by rounding's worth (as
     AhmedML's are, whose corner gradients reached 1e9): its scaled Jacobian is
     within ``_FLAT`` of 0, so it is left out as an exact 0 is, rather than inverted,
@@ -176,7 +219,7 @@ def test_a_corner_flat_but_for_rounding_is_left_out_too(off):
 
 
 @pytest.mark.parametrize("at", ["cells", "points"])
-def test_thin_cells_keep_their_gradients_in_f32(at):
+def test_thin_cells_keep_their_gradients_in_f32(at, f64_backend):
     """A cell's Jacobian and its field's parametric derivative are formed from its
     corners' and values' differences from the first's, exact in f32, not from
     sums of absolute positions and values: those lost a thin cell's short edge
@@ -209,7 +252,7 @@ def _tangled():
     return data
 
 
-def test_point_gradients_of_a_tangled_hexahedron_are_its_own_as_a_polyhedron():
+def test_point_gradients_of_a_tangled_hexahedron_are_its_own_as_a_polyhedron(f64_backend):
     """A cell folded over has no inverse map near the fold, and its corner
     gradients grow without bound there (AhmedML's tangled hexahedra, to 1e9). Its
     corners take its gradient as a polyhedron's instead (Green-Gauss over its
@@ -231,7 +274,7 @@ def test_point_gradients_of_a_tangled_hexahedron_are_its_own_as_a_polyhedron():
 
 
 @pytest.mark.parametrize("t", [2.25, 2.3, 2.32, 2.335, 2.35, 2.4, 2.6])
-def test_a_cell_nearly_as_much_inside_out_as_not_keeps_bounded_gradients(t):
+def test_a_cell_nearly_as_much_inside_out_as_not_keeps_bounded_gradients(t, f64_backend):
     """Folded further (point 13 to (t, t, t)), the tangled cell's signed volume
     crosses zero near t = 2.335, and its Green-Gauss gradient with it: the largest
     point gradient was 7 at 2.25, 612 at 2.335, 12 at 2.6 (Jeff Lee's review of
@@ -251,7 +294,7 @@ def test_a_cell_nearly_as_much_inside_out_as_not_keeps_bounded_gradients(t):
                                np.tile([1.0, -2.0, 3.0], (data.num_points, 1)), atol=1e-10)
 
 
-def test_a_linear_fields_point_gradients_stay_exact_beside_a_tangled_hexahedron():
+def test_a_linear_fields_point_gradients_stay_exact_beside_a_tangled_hexahedron(f64_backend):
     data = _tangled()
     x = data.positions()
     data.fields["v"] = td.Field(td.H1(data), tack.array(x @ np.array([1.0, -2.0, 3.0]) + 4))
@@ -260,7 +303,7 @@ def test_a_linear_fields_point_gradients_stay_exact_beside_a_tangled_hexahedron(
 
 
 @pytest.mark.parametrize("make", ["distorted", "mixed", "tangled"])
-def test_a_vectors_point_gradients_are_its_components(make):
+def test_a_vectors_point_gradients_are_its_components(make, f64_backend):
     """A 3-vector's point gradients (straight hexahedra's corners all three components
     from one Jacobian inverse) are its components' scalar point gradients, row by
     row: on a distorted mesh of hexahedra, with polyhedra beside them, and with a

@@ -4,6 +4,7 @@ Look up the functions you call from Python here. The signatures and detailed
 descriptions below are generated from the source. For a complete program, use
 the [User's Guide](../core/index.md); for a reminder of which operations
 belong on the host or in a kernel, use the [quick reference](../core/how-programs-run.md).
+What you call inside a kernel is in the [Kernel API](kernel-api/index.md).
 
 | Task | Call | Result or effect |
 |---|---|---|
@@ -212,9 +213,7 @@ Inside a kernel the element-type names above build values instead:
 `tack.mat2(a, b, c, d)` (row-major) or `tack.mat(row, ...)` for any
 shape up to 4×4. See [Vectors and Matrices](../core/vectors-and-matrices.md).
 
-::: tack.identity
-
-::: tack.select
+The [Kernel API](kernel-api/vectors.md) lists their methods.
 
 ::: tack.texture3d
     options:
@@ -248,8 +247,6 @@ shape up to 4×4. See [Vectors and Matrices](../core/vectors-and-matrices.md).
 
 ::: tack.lang.kernel.Kernel
 
-::: tack.ndindex
-
 ::: tack.func
 
 ::: tack.lang.func.Func
@@ -259,14 +256,6 @@ shape up to 4×4. See [Vectors and Matrices](../core/vectors-and-matrices.md).
 ::: tack.constant
 
 ::: tack.lang.constant.ArrayConstant
-
-## Shader-style helpers
-
-::: tack.math
-
-## Random numbers
-
-::: tack.random
 
 ::: tack.lang.source_validation.UnsupportedSyntaxError
 
@@ -383,11 +372,8 @@ Import these from `tack.algorithms`; they are defined in
 
 Usable only inside a `@tack.kernel`, on backends with workgroups (not CPU).
 
-::: tack.block_sum
-
-::: tack.block_min
-
-::: tack.block_max
+The [Kernel API](kernel-api/parallel.md) describes `tack.block_sum`, `tack.block_min` and
+`tack.block_max`.
 
 ## Communication between blocks
 

@@ -95,6 +95,9 @@ def brick_grid(bricks, shape, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), d
     places = np.asarray(bricks)
     if places.ndim != 2 or places.shape[1] != 3 or places.dtype.kind not in "iu" or not len(places):
         raise ValueError("bricks must be three integers a brick, for at least one brick")
+    # Places and cells within 32 bits first, so that their products cannot wrap in 64.
+    if (int(places.min()) < -2**31 or int(places.max()) >= 2**31 or int(cells.max()) >= 2**31):
+        raise ValueError("the bricks' points must have lattice indices within 32-bit integers")
     cells, places = cells.astype(np.int64), places.astype(np.int64)
     start = places * cells
     if start.min() < -2**31 or (start + cells).max() >= 2**31:

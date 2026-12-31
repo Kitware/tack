@@ -73,3 +73,11 @@ def test_points_past_32_bits_are_refused():
         td.brick_grid([[2**30, 0, 0]], (2, 1, 1))
     data = td.brick_grid([[2**31 - 2, 0, 0]], (1, 1, 1), dtype=tack.f64)   # the last point is 2**31 - 1
     assert data.geometry.values.numpy().reshape(-1, 3)[:, 0].max() == 2**31 - 1
+
+
+@pytest.mark.parametrize("bricks, shape", [([[2**62, 0, 0]], (4, 1, 1)),
+                                           (np.array([[2**64 - 1, 0, 0]], np.uint64), (2, 1, 1)),
+                                           ([[0, 0, 0]], (2**31, 1, 1))])
+def test_places_that_wrap_in_64_bits_are_refused(bricks, shape):
+    with pytest.raises(ValueError, match="32-bit"):
+        td.brick_grid(bricks, shape)

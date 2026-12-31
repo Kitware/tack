@@ -7307,6 +7307,11 @@ reference element in every cell (<code>H1</code> above order 1, <code>L2</code>,
 <td>shape-based</td>
 </tr>
 <tr>
+<td><code>StructuredTopology</code> of bricks, through <code>brick_grid(bricks, shape, origin, spacing)</code></td>
+<td>same-shaped bricks of one lattice stacked along z, the layer between two hidden; a shared face's points are each brick's, at the same bits</td>
+<td>shape-based</td>
+</tr>
+<tr>
 <td><code>PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces, cell_face_sides, num_points=None, id_dtype=None)</code></td>
 <td>faces stored once, as point rings wound out of side 0; each cell a list of faces, with the side (u8, 0 or 1) it is on</td>
 <td>polyhedral, 3D</td>
@@ -8401,7 +8406,7 @@ dataset's device, whatever the default device is. Results stay on it.</p>
 <li><code>data.to_device(device)</code> copies it there: the topology from its arrays,
   each field in the same space, the sets by the same ids. What the topology
   derives is derived there afresh.</li>
-<li><code>uniform_grid</code>, <code>rectilinear_grid</code>, <code>wavelet</code> and <code>tangle</code> take <code>device=</code>;
+<li><code>uniform_grid</code>, <code>rectilinear_grid</code>, <code>brick_grid</code>, <code>wavelet</code> and <code>tangle</code> take <code>device=</code>;
   a rectilinear grid of device-array axes is on their device.</li>
 <li>An implicit array is on the device of the arrays it holds:
   <code>ConstantArray</code>, <code>UniformCoordinates</code> and <code>CartesianProduct</code> take

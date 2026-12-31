@@ -17,7 +17,7 @@ EXAMPLES = ("heat", "dye", "physarum", "contours", "mpm", "nbody",
             "data_partitioned", "data_high_order", "data_finite_volume", "comm_ghosts",
             "data3_build", "vis2_amr", "vis2_finite_volume", "vis2_pieces", "vis3_mesh_algorithm")
 GUIDES = ("core", "communication", "data", "visualization", "vis-guide",
-          "users-guide/tutorials")
+          "users-guide/tutorials", "reference/kernel-api")
 # The agent guide, shipped in the wheels.
 AGENT_GUIDES = ("packages/tack-core/src/tack/_guide",
                 "packages/tack-dataset/src/tack/dataset/_guide")

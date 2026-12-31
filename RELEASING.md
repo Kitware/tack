@@ -1,17 +1,18 @@
 # Releasing Tack
 
-`tack-core` and `tack-dataset` are published to PyPI, at one version, by
-`.github/workflows/publish.yml`.
+`tack-core`, `tack-dataset` and `tack-rendering` are published to PyPI, at
+one version, by `.github/workflows/publish.yml`.
 
 ## Once: PyPI, TestPyPI and GitHub
 
 1. **PyPI and TestPyPI.** On each, add a trusted publisher for each project,
-   `tack-core` and `tack-dataset` (a "pending publisher" before the first upload):
+   `tack-core`, `tack-dataset` and `tack-rendering` (a "pending publisher"
+   before the first upload; tack-rendering's first is 0.9.0):
    - owner `Kitware`, repository `tack`;
    - workflow `publish.yml`;
    - environment `pypi` on PyPI, `testpypi` on TestPyPI.
 
-   **On each index, the two projects' publishers must be identical in every
+   **On each index, the projects' publishers must be identical in every
    field, the environment included.** A run logs in once, and the index
    matches it to *one* publisher, preferring one that names an environment;
    the token covers only that publisher's projects. With publishers that
@@ -31,21 +32,23 @@ token.
 ## Each release
 
 1. **Versions.**
-   - Set `version` in `packages/tack-core/pyproject.toml` and
-     `packages/tack-dataset/pyproject.toml` (say `0.8.0`), and in
+   - Set `version` in `packages/tack-core/pyproject.toml`,
+     `packages/tack-dataset/pyproject.toml` and
+     `packages/tack-rendering/pyproject.toml` (say `0.8.0`), and in
      `CITATION.cff` with its `date-released`.
    - Update the release named in `docs/reference/language-contract.md`'s
      opening paragraph ("updated for the X.Y.0 release on <date>").
-   - Raise tack-dataset's `tack-core[cpu]>=` requirement to the new version,
-     so tack-dataset never pairs with an older tack-core from PyPI. The
-     workflow refuses a build whose versions or requirement disagree, or whose
-     requirement leaves out `[cpu]` (#538).
+   - Raise tack-dataset's `tack-core[cpu]>=` requirement and tack-rendering's
+     `tack-dataset>=` to the new version, so neither pairs with an older
+     package from PyPI. The workflow refuses a build whose versions or
+     requirements disagree, or whose tack-core requirement leaves out `[cpu]`
+     (#538).
 2. **The CHANGELOG.** Run `python tools/changelog.py release 0.8.0 YYYY-MM-DD`,
    and write the release's summary in `CHANGELOG.md`.
 3. **Merge** those changes to `main`, through a pull request as usual.
 4. **The dry run.** Run Actions > Publish > Run workflow on `main`. It builds
-   and checks both packages, then uploads them to TestPyPI. Then install them
-   in clean environments, tack-core alone and both:
+   and checks the three packages, then uploads them to TestPyPI. Then install
+   them in clean environments, tack-core alone and all three:
 
    ```bash
    python -m venv /tmp/t && /tmp/t/bin/pip install \
@@ -54,8 +57,8 @@ token.
    cd /tmp && /tmp/t/bin/python /path/to/tack/tools/check_core_install.py
    /tmp/t/bin/pip install \
      --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ \
-     'tack-dataset==0.8.0'
-   /tmp/t/bin/python -c "import tack.dataset as td, tack.expr; print(td.wavelet(4))"
+     'tack-dataset==0.8.0' 'tack-rendering==0.8.0'
+   /tmp/t/bin/python -c "import tack.dataset as td, tack.expr, tack.rendering; print(td.wavelet(4))"
    ```
 
    TestPyPI keeps a version once uploaded, and the dry run skips files it
@@ -85,8 +88,9 @@ token.
    notes to 125,000 characters.
 7. **Check PyPI.**
    - Run `pip install 'tack-core[cpu]'` in a clean environment, then
-     `pip install tack-dataset`; and in another, `pip install tack-dataset`
-     alone, which brings tack-core with its CPU backend.
+     `pip install tack-dataset`; in another, `pip install tack-dataset`
+     alone, which brings tack-core with its CPU backend; and in a third,
+     `pip install tack-rendering` alone, which brings both.
    - The GPU extras are checked on the GPU machines (`[cuda]` on jura, `[hip]`
      on illyad, `[level_zero]` on headroom). A GPU extra brings no llvmlite,
      so with tack-core alone install it beside `cpu` (`'tack-core[cpu,cuda]'`)

@@ -371,13 +371,13 @@ def on_device(pieces, target):
             starts = cell_start if _on(first_field) == "cells" else point_start
             for mapping, f, view in zip(field_views, fields, views(values, starts)):
                 mapping[f] = view
-        # Cells of several shapes: the set's groups gather its rows by shape once, in
-        # order of cell id, so each piece's cells of a shape are a stretch of its
-        # group's rows and ids; the piece's groups are those stretches, read less where
-        # its points and cells start (``_OffsetCells``), with no rows of their own.
+        # Cells of several shapes: the set's groups list its cells by shape, in order
+        # of cell id, so each piece's cells of a shape are a stretch of its group's
+        # ids; the piece's groups are those stretches, read in the set's offsets and
+        # connectivity less where its points and cells start (``_OffsetListedCells``).
         piece_groups = None
         if not uniform:
-            from tack.dataset.views import DomainGroup, _OffsetCells
+            from tack.dataset.views import DomainGroup, _OffsetListedCells
 
             set_groups = topology.groups()
             per_piece = np.array([np.bincount(t, minlength=256) for t in types_h], np.int64)
@@ -390,11 +390,14 @@ def on_device(pieces, target):
                     n = int(per_piece[kk, t])
                     if not n:
                         continue
-                    rows, cell_ids, _ = group.args
+                    set_connectivity, cell_ids, _, set_offsets = group.args
                     a = int(before[kk, t])
+                    stretch = (CountingArray(n, start=int(cell_ids.start) + a, dtype=idt)
+                               if isinstance(cell_ids, CountingArray)     # one run of a type
+                               else cell_ids._row_views([a, a + n])[0])
                     made.append(DomainGroup(
-                        _OffsetCells, group.shape,
-                        (rows._row_views([a, a + n])[0], cell_ids._row_views([a, a + n])[0], n,
+                        _OffsetListedCells, group.shape,
+                        (set_connectivity, stretch, n, set_offsets,
                          -int(point_start[kk]), -int(cell_start[kk])), n, start))
                     start += n
                 piece_groups.append(made)

@@ -20,6 +20,7 @@ import contextlib
 import ctypes
 import functools
 import math
+import mmap
 import os
 import sys
 import warnings
@@ -386,6 +387,14 @@ def _has_virtual_memory(ordinal):
     return _device_supports(ordinal, "VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED")
 
 
+def _host_array(shape, numpy_dtype):
+    """An array for a copy from the device, its pages touched first. A copy into pages the
+    CPU has not touched faults them in one at a time: 64 MB at 0.1 GB/s on a GB10."""
+    out = np.empty(shape, dtype=numpy_dtype)
+    out.reshape(-1).view(np.uint8)[::mmap.PAGESIZE] = 0
+    return out
+
+
 def _read_device_range(device_ptr, numpy_dtype, nbytes, start, count, stream=None):
     """Copy elements ``[start, start + count)`` of an allocation to the host.
 
@@ -399,7 +408,7 @@ def _read_device_range(device_ptr, numpy_dtype, nbytes, start, count, stream=Non
         raise IndexError(
             f"elements [{start}, {start + count}) are outside a buffer of "
             f"{nbytes // itemsize} elements")
-    out = np.empty(count, dtype=numpy_dtype)
+    out = _host_array(count, numpy_dtype)
     if count:
         if stream is None:
             _check(driver.cuMemcpyDtoH(out, int(device_ptr) + start * itemsize,
@@ -536,7 +545,7 @@ class _CUDAStorage(DeviceBuffer):
 
     def to_numpy(self) -> np.ndarray:
         self._live("read")
-        out = np.empty(self._shape, dtype=self._numpy_dtype)
+        out = _host_array(self._shape, self._numpy_dtype)
         # Through a flat view: cuda-python does not take a zero-dimensional
         # array as a host buffer (CUDA_ERROR_INVALID_VALUE, or a crash).
         stream = self._stream
@@ -746,7 +755,7 @@ class ExportableCUDABuffer(DeviceBuffer):
                                             self._queued_stream or driver.CUstream(0)))
 
     def to_numpy(self) -> np.ndarray:
-        out = np.empty(self._shape, dtype=self._numpy_dtype)
+        out = _host_array(self._shape, self._numpy_dtype)
         stream = self._queued_stream
         with _in_context(self._token):
             _drain(stream)

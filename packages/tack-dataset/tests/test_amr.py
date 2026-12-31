@@ -544,6 +544,150 @@ def test_average_down_sums_an_extensive_count_exactly():
         td.average_down(amr, "i")
 
 
+#: Hierarchies whose fine boxes do not all start on a coarse cell's edge, so a coarse
+#: cell's fine cells can be in two boxes: 2D and 3D, ratios 2 and 4, three levels.
+_SPLIT = {
+    "r2_2d": ([[((0, 0), (4, 8)), ((4, 0), (4, 8))],
+               [((2, 2), (5, 4)), ((7, 2), (2, 4)), ((2, 10), (8, 4)), ((11, 3), (3, 5))],
+               [((6, 6), (4, 4)), ((10, 5), (3, 3))]], [2, 2], [1.0, 0.5, 0.25]),
+    "r2_3d": ([[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4))],
+               [((2, 2, 2), (3, 4, 2)), ((5, 2, 2), (5, 4, 2)), ((1, 1, 5), (4, 3, 3))],
+               [((6, 6, 6), (4, 2, 2)), ((5, 5, 5), (1, 3, 2))]], [2, 2], [1.0, 0.5, 0.25]),
+    "r4_2d": ([[((0, 0), (4, 4)), ((4, 0), (4, 4)), ((0, 4), (8, 4))],
+               [((5, 2), (6, 8)), ((11, 2), (5, 7)), ((17, 13), (9, 6))]], [4], [1.0, 0.25]),
+    "r4_3d": ([[((0, 0, 0), (4, 4, 4)), ((4, 0, 0), (4, 4, 4))],
+               [((5, 2, 3), (6, 8, 4)), ((11, 2, 3), (5, 7, 5)), ((17, 4, 1), (6, 3, 2))]],
+              [4], [1.0, 0.25]),
+}
+
+
+def _split(name, joined=True, second=None):
+    """``_SPLIT[name]``'s hierarchy, random values in ``c`` and ``p`` and an extensive
+    integer count ``n``; each level's values in one array (``joined``) or each box's
+    its own, every other box on ``second`` if given."""
+    layout, ratios, spacings = _SPLIT[name]
+    rng = np.random.default_rng(7)
+    levels = []
+    for level, h in zip(layout, spacings):
+        boxes = []
+        for k, (lo, cells) in enumerate(level):
+            box = image(lo, cells, h)
+            box.fields["c"] = td.Field(td.Constant(box), tack.array(
+                rng.random(box.num_cells).astype(np.float32)))
+            box.fields["p"] = td.Field(td.H1(box), tack.array(
+                rng.random(box.num_points).astype(np.float32)))
+            box.fields["n"] = td.Field(td.Constant(box), tack.array(
+                rng.integers(0, 9, box.num_cells).astype(np.int32)))
+            boxes.append(box.to_device(second) if second is not None and k % 2 else box)
+        levels.append(boxes)
+    amr = amr_of(levels, ratios) if joined else td.AMRDataSet(levels, ratios)
+    for _, box in amr:
+        box.fields["n"] = td.Field(td.Constant(box), box.fields["n"].values,
+                                   kind=td.Kind(extent="extensive"))
+    return amr
+
+
+def _averaged_by_hand(amr, name):
+    """``average_down`` of ``name`` in NumPy, summed in the order it sums: a coarse
+    cell's fine cells by fine box, the lowest first, then x fastest; each a value times
+    its measure in f32 over the measures' f32 sum (an image box's measure one a
+    box), or summed (the extensive count); a coarse point the fine point's value in
+    the lowest fine box holding it."""
+    d = amr.dimension
+    values = [[box.fields[name].values.numpy().copy() for box in level]
+              for level in amr.levels]
+    points = isinstance(amr.levels[0][0].fields[name].space, td.H1)
+    summed = name == "n"
+    for level in range(amr.num_levels - 2, -1, -1):
+        r = np.asarray(amr.ratios[level][:d])
+        fine = amr.boxes(level + 1)[:, :, :d]
+        volume = [np.float32(np.prod(b.geometry.values._spacing[:d]))
+                  for b in amr.levels[level + 1]]
+
+        def flat(box, q, extra):
+            n = box[1] - box[0] + extra
+            at = 0
+            for a in range(d - 1, -1, -1):
+                at = at * n[a] + (q[a] - box[0][a])
+            return at
+
+        for j, box in enumerate(amr.boxes(level)[:, :, :d]):
+            out = values[level][j]
+            extra = 1 if points else 0
+            for q in np.ndindex(*(box[1] - box[0] + extra)):
+                q = box[0] + np.asarray(q)
+                if points:
+                    f = q * r
+                    held = [s for s in range(len(fine))
+                            if (fine[s][0] <= f).all() and (f <= fine[s][1]).all()]
+                    if held:
+                        out[flat(box, q, 1)] = values[level + 1][held[0]][flat(fine[held[0]],
+                                                                               f, 1)]
+                    continue
+                found = []
+                for k in np.ndindex(*r[::-1]):
+                    f = q * r + np.asarray(k[::-1])
+                    for s in range(len(fine)):
+                        if (fine[s][0] <= f).all() and (f < fine[s][1]).all():
+                            found.append((s, f))
+                if not found:
+                    continue
+                found.sort(key=lambda e: e[0])         # stable: x fastest within a box
+                total = measure = None
+                for s, f in found:
+                    v = values[level + 1][s][flat(fine[s], f, 0)]
+                    term, m = (v, v) if summed else (np.float32(v * volume[s]), volume[s])
+                    total = term if total is None else total + term
+                    measure = m if measure is None else np.float32(measure + m)
+                out[flat(box, q, 0)] = total if summed else np.float32(total / measure)
+    return values
+
+
+@pytest.mark.parametrize("layout", sorted(_SPLIT))
+@pytest.mark.parametrize("form", ["joined", "separate", "two devices"])
+def test_average_down_is_summed_in_order_by_hand(layout, form):
+    """Coarse cells whose fine cells are in two boxes, ratios 2 and 4, in 2D and 3D:
+    ``average_down`` reads the fine values where they are, from one array, each
+    box's own (through a table, writing a box at a time) or staged from another
+    device, and gives the same bits as summing them by hand in its order; an
+    extensive count exactly."""
+    second = dispatch.as_device(_SecondCPU()) if form == "two devices" else None
+    for name in ("c", "p", "n"):
+        amr = _split(layout, joined=form != "separate", second=second)
+        expected = _averaged_by_hand(amr, name)
+        td.average_down(amr, name)
+        for level, boxes in enumerate(amr.levels):
+            for box, want in zip(boxes, expected[level]):
+                got = box.fields[name].values.numpy()
+                np.testing.assert_array_equal(got.view(np.uint32), want.view(np.uint32),
+                                              err_msg=f"{name!r}, level {level}")
+
+
+@pytest.mark.parametrize("joined", [True, False])
+@pytest.mark.parametrize("name", ["c", "p", "n"])
+def test_average_down_holds_nothing_a_fine_cell(peak_memory, joined, name):
+    """A root of 64 x 64 x 32 cells in 32 boxes and 131,072 fine cells over a quarter of
+    it in 64 boxes: ``average_down`` holds tables a pair of boxes, nothing a fine or
+    coarse cell, under a byte a fine cell in all (it held six i64 arrays a fine cell,
+    and the values and measures weighed: 1.9 GB a rank on AMR-Wind, 7 MB here), and
+    leaves nothing behind."""
+    coarse = [image((i, j, k), (16, 16, 8), 1.0) for k in range(0, 32, 8)
+              for j in range(0, 64, 16) for i in range(0, 64, 16)]
+    fine = [image((i, j, k), (16, 16, 8), 0.5) for k in range(16, 48, 8)
+            for j in range(32, 96, 16) for i in range(32, 96, 16)]
+    amr = amr_of([coarse, fine], [2]) if joined else td.AMRDataSet([coarse, fine], [2])
+    for _, box in amr:
+        box.fields["n"] = td.Field(td.Constant(box), tack.full((box.num_cells,), 1, tack.i32),
+                                   kind=td.Kind(extent="extensive"))
+    td.average_down(amr, name)                  # compiled, and the box table made
+    live = tack.memory_info().live
+    _, peak = peak_memory(td.average_down, amr, name)
+    fine_cells = sum(b.num_cells for b in amr.levels[1])
+    assert fine_cells == 131072
+    assert peak <= fine_cells, peak
+    assert tack.memory_info().live == live
+
+
 def test_average_down_refuses_an_extensive_point_field():
     amr = hierarchy()
     for _, box in amr:
@@ -583,7 +727,7 @@ def test_average_down_searches_only_the_refined_cells(monkeypatch, d, grown):
         return [box.fields["c"].values.numpy() for _, box in amr]
 
     marked = averaged()
-    monkeypatch.setattr(amr_ghosts, "_group_cell_marks", lambda groups, g: None)
+    monkeypatch.setattr(amr_ghosts, "_level_marks", lambda *args: None)
     for a, b in zip(marked, averaged()):
         np.testing.assert_array_equal(a.view(np.uint32), b.view(np.uint32))
         # Every refined own cell is averaged; a grown box's refined ghost cells are
@@ -979,11 +1123,11 @@ def _three_levels(kind):
 
 @pytest.mark.parametrize("kind", ["image", "curvilinear"])
 def test_fills_in_place_are_the_copying_fills(kind):
-    """``ghost_cells``, ``update_ghosts`` and ``average_down`` fill a device's boxes
-    in place where they are one stretch of memory (``_Fill.run``,
-    ``_average_cells_in_place``), and through a copy where they are not (boxes made
-    one by one): the same bits either way, and the grown hierarchy is in the
-    single-array form."""
+    """``ghost_cells`` and ``update_ghosts`` fill a device's boxes in place where they
+    are one stretch of memory (``_Fill.run``), and through a copy where they are not
+    (boxes made one by one); ``average_down`` reads the one stretch, or each box's
+    array through a table, and writes a box at a time: the same bits either way, and
+    the grown hierarchy is in the single-array form."""
     views = amr_of(_three_levels(kind), [2, 2])
     copies = td.AMRDataSet(_three_levels(kind), [2, 2])
     grown_views, grown_copies = td.ghost_cells(views), td.ghost_cells(copies)

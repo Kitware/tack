@@ -7,6 +7,7 @@ composed it, and every method of it names the one class that defines it
 
 import numpy as np
 import pytest
+from test_structured_incidence import _real
 
 import tack
 import tack.arrays as ta
@@ -67,7 +68,7 @@ def _polylines():
 
 def _table_of(data, space):
     """The element-to-DOF table numbering ``space``'s values as it numbers them itself."""
-    index, _, _, total = _node_entries(space, tack.zeros((space.size,), tack.f64))
+    index, _, _, total = _node_entries(space, tack.zeros((space.size,), _real()))
     return index.numpy()[:total].reshape(data.num_cells, -1)
 
 
@@ -143,7 +144,7 @@ def test_faces_edges_and_field_storage_views():
         _check(data.domain_view(domain, group))
     text = tack.inspect_template(soa.view(group := next(
         g for g in data.launch_groups("cells", [soa]) if g.count)))
-    assert ", soa, cpu" in text
+    assert f", soa, {soa.values.device}" in text
 
 
 def test_a_field_views_corner_value_names_the_dof_it_reads():

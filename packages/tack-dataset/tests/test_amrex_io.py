@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_structured_incidence import _real
 
 import tack
 from tack.dataset import AMRDataSet, Ghosts
@@ -121,7 +122,7 @@ def write_plotfile(path, levels, dimension=3, dtype="<f8", names=NAMES, ghosts=0
 def test_native_hierarchy(tmp_path, d, boxes, dtype):
     layout = boxes()
     path = write_plotfile(tmp_path / "plt", layout, dimension=d, dtype=dtype)
-    data = read_plotfile(path, fields=["velocity", "density", "velocityy"], dtype=tack.f64)
+    data = read_plotfile(path, fields=["velocity", "density", "velocityy"], dtype=_real())
     assert isinstance(data, AMRDataSet)
     assert data.num_levels == 2 and data.dimension == d
     assert data.ratios[0] == (2,) * d + (1,) * (3 - d)
@@ -186,7 +187,7 @@ def test_adjacent_component_reads(tmp_path, monkeypatch, scatter):
     else:
         monkeypatch.delattr(os, "preadv", raising=False)
 
-    book = read_plotfile(path, "velocity", threads=1, dtype=tack.f64)
+    book = read_plotfile(path, "velocity", threads=1, dtype=_real())
     for level, box in book:
         lo = box.topology.offset
         np.testing.assert_array_equal(box.fields["velocity"].values.numpy()[0],

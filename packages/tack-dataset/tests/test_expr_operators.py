@@ -61,6 +61,8 @@ def test_berks_example(data):
     (lambda T, U, V, W: 1 / (T + 1e-5), "1 / (T + 1e-5)", "points"),
     (lambda T, U, V, W: -T ** 2, "-(T ^ 2)", "points"),
     (lambda T, U, V, W: T % 0.3 + abs(T - 1), "T % 0.3 + abs(T - 1)", "points"),
+    (lambda T, U, V, W: np.remainder(T - 1, 0.3) + np.fmod(T - 1, 0.3) + fx.mod(T, 0.7),
+     "mod(T - 1, 0.3) + (T - 1) % 0.3 + mod(T, 0.7)", "points"),
     (lambda T, U, V, W: np.sqrt(T) + np.sin(T) * 2 - np.arctan2(T, 2.0), "sqrt(T) + sin(T) * 2 - atan2(T, 2)", "points"),
     (lambda T, U, V, W: fx.where((T > 0.6) & ~(T > 1.2), T, 2 * T), "if((T > 0.6) and not(T > 1.2), T, 2 * T)",
      "points"),

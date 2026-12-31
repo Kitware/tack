@@ -163,6 +163,8 @@ solver replaces between steps, or each piece's own field over a
 
 ::: tack.expr.minimum
 
+::: tack.expr.mod
+
 ::: tack.expr.maximum
 
 ::: tack.expr.clamp

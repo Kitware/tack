@@ -60,6 +60,9 @@ def test_units_meet_where_they_are_added(data):
     got = fx.evaluate("p * q", data, at="points", fields={"p": "kPa", "q": "mm"})
     assert_close(got.values.numpy(), p * q)
     assert U.same(got.unit, U.canonical("kPa*mm"))
+    got = fx.evaluate("mod(p, 300[Pa])", data, at="points", fields={"p": "kPa"})
+    assert_close(got.values.numpy(), np.mod(p, 0.3))
+    assert got.unit == "kPa"
     got = fx.evaluate("p > 0.7", data, at="points", fields={"p": "kPa"})
     assert_close(got.values.numpy(), (p > 0.7).astype(float))
 

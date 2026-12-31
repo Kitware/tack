@@ -210,6 +210,7 @@ described under Engineering quantities.
 | `c ? a : b`, `if(c, a, b)` | selection, evaluated without branching |
 | `abs acos asin atan ceil cos cosh exp floor ln log log10 sign sgn sin sinh sqrt tan tanh` | scalar functions |
 | `min max pow atan2 clamp(lo, x, hi)` | scalar functions of several arguments |
+| `mod(a, b)` | `a - b * floor(a / b)`, the remainder with the sign of the divisor (an extension) |
 | `mag(v) norm(v) dot(u, v) cross(u, v)` | magnitude, unit vector, products |
 | `{a, b, c}`, `v[k]` | build a vector, read a component |
 
@@ -221,7 +222,9 @@ Extensions beyond the VTK calculator:
   a basis, as `td.flow_quantities` computes them, in one kernel.
 - `grad()` and the others of an expression, such as `grad(T * P)`: the kernel carries each value's
   derivative (a gradient for a scalar, a Jacobian for a vector) and applies the chain rule, so the
-  result is exact.
+  result is exact. At points the expression reads only `coords` and constants, such as an implicit
+  surface's `grad(sin(coordsX) * cos(coordsY))`; a field's point gradient needs averaging over
+  cells (`td.gradients(at='points')`).
 - `points(T)`, `cells(T)`: point or cell values, computed as VTK's `vtkCellDataToPointData` and
   `vtkPointDataToCellData` compute them.
 - `owner(T)`, `neighbor(T)`: in a face expression, the cell value on side 0 or side 1 of the face.

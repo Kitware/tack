@@ -201,6 +201,16 @@ several expressions at one location into one kernel. Each field read, derivative
 is done once for all of them, and calling the result gives `{name: td.Field}`. Four derived fields
 of a velocity field on a 192 x 64 x 32 grid take 0.20 ms this way, 0.62 ms as four kernels.
 
+With `outputs`, the names to return, an expression may use the names before it. Each is computed
+once in the kernel however often it is read, and the names left out are not stored:
+
+```python
+shell = fx.compile_many({"r": "mag(coords)", "shell": "abs(r - 1) - 0.1", "cut": "max(shell, coordsZ)"},
+                        data, at="points", outputs=["cut"])(data)["cut"]
+```
+
+A name hides a field of the same name, and has no derivative: `grad()` and the others do not take it.
+
 ## Without storing it
 
 `fx.field(expression, data)` is a `td.Field` that computes the expression wherever an algorithm

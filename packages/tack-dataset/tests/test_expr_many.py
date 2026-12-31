@@ -52,3 +52,61 @@ def test_an_output_passed_in_is_filled_in_place(data):
     out = {"cp": tack.empty((data.num_points,))}
     filled = fx.compile_many(SETS["points"], data, at="points")(data, out=out)
     assert filled["cp"].values is out["cp"]
+
+
+def test_expressions_use_the_names_before_them(data):
+    exprs = {"r": "mag(coords - {1, 0.8, 0.6})", "shell": "abs(r - 0.4) - 0.1",
+             "both": "min(shell, r - 0.1) - 0.5 * max(0.2 - abs(shell - r), 0)^2"}
+    got = fx.compile_many(exprs, data, at="points", outputs=["both", "shell"])(data)
+    assert list(got) == ["both", "shell"]
+    r = "mag(coords - {1, 0.8, 0.6})"
+    shell = f"(abs({r} - 0.4) - 0.1)"
+    for name, text in {"shell": shell, "both": f"min({shell}, {r} - 0.1) - 0.5 * max(0.2 - abs({shell} - {r}), 0)^2"}.items():
+        np.testing.assert_array_equal(got[name].values.numpy(), fx.evaluate(text, data, at="points").values.numpy())
+
+
+def test_a_name_is_computed_once_however_often_it_is_read(data):
+    exprs = {"a0": "mag(coords)"} | {f"a{k}": f"min(a{k - 1}, a{k - 1} * a{k - 1})" for k in range(1, 30)}
+    compiled = fx.compile_many(exprs, data, at="points", outputs=["a29"])
+    assert compiled.source.count("\n") < 100
+    assert np.isfinite(compiled(data)["a29"].values.numpy()).all()
+
+
+def test_a_name_hides_a_field(data):
+    got = fx.compile_many({"pressure": "2 + 0 * speed", "q": "pressure * 3"}, data, at="points", outputs=["q"])(data)
+    assert (got["q"].values.numpy() == 6).all()
+
+
+def test_outputs_are_names_of_expressions(data):
+    for outputs in (["nothing"], []):
+        with pytest.raises(ValueError, match="outputs"):
+            fx.compile_many({"a": "pressure"}, data, at="points", outputs=outputs)
+    with pytest.raises(NotImplementedError):
+        fx.compile_many({"a": "pressure"}, data, at="points", units="Pa", outputs=["a"])
+
+
+@pytest.mark.parametrize("where", ["points", "cells"])
+def test_more_constants_than_a_call_takes(data, where):
+    """They go in one array; with other numbers the kernel is the same."""
+    def total(step):
+        return {f"a{k}": ("pressure" if where == "points" else "cells(pressure)") if k == 0 else f"a{k - 1} + {k * step} * 0.5"
+                for k in range(700)}
+
+    first, second = (fx.compile_many(total(step), data, at=where, outputs=["a699"]) for step in (0.001, 0.002))
+    assert len(first.consts) > 1024 and first.source == second.source
+    base = fx.evaluate("pressure" if where == "points" else "cells(pressure)", data, at=where).values.numpy()
+    for compiled, step in ((first, 0.001), (second, 0.002)):
+        np.testing.assert_allclose(compiled(data)["a699"].values.numpy(), base + 0.5 * step * 699 * 350, rtol=1e-4)
+
+
+
+@pytest.mark.parametrize("at", ["cells", "points"])
+@pytest.mark.parametrize("text", ["grad(q)[0]", "grad(q * 1)[0]", "laplacian(q)"])
+def test_a_derivative_of_a_name_is_refused_not_read_as_the_field_it_hides(at, text):
+    """q, the field, is 7 x; q, the name, is 2 x: neither 7 nor a field's error, but a refusal."""
+    if at == "points" and text == "laplacian(q)":
+        pytest.skip("laplacian() is for cell and node expressions")
+    data = td.uniform_grid((2, 2, 2), dtype=tack.f64)
+    data.fields["q"] = td.Field(td.H1(data), tack.array(7 * data.geometry.values.numpy().reshape(-1, 3)[:, 0]))
+    with pytest.raises(fx.ExprError, match="a name defined before it"):
+        fx.compile_many({"q": "2 * coordsX", "r": text}, data, at=at, outputs=["r"])

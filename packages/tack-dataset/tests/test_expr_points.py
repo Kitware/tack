@@ -99,6 +99,35 @@ def test_points_of_cell_data_match_td_project_without_calling_it(backend, monkey
     assert_close(gotv, project(data, "W", td.H1(data)).values.numpy(), tol=1e-5)
 
 
+@tack.func
+def _bend(x):
+    return tack.vec3(x[0] + 0.15 * x[1] * x[1], x[1] + 0.2 * x[0] * x[0], x[2] + 0.1 * x[0] * x[1])
+
+
+def curved(rng):
+    """A quadratic geometry numbered by an element-to-DOF table, as MFEM's: its points are read
+    through cell corners."""
+    from tack.dataset.carry import _node_entries
+
+    data = td.uniform_grid((6, 5, 4), spacing=(0.2, 0.25, 0.3))
+    entity = td.H1(data, order=2)
+    index, _, _, total = _node_entries(entity, tack.zeros((entity.size,), tack.f32))
+    relabel = np.arange(entity.size)
+    relabel[data.num_points:] = rng.permutation(relabel[data.num_points:])
+    table = relabel[index.numpy()[:total].reshape(data.num_cells, -1)]
+    data.geometry = td.interpolate(data, _bend, td.H1(data, order=2, dofs=table), dtype=tack.vec3())
+    return data
+
+
+@pytest.mark.parametrize("make", [uniform, rectilinear, polyhedra, mixed, curved])
+def test_point_derivatives_of_coords_on_every_mesh(backend, make):
+    data = make(np.random.default_rng(3))
+    x = values("coords", data, at="points").astype(np.float64)
+    got = values("grad(sin(2 * coordsX) * coordsY + coordsZ * coordsZ)", data, at="points")
+    ref = np.stack([2 * np.cos(2 * x[:, 0]) * x[:, 1], np.sin(2 * x[:, 0]), 2 * x[:, 2]], -1)
+    assert_close(got, ref, tol=1e-5)
+
+
 def test_mixed_mesh_matches_vtk_cell_data_to_point_data(backend):
     grid = mixed_vtk()
     from _expr_vtk import array

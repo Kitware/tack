@@ -29,6 +29,7 @@ from tack.dataset.algorithms._common import edge_crossing
 from tack.dataset.algorithms.gradients import world_gradient, world_hessian, world_jet
 from tack.dataset.amr import AMRDataSet
 from tack.dataset.box_set import BoxSetTopology
+from tack.dataset.bricks import brick_grid
 from tack.dataset.carry import Interpolate, Pieces, Same, Take, carry
 from tack.dataset.dataset import (
     DataSet,
@@ -143,6 +144,7 @@ __all__ = [
     "as_polyhedra",
     "average_down",
     "boundary_faces",
+    "brick_grid",
     "carry",
     "cell_centers",
     "cell_geometry",

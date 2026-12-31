@@ -72,6 +72,7 @@ reference element in every cell (`H1` above order 1, `L2`, `shrink`,
 |---|---|---|
 | `UnstructuredTopology(types, offsets, connectivity, num_points=None, id_dtype=None, polyhedra=None)` | VTK cell types and point rows, of the linear shapes (vertex to pyramid); polygons (type 7) with their loops as their rows; polyhedra (type 42) with their distinct points as their rows and their faces in `polyhedra=(face_offsets, face_points, cell_face_offsets, cell_faces, cell_face_sides)`, laid out as a `PolyhedralTopology`'s, each face stored once and `cell_face_offsets` indexed by cell id | shape-based; mixed with polygons or polyhedra |
 | `StructuredTopology(point_dims, id_dtype=None, offset=None)`, usually through `rectilinear_grid(x, y, z)` | grid dimensions; cells addressed by (i, j, k); `offset`, the grid index of its first point in a larger grid (VTK's extent's start: `split`'s pieces, an image whose extent starts elsewhere) | shape-based |
+| `StructuredTopology` of bricks, through `brick_grid(bricks, shape, origin, spacing)` | same-shaped bricks of one lattice stacked along z, the layer between two hidden; a shared face's points are each brick's, at the same bits | shape-based |
 | `PolyhedralTopology(face_offsets, face_points, cell_offsets, cell_faces, cell_face_sides, num_points=None, id_dtype=None)` | faces stored once, as point rings wound out of side 0; each cell a list of faces, with the side (u8, 0 or 1) it is on | polyhedral, 3D |
 | `PolyhedralTopology.from_cell_faces(cells, num_points, positions=None, orient=False, id_dtype=None)` | each cell's own face rings, as VTK and most readers give them; copies of a face matched by point set | polyhedral, 3D |
 | `PolygonalTopology(loop_offsets, loop_points, num_points=None, id_dtype=None)` | each polygon's loop of points | polyhedral, 2D |
@@ -700,7 +701,7 @@ dataset's device, whatever the default device is. Results stay on it.
 - `data.to_device(device)` copies it there: the topology from its arrays,
   each field in the same space, the sets by the same ids. What the topology
   derives is derived there afresh.
-- `uniform_grid`, `rectilinear_grid`, `wavelet` and `tangle` take `device=`;
+- `uniform_grid`, `rectilinear_grid`, `brick_grid`, `wavelet` and `tangle` take `device=`;
   a rectilinear grid of device-array axes is on their device.
 - An implicit array is on the device of the arrays it holds:
   `ConstantArray`, `UniformCoordinates` and `CartesianProduct` take

@@ -101,12 +101,14 @@ def test_more_constants_than_a_call_takes(data, where):
 
 
 @pytest.mark.parametrize("at", ["cells", "points"])
-@pytest.mark.parametrize("text", ["grad(q)[0]", "grad(q * 1)[0]", "laplacian(q)"])
-def test_a_derivative_of_a_name_is_refused_not_read_as_the_field_it_hides(at, text):
-    """q, the field, is 7 x; q, the name, is 2 x: neither 7 nor a field's error, but a refusal."""
+@pytest.mark.parametrize("text, want", [("grad(q)[0]", 2.0), ("grad(q * 1)[0]", 2.0), ("laplacian(q)", 0.0)])
+def test_a_derivative_of_a_name_is_its_expressions_not_the_field_it_hides(at, text, want):
+    """q, the field, is 7 x; q, the name, is 2 x, whose derivative is 2."""
     if at == "points" and text == "laplacian(q)":
         pytest.skip("laplacian() is for cell and node expressions")
     data = td.uniform_grid((2, 2, 2), dtype=tack.f64)
     data.fields["q"] = td.Field(td.H1(data), tack.array(7 * data.geometry.values.numpy().reshape(-1, 3)[:, 0]))
+    got = fx.compile_many({"q": "2 * coordsX", "r": text}, data, at=at, outputs=["r"])(data)["r"].values.numpy()
+    np.testing.assert_array_equal(got, np.full(len(got), want))
     with pytest.raises(fx.ExprError, match="a name defined before it"):
-        fx.compile_many({"q": "2 * coordsX", "r": text}, data, at=at, outputs=["r"])
+        fx.compile_many({"q": "2 * coordsX", "r": "points(q)"}, data, at="cells", outputs=["r"])

@@ -70,6 +70,10 @@ class Derivative:
     def need(self, got, want, pos):
         self.p.need(got, want, pos)
 
+    def per(self, top, length):
+        """Divided by a length or a square root."""
+        return f"{top} / {length}"
+
     def sum(self, terms, t):
         terms = [term for term in terms if term is not None]
         return self.d(" + ".join(f"({term})" for term in terms)) if terms else None
@@ -128,8 +132,10 @@ class Derivative:
 
     def name(self, val, pos):
         p = self.p
-        if val in p.defined:
-            P._refuse_named(p, "a derivative", val, pos)
+        if val in p.texts:
+            return self.named(val)
+        if val in p.parameters:
+            return (*p.name(val, pos), None)
         if p.has_field(val):
             return self.field(val, pos)
         if val in ("iHat", "jHat", "kHat", "pi", "true", "false"):
@@ -150,6 +156,10 @@ class Derivative:
             k = "XYZ".index(comp)
             return self.emit(f"{a}[{k}]", S), S, (self.d(f"ad.row({J}, {k})") if J else None)
         raise self.failure(f"unknown name '{val}'", pos)
+
+    def named(self, name):
+        """An expression before this one, compiled again with its derivative, once for each kind of it."""
+        return self.p.again(name, type(self).__name__, lambda toks: type(self)(self.p, toks, self.pointwise).parse())
 
     def field(self, name, pos):
         p = self.p
@@ -243,7 +253,7 @@ class Derivative:
                 "asin": f"1.0 / sqrt(1.0 - {x} * {x})", "atan": f"1.0 / (1.0 + {x} * {x})",
                 "cos": f"-sin({x})", "cosh": f"sinh({x})", "exp": v, "ln": f"1.0 / {x}",
                 "log": f"1.0 / {x}", "log10": f"1.0 / ({x} * 2.302585092994046)", "sin": f"cos({x})",
-                "sinh": f"cosh({x})", "sqrt": f"0.5 / {v}", "tan": f"1.0 / (cos({x}) * cos({x}))",
+                "sinh": f"cosh({x})", "sqrt": self.per("0.5", v), "tan": f"1.0 / (cos({x}) * cos({x}))",
                 "tanh": f"1.0 - {v} * {v}",
             }.get(fn)
             if factor is None or g[0] is None:
@@ -254,9 +264,8 @@ class Derivative:
             v = self.emit(f"{fn}({c[0]}, {c[1]})", S)
             if g[0] is None and g[1] is None:
                 return v, S, None
-            m = self.emit(f"tack.select({c[0]} {'<=' if fn == 'min' else '>='} {c[1]}, 1.0, 0.0)", S)
-            return v, S, self.sum([f"{m} * {g[0]}" if g[0] else None,
-                                   f"(1.0 - {m}) * {g[1]}" if g[1] else None], S)
+            pick = f"{c[0]} {'<=' if fn == 'min' else '>='} {c[1]}"
+            return v, S, self.d(f"tack.select({pick}, {g[0] or ZERO_V}, {g[1] or ZERO_V})")
         if fn == "mod":
             check(S, S)
             v = self.emit(f"{c[0]} % {c[1]}", S)
@@ -267,8 +276,8 @@ class Derivative:
             y, x = c
             v = self.emit(f"atan2({y}, {x})", S)
             r = self.emit(f"{x} * {x} + {y} * {y}", S)
-            return v, S, self.sum([f"{x} * {g[0]} / {r}" if g[0] else None,
-                                   f"-{y} * {g[1]} / {r}" if g[1] else None], S)
+            return v, S, self.sum([self.per(f"{x} * {g[0]}", r) if g[0] else None,
+                                   self.per(f"-{y} * {g[1]}", r) if g[1] else None], S)
         if fn == "pow":
             check(S, S)
             return self.power(c[0], g[0], c[1], g[1])
@@ -277,7 +286,7 @@ class Derivative:
             x, J = c[0], g[0]
             if fn == "mag":
                 v = self.emit(f"{x}.norm()", S)
-                return v, S, (self.d(f"({J}.transpose() @ {x}) / {v}") if J else None)
+                return v, S, (self.d(self.per(f"({J}.transpose() @ {x})", v)) if J else None)
             if fn == "mag2":
                 v = self.emit(f"{x}.norm_sqr()", S)
                 return v, S, (self.d(f"2.0 * ({J}.transpose() @ {x})") if J else None)
@@ -304,11 +313,8 @@ class Derivative:
             if all(x is None for x in g):
                 return v, S, None
             # The derivative of whichever of lo, x and hi the value is.
-            top = self.emit(f"tack.select(max({c[1]}, {c[0]}) >= {c[2]}, 1.0, 0.0)", S)
-            above = self.emit(f"(1.0 - {top}) * tack.select({c[1]} > {c[0]}, 1.0, 0.0)", S)
-            return v, S, self.sum([f"(1.0 - {top} - {above}) * {g[0]}" if g[0] else None,
-                                   f"{above} * {g[1]}" if g[1] else None,
-                                   f"{top} * {g[2]}" if g[2] else None], S)
+            inside = f"tack.select({c[1]} > {c[0]}, {g[1] or ZERO_V}, {g[0] or ZERO_V})"
+            return v, S, self.d(f"tack.select(max({c[1]}, {c[0]}) >= {c[2]}, {g[2] or ZERO_V}, {inside})")
         if fn == "not":
             check(S)
             return self.emit(f"tack.select({c[0]} == 0.0, 1.0, 0.0)", S), S, None
@@ -355,8 +361,18 @@ class Derivative:
 
     def power(self, a, da, b, db):
         v = self.emit(f"{a} ** {b}", S)
-        return v, S, self.sum([f"{b} * {a} ** ({b} - 1.0) * {da}" if da else None,
-                               f"{v} * log({a}) * {db}" if db else None], S)
+        # 0, not 0 times infinity, where the exponent or the value is 0. Below an exponent of 1 a zero
+        # base has the square root's convention (per); the exponent's term is 0 where its rate is.
+        slope = self.emit(f"{b} * {a} ** ({b} - 1.0)", S)
+        at_zero = f"tack.select({b} < 1.0, {self.per(b, a)}, {slope})"
+        slope = f"tack.select({b} == 0.0, 0.0, tack.select({a} == 0.0, {at_zero}, {slope}))"
+        return v, S, self.sum([f"({slope}) * {da}" if da else None,
+                               self.moving(f"tack.select({v} == 0.0, 0.0, {v} * log({a}))", db) if db else None], S)
+
+    def moving(self, coef, d):
+        """coef times the derivative d (a vector), 0 in each direction d is 0 in, whatever coef is."""
+        c = self.emit(coef, S)
+        return "tack.vec3(" + ", ".join(f"tack.select(({d})[{i}] == 0.0, 0.0, {c} * ({d})[{i}])" for i in range(3)) + ")"
 
     def infix(self, tok, left):
         _, op, pos = tok
@@ -442,9 +458,8 @@ class Derivative:
         v = self.emit(f"tack.select({c[0]} != 0.0, {a[0]}, {b[0]})", t)
         if a[2] is None and b[2] is None:
             return v, t, None
-        m = self.emit(f"tack.select({c[0]} != 0.0, 1.0, 0.0)", S)
-        return v, t, self.sum([f"{m} * {a[2]}" if a[2] else None,
-                               f"(1.0 - {m}) * {b[2]}" if b[2] else None], t)
+        # The branch taken gives the derivative; the other's may be NaN, as sqrt(-a)'s is where a > 0.
+        return v, t, self.d(f"tack.select({c[0]} != 0.0, {a[2] or _zero(t)}, {b[2] or _zero(t)})")
 
 
 def compile_argument(parent, fn, pos):

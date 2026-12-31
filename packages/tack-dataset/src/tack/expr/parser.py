@@ -264,6 +264,9 @@ class _Compiler:
         self.bindings = _BINDINGS.get() or {}
         self.matrices = set()
         self.defined = {}        # name -> (code, type), expressions later ones may name
+        self.parameters = {}          # name: its place in the array of their values
+        self.texts = {}               # the tokens and text of the expressions before this one, by name
+        self.compiled_again = {}
         self.toks = self._expand(self.toks, ())
 
     def _expand(self, toks, within):
@@ -338,6 +341,20 @@ class _Compiler:
 
     def has_field(self, name):
         return name in self.bindings or name in self.data.fields or _derived(name)
+
+    def again(self, name, kind, parse):
+        """``parse`` of the tokens of an expression before this one, which sees the names before it. Kept
+        for each kind, as it is read often."""
+        if (kind, name) not in self.compiled_again:
+            seen, defined, text = self.texts, self.defined, self.text
+            before = list(seen)[:list(seen).index(name)]
+            self.texts, self.defined = {n: seen[n] for n in before}, {n: defined[n] for n in before}
+            try:
+                toks, self.text = seen[name]
+                self.compiled_again[kind, name] = parse(toks)
+            finally:
+                self.texts, self.defined, self.text = seen, defined, text
+        return self.compiled_again[kind, name]
 
     @staticmethod
     def once(key, make):
@@ -740,6 +757,9 @@ class _Compiler:
     def name(self, val, pos):
         if val in self.defined:
             return self.defined[val]
+        if val in self.parameters:
+            values = self.raw("parameters:values", lambda d, m: m["parameters"])
+            return self.load(f"parameter:{val}", f"{values}[{self.parameters[val]}]", S)
         if self.has_field(val):
             return self.field(val, pos)
         if val in ("iHat", "jHat", "kHat"):
@@ -835,9 +855,12 @@ class _Compiler:
                       and self.toks[self.k + 1][0] in ("name", "str")
                       and self.toks[self.k + 2][1] == ")")
             pointwise = self.mode in ("corners", "pointloop")
-            if simple and self.toks[self.k + 1][0] == "name" and self.toks[self.k + 1][1] in self.defined:
-                _refuse_named(self, fn, self.toks[self.k + 1][1], self.toks[self.k + 1][2])
-            if (not simple or pointwise) and fn in ("grad", "div", "curl", "qcrit"):
+            _, arg, apos = self.toks[self.k + 1] if simple else (None, None, None)
+            named = simple and self.toks[self.k + 1][0] == "name" and arg in self.defined
+            # grad() of a name is that of its expression; a field function of one is refused.
+            if named and (fn not in ("grad", "div", "curl", "qcrit") or arg not in self.texts):
+                _refuse_named(self, fn, arg, apos)
+            if (not simple or pointwise or named) and fn in ("grad", "div", "curl", "qcrit"):
                 from ._derivative import compile_argument
                 _, t, d = compile_argument(self, fn, pos)
                 return self.derived(fn, t, d, pos)
@@ -1261,6 +1284,9 @@ class Compiled:
         self.sources, self.kernels = {}, {}
         self.unit = None
         self.incidence = ()
+        #: The parameters' values, in the order of their array; None without any.
+        self.parameters = None
+        self.rates = False
         #: The kind of cell group it runs on, by ``shape.REFERENCE``; None for every group.
         self.only = None
 
@@ -1289,9 +1315,36 @@ class Compiled:
         alloc = tack.zeros if self.mode == "corners" else tack.empty
         return alloc((self.space.size,), dtype, device=data.device)
 
-    def __call__(self, data, out=None):
+    def _parameter_arrays(self, data, parameters, rates):
+        """The arrays the kernel reads: a value a parameter, and a rate a parameter and direction."""
+        from ._rates import DIRECTIONS
+        given = dict(parameters or {})
+        unknown = [n for n in (*given, *(n for r in rates or () for n in r)) if n not in (self.parameters or {})]
+        if unknown:
+            raise ValueError(f"not parameters of these expressions: {unknown}")
+        if rates and not self.rates:
+            raise ValueError("compile with rates=True to have rates")
+        if len(rates or ()) > DIRECTIONS:
+            raise ValueError(f"one run takes {DIRECTIONS} directions, not {len(rates)}")
+        if not self.parameters:
+            return {}
+        names, dtype = list(self.parameters), data.dtype.numpy_dtype
+        memo = {"parameters": np.array([given.get(n, self.parameters[n]) for n in names], dtype)}
+        if self.rates:
+            table = np.zeros((len(names), DIRECTIONS), dtype)
+            place = {n: k for k, n in enumerate(names)}
+            for j, direction in enumerate(rates or ()):
+                for n, rate in direction.items():
+                    table[place[n], j] = rate
+            memo["rates"] = table.ravel()
+        return {k: tack.array(v, device=data.device) for k, v in memo.items()}
+
+    def __call__(self, data, out=None, parameters=None, rates=None):
         """Run over data. With one expression: a td.Field, out its array if given. With
-        several: {name: td.Field}, out a {name: array} for any of them to fill."""
+        several: {name: td.Field}, out a {name: array} for any of them to fill.
+
+        parameters: {name: value} for those that differ from the values it was compiled with.
+        rates: up to three directions, each {name: rate}; a parameter left out does not change."""
         if self.names is None:
             outs = [out if out is not None else self._allocate(data, self.types[0])]
         else:
@@ -1300,7 +1353,7 @@ class Compiled:
                     for n, t in zip(self.names, self.types)]
         unit = self.unit if isinstance(self.unit, dict) else {None: self.unit}
         results = [td.Field(self.space, o, unit.get(n)) for n, o in zip(self.names or [None], outs)]
-        memo = {}
+        memo = self._parameter_arrays(data, parameters, rates)
         payloads = [get(data, memo) for _, get in self.args]
         if len(self.consts) > MAX_CONSTANTS:
             consts = [tack.array(np.asarray(self.consts, data.dtype.numpy_dtype), device=data.device)]
@@ -1367,7 +1420,7 @@ class _Grouped:
         for part in self.parts.values():
             part.unit = value
 
-    def __call__(self, data, out=None):
+    def __call__(self, data, out=None, parameters=None, rates=None):
         first = self.parts[True]
         if self.names is None:
             out = out if out is not None else first._allocate(data, self.types[0])
@@ -1376,7 +1429,7 @@ class _Grouped:
             out = {n: given.get(n) if given.get(n) is not None else first._allocate(data, t)
                    for n, t in zip(self.names, self.types)}
         for part in self.parts.values():
-            result = part(data, out)
+            result = part(data, out, parameters, rates)
         return result
 
 
@@ -1406,31 +1459,37 @@ def _kinds_of_cells(data):
     return kinds if len(kinds) > 1 else None
 
 
-def _compile(texts, data, at, replace_invalid, names, outputs=None):
+def _compile(texts, data, at, replace_invalid, names, outputs=None, parameters=None, rates=False):
     """One Compiled, or on a mixed topology a _Grouped of one for its shapes and one for
     its polyhedra or polygons, each read as cells of its kind are."""
     if _kinds_of_cells(data) is None:
-        return _compile_one(texts, data, at, replace_invalid, names, outputs=outputs)
-    shapes_part = _compile_one(texts, data, at, replace_invalid, names, reference=True, outputs=outputs)
+        return _compile_one(texts, data, at, replace_invalid, names, None, outputs, parameters, rates)
+    shapes_part = _compile_one(texts, data, at, replace_invalid, names, True, outputs, parameters, rates)
     if shapes_part.mode not in ("cells", "corners", "nodes"):
-        return _compile_one(texts, data, at, replace_invalid, names, outputs=outputs)
-    fanned_part = _compile_one(texts, data, at, replace_invalid, names, reference=False, outputs=outputs)
+        return _compile_one(texts, data, at, replace_invalid, names, None, outputs, parameters, rates)
+    fanned_part = _compile_one(texts, data, at, replace_invalid, names, False, outputs, parameters, rates)
     shapes_part.only, fanned_part.only = True, False
     return _Grouped({True: shapes_part, False: fanned_part})
 
 
-def _compile_one(texts, data, at, replace_invalid, names, reference=None, outputs=None):
+def _compile_one(texts, data, at, replace_invalid, names, reference=None, outputs=None, parameters=None,
+                 rates=False):
+    from . import _rates
     mode, space = _output(data, at)
     continuous = isinstance(space, td.H1) and mode == "nodes"
 
     def parse_all(mode, continuous):
         c = _Compiler(texts[0], data, mode, continuous, reference)
-        parsed = [c.parse()]
+        c.parameters = {n: k for k, n in enumerate(parameters or {})}
+        moving = {}
+        parse = (lambda: _rates.parse(c, moving)) if rates else c.parse
+        parsed = [parse()]
         for k, text in enumerate(texts[1:]):
             if outputs is not None:
-                c.defined[names[k]] = parsed[k]
+                c.defined[names[k]], c.texts[names[k]] = parsed[k][:2], (c.toks, c.text)
+                moving[names[k]] = parsed[k]
             c.restart(text)
-            parsed.append(c.parse())
+            parsed.append(parse())
         return c, parsed
 
     try:
@@ -1441,6 +1500,10 @@ def _compile_one(texts, data, at, replace_invalid, names, reference=None, output
     text = texts[0] if names is None else "; ".join(f"{n}={t}" for n, t in zip(names, texts))
     if outputs is not None:
         parsed, names = [parsed[names.index(n)] for n in outputs], list(outputs)
+    if rates:
+        texts_of = names if outputs is not None else texts
+        parsed = [p[:2] for p in parsed] + [_rates.output(c, p, s) for p, s in zip(parsed, texts_of)]
+        names = [*names, *(f"rate({n})" for n in names)]
     results, types = [], []
     for result, rtype in parsed:
         if replace_invalid is not None and rtype != M:
@@ -1467,6 +1530,7 @@ def _compile_one(texts, data, at, replace_invalid, names, reference=None, output
     compiled = Compiled(text, make, mode, space, list(c.args), list(c.consts), types, names)
     compiled.fields = sorted(c.fields_read)
     compiled.incidence = _incidence("\n".join(lines))
+    compiled.parameters, compiled.rates = dict(parameters) if parameters else None, rates
     return compiled
 
 
@@ -1520,7 +1584,7 @@ def _refuse_named(compiler, fn, name, pos):
 
 
 def compile_many(expressions, data, at="cells", replace_invalid=None, fields=None, units=None,
-                 outputs=None):
+                 outputs=None, parameters=None, rates=False):
     """Several expressions, {name: text}, compiled into one kernel for output at: one
     launch, and each field read, derivative and conversion done once for all of them.
     Calling the result gives {name: td.Field}. units: one unit for all, or {name: unit}.
@@ -1528,23 +1592,34 @@ def compile_many(expressions, data, at="cells", replace_invalid=None, fields=Non
     outputs: the names to return. With it, an expression may use the names before it, each
     computed once in the kernel however often it is read, and the names left out are not
     stored: {"r": "mag(coords)", "shell": "abs(r - 1) - 0.1"}, outputs=["shell"]. A name
-    hides a field of the same name. Its derivative is not known, so grad() and the others
-    do not take it, and fields, units, complex values and derivatives of tensors are for
-    compile_many without outputs."""
+    hides a field of the same name. grad() and the others take it as they take its expression
+    written out: "grad(r)" is "grad(mag(coords))". fields, units, complex values and
+    derivatives of tensors are for compile_many without outputs.
+
+    parameters: {name: value}, numbers the expressions use by name, whose values can be given
+    again at each call without compiling: compiled(data, parameters={"r": 2}). A parameter hides
+    a field of the same name.
+
+    rates: also the derivatives with respect to the parameters, in up to three directions a call,
+    each the rate of change of some of them: compiled(data, rates=[{"r": 1}, {"a": 1, "b": -2}]).
+    The result has a 3-vector field "rate(name)" beside each scalar "name", one entry a direction.
+    They are exact, and one-sided where an expression has a corner (min, abs)."""
     from ._front import expands, needs_front
     if not expressions:
         raise ValueError("compile_many needs at least one expression")
     names = list(expressions)
     sources = [expressions[n] for n in names]
-    if outputs is not None:
-        outputs = list(outputs)
+    if rates and not parameters:
+        raise ValueError("rates are with respect to parameters, and there are none")
+    if outputs is not None or parameters:
+        outputs = list(outputs if outputs is not None else names)
         unknown = [n for n in outputs if n not in expressions]
         if unknown or not outputs:
             raise ValueError(f"outputs names expressions to return, not {unknown or outputs!r}")
         if any(needs_front(s, fields, units, data) for s in sources):
-            raise NotImplementedError("outputs is for expressions without units, complex values or a field "
-                                      "dictionary")
-        return _compile(sources, data, at, replace_invalid, names, outputs)
+            raise NotImplementedError("outputs and parameters are for expressions without units, complex values "
+                                      "or a field dictionary")
+        return _compile(sources, data, at, replace_invalid, names, outputs, parameters, rates)
     if any(needs_front(s, fields, units, data) for s in sources):
         return _prepared(sources, data, at, replace_invalid, names, fields, units)
     try:
